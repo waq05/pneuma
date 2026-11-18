@@ -835,7 +835,30 @@ export interface MicrocompactService {
 
 // ── agent ────────────────────────────────────────────────────────────────────
 
-/** Agent 服务：ReAct 循环的对外操作面（0.6.48 起按会话常驻多 agent）。 */
+/**
+ * 一条会话的「外部驱动」（2026-11-18）。
+ *
+ * 有些会话不是常驻注册表造的那条 MiniAgent 在跑：队友的会话由 subagent 插件自己建循环，
+ * 它按角色工牌裁过工具与提示词，不能拿标准的 `makeAgent` 顶替（那会丢掉角色约束）。
+ * 但用户又该能像开主会话一样打开它、往里说话——所以这里只交出三个动作：投递、中止、在跑没在跑。
+ * 其余（正文重放、输入框、快照）都走主会话那套，因为会话本体就是一个普通 `Session`。
+ */
+export interface ForeignAgentDriver {
+  /** 投一条用户输入（跑动中进收件箱、闲置时唤起一轮）。 */
+  followup(text: string, images?: string[], origin?: InboxOrigin, files?: UserFileAttachment[]): void
+  /** 打断正在跑的回合。 */
+  interrupt(): void
+  /** 有没有一轮在跑（切回这条会话时转录层要补「回合中」状态）。 */
+  isRunning(): boolean
+  /** 排队输入的三个动作（输入框下方的队列条）；驱动方不给就按「改不动」处理。 */
+  editQueued?(index: number, text: string): boolean
+  removeQueued?(index: number): boolean
+  steerQueued?(index?: number): boolean
+}
+
+/**
+ * Agent 服务：ReAct 循环的对外操作面（0.6.48 起按会话常驻多 agent）。
+ */
 export interface AgentService {
   /**
    * 提交一条消息（排队执行）。
@@ -887,8 +910,13 @@ export interface AgentService {
    * 只登记会话、不登记 MiniAgent：`hasAgent` / `followup` 仍按常驻注册表算，
    * 所以这个口不会让「不在册」的会话被误当成常驻 agent 去唤醒。
    * 生命周期由调用方管：会话关掉时自己 {@link detach}。
+   *
+   * @param driver - 驱动这条会话的那个循环（2026-11-18）。给了它，这条会话就变成
+   *   「可被用户打开、可往里说话」的一等会话：`session.open(它的路径)` 复用它而不是
+   *   重建，切到它时不再另造常驻 agent，`followup` / `interrupt` 交给 driver。
+   *   队友的会话就走这条（driver = 队友自己的 MiniAgent）。
    */
-  attach(session: Session): void
+  attach(session: Session, driver?: ForeignAgentDriver): void
   /** 摘掉 {@link attach} 的登记；执行器关会话时调。没有登记就是空操作。 */
   detach(sessionId: string): void
   /** 那个会话的常驻 agent 正在跑回合吗（切回运行中会话时转录层补「回合中」状态）。 */

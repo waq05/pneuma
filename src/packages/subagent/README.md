@@ -23,7 +23,8 @@
 - 收工队友在名册里最多留 12 个，超了挤掉最老的（index.ts:116）。
 - 一次性子智能体同样占名册那 200 条上限，被挤掉后记录文件还在盘上、界面里却找不到了；这条老问题没动。
 - 关掉 `allowDelegation` 只撤 `subagent` 工具与名册提示，已经在跑的队友会把当前这轮跑完，任务板照常；关掉 `board` 只撤 `team_task` 与板子提示，派活、汇报与名册照常（index.ts:1236-1275）。
-- 名册在 `~/.dsc/team/roster.json`，队友会话存在 `sessions/.teammates/` 下，不是普通会话（index.ts:288；core/session.ts:1363-1364）。
+- 名册在 `~/.dsc/team/roster.json`，队友会话落在**会话目录里**（`sessions/<工作目录名>/<会话 id>.jsonl`，2026-11-18 起；老记录仍在 `sessions/.teammates/` 下），用 meta 首行的 `origin: 'subagent'` + `parentSession` 认身份（index.ts:288；core/session.ts:26-46）。侧栏不列它们（`scanSessions` 按 origin 跳过），归档 / 分叉 / 删除也不许对它下手。
+- **在册队友的会话能像主会话一样打开**：`session.open(它的路径)` 复用同一个 `Session` 实例（不重读、不另抢写租约），宿主不再为它另造常驻 agent（`agent` 服务的 `attach(session, driver)` 登记），输入框那一句直接进它的收件箱。收工的一次性队友 `attached` 变 false，点开只有历史，往里打字会被拦下并回一句「已经收工，运行记录只读」。
 - 任务板每个会话各一块（`~/.dsc/team/boards/<会话 id>.json`），切会话就是另一块板；清空只清当前会话（core/team-board.ts:22-24、85-88）。
 - **板子归属按发起调用的会话算，不看「当前查看的会话」**：队友转发 `team_task` 时由 `toolsFor` 塞 `caller.sessionId`（= 派它的那个会话），主会话自己的调用回落工具上下文的 `sessionId`。后台队友跑着、用户切走之后，认领仍落在自己那块板上（2026-11-08 修）。
 - 嵌套派活同理：队友自己派出的子队友，父会话是这个队友自己的会话（`runSubagent` 的 `parent` 参数由调用方给），名册过滤与汇报都按它算。

@@ -20,7 +20,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { Transcript } from '@pneuma/runtime/adapter/transcript.js'
 import {
@@ -39,7 +39,13 @@ import { MiniAgent } from '@pneuma/session-core/loop.js'
 import { subagentEnvironmentText } from '@pneuma/session-core/prompt.js'
 import { activeRules } from '@pneuma/runtime/core/command-policy.js'
 import { modeSpec } from '@pneuma/session-core/modes.js'
-import { REJECTED_TOOL_TEXT, Session, teammateRoot } from '@pneuma/runtime/core/session.js'
+import {
+  isTeammateSessionFile,
+  REJECTED_TOOL_TEXT,
+  Session,
+  sessionsRoot,
+  slugCwd,
+} from '@pneuma/runtime/core/session.js'
 import { argsSummary, type ToolContext, type ToolEntry } from '@pneuma/runtime/core/tools.js'
 import { toolApprovalGuard, type ToolGuard, type ToolGuardChain, type ToolGuardInput } from '@pneuma/runtime/core/tool-guards.js'
 import {
@@ -260,12 +266,6 @@ interface RosterRecord {
 /** 名字合法字符，跟角色名同一套。 */
 const NAME_OK = /^[a-z0-9][a-z0-9-]{0,31}$/
 
-/** 工作目录名 → 可当目录名的短名（队友日志按它分堆）。 */
-function cwdSlug(cwd: string): string {
-  const cleaned = cwd.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '')
-  return cleaned.slice(-40) === '' ? 'cwd' : cleaned.slice(-40)
-}
-
 /**
  * 把父会话切到「上一个完整回合」为止的记录行（不含 meta）。
  * 完整回合 = 一条没带工具调用的 assistant 回复；它的后面可能就是正干到一半的活，
@@ -445,7 +445,11 @@ export const subagentPlugin: Plugin.Object = {
       // 一次性的（spawn 时 keep=false）干完就出队：名册里那条记录留着供查看，但不再
       // 占内存、也不再接传话。对照 dsh 的 one-shot：子代理一结束就从 resident 表删掉，
       // 父会话只剩 catalog 里一行；能续接的那种恰恰相反，收工后还能 send_message 叫醒。
-      if (teammate.mode === 'one-shot') teammates.delete(teammate.name)
+      if (teammate.mode === 'one-shot') {
+        teammates.delete(teammate.name)
+        // 它不再接话了：注销「外部驱动」的登记，之后打开它的会话就只为看记录。
+        ctx.agent.detach(teammate.session.meta.id)
+      }
     }
 
     /** 队友的工具表：按工牌白名单筛。subagent 换成它自己的署名；team_task（本包注册的
@@ -678,14 +682,25 @@ export const subagentPlugin: Plugin.Object = {
       mode?: TeammateMode
     }): Teammate {
       const cwd = input.parentSession.meta.cwd
-      const file = join(teammateRoot(), cwdSlug(cwd), `${randomUUID()}.jsonl`)
-      mkdirSync(join(teammateRoot(), cwdSlug(cwd)), { recursive: true })
+      /**
+       * 队友会话的落盘位置与主会话同形（2026-11-18）：`<会话根>/<工作目录名>/<id>.jsonl`。
+       *
+       * 为什么改到这里来（原来在 `sessions/.teammates/`，id 还与文件名是两个 uuid）：
+       * `Session.load` 按 meta.id 重算路径，两个 uuid 对不上时算出来的是一个磁盘上不存在
+       * 的位置，于是界面只能 `peek` 只读预览、点开就把「当前会话」换成假路径。
+       * 现在 id = 文件名，meta 里还写着 `origin: 'subagent'` 与 `parentSession`：
+       * 它是一条真会话（能开、能说话、能重放），但侧栏不列它（`scanSessions` 按 origin 跳过），
+       * 归档/分叉/删除也不许对它下手（`assertSessionFile` 同一条判断）。
+       */
       const id = randomUUID()
+      const file = join(sessionsRoot(), slugCwd(cwd), `${id}.jsonl`)
+      const origin = { id, origin: 'subagent' as const, parentSession: input.parentSession.meta.id }
       let session: Session
       if (input.seed === null) {
-        session = Session.create(cwd, file)
+        session = Session.create(cwd, file, origin)
       } else {
-        const meta = JSON.stringify({ type: 'meta', id, cwd, createdAt: Date.now() })
+        mkdirSync(dirname(file), { recursive: true })
+        const meta = JSON.stringify({ type: 'meta', ...origin, cwd, createdAt: Date.now() })
         writeFileSync(file, [meta, ...input.seed].join('\n') + '\n', 'utf8')
         session = Session.load(file, true)
       }
@@ -825,13 +840,30 @@ ${teammate.badge.approval === 'forbid' ? '你不能向用户请求授权：需�
             } else if (event.type === 'error') {
               lastError.set(teammate.name, event.message)
             }
-            forwardSubagent()
+            // 这条会话正被用户打开（2026-11-18）：事件按主会话同款形状直接进转录——
+            // 此刻用户看的就是它的完整对话，折成父会话里的一张内联卡反而是串台。
+            // 其余时候照旧转发给父会话（内联卡 + 进队状态）。
+            if (ctx.session.current() === teammate.session) {
+              ctx.transcript.emit(event, teammate.session.meta.id)
+            } else {
+              forwardSubagent()
+            }
           },
         },
         session,
       )
 
       teammates.set(teammate.name, teammate)
+      // 交给 agent 服务登记成「外部驱动的一等会话」（2026-11-18）：`openSession` 打开它时
+      // 复用这个 Session 而不重建、不再另造一个常驻 agent，输入框里的字投进它的收件箱。
+      ctx.agent.attach(session, {
+        followup: (text, images, origin, files) => teammate.agent.followup(text, images, origin, files),
+        interrupt: () => teammate.agent.cancel(),
+        isRunning: () => teammate.agent.isRunning,
+        editQueued: (index, text) => teammate.agent.editQueued(index, text),
+        removeQueued: (index) => teammate.agent.removeQueued(index),
+        steerQueued: (index) => teammate.agent.steerQueued(index),
+      })
       remember(teammate)
       // T21：新队友一上场就是 working，快照的状态面跟着失效
       ctx.transcript.touch()
@@ -985,6 +1017,9 @@ ${body}
             startedAt: record.startedAt,
             ...(finishedAt === undefined ? {} : { finishedAt }),
             ...(sessionId === undefined ? {} : { sessionId }),
+            // 在册 = 本进程里还活着（能接一句新话）。界面据此决定点开之后是「真会话」
+            // 还是只读记录（见 TeammateView.attached）。
+            attached: live !== undefined,
           })
         }
         return views.sort((a, b) => b.startedAt - a.startedAt)
@@ -1008,7 +1043,9 @@ ${body}
       },
       peek: async (file: string): Promise<TranscriptEntry[]> => {
         const resolved = resolve(file)
-        if (!resolved.startsWith(resolve(teammateRoot()))) {
+        // 两代队友记录都认（2026-11-18）：新记录在会话目录里、meta 标 `origin: 'subagent'`；
+        // 老记录还在 `.teammates` 下。别的会话一律不许从这里读。
+        if (!isTeammateSessionFile(resolved)) {
           throw new Error('这里只能看队友的运行记录（其它会话请在左侧打开）')
         }
         // 只读：载入内存重放，不往那个文件写任何东西（也不拿写租约——队友可能正活着写它）
@@ -1049,15 +1086,17 @@ ${body}
         if (live === undefined && record === undefined) return `名册里没有叫「${name}」的队友。`
         // 真正收掉这一位：会话文件要关（释放写租约），再从名单里摘
         live?.agent.dispose()
+        if (live !== undefined) ctx.agent.detach(live.session.meta.id)
         teammates.delete(name)
         writeRoster(readRoster().filter((entry) => entry.name !== name))
-        // 运行记录文件一并删：它只在名册里可达，留着就是孤儿。只认 teammateRoot 下的路径，
+        // 运行记录文件一并删：它只在名册里可达，留着就是孤儿。只认同一个口径的队友记录
+        // （`.teammates` 下的老文件，或 meta 标了 origin 的新文件），别的一律不碰；
         // 删不动（被占用等）不算失败——名册已经摘掉，孤儿文件不影响任何列表。
         const file = live?.session.filePath ?? record?.file
         let removedFile = false
         if (typeof file === 'string' && file !== '') {
           const resolvedFile = resolve(file)
-          if (resolvedFile.startsWith(resolve(teammateRoot()))) {
+          if (isTeammateSessionFile(resolvedFile)) {
             try {
               // rmSync 的 force 对不存在的文件也算成功：如实报告文件本来就在不在
               const existed = existsSync(resolvedFile)

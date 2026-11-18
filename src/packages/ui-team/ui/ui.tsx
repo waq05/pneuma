@@ -3,9 +3,9 @@
  *
  * | 在哪 | 是什么 |
  * | --- | --- |
- * | 状态面板的「子智能体」区（`ui-status`） | **成员清单**：一行一个（名字 / 角色 / 状态），点一行在正文区只读打开它的完整运行记录 |
+ * | 状态面板的「子智能体」区（`ui-status`） | **成员清单**：一行一个（名字 / 角色 / 状态），点**在册**的一行把它的会话当主会话打开（正文区是完整对话、输入框直接说话），点已收工的落到只读运行记录 |
  * | 状态面板的「智能体团队」区（`ui-status`） | **共享任务板**（只读）：一行一条任务，谁负责、做到哪一步 |
- * | 正文区 | {@link TeammateReader} 的只读视图：`peekTranscript` + 消息流插件的同款行渲染，头部带停止 / 发话 / 移除 |
+ * | 正文区 | 在册队友：它那条真会话（2026-11-18 起）；已收工队友：{@link TeammateReader} 的只读视图（`peekTranscript` + 消息流插件的同款行渲染，头部带停止 / 发话 / 移除） |
  * | 右侧栏 | 子智能体页签（工具卡里的子代理卡走它） |
  *
  * **标题旁那个「智能体团队」按钮与名册模态已经撤掉**（2026-11-08）：它是同一份名册的
@@ -16,13 +16,14 @@
  * 页面不可见时轮询停了不发），动作走 `stopTeammate` / `messageTeammate` /
  * `removeTeammate`——四个方法都在放行面上（白名单见 `src/core/ui-methods.ts`）。
  *
- * **为什么点开队友不是 `openSession(队友日志)`**（2026-11-06 核实）：
- * `Session.load` 用日志里的 `meta.id` 重算落盘路径（`src/core/session.ts:670` 的
- * `keepPath=false` 分支），而队友日志的 meta.id 与文件名是两个 uuid（`src/packages/
- * subagent/index.ts:469,471`）。那一步会把「当前会话」换成一个磁盘上不存在的路径：
- * 输入框仍在（`ui-composer` 这一侧没有只读档），一提交就往假路径里写一份没有 meta
- * 首行的半截会话，`saveLastSession` 还会把假路径记成「上次会话」。所以这里走
- * 宿主的**只读入口** `peekTranscript`（没有租约、不动文件），正文区整层由只读视图接管。
+ * **为什么点开队友现在是 `openSession(队友会话)`**（2026-11-18 起，之前只能只读 `peek`）：
+ * 旧实现把队友日志放在 `sessions/.teammates/` 下，且 `meta.id` 与文件名是两个 uuid，而
+ * `Session.load` 会按 `meta.id` 重算落盘路径（`src/core/session.ts` 的 `keepPath=false`
+ * 分支）——点开会把「当前会话」换成一个磁盘上不存在的路径，输入框还能往里写一份没有
+ * meta 首行的半截会话。现在队友会话与主会话同一个落盘形状（id = 文件名，meta 带
+ * `origin: 'subagent'` 与 `parentSession`），宿主按 `attach` 登记的那个 driver 投递，
+ * 点开就是它自己那条真会话；只有不在册的（一次性的已收工、或本窗口没接管）才回落
+ * 到 {@link TeammateReader} 的只读层。
  *
  * 名册过滤一律按本会话（`mate.sessionId === 当前会话`）；别的会话派出的不列、不给入口。
  *
@@ -111,6 +112,11 @@ interface ReaderHint {
   parentTitle: string
   /** 派它的会话 jsonl 绝对路径；查不到给当前会话路径，给不了就 null（只关层不切会话）。 */
   parentPath: string | null
+  /**
+   * 这一屏是不是只读（2026-11-18）：`false` = 正文区就是队友那条真会话（能直接说话），
+   * 顶栏因此不挂「只读」小标；`true` = 只是运行记录的只读层。缺省按只读算。
+   */
+  readonly?: boolean
 }
 
 /** 面包屑出现 / 消失（`ui-layout` 的顶栏听它）。 */
@@ -278,6 +284,7 @@ function parentOf(
  */
 function TeammateReader({ mates }: { mates: readonly TeammateView[] }): ReactNode {
   const state = useReader()
+  const channel = useHostChannel()
   const sessions = useHostSelector(readSessions)
   const currentPath = useHostSelector(readSessionPath)
   const sessionId = useHostSelector(readSessionId)
@@ -290,6 +297,25 @@ function TeammateReader({ mates }: { mates: readonly TeammateView[] }): ReactNod
     () => (snapshot === null ? null : (mates.find((row) => sameFile(row.file, snapshot.file)) ?? snapshot)),
     [mates, snapshot],
   )
+  /**
+   * 正文区此刻是不是就是某位队友的会话（2026-11-18）。
+   *
+   * 按**会话路径**认，不另加一个快照字段：名册里每行都带 `file`，当前会话路径也在手上，
+   * 对一遍就知道——少一处会漂的状态，也不用改契约。
+   */
+  const viewed = useMemo(
+    () => (currentPath === null || currentPath === '' ? undefined : mates.find((row) => sameFile(row.file, currentPath))),
+    [mates, currentPath],
+  )
+  // 在册的队友点开就是它那条真会话（能看、能直接说话）：这里只导航一次，导航完把只读层
+  // 的信号清掉。不在册的（一次性的已收工、或本窗口没接管它）才落到下面的只读运行记录。
+  useEffect(() => {
+    if (state === null || state.mate.attached !== true) return
+    const target = state.mate.file
+    closeReader()
+    if (target === '') return
+    void channel.invoke('openSession', [target]).catch(() => undefined)
+  }, [state, channel])
   // 在跑的才跟读（`usePeekTranscript` 里按它决定起不起定时器）；收工后名册一翻，这里
   // 自己就停了，页面停在最后那份内容上。
   const working = mate !== null && mate.state === 'working'
@@ -346,21 +372,30 @@ function TeammateReader({ mates }: { mates: readonly TeammateView[] }): ReactNod
     }
   }, [file])
 
-  // 面包屑的两段交给顶栏（跨包只走 window 事件）；关掉时发一条 null 让标题还原。
-  const parent = mate === null ? null : parentOf(sessions, mate, currentPath)
+  /**
+   * 面包屑的两段交给顶栏（跨包只走 window 事件）；关掉时发一条 null 让标题还原。
+   *
+   * 两个来源（2026-11-18）：只读层打开时是它那一位；正文区就是队友会话时（真会话，能说话）
+   * 是**当前这一位**——这样「父会话 / 队友名」在两种形态下都在同一个位置，只是后者不挂
+   * 「只读」小标。
+   */
+  const crumb = state !== null ? mate : (viewed ?? null)
+  const crumbReadonly = state !== null || viewed?.attached !== true
+  const parent = crumb === null ? null : parentOf(sessions, crumb, currentPath)
   const parentTitle = parent === null ? '' : parent.title
   const parentPath = parent === null ? null : parent.path
-  const readerName = mate === null ? '' : mate.name
+  const readerName = crumb === null ? '' : crumb.name
   useEffect(() => {
     if (readerName === '') return undefined
-    const detail: ReaderHint = { name: readerName, parentTitle, parentPath }
+    const detail: ReaderHint = { name: readerName, parentTitle, parentPath, readonly: crumbReadonly }
     window.dispatchEvent(new CustomEvent<ReaderHint | null>(READER_HINT_EVENT, { detail }))
     return () => {
       window.dispatchEvent(new CustomEvent<ReaderHint | null>(READER_HINT_EVENT, { detail: null }))
     }
-  }, [readerName, parentTitle, parentPath])
+  }, [readerName, parentTitle, parentPath, crumbReadonly])
 
-  if (mate === null || host === null) return null
+  // 在册队友的会话已经交给主会话那套渲染了（上面那条 effect 导航），这里不再盖只读层。
+  if (mate === null || host === null || mate.attached === true) return null
   return createPortal(
     <div className="team-reader" role="region" aria-label={t('team.reader.aria', { name: mate.name })}>
       <div className="team-reader-head">

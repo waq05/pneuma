@@ -747,6 +747,11 @@ interface TeammateCrumbsView {
   parentTitle: string
   /** 派它的会话 jsonl 绝对路径；查不到时 null（那时点左段只关掉只读层）。 */
   parentPath: string | null
+  /**
+   * 这一屏是不是只读（2026-11-18）：`false` = 正文区就是队友那条真会话，输入框能直接
+   * 说话，顶栏不再挂「只读」小标；缺省按只读算（只读运行记录那层）。
+   */
+  readonly?: boolean
 }
 
 /** 面包屑的出现 / 消失（detail 为 null 表示「正文区回到普通会话」）。 */
@@ -771,7 +776,8 @@ function useTeammateCrumbs(): TeammateCrumbsView | null {
           current !== null &&
           current.name === detail.name &&
           current.parentTitle === detail.parentTitle &&
-          current.parentPath === detail.parentPath
+          current.parentPath === detail.parentPath &&
+          current.readonly === detail.readonly
         ) {
           return current
         }
@@ -817,7 +823,9 @@ function TeammateCrumbs({ view }: { view: TeammateCrumbsView }): ReactNode {
       <span className="crumb crumb-current" aria-current="page">
         {view.name}
       </span>
-      <span className="crumb-badge">{t('layout.crumb.readonly')}</span>
+      {/* 只读小标只挂给「运行记录的只读层」；正文区就是那条真会话时（2026-11-18）
+          这里不挂——挂了会让人以为输入框不能用。 */}
+      {view.readonly === false ? null : <span className="crumb-badge">{t('layout.crumb.readonly')}</span>}
     </span>
   )
 }
