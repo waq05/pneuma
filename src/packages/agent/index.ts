@@ -436,6 +436,11 @@ export const agentPlugin: Plugin.Object = {
       hasAgent(sessionId: string) {
         return agents.has(sessionId)
       },
+      acceptsInput(sessionId: string) {
+        // 常驻 agent 与「有驱动的外部会话」（队友）都能接住输入；只登记了会话、
+        // 没有驱动的那种（superagent worker 的账）不能——界面据此把输入框画成只读说明。
+        return agents.has(sessionId) || attached.get(sessionId)?.driver !== undefined
+      },
       // 排队输入的三个动作（0.6.67）：只作用于**当前查看**的那个 agent——队列条画在
       // 输入框下方，编辑 / 删除 / 插话的都是眼前这一队；后台会话的排队输入留在它自己的
       // 收件箱里，切回去时随快照一起出现。入箱与编辑删除都会发 `inbox` 事件，

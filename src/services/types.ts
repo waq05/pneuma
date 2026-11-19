@@ -893,6 +893,14 @@ export interface AgentService {
   steerQueued(index?: number): boolean
   /** 那个会话有没有常驻 agent（生产者决定「投递」还是「写文件等用户回来」）。 */
   hasAgent(sessionId: string): boolean
+  /**
+   * 那条会话现在有没有能接住用户输入的一方（2026-11-19）：常驻 agent，或
+   * {@link attach} 登记过驱动的外部循环（队友）。都没有 = 输入框该显示成只读说明。
+   *
+   * 为什么单独给这一条：`hasAgent` 只认常驻表，拿它判「能不能说话」会把在册的队友
+   * （由 subagent 插件自己的循环驱动）误判成不能说话。
+   */
+  acceptsInput(sessionId: string): boolean
   /** 按 jsonl 路径找常驻会话实例（session.open 复用常驻会话、避免重复拿写租约）。 */
   sessionFor(filePath: string): Session | undefined
   /** 按会话 id 找会话实例（常驻的，或 {@link attach} 登记过的；后台 agent 的权限/提示词按它取自己的会话）。 */
@@ -1063,6 +1071,15 @@ export interface TeamService {
   board(sessionId: string): TeamBoardView
   /** 只读重放一个队友的运行记录，返回可渲染的对话条目。 */
   peek(file: string): Promise<TranscriptEntry[]>
+  /**
+   * 用户在名册里点开一位队友：正文区打开它那条真会话（2026-11-19）。
+   *
+   * 为什么不是「打开文件」这么简单：收工的队友在本进程里已经没有循环，直接开会话只能看，
+   * 输入框里的字没处投递。可续接的（`mode !== 'one-shot'`）先按名册里冻结的工牌复活一份
+   * 循环，打开后就能直接接着说话；一次性的、或复活不了（角色定义没了、文件被别的窗口
+   * 占着）的按只读记录打开，并在对话流里说一句为什么。
+   */
+  open(name: string): Promise<void>
   /**
    * 收掉一个队友（打断当前这一轮并从在场名单里摘掉）。
    * 与 `subagent` 工具的 `stop` 是同一条路：来自用户界面，署名是用户。
