@@ -1,0 +1,50 @@
+﻿=== topmiss at 2026-11-17 23:28:29 ===
+snapshot top-level entries: 144
+live top-level entries: 102
+  DIR   2026-10-10 12:46:22  .agents
+  DIR   2026-10-10 12:46:23  .ai_completion
+  DIR   2026-10-10 12:46:23  .android
+  DIR   2026-10-10 12:46:23  .AndrowsBox
+  DIR   2026-10-20 16:01:23  .bossclaw
+  DIR   2026-10-10 12:46:23  .bun
+  DIR   2026-11-16 11:54:17  .cache
+  DIR   2026-10-10 14:27:35  .codex
+  DIR   2026-10-10 14:27:35  .conda
+  DIR   2026-10-10 14:27:35  .config
+  DIR   2026-11-17 18:25:08  .dev-sidecar
+  DIR   2026-11-02 11:10:48  .docker
+  DIR   2026-10-10 14:28:11  .dotnet
+  DIR   2026-11-09 20:01:47  .dsc.bak-20261109-203409
+  DIR   2026-11-09 20:58:33  .dsh.bak-20261109-210637
+  DIR   2026-10-17 12:34:23  .dsh-tui
+  DIR   2026-10-20 22:31:35  .ego-browser
+  DIR   2026-10-10 13:43:30  .gnupg
+  DIR   2026-10-10 14:34:53  .hindsight
+  DIR   2026-10-10 14:34:53  .impeccable
+  DIR   2026-10-10 14:34:53  .ipython
+  DIR   2026-10-10 14:34:53  .ivy2
+  DIR   2026-11-13 13:56:31  .lark-cli
+  DIR   2026-10-10 14:34:55  .launcher
+  DIR   2026-11-16 11:50:54  .lc
+  DIR   2026-10-10 14:34:55  .leigod
+  DIR   2026-10-10 14:34:55  .leigod-431a919c.config
+  DIR   2026-10-10 14:34:55  .LemuHyperv
+  DIR   2026-10-14 16:54:33  .local
+  DIR   2026-10-10 14:38:27  .m2
+  DIR   2026-10-10 14:38:32  .mamba
+  DIR   2026-10-10 14:38:32  .modlens
+  DIR   2026-10-20 17:18:20  .qmind
+  DIR   2026-11-17 11:19:32  .qoder-cn
+  DIR   2026-10-10 14:38:32  .qq-chat-exporter
+  DIR   2026-10-10 14:38:33  .redis-insight
+  DIR   2026-11-17 17:31:22  .ssh
+  DIR   2026-10-10 14:38:33  .streamlit
+  DIR   2026-10-10 14:38:33  .swt
+  DIR   2026-10-10 11:26:51  .tobii
+  DIR   2026-10-10 12:00:20  .vscode
+  DIR   2026-10-10 12:00:17  .vscode-shared
+  DIR   2026-10-10 13:50:43  .wsldashboard
+  DIR   2026-11-14 02:47:48  .zcode
+missing: 44 (restorable: 44)
+list written: D:\dsc\.tmp-restore\missing-top.txt
+DONE

@@ -1,0 +1,161 @@
+=== probe at 2026-11-17 23:15:22 ===
+user: LAPTOP-A3K3BFKT\waq
+admin: False
+cwd: C:\WINDOWS\system32
+TEMP: C:\Users\waq\AppData\Local\Temp
+TEMP\dev-manual-smoke exists: False
+USERPROFILE: C:\Users\waq
+
+=== drives ===
+  C: 3 free=48.5GB size=200GB
+  D: 3 free=27.1GB size=151.6GB
+  E: 3 free=66.2GB size=600GB
+
+=== C:\Users ===
+  d-----  2024-09-25 20:24:38  .tobii
+  d--hsl  2024-04-01 15:33:37  All Users
+  d-rh--  2025-10-13 09:41:52  Default
+  d--hsl  2024-04-01 15:33:37  Default User
+  d-r---  2026-11-10 21:39:24  Public
+  d-----  2026-11-17 23:08:14  waq
+  -a-hs-  2024-04-01 15:24:04  desktop.ini
+
+=== C:\Users\waq top-level ===
+  FILE  2025-07-09 13:19:03  5  .apiLanguage.txt
+  FILE  2026-11-14 02:51:07  10292  .bash_history
+  FILE  2026-07-09 10:42:54  28202  .claude.json
+  DIR   2026-11-17 23:06:45  1  .dsc
+  DIR   2026-11-17 23:15:11  1  .dsh
+  FILE  2025-10-13 00:00:00  20  .erlang.cookie
+  FILE  2026-11-17 16:18:57  349  .gitconfig
+  FILE  2026-11-06 14:57:45  107  .git-credentials
+  FILE  2025-02-01 19:05:30  1124  .heyboxacc.conf
+  FILE  2026-09-15 11:43:38  242  .heyboxpc.conf
+  FILE  2026-09-15 11:42:28  1656  .heyboxwow.conf
+  FILE  2026-07-07 16:35:36  20  .lesshst
+  FILE  2025-06-27 16:39:53  26  .node_repl_history
+  FILE  2026-10-30 08:30:51  257  .npmrc
+  FILE  2025-04-24 19:05:18  18  .python_history
+  FILE  2026-03-30 23:00:02  30  .rediscli_history
+  FILE  2025-10-11 02:13:21  13977  .viminfo
+  DIR   2026-10-10 11:16:25  1  .workbuddy
+  DIR   2026-05-25 23:56:57  1  __pycache__
+  DIR   2026-11-17 12:04:32  1  _acl-probe
+  DIR   2025-10-13 09:36:10  1  「开始」菜单
+  FILE  2024-11-15 00:22:38  0  all_databases_backup.sql
+  DIR   2026-10-10 11:16:34  1  AppData
+  DIR   2025-10-13 09:36:10  1  Application Data
+  DIR   2026-11-08 23:56:59  1  blob_storage
+  DIR   2026-11-08 23:56:59  1  Cache
+  DIR   2026-11-08 23:56:59  1  Code Cache
+  DIR   2025-10-13 09:42:11  1  Contacts
+  DIR   2025-10-13 09:36:10  1  Cookies
+  DIR   2026-11-08 23:56:59  1  DawnGraphiteCache
+  DIR   2026-11-08 23:56:59  1  DawnWebGPUCache
+  FILE  2026-11-08 23:56:59  32768  declarative_performance_observer.db
+  FILE  2026-11-08 23:56:59  0  declarative_performance_observer.db-journal
+  DIR   2026-11-17 21:30:32  1  Desktop
+  FILE  2026-11-09 00:06:16  59  DevToolsActivePort
+  FILE  2026-11-08 23:56:59  4096  DIPS
+  FILE  2026-11-09 00:05:04  61832  DIPS-wal
+  DIR   2026-10-20 17:18:22  1  Documents
+  DIR   2026-09-18 16:17:27  1  Doubao
+  DIR   2026-11-17 18:25:02  1  Downloads
+  FILE  2026-09-17 10:03:56  10  dsc-approval-test.txt
+  FILE  2026-09-17 21:08:56  17  dsc-v2-test.txt
+  DIR   2026-11-05 23:13:34  1  ego
+  FILE  2026-11-17 23:08:14  102  err.log
+  DIR   2025-10-13 09:42:11  1  Favorites
+  DIR   2026-11-08 23:56:59  1  GPUCache
+  DIR   2026-11-08 23:56:59  1  GPUPersistentCache
+  DIR   2026-11-09 00:02:57  1  GrShaderCache
+  FILE  2026-05-25 23:57:16  140  hello_world_colors.py
+  DIR   2023-10-22 00:51:56  1  IdeaProjects
+  DIR   2026-11-16 09:14:44  1  IdeaSnapshots
+  DIR   2026-11-17 15:49:08  1  labelprobe
+  DIR   2025-10-13 09:42:11  1  Links
+  DIR   2025-10-13 09:36:10  1  Local Settings
+  FILE  2026-11-08 23:57:09  490  Local State
+  DIR   2026-11-08 23:56:59  1  Local Storage
+  DIR   2026-03-30 22:55:22  1  logs
+  DIR   2026-10-30 00:36:38  1  Microsoft
+  FILE  2024-09-04 20:50:11  482  mumu_boot.txt
+  DIR   2026-03-26 11:40:42  1  Music
+  DIR   2025-10-13 09:36:10  1  My Documents
+  DIR   2026-03-14 13:19:30  1  nacos
+  DIR   2025-10-13 09:36:10  1  NetHood
+  DIR   2026-11-08 23:56:59  1  Network
+  FILE  2026-11-08 23:57:09  59  Network Persistent State
+  DIR   2026-10-15 10:45:46  1  node_global
+  DIR   2025-04-29 19:33:27  1  npm-cache
+  FILE  2026-11-17 17:31:39  64487424  NTUSER.DAT
+  FILE  2025-10-13 09:36:10  8912896  ntuser.dat.LOG1
+  FILE  2025-10-13 09:36:10  15873024  ntuser.dat.LOG2
+  FILE  2026-05-10 01:05:13  65536  NTUSER.DAT{c90cdfdc-a7d4-11f0-a277-00155df7eacb}.TM.blf
+  FILE  2026-05-10 01:05:13  524288  NTUSER.DAT{c90cdfdc-a7d4-11f0-a277-00155df7eacb}.TMContainer00000000000000000001.regtrans-ms
+  FILE  2025-10-13 09:36:10  524288  NTUSER.DAT{c90cdfdc-a7d4-11f0-a277-00155df7eacb}.TMContainer00000000000000000002.regtrans-ms
+  FILE  2025-10-13 09:42:03  20  ntuser.ini
+  DIR   2023-06-13 10:10:59  1  OneDrive
+  DIR   2026-07-07 14:26:46  1  OpenVPN
+  FILE  2026-11-17 23:08:14  0  out.log
+  DIR   2026-11-05 10:31:10  1  Pictures
+  FILE  2025-04-04 10:55:09  0  ping
+  FILE  2026-04-10 12:09:59  0  pnpm
+  DIR   2024-11-20 17:37:26  1  Postman
+  FILE  2026-11-08 23:57:09  57  Preferences
+  DIR   2025-10-13 09:36:10  1  PrintHood
+  DIR   2025-09-22 15:06:53  1  PyCharmMiscProject
+  DIR   2025-10-13 09:36:10  1  Recent
+  DIR   2025-11-08 22:16:54  1  Saved Games
+  DIR   2025-10-13 09:42:11  1  Searches
+  DIR   2025-10-13 09:36:10  1  SendTo
+  DIR   2026-11-08 23:57:02  1  Session Storage
+  DIR   2026-11-08 23:56:59  1  ShaderCache
+  DIR   2026-11-08 23:56:59  1  Shared Dictionary
+  DIR   2025-10-13 09:36:10  1  Templates
+  FILE  2025-12-14 14:59:42  65  tk.csv
+  FILE  2026-11-08 23:56:59  36864  Trust Tokens
+  FILE  2026-11-08 23:56:59  0  Trust Tokens-journal
+  DIR   2025-10-13 09:42:11  1  Videos
+  DIR   2026-10-19 12:29:13  1  Wecom Assistant
+  DIR   2026-11-09 19:18:17  1  work
+  DIR   2026-09-10 16:52:33  1  WorkBuddy
+  DIR   2026-08-26 15:42:54  1  WPS Cloud
+  DIR   2026-07-23 11:28:05  1  WPS Cloud Files
+  DIR   2026-10-03 00:35:54  1  ZCodeProject
+  count: 102
+
+=== key subdir counts under C:\Users\waq ===
+  Desktop = DIR, children=48, mtime=2026-11-17 21:30:32
+  Documents = DIR, children=60, mtime=2026-10-20 17:18:22
+  Downloads = DIR, children=48, mtime=2026-11-17 18:25:02
+  Pictures = DIR, children=8, mtime=2026-11-05 10:31:10
+  Videos = DIR, children=6, mtime=2025-10-13 09:42:11
+  Music = DIR, children=3, mtime=2026-03-26 11:40:42
+  AppData\Roaming = DIR, children=177, mtime=2026-11-13 13:36:26
+  AppData\Local = DIR, children=168, mtime=2026-11-17 23:08:14
+  .dsc = DIR, children=1, mtime=2026-11-17 23:06:45
+  .ssh = MISSING
+  .gitconfig = FILE, size=349, mtime=2026-11-17 16:18:57
+  .claude = MISSING
+  source = MISSING
+  .vscode = MISSING
+  .cache = MISSING
+  .config = MISSING
+
+=== shadow copies: vssadmin ===
+  vssadmin 1.1 - 卷影复制服务管理命令行工具
+  (C) 版权所有 2001-2013 Microsoft Corp.
+  
+  错误:  你没有正确的权限，无法运行这个命令。请从具有提升管理员权限的命令
+  窗口运行此实用程序。
+   
+
+=== shadow copies: CIM ===
+  CIM error: 初始化失败 
+
+=== UNC C$ test ===
+  \\localhost\C$\Users\waq readable
+
+=== elevated-less shadow device test ===
+  shadow1 readable

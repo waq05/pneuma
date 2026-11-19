@@ -34,7 +34,7 @@ import {
   setDockBrowser,
   type DockCommandResult,
 } from './dock.js'
-import { readState, resolveHeadlessEntry, writeState } from './dsc-core.js'
+import { dscHome, readState, resolveHeadlessEntry, settingsPath, writeState } from './dsc-core.js'
 import { readSessionUsage } from './session-usage.js'
 import { ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
 
@@ -76,20 +76,6 @@ const THEME_PAINT: Readonly<Record<UiTheme, { page: string; symbol: string; acce
  * 而壳要到界面脚本跑起来才知道主题（`getUiPrefs` 还是异步的）。读不到就按系统深浅起步，
  * 界面随后会把真颜色推过来。
  */
-/**
- * 主进程眼里的 `settings.json`：**和宿主同一份**。
- *
- * 为什么不能只认 `app.getPath('home')`：那个路径走系统账号目录，不认 `USERPROFILE` /
- * `HOME` / `DSC_HOME`，而宿主（node 进程）按环境变量解析。重定向过 HOME 的场合
- * （自检、隔离账户、把配置放到别盘）主进程会读到另一份文件——主题和面板几何于是
- * 和界面里显示的对不上。`DSC_HOME` 是宿主那边既有的开关，这里跟着它走。
- */
-function settingsPath(): string {
-  const home = process.env.DSC_HOME
-  if (home !== undefined && home !== '') return join(home, 'settings.json')
-  return join(app.getPath('home'), '.dsc', 'settings.json')
-}
-
 function readUiTheme(): UiTheme {
   try {
     const doc = JSON.parse(readFileSync(settingsPath(), 'utf8')) as {
@@ -655,9 +641,7 @@ let tray: Tray | null = null
  */
 function closeToTrayEnabled(): boolean {
   try {
-    const doc = JSON.parse(
-      readFileSync(join(app.getPath('home'), '.dsc', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>
+    const doc = JSON.parse(readFileSync(settingsPath(), 'utf8')) as Record<string, unknown>
     return doc.closeToTray !== false
   } catch {
     return true
@@ -805,7 +789,7 @@ async function installPluginsByDialog(): Promise<string[]> {
     properties: ['openFile', 'multiSelections'],
   })
   if (outcome.canceled || outcome.filePaths.length === 0) return []
-  const dir = join(app.getPath('home'), '.dsc', 'plugins')
+  const dir = join(dscHome(), 'plugins')
   mkdirSync(dir, { recursive: true })
   const installed: string[] = []
   for (const src of outcome.filePaths) {
@@ -826,7 +810,7 @@ async function installSkillsByDialog(): Promise<string[]> {
     properties: ['openFile', 'openDirectory', 'multiSelections'],
   })
   if (outcome.canceled || outcome.filePaths.length === 0) return []
-  const dir = join(app.getPath('home'), '.dsc', 'skills')
+  const dir = join(dscHome(), 'skills')
   mkdirSync(dir, { recursive: true })
   const installed: string[] = []
   for (const src of outcome.filePaths) {

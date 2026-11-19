@@ -31,7 +31,7 @@ import { Readable } from 'node:stream'
 import { app, shell, type BrowserWindow } from 'electron'
 import { compareVersions, fetchLatestRelease, pickInstaller, type ReleaseAsset } from '@dsc/runtime/core/update-check.js'
 import { UPDATE_CHECK_MODES, type UpdateCheckMode } from '@dsc/runtime/core/prefs.js'
-import { readState, writeState } from './dsc-core.js'
+import { readState, settingsPath, writeState } from './dsc-core.js'
 
 /** 更新状态：`idle` 不查 / `checking` 正在问 / `latest` 已最新 / `available` 有新版 / `error` 问不到。 */
 export type UpdateStatus = 'idle' | 'checking' | 'latest' | 'available' | 'error'
@@ -113,7 +113,7 @@ function pushProgress(received: number, total: number): void {
 function checkMode(): UpdateCheckMode {
   try {
     const doc = JSON.parse(
-      readFileSync(join(app.getPath('home'), '.dsc', 'settings.json'), 'utf8'),
+      readFileSync(settingsPath(), 'utf8'),
     ) as Record<string, unknown>
     const value = doc['updateCheck']
     return UPDATE_CHECK_MODES.includes(value as UpdateCheckMode) ? (value as UpdateCheckMode) : 'launch'

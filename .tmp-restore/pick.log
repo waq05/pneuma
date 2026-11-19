@@ -1,0 +1,23 @@
+﻿=== pick at 2026-11-17 23:24:59 ===
+--- device 1 ---
+  Users\waq\NTUSER.DAT	mtime=2026-11-17 17:31:39	len=64487424
+  Windows\System32\winevt\Logs\System.evtx	mtime=2026-11-17 18:37:04	len=20975616
+  Users\waq\.bash_history	mtime=2026-11-14 02:51:07	len=10292
+  Users\waq\err.log	MISSING
+  Users\waq\out.log	MISSING
+  Users\waq entries: 144
+--- device 2 ---
+  Users\waq\NTUSER.DAT	mtime=2026-11-17 17:31:39	len=64487424
+  Windows\System32\winevt\Logs\System.evtx	mtime=2026-11-17 19:59:50	len=20975616
+  Users\waq\.bash_history	mtime=2026-11-14 02:51:07	len=10292
+  Users\waq\err.log	MISSING
+  Users\waq\out.log	MISSING
+  Users\waq entries: 144
+--- device 3 ---
+  Users\waq\NTUSER.DAT	mtime=2026-11-17 17:31:39	len=64487424
+  Windows\System32\winevt\Logs\System.evtx	mtime=2026-11-17 20:59:07	len=20975616
+  Users\waq\.bash_history	mtime=2026-11-14 02:51:07	len=10292
+  Users\waq\err.log	MISSING
+  Users\waq\out.log	MISSING
+  Users\waq entries: 144
+DONE
