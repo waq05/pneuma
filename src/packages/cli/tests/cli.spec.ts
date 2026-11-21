@@ -45,7 +45,10 @@ const compatibilityFile = join(profileDir, 'compatibility.json')
  * @param entry - `../config-cli.js` 这类源码说明符
  * @param args - 子命令之后的参数
  */
-async function runCli(entry: '../config-cli.js' | '../plugin-cli.js', args: readonly string[]): Promise<CliRun> {
+async function runCli(
+  entry: '../config-cli.js' | '../plugin-cli.js' | '../update-cli.js',
+  args: readonly string[],
+): Promise<CliRun> {
   const argv = process.argv
   const home = process.env['DSC_HOME']
   const profile = process.env['DSC_PROFILE']
@@ -64,16 +67,21 @@ async function runCli(entry: '../config-cli.js' | '../plugin-cli.js', args: read
   process.env['DSC_HOME'] = cliHome
   process.env['DSC_UI_SERVER'] = '0'
   process.env['DSC_PROFILE'] = ''
+  const exitCodeBefore = process.exitCode
+  process.exitCode = undefined
   let code = 0
   try {
     vi.resetModules()
     await import(entry)
-    // 走到这里说明脚本没有 process.exit：按 0 处理，让断言去暴露问题。
+    // `numa update` 用 exitCode 收尾（process.exit 会在 fetch 收尾时触发 libuv 断言）：
+    // 走到这里就从 exitCode 取；没设过说明脚本按 0 正常结束。
+    code = typeof process.exitCode === 'number' ? process.exitCode : 0
   } catch (thrown) {
     if (!(thrown instanceof CliExit)) throw thrown
     code = thrown.code
   } finally {
     process.argv = argv
+    process.exitCode = exitCodeBefore
     exit.mockRestore()
     log.mockRestore()
     error.mockRestore()
@@ -115,7 +123,7 @@ test('库包身份：private + pneuma.library，且没有装配行', () => {
 
 test('入口表里的每个文件都在源码里', () => {
   const entries = Object.values(CLI_ENTRIES)
-  for (const file of ['config-cli.ts', 'plugin-cli.ts']) {
+  for (const file of ['config-cli.ts', 'plugin-cli.ts', 'update-cli.ts']) {
     // 表里写的是产物名（.js），源码是 .ts：比的是同一个 basename。
     expect(entries, `index.ts 的入口表没写 ${file}`).toContain(file.replace(/\.ts$/, '.js'))
     expect(existsSync(new URL(`../${file}`, import.meta.url)), `${file} 不在包里`).toBe(true)
@@ -123,7 +131,7 @@ test('入口表里的每个文件都在源码里', () => {
 })
 
 test('入口表导出的是产物文件名（.js 而不是 .ts）', () => {
-  expect(CLI_ENTRIES).toStrictEqual({ config: 'config-cli.js', plugin: 'plugin-cli.js' })
+  expect(CLI_ENTRIES).toStrictEqual({ config: 'config-cli.js', plugin: 'plugin-cli.js', update: 'update-cli.js' })
 })
 
 test('两个脚本一 import 就收尾（顶层 process.exit），不会被当库 import', async () => {
@@ -134,6 +142,16 @@ test('两个脚本一 import 就收尾（顶层 process.exit），不会被当�
   const plugin = await runCli('../plugin-cli.js', [])
   expect(plugin.code, 'numa plugin 不带子命令应当是用法 + 退出 1').toBe(1)
   expect(plugin.out).toMatch(/numa plugin <add\|remove\|list/)
+})
+
+test('numa update：--help 退 0 打用法，未知参数退 1（都不碰网络）', async () => {
+  // 走的两条路都在查网之前返回：证据是这几条用例不需要桩 fetch 也能跑。
+  const help = await runCli('../update-cli.js', ['--help'])
+  expect(help.code).toBe(0)
+  expect(help.out).toContain('numa update [--check]')
+  const wrong = await runCli('../update-cli.js', ['--forc'])
+  expect(wrong.code).toBe(1)
+  expect(wrong.out).toContain('不认识的参数')
 })
 
 test('README 两段都在', () => {

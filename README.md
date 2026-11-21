@@ -85,7 +85,8 @@ npm i -g @waq666/pneuma    # 或免安装：npx @waq666/pneuma
 numa                       # 独立启动（新会话）
 ```
 
-`numa --resume` 恢复上次会话；`numa --resume <会话jsonl路径>` 恢复指定会话。
+`numa --resume` 恢复上次会话；`numa --resume <会话jsonl路径>` 恢复指定会话；
+`numa update` 检查并安装最新版（`--check` 只查不装）；`numa --help` 看全部子命令与选项。
 
 ### 从源码跑
 

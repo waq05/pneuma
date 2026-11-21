@@ -1,7 +1,7 @@
 {
   "name": "@pneuma/cli",
   "version": "0.9.3",
-  "description": "numa config 与 numa plugin 两个子命令的实现：在内核起来之前跑，不进启动图",
+  "description": "numa config、numa plugin 与 numa update 三个子命令的实现：在内核起来之前跑，不进启动图",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -13,6 +13,8 @@
     },
     "./config-cli.js": "./config-cli.js",
     "./plugin-cli.js": "./plugin-cli.js",
+    "./update-cli.js": "./update-cli.js",
+    "./update-flow.js": "./update-flow.js",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
@@ -24,7 +26,7 @@
   "pneuma": {
     "library": true,
     "title": "命令行子命令",
-    "description": "numa config 与 numa plugin 两个子命令的实现：在内核起来之前跑，不进启动图"
+    "description": "numa config、numa plugin 与 numa update 三个子命令的实现：在内核起来之前跑，不进启动图"
   },
   "engines": {
     "pneuma": ">=1.0.0 <2.0.0"

@@ -11,6 +11,9 @@
  *
  * @module dsc/core/update-check
  */
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { APP_USER_AGENT } from './request-attribution.js'
 import { DSC_VERSION } from './version.js'
 
@@ -197,4 +200,86 @@ export async function checkForUpdate(
     notice: `发现新版 ${result.info.version}（当前 ${current}）`,
     data: result.info.pageUrl === '' ? undefined : { kind: 'url', url: result.info.pageUrl },
   }
+}
+
+// ── npm registry：`numa update` 装包那一侧的口径 ──────────────────────────────
+//
+// 上面那条路问的是 GitHub Releases，服务的是「桌面端下载安装器」；`numa update` 是
+// 终端里的 npm 全局包，装的是 registry 上的 tarball，所以版本也得以 registry 为准：
+// 两条源问出来的版本可能不一致（镜像滞后、发布节奏不同），混用会出现
+// 「检查说没有新版、npm 却装到了另一版」。
+
+/** npm 官方源：用户没配别的时回落这里，也用来提示镜像滞后。 */
+export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org'
+
+/**
+ * 解析 npm registry 地址，口径跟 npm 自己安装时一致：
+ * 环境变量（`NPM_CONFIG_REGISTRY` / `npm_config_registry`）→ 用户 `~/.npmrc` 的 `registry=` → 官方源。
+ *
+ * @param env - 环境变量来源（测试缝；缺省 `process.env`）
+ * @param npmrcPath - `~/.npmrc` 路径（测试缝）
+ */
+export function resolveNpmRegistry(
+  env: NodeJS.ProcessEnv = process.env,
+  npmrcPath: string = join(homedir(), '.npmrc'),
+): string {
+  const fromEnv = env['NPM_CONFIG_REGISTRY'] ?? env['npm_config_registry']
+  if (fromEnv !== undefined && fromEnv.trim() !== '') return fromEnv.trim().replace(/\/+$/, '')
+  try {
+    const npmrc = readFileSync(npmrcPath, 'utf8')
+    const match = /^\s*registry\s*=\s*(\S+)\s*$/m.exec(npmrc)
+    if (match !== null) return match[1].replace(/\/+$/, '')
+  } catch {
+    // 读不到 ~/.npmrc：没配就是官方源，不是错误。
+  }
+  return DEFAULT_NPM_REGISTRY
+}
+
+/** 一次 registry 查询的结果：连不上 / 404 / 回包认不出 → `{ ok: false, error }`（错误就是给用户看的那句话）。 */
+export type RegistryLookup = { ok: true; version: string } | { ok: false; error: string }
+
+/**
+ * 从 npm registry 拉某个包的 `latest` 版本号。
+ *
+ * 只认 `dist-tags.latest`：`numa update` 要装的就是这一版，装别的等于替用户自选版本。
+ * scoped 包名里的 `/` 编码成 `%2f`（官方源与 npmmirror 都认这种写法）。
+ *
+ * @param packageName - 包名，如 `@waq666/pneuma`
+ * @param registryBase - registry 基址（见 {@link resolveNpmRegistry}）
+ * @param timeoutMs - fetch 超时；registry 卡住不能把命令挂死
+ */
+export async function fetchRegistryLatest(
+  packageName: string,
+  registryBase: string,
+  timeoutMs: number = TIMEOUT_MS,
+): Promise<RegistryLookup> {
+  if (packageName.trim() === '') return { ok: false, error: '检查失败：包名是空的' }
+  if (registryBase.trim() === '') return { ok: false, error: '检查失败：registry 地址是空的' }
+  const url = `${registryBase.replace(/\/+$/, '')}/${packageName.replace('/', '%2f')}/latest`
+  let response: Response
+  try {
+    response = await fetch(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT },
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return { ok: false, error: `检查失败：连不上 registry（${reason}）` }
+  }
+  if (response.status === 404) return { ok: false, error: `检查失败：registry 上没有 ${packageName}（404）` }
+  if (!response.ok) return { ok: false, error: `检查失败：registry 返回 ${response.status}（${registryBase}）` }
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    return { ok: false, error: '检查失败：registry 回的不是 JSON' }
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return { ok: false, error: '检查失败：registry 回包形状不对' }
+  }
+  const version = (body as Record<string, unknown>)['version']
+  if (typeof version !== 'string' || version.trim() === '') {
+    return { ok: false, error: '检查失败：registry 回包里没有 version' }
+  }
+  return { ok: true, version }
 }
