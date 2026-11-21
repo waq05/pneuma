@@ -81,7 +81,8 @@ import {
 import { shortId, StatusBar } from './StatusBar.js'
 import { RAIL_WIDTH } from './scroll-model.js'
 import { TaskStrips } from './TaskStrips.js'
-import { Welcome } from './Welcome.js'
+import { Home } from './Home.js'
+import { KEYS } from './keymap.js'
 import { extractImages, readImageAsDataUrl } from './attach.js'
 import { BORDER, GAP, PAD, PALETTE, STATUS_COLOR, TEXT } from './theme.js'
 
@@ -101,8 +102,18 @@ const matchesSettingsPattern = (pattern: string, value: string): boolean => {
 const PEEK_REFRESH_MS = 400
 /** 子代理只读转录的提示行（比主回看多一句「只读」）。 */
 const PEEK_HINT = HINT.peek
-/** 欢迎页只挂在短会话顶上（resume 长会话再画只是把历史往下顶，dsh skipIntro 同款）。 */
-const WELCOME_MAX_ENTRIES = 30
+/**
+ * 首页 Tips 行：键名一律从 keymap 取（改键位时这行跟着变），与旧的欢迎页那两行
+ * 提示同源；首页只留这一条常驻，`@` 提文件/多行输入这类说明交给 `/help`。
+ */
+const HOME_TIPS = `/help 看命令 · 双击 ${KEYS.escape} 撤回上一轮 · ${KEYS.transcript} 回看全文 · ${KEYS.thinking} 展开思考 · ${KEYS.paste} 贴图`
+/** 首页输入框的占位提示（对齐 dsh 落地页的「说点什么」口吻）。 */
+const HOME_PLACEHOLDER = '说点什么，或输入 / 看命令…'
+/**
+ * 空会话里 system 条目的上限：启动期只写几条横幅（迁移说明 / 启动提示 / 会话横幅 /
+ * 远程待命…）。超过这个数说明是 resume/重放回来的历史，哪怕全是 system 注记也不该当首页。
+ */
+const STARTUP_ENTRY_BUDGET = 8
 /** 选择器框的固定行数：上下边框 2 + 标题 1 + 筛选行 1 + 提示行 1（改名行与提示行 1:1 互换）。 */
 const PICKER_CHROME = 5
 
@@ -205,6 +216,28 @@ export function App({
   useEffect(() => {
     setExpandedTools((previous) => (previous.size === 0 ? previous : new Set()))
   }, [sessionKey])
+  /**
+   * 首页（落地页）开关：启动时在，第一次真正落地内容就退场。
+   *
+   * 判定不能看「条目为空」——启动横幅本身就是 system 条目，空会话并不空。规则：
+   * - 提交消息 → 关；落地型命令（不弹浮层的）→ 关；
+   * - 只开浮层的命令（`/model`、`/resume`…）→ 留着，Esc 回来还是首页；
+   * - 会话流里出现任何**对话内容**（非 system 条目）→ 关；
+   * - 条目比启动横幅多得多 → 关（resume 回来的历史，哪怕全是 system 注记）；
+   * - 换会话按新会话重新判：`/new` 之后回到首页，`/resume` 到有历史的会话直接进对话页。
+   */
+  const [homeOpen, setHomeOpen] = useState(true)
+  const hasConversation = snapshot.entries.length > STARTUP_ENTRY_BUDGET || snapshot.entries.some((entry) => entry.kind !== 'system')
+  const homeSessionRef = useRef(sessionKey)
+  useEffect(() => {
+    if (homeSessionRef.current !== sessionKey) {
+      homeSessionRef.current = sessionKey
+      setHomeOpen(!hasConversation)
+      return
+    }
+    if (hasConversation) setHomeOpen(false)
+  }, [sessionKey, hasConversation])
+  const home = homeOpen && !hasConversation
   const [notice, setNotice] = useState<string | null>(null)
   /** 审批卡内嵌 diff 的展开态（v 切换；换卡即复位）。 */
   const [approvalExpanded, setApprovalExpanded] = useState(false)
@@ -1770,19 +1803,31 @@ export function App({
       return
     }
     if (text.startsWith('/')) {
+      /**
+       * 这条命令是不是只开了个浮层：是就留在首页（Esc 关掉浮层回来还是落地页，
+       * 例如 `/model` 看一眼模型）；不是（`/help`、`/compact`、`/new`…）就退场，
+       * 免得命令的回执落在会话流里却看不见。
+       */
+      let overlayOpened = false
       dispatch(text, runtime, {
-        openPicker: openSessionPicker,
+        openPicker: () => {
+          overlayOpened = true
+          openSessionPicker()
+        },
         openModels: () => {
+          overlayOpened = true
           setModelPicker(true)
           setModelIndex(0)
           setModelQuery('')
         },
         openPresets: () => {
+          overlayOpened = true
           setPresetPicker(true)
           setPresetIndex(0)
           setPresetQuery('')
         },
         openSkills: () => {
+          overlayOpened = true
           setSkillsPicker(true)
           setSkillsIndex(0)
           setSkillsQuery('')
@@ -1792,12 +1837,20 @@ export function App({
           setExpandThinking(next)
           setNotice(next ? '思考块已展开（Ctrl+T 随时切换）' : '思考块已折叠（Ctrl+T 随时切换）')
         },
-        openAgents,
-        openSettings,
+        openAgents: () => {
+          overlayOpened = true
+          openAgents()
+        },
+        openSettings: () => {
+          overlayOpened = true
+          openSettings()
+        },
         notice: setNotice,
       })
+      if (!overlayOpened) setHomeOpen(false)
       return
     }
+    setHomeOpen(false)
     // 图片合流：附件芯片（剪贴板贴图）先读成 data URL，正文里的图片路径交给
     // extractImages；两类失败一起提示。发完即清空芯片。
     const fromChips: string[] = []
@@ -1834,6 +1887,33 @@ export function App({
 
   /** 子代理转录的条数（标题用；切片与滚动都在 TranscriptViewport 里按行算）。 */
   const agentTotal = agentEntries?.length ?? 0
+  /** 对话页输入框宽度：整幅内容宽（与 ChatView 的 maxWidth 同口径）。 */
+  const chatComposerWidth = Math.max(20, columns - PAD.page * 2)
+  /**
+   * 输入框：对话页整幅、首页居中定宽——两处只差宽度与占位文案，其余 props 同源
+   * （补全面板、附件芯片、会话按钮、快捷键全走同一份）。
+   */
+  const renderComposer = (width: number, placeholder?: string): JSX.Element => (
+    <Composer
+      disabled={modal}
+      width={width}
+      models={models}
+      {...(placeholder === undefined ? {} : { placeholder })}
+      completionsEnabled={!planFeedback}
+      lister={dockLister}
+      roots={mentionRoots}
+      onPanelOpenChange={setPanelOpen}
+      onDraftChange={handleDraftChange}
+      preset={composerPreset}
+      attachments={attachments}
+      onRemoveAttachment={removeAttachment}
+      onPreviewAttachment={previewAttachment}
+      onOpenSessions={openSessionPicker}
+      working={snapshot.status.turnState !== 'idle'}
+      registerClick={registerClick}
+      onSubmit={handleSubmit}
+    />
+  )
 
   return (
     <Box height={frameRows} width="100%" flexDirection="column" overflow="hidden" paddingX={PAD.page}>
@@ -1915,6 +1995,18 @@ export function App({
           section={settingsSection}
           group={settingsGroup}
         />
+      ) : home ? (
+        // 首页（落地页）：品牌块 + 居中定宽输入框 + 框下参数行 + Tips + 双角铭牌；
+        // 状态栏在这一屏不画（模型/强度/模式/权限已由参数行承载）。
+        <Home
+          model={snapshot.status.model}
+          effort={snapshot.status.effort ?? '-'}
+          surfaces={snapshot.surfaces}
+          cwd={snapshot.status.cwd}
+          tips={HOME_TIPS}
+        >
+          {(width) => renderComposer(width, HOME_PLACEHOLDER)}
+        </Home>
       ) : (
         <>
           <Box flexDirection="column" flexGrow={1} minHeight={0}>
@@ -1925,15 +2017,6 @@ export function App({
               compactingSince={snapshot.status.compactingSince}
               expandThinking={expandThinking}
               empty={snapshot.entries.length === 0}
-              welcome={
-                snapshot.entries.length < WELCOME_MAX_ENTRIES ? (
-                  <Welcome
-                    model={snapshot.status.model}
-                    effort={snapshot.status.effort ?? '-'}
-                    cwd={snapshot.status.cwd}
-                  />
-                ) : undefined
-              }
               maxWidth={Math.max(20, columns - PAD.page * 2)}
               columns={columns}
               // 刻度栏居中按「帧高 − 状态栏」（只在终端改尺寸时才变）：聊天区可用高度会随
@@ -1997,6 +2080,7 @@ export function App({
             ) : null}
             <Composer
               disabled={modal}
+              width={chatComposerWidth}
               models={models}
               placeholder={planFeedback ? '反馈原话（Enter 退回计划，Esc 取消）' : undefined}
               completionsEnabled={!planFeedback}
@@ -2016,17 +2100,19 @@ export function App({
           </Box>
         </>
       )}
-      <Box flexShrink={0}>
-        <StatusBar
-          status={snapshot.status}
-          surfaces={snapshot.surfaces}
-          subagents={snapshot.subagents ?? []}
-          queued={(snapshot.queued ?? []).length + (snapshot.notices ?? []).length}
-          config={statusBarPrefs}
-          onOpenAgent={handleOpenAgent}
-          registerClick={registerClick}
-        />
-      </Box>
+      {home ? null : (
+        <Box flexShrink={0}>
+          <StatusBar
+            status={snapshot.status}
+            surfaces={snapshot.surfaces}
+            subagents={snapshot.subagents ?? []}
+            queued={(snapshot.queued ?? []).length + (snapshot.notices ?? []).length}
+            config={statusBarPrefs}
+            onOpenAgent={handleOpenAgent}
+            registerClick={registerClick}
+          />
+        </Box>
+      )}
     </Box>
   )
 }
