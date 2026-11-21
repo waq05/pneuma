@@ -41,6 +41,16 @@ import { ACCENT, BORDER, GAP, PAD, STATUS_COLOR, TEXT } from './theme.js'
  *  5 行对齐 dsh-TUI 的命令面板（用户截图口径）。 */
 const PANEL_ROWS = 5
 
+/**
+ * 补全面板最坏情况下占的行数：上边框 1 + 窗口行 + 底边页脚 1 + 下边框 1。
+ *
+ * 首页（`Home`）要按它给整块版面**预留高度**：面板一开，输入框上方凭空多出 8 行，
+ * 按「输入框只有 3 行」算的版面就会超出可用高度，ink 的 flex 会把带边框的输入盒压扁——
+ * 表现是上下两根边框挤到同一行、文字压在边框上（2026-11 用户实机截图）。对话页不需要
+ * 预留：那里面板往上顶的是会话流，不用保位置。
+ */
+export const PANEL_RESERVE_ROWS = PANEL_ROWS + 3
+
 /** fs-list 透传回包的最小形状（desktop-dock 插件定义，这里只认形状）。 */
 export type DirLister = (dir: string) => Promise<{ entries: { name: string; dir: boolean }[] }>
 

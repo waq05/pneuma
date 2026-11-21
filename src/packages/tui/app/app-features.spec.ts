@@ -489,6 +489,130 @@ describe('①b 首页（落地页）：大字居中 + 定宽输入框 + 参数�
   })
 })
 
+// ── ①c 首页小终端：/ 面板撑高时输入框不被压扁 ────────────────────────────────
+
+describe('①c 首页小终端：/ 面板撑高时输入框不被 flex 压扁', () => {
+  type FakeStdin = PassThrough & { isTTY: boolean; setRawMode: (mode: boolean) => void; ref: () => void; unref: () => void }
+  type FakeStdout = PassThrough & { columns: number; rows: number; isTTY: boolean }
+
+  /** 首页快照：只有一条启动横幅，不能算「有对话」。 */
+  const tinySnapshot = makeSnapshot({
+    entries: [{ id: 1, kind: 'system', text: '会话 test · 模型 fake/test-model' }],
+  })
+  const tinyRuntime = {
+    ...runtime,
+    getSnapshot: () => tinySnapshot,
+    submit() {},
+    listModels: () => [{ value: 'fake/test-model', provider: 'fake', model: 'test-model', description: '测试模型' }],
+  } as unknown as FeatureRuntime
+
+  /**
+   * 按指定尺寸挂一个首页实例（ink 从 stdout 上读列数/行数，尺寸只能按实例给）。
+   *
+   * @param columns - 终端列数
+   * @param rows - 终端行数
+   */
+  async function mountAt(columns: number, rows: number): Promise<{
+    frame: () => string
+    press: (keys: string) => Promise<void>
+    close: () => void
+  }> {
+    const { App } = await import('./App.js')
+    const stdin = new PassThrough() as FakeStdin
+    stdin.isTTY = true
+    stdin.setRawMode = () => {}
+    stdin.ref = () => {}
+    stdin.unref = () => {}
+    const stdout = new PassThrough() as FakeStdout
+    stdout.columns = columns
+    stdout.rows = rows
+    stdout.isTTY = false
+    let rawSize = ''
+    stdout.on('data', (chunk: Buffer) => {
+      rawSize += String(chunk)
+    })
+    const instance = render(
+      createElement(App as React.ComponentType<Record<string, unknown>>, { runtime: tinyRuntime, dispatchCommand }),
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      },
+    )
+    const settle = async (): Promise<void> => {
+      const startedAt = Date.now()
+      const deadline = startedAt + 2_000
+      let previous = -1
+      let stable = 0
+      while (Date.now() < deadline) {
+        await new Promise((resolveTick) => setTimeout(resolveTick, 25))
+        if (rawSize.length === previous) stable += 1
+        else {
+          stable = 0
+          previous = rawSize.length
+        }
+        if (Date.now() - startedAt >= 150 && stable >= 2) return
+      }
+    }
+    await settle()
+    return {
+      frame: () => {
+        const at = rawSize.lastIndexOf('\x1b[2K')
+        return clean(at >= 0 ? rawSize.slice(at) : rawSize)
+      },
+      press: async (keys: string) => {
+        stdin.write(keys)
+        await settle()
+      },
+      close: () => {
+        instance.unmount()
+        stdin.end()
+      },
+    }
+  }
+
+  /** 输入框必须是「上边框 / 一行内容 / 下边框」三行，且文字不能压在下边框上。 */
+  function expectComposerIntact(lines: readonly string[]): void {
+    const inputRow = lines.findIndex((line) => line.includes('⌸ ❯ /'))
+    expect(inputRow, JSON.stringify(lines.slice(-12))).toBeGreaterThanOrEqual(0)
+    expect(lines[inputRow - 1]).toMatch(/^ *╭─+╮ *$/)
+    expect(lines[inputRow]).toMatch(/^ *│ /)
+    expect(lines[inputRow + 1]).toMatch(/^ *╰─+╯ *$/)
+    // 压扁时这一行会变成 `╰─⌸ ❯ /────╯`：输入框内容与下边框挤在同一行。
+    expect(lines.some((line) => line.includes('╰─⌸'))).toBe(false)
+  }
+
+  test('125×28：面板出现后输入框仍是三行，参数行与 Tips 都还在', async () => {
+    const home = await mountAt(125, 28)
+    try {
+      await home.press('/')
+      const lines = contentLines(home.frame())
+      expect(/命令 · 共 \d+ 项/.test(home.frame()), JSON.stringify(lines.slice(0, 6))).toBe(true)
+      expectComposerIntact(lines)
+      expect(lines.some((line) => line.includes('test-model') && line.includes('执行'))).toBe(true)
+      expect(lines.some((line) => line.trimStart().startsWith('● /help 看命令'))).toBe(true)
+      expect(lines[lines.length - 1]?.includes('Pneuma v')).toBe(true)
+    } finally {
+      home.close()
+    }
+  })
+
+  test('60×20：阶梯撤掉大字与 Tips 后，输入框仍然完整', async () => {
+    const home = await mountAt(60, 20)
+    try {
+      await home.press('/')
+      const lines = contentLines(home.frame())
+      expectComposerIntact(lines)
+      // 矮屏先撤的是大字（tagline 退化成词标），输入框永远最后走。
+      expect(lines.some((line) => line.includes('█'))).toBe(false)
+      expect(lines.some((line) => line.includes('✦ Pneuma'))).toBe(true)
+    } finally {
+      home.close()
+    }
+  })
+})
+
 // ── ② 思考分行 ──────────────────────────────────────────────────────────────
 
 describe('② 思考分行：⚓ 标签行与内容分行（0.6.59 对齐 dsh）', () => {

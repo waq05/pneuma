@@ -117,6 +117,9 @@ const clip = (text: string, max: number): string => {
  * @param surfaces - 模式 / 权限两个轴（参数行取它们的显示名）。
  * @param cwd - 工作目录（左下角铭牌，长路径按 `shortCwd` 收尾）。
  * @param tips - Tips 行文字（键位与 `/help` 这类常驻提示）；空串 = 不画。
+ * @param reserveRows - 输入框在「单行 3 行盒」之外还占几行（补全面板 8 行、多行草稿每行 1、
+ *   附件芯片 1…）。整块版面按它留位置；少了这一项，面板一开整块超出可用高度，
+ *   ink 的 flex 会把带边框的输入盒压扁（边框与文字挤到同一行）。
  * @param children - 输入框渲染函数：本组件把自己的定宽算好传进去，保证输入框与
  *   参数行、补全卡片同宽（调用方不用重复一遍公式）。
  */
@@ -126,6 +129,7 @@ export function Home({
   surfaces,
   cwd,
   tips,
+  reserveRows = 0,
   children,
 }: {
   model: string
@@ -133,6 +137,7 @@ export function Home({
   surfaces: RuntimeSurfaces
   cwd?: string
   tips?: string
+  reserveRows?: number
   children: (width: number) => ReactNode
 }): JSX.Element {
   const { stdout } = useStdout()
@@ -163,11 +168,13 @@ export function Home({
   let showTagline = true
   let showTips = tips !== undefined && tips !== ''
   let heroGap = 2
+  /** 输入框本体（单行）固定 3 行：上边框 + 内容 + 下边框；面板/多行草稿由 `reserveRows` 补。 */
+  const composerRows = 3 + Math.max(0, reserveRows)
   const blockRows = (): number =>
     (showLogo ? 5 : 0) +
     (showTagline ? 1 : 0) +
     heroGap +
-    3 +
+    composerRows +
     (showParams ? 1 : 0) +
     (showTips ? 2 : 0)
   while (blockRows() > available) {
@@ -205,13 +212,16 @@ export function Home({
         flexGrow={1}
         minHeight={0}
         paddingBottom={padBottom}
+        // 阶梯算准之前（面板刚开的那一帧）宁可把上面裁掉，也不让 ink 去压扁带边框的
+        // 输入盒——裁掉的是大字顶部，压扁的是用户正在打字的框。
+        overflow="hidden"
       >
-        <Box flexDirection="column" alignItems="center">
+        <Box flexDirection="column" alignItems="center" flexShrink={0}>
           {showLogo ? <BigWord rows={wordRows('PNEUMA')} /> : null}
           {showTagline ? (
             <Text color={PALETTE.accent}>{showLogo ? '✦ 把想法变成代码' : '✦ Pneuma'}</Text>
           ) : null}
-          <Box flexDirection="column" width={cardWidth} marginTop={heroGap}>
+          <Box flexDirection="column" width={cardWidth} marginTop={heroGap} flexShrink={0}>
             {children(cardWidth)}
             {showParams ? (
               <Box flexDirection="row" paddingLeft={2} height={1}>
@@ -234,7 +244,7 @@ export function Home({
             // 不用「定宽 Box + 居中」：终端列数拿不到时（非 TTY 管道）ink 按 80 列排版，
             // 定宽盒子比它宽就会被 flex 从左边裁掉，`●` 和半句提示凭空消失。改成自己算
             // 左缩进、整行一个 Text——盒子比实际宽时最多右缘被裁，提示开头一定在。
-            <Box width="100%" height={1} marginTop={1}>
+            <Box width="100%" height={1} marginTop={1} flexShrink={0}>
               <Text wrap="truncate">
                 {' '.repeat(tipIndent)}
                 <Text color={STATUS_COLOR.waiting}>●</Text>

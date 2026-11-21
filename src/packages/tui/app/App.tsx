@@ -53,7 +53,7 @@ import { ApprovalCard, type ApprovalAction } from './ApprovalCard.js'
 import { AskCard, SKIPPED_ANSWER } from './AskCard.js'
 import { readClipboardImage, type ClipboardResult } from './clipboard-image.js'
 import { ChatView } from './ChatView.js'
-import { Composer, type ComposerAttachment, type DirLister } from './Composer.js'
+import { Composer, PANEL_RESERVE_ROWS, type ComposerAttachment, type DirLister } from './Composer.js'
 import { renderImageBlock, type ImageSource } from './image-blocks.js'
 import { HINT } from './keymap.js'
 import { ModelPicker } from './ModelPicker.js'
@@ -262,6 +262,12 @@ export function App({
   const [chatAwayFrom, setChatAwayFrom] = useState<number | null>(null)
   /** Composer 补全面板开合（Esc 打断与「关面板」的分流依据）。 */
   const [panelOpen, setPanelOpen] = useState(false)
+  /**
+   * 草稿行数（首页按输入框真实高度留版面）：只在换行 / 清空时变，不逐字触发首页重渲染。
+   * 逐字改的话首页整块每敲一个字都重排一次，白烧帧。
+   */
+  const [draftRows, setDraftRows] = useState(1)
+  const draftRowsRef = useRef(1)
   /** ---- 0.6.57：双击 Esc 撤回 / 剪贴板贴图 / 子代理浮层 / 图片预览 ---- */
   /** 上一次 Esc 的时刻（撤回的 prime 判定；任何非 Esc 按键清零）。 */
   const lastEsc = useRef(0)
@@ -446,9 +452,14 @@ export function App({
     }
   }, [stdout])
 
-  /** Composer 草稿镜像（双击 Esc 撤回判断输入框是否为空）。 */
+  /** Composer 草稿镜像（双击 Esc 撤回判断输入框是否为空）+ 行数镜像（首页留版面）。 */
   const handleDraftChange = useCallback((text: string) => {
     draftRef.current = text
+    const rows = text === '' ? 1 : text.split('\n').length
+    if (rows !== draftRowsRef.current) {
+      draftRowsRef.current = rows
+      setDraftRows(rows)
+    }
   }, [])
 
   // notice 8 秒自动过期：提示盒常驻会挡住后续操作语义（用户反馈：命令提示
@@ -2004,6 +2015,9 @@ export function App({
           surfaces={snapshot.surfaces}
           cwd={snapshot.status.cwd}
           tips={HOME_TIPS}
+          // 输入框之外的高度都要算进版面：补全面板 8 行、多行草稿每行 1、附件芯片 1 行。
+          // 漏算的后果不是显示不全，而是 ink 的 flex 把带边框的输入盒压扁（边框与文字挤一行）。
+          reserveRows={(panelOpen ? PANEL_RESERVE_ROWS : 0) + (draftRows - 1) + (attachments.length > 0 ? 1 : 0)}
         >
           {(width) => renderComposer(width, HOME_PLACEHOLDER)}
         </Home>
