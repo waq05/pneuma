@@ -1,0 +1,5 @@
+# OCR 识图：默认关（要先把引擎配好：模型勾图片输入 / 装 Windows OCR 语言包 / 填阿里云 AccessKey）
+- insert:
+    - id: ocr
+      name: '@pneuma/ocr'
+      disabled: true
