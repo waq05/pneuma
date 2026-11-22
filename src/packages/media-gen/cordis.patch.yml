@@ -1,0 +1,7 @@
+# 图像 / 视频生成：配好服务商的 API 后模型能在会话里画图、生成视频。
+# 默认关（`disabled: true`）：要用用户自备的 API key，装上不等于能干活；
+# 没配好时工具只回一句「设置 → 图像 / 视频生成」的指引，不会静默失败。
+- insert:
+    - id: media-gen
+      name: '@pneuma/media-gen'
+      disabled: true
