@@ -64,15 +64,19 @@ import en from '../locale/ui.en.json'
 const t = createT({ zh, en })
 
 /**
- * 过程类别：把工具名归成十四个行为类（对照 dsh 的 process-activity.ts:7-21）。
+ * 过程类别：把工具名归成十五个行为类（对照 dsh 的 process-activity.ts:7-21）。
  *
  * 为什么要归类而不是按工具名分组：一次「查代码」可能同时用了 grep 和 glob，一次「改文件」
  * 可能 write 完又 edit。用户关心的是「这一阶段干了哪类事」，不是每个工具各算一次。
+ *
+ * `media`（2026-11-22 加）：`generate_image` / `generate_video` 是「生成媒体」这一类活，
+ * 归进 `tools` 组头只会说「已调用工具」，读者看不出这一段在生图还是生视频。
+ * `ocr_image` 不在这里——它是**读**图（把图里的字读成文本），归 `readImage`。
  */
 export type ProcessActivity =
   | 'read' | 'readImage' | 'search' | 'write' | 'edit'
   | 'commands' | 'code' | 'webSearch' | 'webFetch' | 'browser'
-  | 'subagents' | 'plan' | 'questions' | 'tools'
+  | 'subagents' | 'plan' | 'questions' | 'tools' | 'media'
 
 /** 一个类别在这一组里出现了几次。 */
 export interface ActivityCount {
@@ -243,7 +247,9 @@ export function activityOf(name: string | null | undefined): ProcessActivity {
   // 进到这里就是要给「不认识的工具」一个归类，不能因为名字不在就整块渲染崩掉。
   const tool = typeof name === 'string' ? name.toLowerCase() : ''
   if (tool === 'read') return 'read'
-  if (tool === 'read_image') return 'readImage'
+  if (tool === 'read_image' || tool === 'ocr_image') return 'readImage'
+  // 生成媒体单独一类：组头说「已生成媒体」，比「已调用工具」多回答一个问题。
+  if (tool === 'generate_image' || tool === 'generate_video') return 'media'
   if (tool === 'grep' || tool === 'glob' || tool === 'search' || tool === 'session_search'
     || tool.endsWith('_inspect')) return 'search'
   if (tool === 'write') return 'write'
@@ -618,6 +624,7 @@ const DONE_LABEL: Record<ProcessActivity, string> = {
   plan: t('transcript.group.done.plan'),
   questions: t('transcript.group.done.questions'),
   tools: t('transcript.group.done.tools'),
+  media: t('transcript.group.done.media'),
 }
 
 /** 组头的类别与详情之间的分隔点，两边各带一个空格（逐字照抄 dsh 的 message.turnProcess.separator）。 */
@@ -712,6 +719,7 @@ const RUNNING_LABEL: Record<ProcessActivity, string> = {
   plan: t('transcript.group.running.plan'),
   questions: t('transcript.group.running.questions'),
   tools: t('transcript.group.running.tools'),
+  media: t('transcript.group.running.media'),
 }
 
 /** 类别数为 0 时的两套兜底文案：一组只思考没调工具，就是「分析」。 */
@@ -741,6 +749,7 @@ const PREPARE_LABEL: Record<ProcessActivity, string> = {
   plan: t('transcript.group.preparing.plan'),
   questions: t('transcript.group.preparing.questions'),
   tools: t('transcript.group.preparing.tools'),
+  media: t('transcript.group.preparing.media'),
 }
 
 /**

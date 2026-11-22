@@ -36,7 +36,7 @@
  */
 import { useEffect, useRef, useState, type JSX, type ReactNode } from 'react'
 import {
-  IconBolt, IconChevronDown, IconCode, IconEdit, IconFolder, IconGlobe, IconInfo,
+  IconActivity, IconBolt, IconChevronDown, IconCode, IconEdit, IconFolder, IconGlobe, IconInfo,
   IconQueue, IconSearch, IconSpark, IconTerminal, IconTree, createT,
 } from '@dsc/ui'
 import {
@@ -72,6 +72,8 @@ const ACTIVITY_ICON: Record<ProcessActivity | 'thinking', ReactNode> = {
   plan: <IconQueue size={12} />,
   questions: <IconInfo size={12} />,
   tools: <IconBolt size={12} />,
+  // 生成媒体（2026-11-22）：与工具摘要里 `generate_video` 同一枚活动脉冲，不另造图形。
+  media: <IconActivity size={12} />,
 }
 
 /**
