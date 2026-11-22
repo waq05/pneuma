@@ -151,6 +151,7 @@
   "transcript.group.done.plan": "Updated the plan",
   "transcript.group.done.questions": "Asked questions",
   "transcript.group.done.tools": "Called tools",
+  "transcript.group.done.media": "Generated media",
   "transcript.group.doneThinking": "Finished analyzing",
   "transcript.group.running.read": "Reading files",
   "transcript.group.running.readImage": "Reading images",
@@ -166,6 +167,7 @@
   "transcript.group.running.plan": "Updating the plan",
   "transcript.group.running.questions": "Waiting for you",
   "transcript.group.running.tools": "Calling tools",
+  "transcript.group.running.media": "Generating media",
   "transcript.group.preparing.read": "Preparing to read files",
   "transcript.group.preparing.readImage": "Preparing to read images",
   "transcript.group.preparing.search": "Preparing to search code",
@@ -180,6 +182,7 @@
   "transcript.group.preparing.plan": "Preparing to update the plan",
   "transcript.group.preparing.questions": "Preparing to ask",
   "transcript.group.preparing.tools": "Preparing to call tools",
+  "transcript.group.preparing.media": "Preparing to generate media",
   "transcript.group.join.comma": " · ",
   "transcript.group.join.and": " · ",
   "transcript.group.join.more": " and more",
@@ -277,5 +280,9 @@
   "transcript.tool.imageDims": "{width}×{height}",
   "transcript.tool.imageLoading": "Loading image",
   "transcript.tool.imageTooLarge": "Over the 5MB card limit; open the path above in the preview tab to view it with a system program",
-  "transcript.tool.imageUnavailable": "The card cannot read this image (it may be outside the working directory); open the path above in the preview tab"
+  "transcript.tool.imageUnavailable": "The card cannot read this image (it may be outside the working directory); open the path above in the preview tab",
+  "transcript.tool.mediaImageBadge": "{count} image(s) · {mime} {size}",
+  "transcript.tool.mediaVideoBadge": "Video · {mime} {size}",
+  "transcript.tool.mediaGenerating": "Generating",
+  "transcript.tool.mediaFailed": "Generation failed"
 }

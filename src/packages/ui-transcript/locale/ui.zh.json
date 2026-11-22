@@ -151,6 +151,7 @@
   "transcript.group.done.plan": "更新了计划",
   "transcript.group.done.questions": "向用户提出了问题",
   "transcript.group.done.tools": "已调用工具",
+  "transcript.group.done.media": "已生成媒体",
   "transcript.group.doneThinking": "已完成分析",
   "transcript.group.running.read": "正在读取文件",
   "transcript.group.running.readImage": "正在读取图片",
@@ -166,6 +167,7 @@
   "transcript.group.running.plan": "正在更新计划",
   "transcript.group.running.questions": "等待你的操作",
   "transcript.group.running.tools": "正在调用工具",
+  "transcript.group.running.media": "正在生成媒体",
   "transcript.group.preparing.read": "准备读取文件",
   "transcript.group.preparing.readImage": "准备读取图片",
   "transcript.group.preparing.search": "准备搜索代码",
@@ -180,6 +182,7 @@
   "transcript.group.preparing.plan": "准备更新计划",
   "transcript.group.preparing.questions": "准备提问",
   "transcript.group.preparing.tools": "准备调用工具",
+  "transcript.group.preparing.media": "准备生成媒体",
   "transcript.group.join.comma": "，",
   "transcript.group.join.and": "并",
   "transcript.group.join.more": "等",
@@ -277,5 +280,9 @@
   "transcript.tool.imageDims": "{width}×{height}",
   "transcript.tool.imageLoading": "正在读取图片",
   "transcript.tool.imageTooLarge": "超过 5MB，卡片不预览；点上方路径在预览页签里用系统程序打开",
-  "transcript.tool.imageUnavailable": "卡片读不到这张图（可能不在工作目录里）；点上方路径在预览页签里用系统程序打开"
+  "transcript.tool.imageUnavailable": "卡片读不到这张图（可能不在工作目录里）；点上方路径在预览页签里用系统程序打开",
+  "transcript.tool.mediaImageBadge": "{count} 张图 · {mime} {size}",
+  "transcript.tool.mediaVideoBadge": "视频 · {mime} {size}",
+  "transcript.tool.mediaGenerating": "生成中",
+  "transcript.tool.mediaFailed": "生成失败"
 }
