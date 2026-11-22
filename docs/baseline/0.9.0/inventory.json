@@ -209,6 +209,15 @@
       "bundle": null
     },
     {
+      "file": "media-gen",
+      "name": "图像 / 视频生成",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "media-gen",
+      "bundle": null
+    },
+    {
       "file": "memory",
       "name": "长期记忆",
       "enabled": true,
@@ -233,6 +242,15 @@
       "toggleable": false,
       "source": "builtin",
       "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "ocr",
+      "name": "OCR 识图",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "ocr",
       "bundle": null
     },
     {

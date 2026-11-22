@@ -17557,3 +17557,42 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 `takePrepared()` 升级工具行时仍按名字配对（老口径），`index` 只用来认「同一条调用的多次更新」——
 两条口径没并成一条；另外重试 / 流恢复后同 index 会命中上一轮留下的行，`ts` 保留第一次尝试的时刻
 （差几十毫秒到几秒，比原来留重复行好），这两条都记在 adapter 的 `prepared` 注释里。
+
+## 2026-11-22：图像 / 视频生成与 OCR 识图（0.9.3）
+
+**为什么做**：输入侧早就完备（贴图 / 视频 / 文件都能进会话），输出侧是零——模型能看图，却不能画图、也不能把生成结果放回会话里；识图也只有「把图递给视觉模型」一条路，没有本地 / 云两条退路。用户要的是「配好 API 就能在会话里生图、生视频、认字」，不是又一个孤立工具。于是按四批落：批 0 先把会话区媒体卡打通（假数据），批 1–2 做 `media-gen`（三协议适配器 + 设置分区 + 两个工具），批 3 做 `ocr`（三引擎 + 回落链），批 4 收文档、清单快照与门禁（本节就是批 4 的交付物之一）。
+
+**三块东西**
+
+| 块 | 落成什么样 | 落在哪 |
+| --- | --- | --- |
+| 媒体卡 | `ui-transcript` 认 `presentation` 里的 `card: 'media'`：图片网格 + 灯箱、视频就地播放、浏览器放不了的 MIME 退成下载卡、失败态画原因；头行徽章「1 张图 · PNG 128 KB」/「视频 · MP4 3.2 MB」；过程组新类别「生成媒体」；轨迹页一张媒体卡都不画 | `src/packages/ui-transcript/ui/tool-card/media-model.ts`、`media-view.tsx`、`factory.tsx` |
+| media-gen | `generate_image` / `generate_video` 两个工具（`risk: 'write'`），三个内置协议 `openai-images` / `async-template` / `jimeng-seedance`，设置分区 `media-gen`（order 12，进设置页左栏），对外可选服务 `provide('mediaGen', { registerAdapter, listAdapters })`；行 order 3785、**默认关**、标实验档 | `src/packages/media-gen/`（17 个文件） |
+| ocr | `ocr_image` 工具（`risk: 'read'`），三个引擎 `vision` / `windows` / `cloud`（阿里云读光），默认引擎不可用就按回落顺序自动换、每次回落发一条通知；设置分区 `ocr`（order 13）；对外可选服务 `provide('ocr', { registerEngine, listEngines })`；行 order 3786、**默认关**、标实验档 | `src/packages/ocr/`（15 个文件） |
+
+**关键取舍（为什么这么定）**
+
+- **卡片走 `presentation` 槽，宿主零改动**：生成结果不能走「工具返回图」——`tool/result` 事件与工具卡契约里都没有图片字段；而 `presentation` 的落盘 / 刷新重放 / 按 callId 缝回工具卡是 `web_search` 已经跑通的现成链路。所以内核一行没改，只给 `ui-transcript` 加了一种卡形态。代价是卡片数据会原样写进会话 jsonl，因此只带同源 `url` 与元数据、不带 base64，prompt 截到 500 字。
+- **生成物复用附件仓库**：内容寻址、同字节去重、同源路由支持 Range（视频拖进度条靠它）都是现成的，生成侧只是调附件仓库的 `save(name, bytes)` 拿 sha / url。图片 20MiB、视频 200MiB 的上限沿用它，设置里的「单文件上限」只能再往下调。
+- **密钥只写不读**：服务密钥单独进 `~/.dsc/credentials.yaml`（mode 600），设置页只显示「已配置 / 未配置」，不回显、不写 `plugins.json` 明文、不进卡片。这条与 `web-search` 把 key 写 `plugins.json` 的旧做法**不同**：凭据库本来就是干这个的，新包不再复制旧惯例。
+- **两个包默认关、工具照常注册**：默认关是安全与体验的共同要求（不配 API 就完全无副作用）。但工具**不因没配服务而消失**：总开关关着 / 服务表空 / 没密钥时 `run` 返回一句可执行指引（「设置 → 图像 / 视频生成」），模型能转告用户，也不会因为保存配置后没热重载而看不到工具。
+- **协议 / 引擎做成可选服务**：`provide()` 出来的东西第三方插件用 `ctx.get('mediaGen')` / `ctx.get('ocr')` 读，**不写进 `inject`**——写进去就把第三方插件绑死在一个默认关的包上。id 撞名当场抛错，不静默覆盖内置项。
+- **异步视频只有里程碑，没有百分比**：工具没有进度通道（`tool/result` 只在结束时发一次），第一版在「提交成功 / 开始生成 / 下载中」发 `dsc/notice`；真进度条要另加 `ctx.surfaces` 与界面组件，成本翻倍，留第二版。
+
+**怎么验的（真实读数）**
+
+- 媒体卡：包内单测 `media-model.spec.ts` 19 条 + `media-view.spec.tsx` 12 条 = **31 条**（自动进 `pnpm run test` 的 ui 层）；真 Electron 截图探针 `desktop/shots/_verify-media-cards.mjs` 跑 **31 条断言**，产物是 `_media-cards.png` 与 `_media-cards-more.png`（图片 / 视频 / 失败 / 降级四态；本机跑、不进 CI）。
+- `media-gen`：**42 条**单测（`src/packages/media-gen/tests/media-gen.spec.ts`）——配置归一、密钥 ref、模板字面替换、三个适配器的假 fetch（含 429/5xx 重试一次、中断取消、里程碑通知）、落盘与卡片契约、设置分区字段与只写不读。
+- `ocr`：**43 条**单测（`src/packages/ocr/tests/ocr.spec.ts`）——回落链、读图魔数与 6MB 上限、视觉引擎请求形状、Windows 引擎（注入假 PowerShell）、阿里云 V3 签名、工具回执与外部内容围栏、设置分区。
+- **Windows OCR 真机实测**：Windows + Windows PowerShell 5.1 + en-US / zh-Hans-CN 语言包，一张中英混排 PNG 识别为 `Hello OCR 2026 / 你好，识图测试`，`chi_sim` 约 0.95 秒。WinRT 的中文结果会在汉字间插空格，包内只合并汉字 / 中文标点之间的空白，英文单词间的空格保留。
+- **阿里云签名官方向量比对**：`ACS3-HMAC-SHA256` 的 canonical request 哈希、StringToSign、Signature 与官方文档示例**逐字节一致**（golden 用例钉在单测里）。
+- 清单快照：`node scripts/plugin-inventory-check.mjs` 先报且只报「插件：多了 media-gen」「插件：多了 ocr」两处；`--write` 后 80 → **82 个插件**，设置分区 **27 个不变**（两个包默认关、分区不挂载），界面单元 **22 个不变**（媒体卡长在 `ui-transcript` 里）。
+- 批 4 门禁：`pnpm run docs-check`、`node scripts/plugin-inventory-check.mjs`（--write 后再跑一次）、`pnpm run probe-inventory`、`pnpm run check:style`、`git status --porcelain`；全量 `pnpm run check:all` 由收口时统一跑，本批不重复跑。
+
+**诚实边界（没验到的）**
+
+- **即梦 / Seedance 未实测**：手上没有火山方舟账号（开通 Seedance 还要求账户余额 > 200 元或资源包）。适配器按 2026-11-22 官方文档做请求组装：`Authorization: Bearer <ARK_API_KEY>`、提交 `POST /api/v3/contents/generations/tasks` → `{ id }`、轮询 `GET …/tasks/{id}` 读 `status` + `content.video_url`、`DELETE` 只能取消 queued 任务；字段与线上不符只影响这一个适配器，另外两个协议不受牵连。
+- **阿里云 OCR 未实测**：没有 AccessKey，真调用没跑过；签名只证明「本地算出来与官方示例一致」，服务端是否接受这套请求头组合，要等有账号的人跑一次。
+- 媒体卡只有 Web / 桌面能看：TUI 只显示文本与路径；`presentation` 数据本身在 TUI 里不会丢。
+- 没有图生图 / 局部重绘 / 首尾帧 / 视频编辑，也没有转码、抽帧、压缩（仓库没有 ffmpeg / sharp 依赖）；浏览器放不了的格式只有下载卡。
+- `async-template` 的模板字段只能手改 `~/.dsc/plugins.json`：设置页服务表只画四列（名称 / 协议 / BaseURL / 模型），保存时按服务名合并，不会冲掉手写的模板。
