@@ -1,4 +1,4 @@
 {
   "title": "OCR image reading",
-  "description": "Read text from images: vision model, Windows local OCR, or Alibaba Cloud OCR; switchable with fallback"
+  "description": "Read text from images via vision, Windows, or Alibaba OCR with fallback"
 }

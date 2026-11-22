@@ -1,4 +1,4 @@
 {
   "title": "Image / video generation",
-  "description": "Once a generation service is configured, the model can draw images and generate videos in the conversation; results are stored as attachments and shown as media cards, and keys go only to the credentials store"
+  "description": "Draw images and generate videos in chat; results show as media cards"
 }
