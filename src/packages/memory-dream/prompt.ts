@@ -12,7 +12,7 @@
  *
  * @module dsc/plugins/memory-dream/prompt
  */
-import type { DreamBrief, DreamCellView, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCellView, DreamPendingView, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
 
 /** 各格在提示词里的叫法（工具参数仍用 global / user / workspace 原名）。 */
 const TARGET_LABELS: Record<MemoryTarget, string> = {
@@ -46,6 +46,20 @@ function renderCells(cells: readonly DreamCellView[]): string {
 }
 
 /**
+ * 待沉淀队列：一条一行，只给模型看 `target` / `type` / 正文。
+ *
+ * 为什么不把 `id` 与入队时间写进去：`id` 是工具入口删除队列条目用的内部键，模型看到
+ * 就会开始在回话里抄它（还会抄错）；时间对「写不写」这个判断没有用。落盘后删哪条、
+ * 留哪些，由记忆包按正文匹配自己算（见 `memory/index.ts` 的 `dreamBoundaryOf`）。
+ */
+function renderPending(items: readonly DreamPendingView[]): string {
+  if (items.length === 0) return '（这一轮没有排队等你落盘的事实。）'
+  return items
+    .map((item) => `- [${TARGET_LABELS[item.target]}/${TYPE_LABELS[item.type]}] ${item.content}`)
+    .join('\n')
+}
+
+/**
  * 做梦轮的系统提示。
  *
  * @param brief - 开工时拿到的现场快照（`beginDream` 的返回）。
@@ -60,10 +74,16 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
     '【你现在能看到的记忆条目】',
     renderCells(brief.cells),
     '',
+    '【待沉淀队列】',
+    '这些是主回合排队、等你在做梦时落盘的事实：用 memory 的 add 一条一条写进对应格子；',
+    '写不下就留着，下一轮还会给你（队列里没写的不会丢，也不会因为额度满就跳过）。',
+    renderPending(brief.pending ?? []),
+    '',
     '【只准动这些条目】',
     '1. 工具只用 memory、session_search、read、grep（别的调用会被拒）。',
     '2. 要改条目只准用 memory 工具的 replace / remove，并用 old_text 精确命中上面某一条；',
-    '   不准整段重写某一格、不准清空、不准新增条目——用户明确要求记的东西归主回合，不归你。',
+    '   新增只准新增上面【待沉淀队列】里的事实（一条 add 对应一条，格子要对）；整段重写某一格、',
+    '   清空、新增队列之外的条目都不准。',
     '3. 额度写满会被整次拒绝：先把同类条目合并成一条再写，别硬塞，也别删条目腾地方。',
     '4. 没有真正该改的就立刻收工：这一轮的目标是维护记忆，不是凑数。',
     '',

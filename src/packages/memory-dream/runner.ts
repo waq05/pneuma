@@ -198,8 +198,9 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     session = dreamSession
     const brief: DreamBrief = deps.services.memory.beginDream({ sessionId: id, cwd: deps.cwd })
     dreaming = true
-    // M1 还没有候选集：一条记忆都没有时没有可维护的对象，直接跳过（不烧模型请求）。
-    if (brief.cells.length === 0) {
+    // 一条记忆都没有、待沉淀队列也空时没有可维护的对象，直接跳过（不烧模型请求）。
+    // M2 起队列里的事实也是这一轮的活：只有条目快照空、队列也空才真跳过。
+    if (brief.cells.length === 0 && (brief.pending?.length ?? 0) === 0) {
       record.outcome = 'skipped'
       return record
     }

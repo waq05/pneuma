@@ -38,10 +38,21 @@ interface CapturedSection {
   save: (key: string, value: unknown) => string | void
 }
 
+/** 做梦服务里本文件用到的两个口（真实现由 `provide` 交进来）。 */
+interface DreamServiceLike {
+  cells: () => Array<{ target: string; entries: string[] }>
+  write: (ops: Array<Record<string, unknown>>) => { ok: boolean }
+  beginDream: (input: { sessionId: string; cwd: string }) => {
+    cells: unknown[]
+    pending?: Array<{ id: string; target: string; type: string; content: string }>
+  }
+  endDream: () => void
+}
+
 interface Harness {
   tools: CapturedTool[]
   sections: CapturedSection[]
-  service: { cells: () => Array<{ target: string; entries: string[] }>; write: (ops: Array<Record<string, unknown>>) => { ok: boolean } }
+  service: DreamServiceLike
   session: { meta: { id: string; cwd: string }; messages: Array<{ role: string; content: string }> }
   cleanup: () => void
 }
@@ -104,7 +115,12 @@ function mount(): Harness {
   harness.session = session
   harness.tools = tools
   harness.sections = sections
-  harness.service = { cells: () => [], write: () => ({ ok: true }) }
+  harness.service = {
+    cells: () => [],
+    write: () => ({ ok: true }),
+    beginDream: () => ({ cells: [] }),
+    endDream: () => {},
+  }
   const ctx = {
     tools: {
       register: (entry: CapturedTool) => {
@@ -153,6 +169,16 @@ function run(harness: Harness, args: Record<string, unknown>): Promise<string> {
   return toolOf(harness).run(args, {
     cwd: harness.session.meta.cwd,
     sessionId: harness.session.meta.id,
+    sessionPath: '',
+    signal: new AbortController().signal,
+  })
+}
+
+/** 以指定会话 id 调工具：做梦轮的判定按 sessionId 精确匹配。 */
+function runAs(harness: Harness, sessionId: string, args: Record<string, unknown>): Promise<string> {
+  return toolOf(harness).run(args, {
+    cwd: harness.session.meta.cwd,
+    sessionId,
     sessionPath: '',
     signal: new AbortController().signal,
   })
@@ -310,4 +336,55 @@ test('readPending 新的在前、limit 生效；坏文件按空队列处理', ()
   mkdirSync(join(HOME, 'memory', 'workspaces'), { recursive: true })
   writeFileSync(pending.pendingFile(workspace), '{不是 JSON', 'utf8')
   expect(pending.pendingSize(workspace)).toBe(0)
+})
+
+// ── 3. 做梦消化队列 ──────────────────────────────────────────────────────────
+
+test('做梦轮：add 只准消化队列里的事实，落盘成功后队列条目被删', async () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  const fact = `队列待落盘-${String(Date.now())}`
+  const keep = `这一轮写不下的-${String(Date.now())}`
+  pending.appendPending(cwd, [
+    { id: 'p-dream-1', at: Date.now() - 1000, target: 'workspace', type: 'fact', content: fact, reason: 'write-policy' },
+    { id: 'p-dream-2', at: Date.now(), target: 'workspace', type: 'fact', content: keep, reason: 'write-policy' },
+  ])
+  const brief = harness.service.beginDream({ sessionId: 'dream-spec-1', cwd })
+  expect(brief.pending?.map((row) => row.content)).toEqual([keep, fact])
+  const reply = await runAs(harness, 'dream-spec-1', { target: 'workspace', action: 'add', content: fact })
+  expect(reply).toContain('已记下')
+  expect(harness.service.cells().find((cell) => cell.target === 'workspace')?.entries.some((entry) => entry.includes(fact))).toBe(true)
+  // 只删被消化的那条；没写下的留着。
+  expect(pending.readPendingAll(cwd).map((row) => row.content)).toEqual([keep])
+  harness.service.endDream()
+  // endDream 不删未消化的条目：下一轮还会发下去。
+  expect(pending.readPendingAll(cwd).map((row) => row.content)).toEqual([keep])
+})
+
+test('做梦轮：队列之外的事实照样拒写（M1 边界的 M2 版本）', async () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  pending.appendPending(cwd, [
+    { id: 'p-dream-3', at: Date.now(), target: 'workspace', type: 'fact', content: '队列里的事实', reason: 'write-policy' },
+  ])
+  harness.service.beginDream({ sessionId: 'dream-spec-2', cwd })
+  const reply = await runAs(harness, 'dream-spec-2', { target: 'workspace', action: 'add', content: '队列之外的事实' })
+  expect(reply).toContain('不在队列里')
+  expect(pending.pendingSize(cwd)).toBe(1)
+  harness.service.endDream()
+})
+
+test('beginDream 一次最多带 20 条队列事实（新的在前）', () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  const base = Date.now() - 100_000
+  for (let index = 0; index < 25; index += 1) {
+    pending.appendPending(cwd, [
+      { id: `p-limit-${String(index)}`, at: base + index, target: 'workspace', type: 'fact', content: `第 ${String(index)} 条`, reason: 'write-policy' },
+    ])
+  }
+  const brief = harness.service.beginDream({ sessionId: 'dream-spec-3', cwd })
+  expect(brief.pending).toHaveLength(20)
+  expect(brief.pending?.[0]?.content).toBe('第 24 条')
+  harness.service.endDream()
 })

@@ -252,7 +252,7 @@ test('记账：skipped 只把间隔往后推，不占当日轮次', () => {
   passed += 1
 })
 
-test('做梦指令里带着条目原文与四步做法', () => {
+test('做梦指令里带着条目原文、待沉淀队列与四步做法', () => {
   const brief = {
     cwd: 'D:\\dsc',
     sessionId: 'dream-1',
@@ -260,6 +260,10 @@ test('做梦指令里带着条目原文与四步做法', () => {
     cells: [
       { target: 'workspace', type: 'fact', text: '构建必须先 pnpm run build 再 check-core', chars: 30 },
       { target: 'user', type: 'feedback', text: '用户要求所有回复用中文', chars: 12 },
+    ],
+    pending: [
+      { id: 'p-abc123', target: 'workspace', type: 'fact', content: '构建前先清 dist' },
+      { id: 'p-def456', target: 'user', type: 'reference', content: '发布口径见 docs/release.md' },
     ],
   }
   const system = dreamSystemPrompt(brief)
@@ -271,9 +275,17 @@ test('做梦指令里带着条目原文与四步做法', () => {
     ok(system.includes(step), `四步做法要写清「${step}」`)
   }
   ok(system.includes('只准动'), '要明确只准动给出的条目')
-  ok(system.includes('不准新增条目'), 'M1 的做梦轮不新增条目（新增归主回合）')
-  const empty = dreamSystemPrompt({ ...brief, cells: [] })
+  // M2：待沉淀队列逐条列出来（只给 target/type/正文，不给内部 id）。
+  ok(system.includes('待沉淀队列'), '要给出待沉淀队列这一段')
+  ok(system.includes('构建前先清 dist'), '队列里的事实要逐条列给模型')
+  ok(system.includes('发布口径见 docs/release.md'), '每一条队列事实都要列出来')
+  ok(system.includes('[本工作区/事实]'), '队列行要带格子与类型')
+  ok(!system.includes('p-abc123'), '内部 id 不给模型看')
+  ok(system.includes('写不下就留着'), '要写明没写完的下一轮还会给')
+  ok(system.includes('只准新增上面【待沉淀队列】里的事实'), 'M2 的 add 只准消化队列')
+  const empty = dreamSystemPrompt({ ...brief, cells: [], pending: [] })
   ok(empty.includes('一条记忆都没有'), '没有条目时要明说，而不是留一段空白')
+  ok(empty.includes('没有排队等你落盘的事实'), '队列空时也要明说')
   ok(dreamPrompt().includes('没东西可做'), '开工口令要给出「没东西可做就收工」的出口')
   passed += 1
 })

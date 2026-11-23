@@ -42,9 +42,9 @@ import {
   usedChars,
   writeEval,
 } from './memory.js'
-import type { DreamBrief, DreamCellView, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCellView, DreamPendingView, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem } from '@pneuma/runtime/contract.js'
 import { readDreams } from './dreams.js'
-import { appendPending } from './memory-pending.js'
+import { appendPending, readPending, removePending } from './memory-pending.js'
 import { evaluateMemory, formatMemoryReport, readingsOf } from './memory-eval.js'
 import type { MemoryEvalEntry, MemoryEvalInput, MemoryEvalReadings, MemoryEvalReport } from './memory-eval.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
@@ -85,6 +85,9 @@ const CONFIG_KEY = 'memory'
 
 /** 一条记忆里一轮连续失败几次就本轮别再试了（额度满时模型会一条条撞，越撞越烧上下文）。 */
 const FAILED_WRITES_PER_TURN = 3
+
+/** 做梦轮一次最多带多少条待沉淀事实：再多模型一轮也写不完，剩下的下一轮接着给。 */
+const DREAM_PENDING_LIMIT = 20
 
 /** 提示词里这一栏的说明：把「这些不是本轮指令」讲明白，比任何一条规则都管用。 */
 const PROMPT_HEADER = [
@@ -257,16 +260,22 @@ export const memoryPlugin: Plugin.Object = {
       '（提醒：你前面加载的记忆副本已过期——本会话刚落盘过记忆写入/整理，以上是重算后的最新一份。）'
 
     /**
-     * 做梦轮的状态：是哪条会话 + 开工那一刻的条目正文快照。
+     * 做梦轮的状态：是哪条会话 + 开工那一刻的条目正文快照 + 这一轮发下去的待沉淀队列。
      *
      * 为什么放在插件闭包里而不是服务里：服务方法要读写它（beginDream 置、endDream 清），
      * 工具入口也要读它（做梦写入静默重算、不挂过期提醒、做梦边界）；放在一处免得两边各存一份。
      *
      * `texts` 是 `beginDream` 读到的 `cells[].text`，做梦轮的写入边界拿它做唯一命中判定
-     *（见 {@link dreamBoundaryOf}）。形状留成对象是为了 M2 往里加候选键集（`keys`）时
-     * 不用改已有调用点。
+     *（见 {@link dreamBoundaryOf}）。`pending` 是这一轮从 `.pending.json` 取出来发给模型的
+     * 那批事实：`add` 只准新增它里面的条目，落盘成功后按 `id` 从队列里删掉。
      */
-    let dreaming: { sessionId: string; cwd: string; startedAt: number; texts: string[] } | null = null
+    let dreaming: {
+      sessionId: string
+      cwd: string
+      startedAt: number
+      texts: string[]
+      pending: DreamPendingView[]
+    } | null = null
     /** 这次写入是不是做梦轮发起的：做梦写入不打扰用户（见 0.1 坑一）。 */
     const isDreaming = (sessionId: string): boolean => dreaming !== null && dreaming.sessionId === sessionId
 
@@ -428,32 +437,70 @@ export const memoryPlugin: Plugin.Object = {
     }
 
     /**
-     * 做梦轮的最小硬边界：只准 `replace` / `remove` 开工快照里能**唯一命中**的条目，且不新增。
+     * 做梦轮的最小硬边界：`add` 只准新增这一轮发下去的待沉淀队列里的事实；
+     * `replace` / `remove` 只准动开工快照里能**唯一命中**的条目。
      *
      * 为什么要有（2026-11 M1 复审）：做梦轮不再弹审批卡之后，光靠提示词说「只准动这些
-     * 条目」等于给了它静默改写/删除任意记忆条目的通道。这条边界与 M2 的候选集不冲突：
-     * 候选集是它的收紧版（只准动核对候选，而不是整份快照）。
+     * 条目」等于给了它静默改写/删除任意记忆条目的通道。M2 起 `add` 从「一律拒」放宽成
+     * 「只准消化队列」：主回合排队的事实必须有个落盘的口，而队列是主回合自己按同一套
+     * 策略筛出来的，梦境照单写入不引入新的写入面。
+     *
+     * 「正文匹配」的判据（M2）：两边先去首尾空白、把连续空白折成一个空格，然后**相等或
+     * 互相包含**都算命中；`target` 必须相同。放宽成互相包含是因为模型写 add 时常会补一点
+     * 上下文（「本仓库用 pnpm 构建」vs 队列里的「本仓库用 pnpm」），逐字相等会让它反复
+     * 重试；而「一条 add 只消化一条队列事实」把放宽的代价限住了。
      *
      * 批量 `operations` 里有一条不合法就整批拒——与「要么全成要么全败」的既有口径一致，
      * 不留下「前几条改了、后几条被拒」的半批状态。
      *
-     * @returns 空串 = 放行；否则是回给模型的话。
+     * @returns `block` 空串 = 放行；否则是回给模型的话。`consumed` 是这批 `add` 匹配到的
+     *          队列条目 id：调用方在**落盘成功后**拿它删队列，失败时队列原样留着。
      */
-    function dreamBoundaryOf(ops: readonly MemoryOperation[]): string {
+    function dreamBoundaryOf(ops: readonly MemoryOperation[]): { block: string; consumed: string[] } {
       const texts = dreaming?.texts ?? []
+      const pending = dreaming?.pending ?? []
+      const taken = new Set<string>()
+      const consumed: string[] = []
       for (const op of ops) {
         if (op.action === 'add') {
-          return '做梦轮不新增条目——新增走 M2 的待沉淀队列，你这一轮只做纠正与合并。'
+          const content = (op.content ?? '').trim().replace(/\s+/gu, ' ')
+          if (content === '') {
+            return { block: '做梦轮新增必须给出内容：写的是上面【待沉淀队列】里的哪一条。', consumed: [] }
+          }
+          const hit = pending.find((item) => {
+            if (taken.has(item.id) || item.target !== op.target) return false
+            const text = item.content.trim().replace(/\s+/gu, ' ')
+            return text === content || text.includes(content) || content.includes(text)
+          })
+          if (hit === undefined) {
+            return {
+              block: '做梦轮只新增队列里的事实，这条不在队列里（或格子不对）——队列之外的条目这一轮不写，留着下次再说。',
+              consumed: [],
+            }
+          }
+          taken.add(hit.id)
+          consumed.push(hit.id)
+          continue
         }
         const oldText = (op.oldText ?? '').trim()
         if (oldText === '') {
-          return '做梦轮要改条目必须用 old_text 指明动哪一句：这一轮没有「按位置/按整格」改的口径。'
+          return {
+            block: '做梦轮要改条目必须用 old_text 指明动哪一句：这一轮没有「按位置/按整格」改的口径。',
+            consumed: [],
+          }
         }
         const hits = texts.filter((text) => text.includes(oldText)).length
-        if (hits === 0) return `你要改的这句不在这一轮的候选里（命中 0 条）：「${oldText}」`
-        if (hits > 1) return `「${oldText}」命中 ${String(hits)} 条以上，给一段更长的原文，让它只落一条。`
+        if (hits === 0) {
+          return { block: `你要改的这句不在这一轮的候选里（命中 0 条）：「${oldText}」`, consumed: [] }
+        }
+        if (hits > 1) {
+          return {
+            block: `「${oldText}」命中 ${String(hits)} 条以上，给一段更长的原文，让它只落一条。`,
+            consumed: [],
+          }
+        }
       }
-      return ''
+      return { block: '', consumed }
     }
 
     /** 写完回给模型的话：额度现状 + 这一格现在的条目。 */
@@ -546,9 +593,11 @@ export const memoryPlugin: Plugin.Object = {
         }
         // 做梦轮的硬边界放在审批之前：边界不靠人签，先自己挡住（见 dreamBoundaryOf）。
         // 不做梦的会话不命中这里，行为一条不变。
+        let dreamConsumed: string[] = []
         if (isDreaming(scope.sessionId)) {
-          const outOfDreamScope = dreamBoundaryOf(parsed.ops)
-          if (outOfDreamScope !== '') return outOfDreamScope
+          const boundary = dreamBoundaryOf(parsed.ops)
+          if (boundary.block !== '') return boundary.block
+          dreamConsumed = boundary.consumed
         }
         // M2 主回合写记忆降频：非做梦轮只直写「删除」「feedback」「用户明确要求记的」，
         // 其余 add / replace 原文进待沉淀队列，等做梦时落盘（见 `docs/memory-design.md` M2 表）。
@@ -613,6 +662,9 @@ export const memoryPlugin: Plugin.Object = {
           return `没写进去：${result.error}${extra}\n${current}`
         }
         failedWrites.delete(scope.sessionId)
+        // 做梦轮：这条 add 真的落盘了，才把它对应的队列条目删掉；没被消化的条目留着
+        // 下一轮，模型这轮写不下不算丢（见 `endDream` 的注释）。
+        if (dreamConsumed.length > 0) removePending(scope.cwd, dreamConsumed)
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
         // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
         // 不该在下次请求里被告知副本过期（0.1 坑一）。
@@ -671,13 +723,24 @@ export const memoryPlugin: Plugin.Object = {
             cells.push({ target: cell.target, type: entryType(entry), text, chars: text.length })
           }
         }
-        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, texts: cells.map((cell) => cell.text) }
-        return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells }
+        // 待沉淀队列一次最多给 20 条（新的在前）：给多了这一轮写不完，模型还容易挑着跳着写。
+        // 内部 id 只用来在落盘后从队列里删条目，提示词里不给模型看（见 memory-dream/prompt.ts）。
+        const pending: DreamPendingView[] = readPending(input.cwd, DREAM_PENDING_LIMIT).map((item) => ({
+          id: item.id,
+          target: item.target,
+          type: item.type,
+          content: item.content,
+        }))
+        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, texts: cells.map((cell) => cell.text), pending }
+        return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells, pending }
       },
       endDream: (): void => {
         // 做梦会话收工：清掉它自己的过期提醒键与本轮计数。提醒键留着也没人读
         //（尾部投影按会话取，做梦会话不再发请求），但留着就是没人收的垃圾；
         // 计数不清的话，同一时刻恰好有第二条做梦会话时会被上一轮失败数误伤。
+        //
+        // 没被消化的待沉淀条目**不在这里删**：模型这一轮没写下的，下一轮还会拿到；
+        // 删除只发生在「这条 add 真的落盘」之后（见工具入口的成功路径）。
         if (dreaming !== null) {
           staleNotes.delete(dreaming.sessionId)
           failedWrites.delete(dreaming.sessionId)
