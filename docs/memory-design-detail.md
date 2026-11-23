@@ -872,14 +872,17 @@ updated: 2026-11-23
 | 提交 | 内容 |
 | --- | --- |
 | `f7008fe3` | `feat(memory)`：新增 `memory-demote.ts`——指针行严格解析/渲染、`notes/` 目录与 slug 校验、原子写（同内容幂等、异内容拒绝、绝不覆盖）；导入方向单向（只用 `dscPath` 与 node 内置） |
-| `23aec82c` | `feat(memory)`：契约加 `MemoryConfig.demoteAtPercent` / `WriteOptions.demoteAtPercent`；`DEFAULT_MEMORY_CONFIG` 用 `memory-demote.ts` 的常量；`planOperations` 六道闸门与 `demoted` 返回、`applyMemoryOperations` 先写 notes 后写格子；修 M3 类型继承 bug（`entryType(hits[0])` → `entryType(list[index])`） |
+| `23aec82c` | `feat(memory)`：契约加 `MemoryConfig.demoteAtPercent` / `WriteOptions.demoteAtPercent`；`DEFAULT_MEMORY_CONFIG` 用 `memory-demote.ts` 的常量；`planOperations` 七道闸门与 `demoted` 返回、`applyMemoryOperations` 先写 notes 后写格子；修 M3 类型继承 bug（`entryType(hits[0])` → `entryType(list[index])`） |
 | `ca4950b5` | `feat(memory,memory-dream)`：`verifyCandidates` 加 `demote` 档（组 0，最长优先，冷却期同样适用）；`DreamCandidateView.reason` 加 `demote`；`index.ts` 传阈值、系统提示按渲染时拼 notes 绝对路径、工具 description 补指针说明、设置页数字字段与 zh/en 文案；`memory-dream/prompt.ts` 加降级规矩与做法段。既有 `verify.spec.ts` 夹具补 `demoteAtPercent: 0`（断言未改） |
 | `43fe85f3` | `test(memory)`：新增 `demote.spec.ts` 28 条（brief §9 的清单全覆盖，含「notes 写失败整批不写格子」与 M3 bug 两方向回归） |
-| 本条提交 | `docs(memory)`：本节 + 概要设计 v7 / §11 状态表 + 两个包 README |
+| `188f215a` | `fix(memory)`（复审 R1）：`planOperations` 加近失指针拒收（以「详见」开头且提到 `notes/` 或 `wiki/` 但 `parsePointer` 解析失败 → 整批拒并给正确格式），防「旧正文被一行假指针换掉、原文无法恢复」；`dreamPrompt()` 步骤串同步四步（复审 R2.3 的代码半） |
+| `325fd887` | `test(memory)`（复审 R1）：补单破折号 / 大写 `Notes/` 近失拒收（磁盘与 notes 不变）与「详见 docs/xxx」正向不误伤，`demote.spec.ts` 28 → 31 条 |
+| 本条提交 | `docs(memory)`：本节 + 概要设计 v7 / §11 状态表 + 两个包 README；复审修订记录见 §14.7 |
 
-改动面：4 个代码 / 测试提交 + 1 个文档提交。新增 2 个文件（`memory-demote.ts`、
-`src/packages/memory/tests/demote.spec.ts`），改 8 个（契约、`memory.ts`、`memory-verify.ts`、`index.ts`、
-两份 locale、`memory-dream/prompt.ts`、既有的 `verify.spec.ts` 夹具）。
+改动面：6 个代码 / 测试提交 + 2 个文档提交（首轮 4+1、复审 2+1）。新增 2 个文件（`memory-demote.ts`、
+`src/packages/memory/tests/demote.spec.ts`），改 8 个既有文件（契约、`memory.ts`、`memory-verify.ts`、
+`index.ts`、两份 locale、`memory-dream/prompt.ts`、既有的 `verify.spec.ts` 夹具）；复审又改了新增的
+`memory.ts`（近失守卫）与 `demote.spec.ts`（+3 条、头注对齐）。
 
 ### 14.2 实际行为（以此为准）
 
@@ -891,7 +894,7 @@ updated: 2026-11-23
 | 摘要 | `——`（两个 U+2014）后面那句话；`trim` 后非空、长度 ≤ `DEMOTE_MAX_SUMMARY`（120） |
 | slug | `[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}`：字母 / 数字 / 中文 / 下划线 / 短横线，不含点、斜杠、空白 |
 | 整行长度 | ≤ `POINTER_MAX_CHARS`（160）；超了返回 `null`，按普通正文处理（不降级） |
-| 渲染 | `pointerText(slug, summary)` 固定拼 `详见 notes/<slug>.md —— <summary>`，与解析互为往返 |
+| 渲染 | `pointerText(slug, summary)` 固定拼 `详见 notes/<slug>.md —— <summary>`；**在长度上限内**往返一致（超长时 `parsePointer` 返回 null，按普通正文处理并由近失守卫拒收） |
 
 **notes 存储**（`memory-demote.ts:89-111`）：
 
@@ -920,7 +923,14 @@ updated: 2026-11-23
   类型沿用被选中那条，不填 `type` 时不再取 `hits[0]`），旧正文收进 `demoted`，回执
   「已降级成指针（正文在 notes/<slug>.md）」。
 
-**落盘顺序**（`memory.ts:497` 的 `applyMemoryOperations`，`:521-528`）：
+**近失指针守卫**（复审 R1，`memory.ts` 的 `planOperations`，在指针分支之后）：`parsePointer(content) === null`
+但 `content` 以「详见」开头、且命中 `/(notes|wiki)[\\/]/iu` 时整批拒收，回执给正确格式并提示
+「不想降级就把这条正文原样保留」。守卫很窄：正文里正常的「详见 docs/xxx」不受影响；正则带 `i`，
+所以大写 `Notes/` 也算近失（brief §14 R1 的示例正则没带 `i`，但验收要求大写近失拒收，按验收实现）。
+没有这道守卫时，近失格式会静默退化成普通 replace：旧正文被一行假指针换掉、notes 不创建、replace 也不归档，
+原文无法恢复。
+
+**落盘顺序**（`memory.ts:510` 的 `applyMemoryOperations`，`:534-541`）：
 
 1. `planOperations` 全部校验通过；
 2. 逐条 `writeNotesBody`，任一条失败 → `{ ok:false, error: '没能降级成指针：<原因>', notes: [], cells: 读盘时的格子快照 }`，**一个格子都不写**；
@@ -946,9 +956,12 @@ updated: 2026-11-23
 - memory 系统段改成渲染时拼（`index.ts:131` 的 `memorySectionText`）：给指针行格式与 notes
   绝对路径；路径由 `DSC_HOME` 一次定死，同一进程每次渲染逐字相同，不影响前缀缓存。
 - 工具 `description` 补一条指针降级说明（`index.ts:940`）。
+- 触发来源：降级不区分主回合 / 做梦轮 / 判定分支（三条写入路径都传阈值）；主回合的 `replace` 写成
+  指针行、且这一格已到线时**同样会降级**（复审疑问 1 补写）。
 - dream 提示词：`REASON_LABELS.demote = '这一格快满了，这条偏长，可降级成指针'`（`prompt.ts:35`）；
   规矩段第 3 条讲怎么写指针行、摘要必须是原语（子串）、`quote` 填同一句摘要、别自己写文件、
-  别用 `wiki/`（`prompt.ts:119`）；做法段标题与一条 bullet 补「额度紧时降级」（`prompt.ts:126`、`:130`）。
+  别用 `wiki/`（`prompt.ts:119`）；做法段标题与一条 bullet 补「额度紧时降级」（`prompt.ts:126`、`:130`）；
+  开工口令 `dreamPrompt()` 的步骤串同步成「回顾 → 核对判定 → 消化队列 → 额度紧时降级」（`prompt.ts:144`）。
 
 ### 14.3 与设计稿 / brief 的差异
 
@@ -966,7 +979,7 @@ updated: 2026-11-23
 1. **`notes/` 只增不减**：降级后条目被删或再次改写时，notes 文件仍留在盘上（孤儿文件不进注入，
    只占磁盘）。没有回收/归档路径，留给 M5/M6。
 2. **`notes/` 没有跨进程锁**：同一 slug 被两个宿主同时以不同正文降级时，后 `rename` 的会盖掉先写的
-   （单进程内会拒）。与 `.origin.json` / `.verify.json` 同类；要彻底解决得加文件锁。
+   （单进程内会拒）。与 `.origin.json` / `.verify.json` 同类；要彻底解决得加文件锁，留给 M5。
 3. **摘要是子串校验**：只验「摘要出现在旧正文里」，不验语义相关；与 M3 `quote` 校验同一档强度。
 4. **降级线在批内不重算**（见 §14.3 第 4 条）：批内前几条 add 推高用量、同批后续 replace 仍按读取时
    的百分比判。
@@ -979,6 +992,13 @@ updated: 2026-11-23
 8. **`scanThreat` 只扫新正文**：指针行过安检，旧正文不过第二遍——旧正文本来就在盘上、已经在注入，
    降级不引入新内容。
 9. **真模型没联调**：与 M3 相同；梦做轮会不会按提示词把 `corrected` 写成指针行，只有假模型 + 单测覆盖。
+10. **跨工作区的 slug 冲突**（复审补充）：`notes/` 是全局一份、不分工作区；两个工作区各自把一条正文
+    降级到**同一个 slug** 时，后一条永远被「绝不覆盖」拒（换 slug 才能收敛）。slug 目前由模型自拟，
+    没有强制带仓库特征。
+11. **近失指针被拒收**（复审 R1）：模型把格式写歪（单破折号、大写 `Notes/`、摘要超 120、整行超 160）
+    时不再静默退化成普通 replace，而是整批拒并给正确格式——原文安全，但这一条改写要多试一次。
+    可见的副作用：正文**以「详见」开头且提到 notes/ 或 wiki/** 的正常改写也会被这道守卫拦下。
+    `notes/` 孤儿文件回收与跨进程锁按复审 R3 留给 M5，不在本轮做。
 
 ### 14.5 M5 接入点
 
@@ -999,11 +1019,33 @@ updated: 2026-11-23
 | `pnpm run build` | exit 0（tsc + 运行时适配包 + 85 个功能包） |
 | `pnpm run typecheck:spec` | exit 0 |
 | `pnpm run check:style` | exit 0（2185 个文件全部通过） |
-| `npx vitest run --project unit src/packages/memory/tests` | exit 0；10 文件 / **148 条全过**（新增 `demote.spec.ts` 28 条，`verify.spec.ts` 夹具补字段、断言未改） |
+| `npx vitest run --project unit src/packages/memory/tests` | exit 0；10 文件 / **151 条全过**（`demote.spec.ts` 31 条，`verify.spec.ts` 夹具补字段、断言未改） |
 | `pnpm run build:ui` | exit 0 |
 | `pnpm run check:plugin` | exit 0（换包 e2e 17 PASS / 0 FAIL） |
-| `node scripts/memory-dream-test.mjs` | exit 0；**31 PASS / 0 FAIL**（M1/M2/M3 既有断言未改） |
+| `node scripts/memory-dream-test.mjs` | exit 0；**36 PASS / 0 FAIL**（既有 1–31 未改；32–36 是测试代理的 M4 探针，`95def4f4`） |
 
-降级单测覆盖的回归面（brief §9 清单）：指针解析 6 条、`writeNotesBody` 5 条、降级闸门 8 条、
-成功路径与类型 3 条、M3 bug 2 条、`demote` 候选 4 条；其中三条专门抓「notes 没写 / 覆盖」、
-「摘要不是原文」、「类型继承取错」。
+降级单测覆盖的回归面（brief §9 清单 + 复审 R1）：指针解析 6 条、`writeNotesBody` 5 条、降级闸门 8 条、
+近失指针与正向误伤 3 条、成功路径与类型 3 条、M3 bug 2 条、`demote` 候选 4 条；其中三条专门抓
+「notes 没写 / 覆盖」、「摘要不是原文」、「类型继承取错」。
+
+### 14.7 复审修订记录（round 2）
+
+> 第一轮独立审查（`.worktrees/m4-review.md`，task-10）结论：实现 / 测试 / 回归 0 条必须改；文档 1 条必须改；
+> 另有一条「近失指针」设计风险，lead 拍板必须修。修订口径见 brief §14 R1–R4（以 brief 为准），
+> 代码在 `188f215a`、测试在 `325fd887`、文档随本条提交。
+
+| 审查条目 | 处理 | 改动 | 回归 |
+| --- | --- | --- | --- |
+| 必须改 1：`src/packages/memory/README.md:9` 引用已不存在的 `MEMORY_SECTION_TEXT` | **已改** | 改成 `memorySectionText`，并补「渲染时拼 notes 绝对路径；路径由 `DSC_HOME` 一次定死、每次渲染不变，不影响前缀缓存」 | 文档事实性（`docs-check` 未新增路径违规） |
+| 建议改 1 / lead 拍板必须修：近失指针静默退化成普通 replace，可能丢原文 | **已改（R1）** | `planOperations` 指针分支后加窄守卫：`parsePointer === null` 且正文以「详见」开头且命中 `/(notes|wiki)[\\/]/iu` → 整批拒 + 正确格式；正则带 `i` 让大写 `Notes/` 也算近失（brief 示例正则没带 `i`，验收要求大写拒收，按验收实现） | `demote.spec.ts` 新增「单破折号近失拒 / 大写 Notes/ 近失拒（磁盘与 notes 不变）」「正文里正常的详见 docs/xxx 不误拒（行首 + 句中）」3 条 |
+| 建议改 2：`pointerText` 与 `parsePointer` 被写成无条件往返 | **已改** | §14.2 指针格式表改成「**在长度上限内**往返一致（超长时 `parsePointer` 返回 null，按普通正文处理并由近失守卫拒收）」 | 由既有「整行超 160 / 超长摘要不算指针」单测覆盖 |
+| 建议改 3：「六道闸门」与实际 7 条对不上 | **已改** | 概要设计 v7 行、D3 状态行与 §14.1 统一成「七道闸门」 | 无需测试（纯文案） |
+| 建议改 5：跨工作区 slug 冲突未列已知限制 | **已改** | §14.4 新增第 10 条 | — |
+| 建议改 6：`dreamPrompt()` 还是三步做法 | **已改** | 步骤串同步成「回顾 → 核对判定 → 消化队列 → 额度紧时降级」（`prompt.ts:144`），README 同步 | `dream.test.mjs` 既有断言全过；`memory-dream-test.mjs` 1–31 全绿 |
+| 建议改 7：`demote.spec.ts` 头注写「24 条」，实际 28 | **已改** | 头注改成 31 条并与实际对齐（新增 3 条后） | 实测 31 条通过 |
+| 建议改 8：`DemotedEntry.file` 只赋值未用、`notes` 变量名与目录同名 | **不做** | 属可读性清洁，不在本轮 brief R1/R2 范围；`file` 字段保留不删，供 M5 的 wiki 指针 / notes 回收用 | — |
+| 建议改 9：补 `cell.limit === 0` 与「同批两条不同 slug 都成功」边界测试 | **不做** | 不在本轮 brief R1/R2 范围；`limit === 0` 在真实路径被 `readCell` 夹到 ≥20，纯函数守卫已有；同批多 slug 成功路径可由现有 `demoted` 循环推断 | — |
+| 疑问 1：主回合也能触发降级，文档没明说 | **采纳（文档）** | §14.2「设置与提示词」补一句「触发来源：主回合 / 做梦轮 / 判定分支都会降级」；README 闸门段同口径 | — |
+| 疑问 2：降级候选挤占 5 条候选位 | **保留现状** | §14.4 第 7 条已列为已知限制；不再加单独限条（brief 未要求，冷却期缓解） | — |
+| 疑问 3：`POINTER_MAX_CHARS` 与「摘要 ≤120 + slug ≤64」不可兼得 | **保留现状** | brief 原文如此；格式不放松（R3），近失守卫会把超长组合拒掉并给出四个上限 | 近失拒收单测覆盖 |
+| R3：格式放宽、notes 孤儿回收、跨进程锁 | **不做** | 按 brief §14 R3 写进 §14.4 第 1/2/11 条，留给 M5 | — |
