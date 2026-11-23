@@ -28,6 +28,8 @@
 **坑二：策略性拒写会触发"连续三次失败就锁死"的熔断。**
 `memory/index.ts:358-362` 把 `!result.ok` 一律算作 `failedWrites += 1`，三次之后本回合所有写操作都被拒（`index.ts:329-331`）。写记忆降频之后，`fact` 被拒写是**正常路径**，不是失败；如果照原样累加，模型连写 `feedback` 都会被锁。改法：策略拒写走独立分支，不碰 `failedWrites`。
 
+**两条都已修（2026-11-23，M1 落地）**：坑一改成 `staleNotes` 按会话记、做梦写入静默重算（`packages/memory/index.ts` 的 `staleNotes` 与 `tailText`）；坑二在这次没触发（写记忆降频在 M2），但同源的「插件级全局计数」一并改成按会话的 `failedWrites: Map` / `wroteThisTurn: Set`。细节见 §11。
+
 ### 0.2 顺带确认的一件事（本来担心是坑，读完全是对的）
 
 `applyMemoryOperations` 全同步（`readFileSync` / `writeFileSync`），Node 单线程下不可被打断，所以"主会话写"和"做梦写"在同一进程内不会交错；跨进程有指纹 + 写前二次校验（`memory.ts:442-454`）。**这条并发不用担心**，不需要额外加锁。
@@ -478,6 +480,8 @@ updated: 2026-11-23
 
 ## 8 探针断言（M1 为主）
 
+> 落地后是 **15 条**（原 10 条 + 4 条修复回归 + 1 条 M1 硬边界），文件 `scripts/memory-dream-test.mjs`，实测 15/15 通过。逐条结果与实现依据见 §11.4。
+
 `scripts/memory-dream-test.mjs`，沿用 `memory-parity-test.mjs` 的写法（真内核 + 临时 HOME）：
 
 1. `dsc/turn-end` 后推进假时钟到 `idleMs`，`runDream` 被调用一次；`.dreams.json` 的 `count` 变 1。
@@ -512,3 +516,93 @@ updated: 2026-11-23
 - 每回合的 `snapshotGitStatus` 在大仓库上的实际耗时——没测，只在 dsc 仓库里跑过别的功能时观察过。
 - `routeForSession(dreamSession)` 在没有会话级模型状态时的回落值——读代码看是按全局默认，没实测。
 - dream 会话的 `usage` 记录进了 `usage.jsonl` 之后，桌面端「用量」面板会不会把它算进某个会话的账——没验证，可能需要按 `sid` 过滤。
+
+> 落地后更新：上述四条仍然成立（M1 没跑真模型、没开桌面面板）。新增的已知限制与未验证项统一记在 §11.5。
+
+---
+
+## 11 M1 实施记录（2026-11-23，已落地）
+
+> 本节是「设计稿 → 真实代码」的对照。§2–§5 写的是设计意图，与本节冲突时**以本节和代码为准**。
+
+### 11.1 提交与文件
+
+分支 `feat/memory-dreaming`，从 `dev` 拉出，共 9 个提交（未合并、未推送）：
+
+| 提交 | 内容 |
+| --- | --- |
+| `1c59fd2f` | `docs(memory)`：概要设计与详细设计入库 |
+| `b271341c` | `feat(memory)`：契约加 `DreamBrief`/`DreamRecord`，`MemoryService` 加三个方法，过期提醒按会话归属 |
+| `72a5c3a1` | `feat(memory-dream)`：新包骨架（节拍器 / runner / 提示词 / 装配 / 包级测试） |
+| `bbc764be` | `fix(memory)`：做梦写入不弹审批卡、写失败与直写计数按会话 |
+| `ccb0d60d` | `fix(memory-dream)`：收尾三条结算路径、锁锚点回收、忙集合、账本原子写 |
+| `36a81978` | `docs`：功能包计数（85 / 97 / 65）与记忆包说明 |
+| `83b2e7c8` | `test(memory-dream)`：集成探针 14 条 |
+| `1ba83fbc` | `fix(memory,memory-dream)`：M1 硬边界（禁 add、快照内唯一定位）与墙钟结算口径 |
+| `2ca66078` | `test(memory-dream)`：补第 15 条边界断言，探针 15/15 |
+| `df872c9b` | `docs(memory)`：回写本节的实施记录与实施状态 |
+
+实际规模：`src/` 约 1,600 行（含包级测试 298 行），探针约 1,180 行。比 §7 的 1,700 行预估少约 6%，主要是「不做 seek 历史会话」与「M1 不接候选集」省下来的。
+
+### 11.2 与设计稿的差异（实现为准）
+
+| 设计稿 | 实现 | 原因 |
+| --- | --- | --- |
+| `/memory dreams`、`/memory dream now` | 独立命令 `/dream now` / `/dream list` | 记忆包已经占了 `/memory`；跨包注册同一命令会撞名。`/memory dreams open` 留到 M2（读历史会话文件） |
+| `DreamBrief` 含 `pending`/`candidates`/`usage` | M1 只有 `cwd`/`sessionId`/`startedAt`/`cells` | M1 还没有队列与候选集；不提前定义用不上的字段，结构上留得住（加可选字段即可） |
+| `DreamRecord` 字段 `at/sessionFile/drained/candidates/verdicts` | `id/sessionId/cwd/startedAt/endedAt/outcome/ops/requests/inputTokens/outputTokens/file/error` | 同上；判定统计留到 M3 |
+| `deps` 不填 `onIdle` | **填了**，用来结算收尾 | `turn/end` 在 `loop.ts:386` 发出，而循环的 `finally`（`:398-418`）还在跑 git 聚合；在 `onIdle`（`:310`）结算才不会在会话还被用着时 `close()` |
+| 白名单 5 个（含 `wiki`） | M1 是 4 个（memory / session_search / read / grep） | `wiki` 工具要到 M5 才存在；先不给模型看一个不存在的名字 |
+| 账本 `~/.dsc/memory/.dreams.json` | 同路径；**写方在 memory-dream 包，读方在 memory 包** | 功能包之间禁止互相 import，服务契约又只加读入口；代价是形状在两处各有一份文档化说明 |
+| dream 会话落在「工作区记忆目录」 | 全局 `~/.dsc/memory/dreams/` | 可能在别的会话里触发；一致性优先。天然不进会话列表与 `session_search` 索引 |
+| 做梦写入走正常审批 | **做梦轮跳过审批卡** | 那张卡只渲染「当前查看会话」，做梦会话的卡用户看不见、必然 180 秒超时，还会把做梦节拍占死。补偿见 §11.3 第 3 条的硬边界 |
+| 包没有 `toggleable` 声明 | `package.json` 加 `"toggleable": true` | 设计本意是「插件中心能单独关掉做梦器」，不声明就拨不动 |
+
+### 11.3 六个关键实现点（改之前先看这几处）
+
+1. **收尾结算**（`memory-dream/runner.ts`）：`turn/end` 只记原因；`onIdle` 结算；墙钟到点 `cancel()` 后按 `endReason ?? 'aborted'` 立即结算；再挂 `maxMs + 15s` 宽限兜底。三条路谁先到算谁，`finally` 必跑（`endDream` → `session.close()` → 清旧文件）。
+2. **审批**（`memory/index.ts`）：`writeApproval && !isDreaming(scope.sessionId)`。做梦会话的审批卡没人看得见，跳过。
+3. **M1 硬边界**（`memory/index.ts` 的工具入口）：做梦轮禁止 `add`；`replace`/`remove` 的 `old_text` 必须在开工快照里唯一命中，否则整批拒。**它只管「范围」不管「数量与内容」**：批量 `operations` 仍可把快照里的条目逐条 `remove`，`replace` 的新内容也不受约束；这两样由 M2 的候选集（最多 5 条）与策略闸门收紧。这是 M2 候选集的收紧前身。
+4. **按会话的状态**：`staleNotes: Map`（过期提醒）、`failedWrites: Map`（连续失败熔断）、`wroteThisTurn: Set`（复盘跳过）。三样都只影响发起写入的那条会话。
+5. **锁锚点回收**（`runner.ts`）：日志截到 30 条时，连 `<名字>.jsonl.lock` 一起删，并清「日志已不在」的孤儿锁。
+6. **账本原子写**（`memory-dream/index.ts`）：同目录临时文件 + `renameSync`；写失败吞掉不影响这一轮的账。
+
+### 11.4 探针（15 条，实测全绿）
+
+`scripts/memory-dream-test.mjs`，临时 `DSC_HOME` + 假时钟 + 假模型，`mountPlugin` 装真插件：
+
+| # | 断言 | 结果 |
+| --- | --- | --- |
+| 1 | 空闲到点真跑一轮，`.dreams.json` 的 `count` 变 1 | ok |
+| 2 | 会话文件在 `$DSC_HOME/memory/dreams/`，`meta.cwd` 正确 | ok |
+| 3 | 系统提示含做梦指令与条目原文 | ok |
+| 4 | 工具名恰好 4 个（`wiki`/`bash` 都不在） | ok |
+| 5 | 白名单外被拒，理由进工具结果 | ok（正常接线走「未知工具」，守卫 deny 另用桥接钉住） |
+| 6 | `usage` 落 `usage.jsonl`，`sid` 是 dream 会话 id | ok |
+| 7 | `turn-start` 打断 → 记 `aborted`、不占轮次 | ok |
+| 8 | 超 30 条截断，正在写的那条保留 | ok |
+| 9 | `agent-status` 报 working 时不触发 | ok |
+| 10 | 当日上限后不再触发 | ok |
+| 11 | 做梦写入不弹审批；dream 会话的 `awaiting-approval` 不占忙集合 | ok |
+| 12 | 失败路径必调 `endDream`，`running` 锁释放，下一轮能起 | ok |
+| 13 | `.lock` 随日志回收，孤儿锁被清 | ok |
+| 14 | 做梦写失败不污染普通会话的失败计数 | ok |
+| 15 | 做梦轮禁 dd；快照外条目拒改、快照内条目可改 | ok |
+
+### 11.5 已知限制（M1 结束时仍然存在）
+
+1. **忙判定覆盖不到后台队友**：`subagent` 驱动的队友自己接 `emit`，不发 `dsc/turn-start`/`dsc/turn-end`/`dsc/agent-status`，所以 `working` 只看得到常驻 agent、审批与 ask/plan。做梦仍可能与正在干活的队友并发烧模型。M2 接线。
+2. **端点不上报 `usage` 时 `dreamMaxTurns` 不生效**：请求计数挂在 `usage` 事件上，没有它只剩 180 秒墙钟兜底。
+3. **守卫链整条替换 `ctx.guards`**：做梦轮只走白名单守卫，绕过模式（只读/计划）、沙箱与审批链。边界靠 §11.3 第 3 条的硬校验与额度硬拒兜底。
+4. **账本只在进程内原子**：同一 `~/.dsc` 同时开终端宿主与桌面宿主时，后写覆盖先写（丢 records 或把当日预算改回去）。
+5. **队友会话的计数键不清**：队友不发总线 `turn-end`，`failedWrites`/`wroteThisTurn` 里会留少量键；量小，但长跑宿主里只增不减。
+6. **墙钟强结算的代价**：到点立即 `close()` 时循环可能还在跑收尾，最多少一张「文件已更改」聚合卡，不影响这一轮记账。
+7. **桌面用量面板是否把 dream 的 usage 行算进某条会话**：未验证，`sid` 已按 dream 会话 id 写，事后可按 `sid` 过滤。
+8. **真模型调用没跑过**：所有验证都是假模型；「模型读到做梦提示后按四步改记忆」的质量没测。M5 的效果验收（跨来源题）会补这一层。
+
+### 11.6 M2/M3 的接入点
+
+- 候选集：`DreamBrief` 加可选 `candidates`，在 `beginDream` 里调用新纯函数（`memory-verify.ts` / `memory-origin.ts`）算出；`dreaming` 状态里加 `keys: Set<string>`；工具入口已有的「开工快照唯一定位」分支换成「候选键集命中」，位置不变。
+- 待沉淀队列：新 `memory-pending.ts`（`.pending.json`），写入点是工具入口的「做梦轮禁止 add」分支——把它改成「入队」；`beginDream` 一次取最多 20 条填进 `brief.pending`，`endDream` 按本轮实际消化标记。
+- 写记忆降频：工具的 `run()` 里继续用 `failedWrites: Map`，但策略拒写不进这个计数（坑二）。
+- 账本：`DreamRecord` 加可选 `drained`/`verdicts`，读侧对未知字段宽容，版本号不用动。
