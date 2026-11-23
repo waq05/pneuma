@@ -1,5 +1,5 @@
 /**
- * M5 知识库存储层（`memory-wiki.ts`）的包级单测：覆盖 brief §9 的 10 组，45 条。
+ * M5 知识库存储层（`memory-wiki.ts`）的包级单测：覆盖 brief §9 的 10 组 + 审查回归，47 条。
  *
  * 钉这些事：
  *   1. `renderWikiPage` / `parseWikiPage` 往返一致（中文 slug、行内 links、块状 sources、CRLF）；
@@ -368,6 +368,31 @@ describe('writeWikiPage', () => {
     expect(snapshotOf(wiki.wikiDirOf(cwd))).toEqual(before)
   })
 
+  test('front matter 被外部改坏后 write 能重建（旧原文留 .bak 副本）', () => {
+    writeOk(input())
+    const file = wiki.wikiFileOf(cwd, 'pnpm-构建口径')
+    const broken = readFileSync(file, 'utf8').replace(
+      'summary: 构建与检查的先后顺序',
+      'summary 错了: 构建与检查的先后顺序',
+    )
+    writeFileSync(file, broken, 'utf8')
+    // 坏页 read 不回来、bump 也同步不了 hash：旧的「先 read 一次再改」是死路
+    expect(wiki.readWikiPage(cwd, 'pnpm-构建口径')).toBeNull()
+    wiki.bumpWikiRead(cwd, 'pnpm-构建口径', NOW)
+    const result = wiki.writeWikiPage(cwd, input({ body: '## 结论\n重建之后的正文。' }), LIMITS, NOW)
+    expect(result.ok).toBe(true)
+    expect(result.notes).toContain('原页已损坏')
+    const raw = readFileSync(file, 'utf8')
+    expect(wiki.parseWikiPage(raw)).not.toBeNull()
+    expect(raw).toContain('重建之后的正文')
+    expect(wiki.readWikiLedger(cwd).entries['pnpm-构建口径']?.hash).toBe(sha16(raw))
+    expect(wiki.readWikiIndexLines(cwd, 30)).toHaveLength(1)
+    // 旧原文没有静默丢：它在同目录的 .bak 里
+    const backups = readdirSync(wiki.wikiDirOf(cwd)).filter((name) => name.startsWith('pnpm-构建口径.md.bak.'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(wiki.wikiDirOf(cwd), backups[0]), 'utf8')).toBe(broken)
+  })
+
   test('写盘失败（知识库目录位置被同名文件占着）→ ok:false 且占位文件不变', () => {
     const dir = wiki.wikiDirOf(cwd)
     mkdirSync(dirname(dir), { recursive: true })
@@ -419,7 +444,7 @@ describe('刹车', () => {
 
   test('总字节超 totalBytes → 拒，目录与索引不变', () => {
     writeOk(input({ slug: '页一', body: '第一页正文。' }))
-    const used = wiki.wikiStatOf(cwd).bytes
+    const used = wiki.wikiStatOf(cwd, true).bytes
     const before = snapshotOf(wiki.wikiDirOf(cwd))
     const result = wiki.writeWikiPage(
       cwd,
@@ -460,7 +485,7 @@ describe('rebuildWikiIndex', () => {
     expect(info.pages).toBe(1)
     expect(info.lines).toBe(1)
     expect(wiki.readWikiIndexLines(cwd, 30)).toHaveLength(1)
-    expect(wiki.wikiStatOf(cwd).brokenPages).toBe(1)
+    expect(wiki.wikiStatOf(cwd, true).brokenPages).toBe(1)
   })
 
   test('原子写：不留临时文件、空知识库也写出一份空索引', () => {
@@ -518,7 +543,7 @@ describe('archiveWikiPage', () => {
     expect(Buffer.byteLength(readFileSync(archivedPath, 'utf8'), 'utf8')).toBe(beforeBytes)
     expect(wiki.readWikiIndexLines(cwd, 30)).toEqual([])
     expect(wiki.readWikiLedger(cwd).entries['pnpm-构建口径']).toBeUndefined()
-    expect(wiki.wikiStatOf(cwd).archived).toBe(1)
+    expect(wiki.wikiStatOf(cwd, true).archived).toBe(1)
   })
 
   test('重复归档 → 回执说已经在归档里，归档仍只有一份', () => {
@@ -529,6 +554,24 @@ describe('archiveWikiPage', () => {
     expect(again.error ?? '').toContain('已经归档')
     const names = readdirSync(wiki.wikiArchiveDirOf(cwd))
     expect(names).toEqual(['pnpm-构建口径.md'])
+  })
+
+  test('同一 slug 同一 now 连续归档 3 次：三份都在，内容各是第几版（不覆盖）', () => {
+    for (const version of [1, 2, 3]) {
+      writeOk(input({ body: `第 ${String(version)} 版正文。` }))
+      expect(wiki.archiveWikiPage(cwd, 'pnpm-构建口径', NOW).ok).toBe(true)
+    }
+    const archiveDir = wiki.wikiArchiveDirOf(cwd)
+    const names = readdirSync(archiveDir).sort()
+    expect(names).toEqual([
+      'pnpm-构建口径.1700000000000-1.md',
+      'pnpm-构建口径.1700000000000.md',
+      'pnpm-构建口径.md',
+    ])
+    const contents = names.map((name) => readFileSync(join(archiveDir, name), 'utf8'))
+    expect(contents[0]).toContain('第 3 版正文')
+    expect(contents[1]).toContain('第 2 版正文')
+    expect(contents[2]).toContain('第 1 版正文')
   })
 
   test('归档不存在的页 → 回执说不存在', () => {
@@ -616,7 +659,7 @@ describe('wikiStatOf', () => {
     expect(stat.archived).toBe(1)
     expect(stat.indexLines).toBe(1)
     expect(stat.indexBytes).toBe(Buffer.byteLength(indexRaw(), 'utf8'))
-    expect(wiki.wikiStatOf(cwd).enabled).toBe(false)
+    expect(wiki.wikiStatOf(cwd, false).enabled).toBe(false)
   })
 
   test('workspaceKey 与 memory.ts 的实现同口径（防两份算法漂移）', () => {

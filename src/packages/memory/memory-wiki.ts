@@ -50,7 +50,7 @@
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import type { WikiPageInput, WikiPageView, WikiStat } from '../../contract/memory.js'
 import { dscPath } from '../../core/path-policy.js'
 import { isNotesSlug } from './memory-demote.js'
@@ -736,8 +736,14 @@ function overlapScore(left: Set<string>, right: Set<string>): number {
  * 总量刹车触发时挑最像的几页：按 title + summary + slug 的字符二元组重叠度排序，
  * 平手按 slug 升序。一个都不重叠时退化成按 slug 取前三（至少让模型看见盘上有什么）。
  * 绝不抛错——回吐候选是帮忙，不是这次写入的前提。
+ *
+ * 导出给调用方复用（`write` 的总量刹车与 `read` 未命中回执同一套排序，避免 B 再抄一份）：
+ *
+ * ```ts
+ * const candidates = similarPages(listWikiPages(cwd), { slug, title: '', summary: '', sources: [], body: '' }, 3)
+ * ```
  */
-function similarPages(pages: readonly WikiPageView[], page: WikiPageInput, limit: number): string[] {
+export function similarPages(pages: readonly WikiPageView[], page: WikiPageInput, limit: number): string[] {
   const target = bigramsOf(`${page.title}${page.summary}${page.slug}`)
   const ranked = pages
     .filter((candidate) => candidate.slug !== page.slug)
@@ -749,6 +755,23 @@ function similarPages(pages: readonly WikiPageView[], page: WikiPageInput, limit
   return ranked.slice(0, limit).map((row) => row.slug)
 }
 
+/** 坏页重建时给旧原文留的副本文件名：`<页>.md.bak.<毫秒>`，同名再撞就追加 `-<n>`。 */
+function backupBrokenPage(file: string, raw: string): string {
+  const base = `${file}.bak.${String(Date.now())}`
+  let target = base
+  let index = 0
+  while (existsSync(target) && index < 1000) {
+    index += 1
+    target = `${base}-${String(index)}`
+  }
+  try {
+    writeFileSync(target, raw, 'utf8')
+    return target
+  } catch {
+    return ''
+  }
+}
+
 /**
  * 写一页（新建或覆盖）。
  *
@@ -756,10 +779,16 @@ function similarPages(pages: readonly WikiPageView[], page: WikiPageInput, limit
  *   1. 结构校验（不通过原样回执，一个字节都不写）；
  *   2. 单页字节上限；
  *   3. 死链：links 指向的页必须已存在（D6 的规矩，在存储层执行）；
- *   4. 外部改动检测：页已存在时，磁盘 hash 必须等于台账里记的那一号；不等或台账没这页
- *      → 拒，让模型先 `read` 一次（read 会把台账 hash 同步成磁盘现状）；
+ *   4. 外部改动检测：页已存在且**读得出来**时，磁盘 hash 必须等于台账里记的那一号；不等
+ *      或台账没这页 → 拒，让模型先 `read` 一次（read 会把台账 hash 同步成磁盘现状）。
+ *      **坏页例外**：front matter 被外部改坏后 `read` 永远读不回来、hash 也永远同步不了，
+ *      此时允许 write 直接重建（重建前把旧原文另存 `<页>.md.bak.<毫秒>`，不静默丢内容）；
  *   5. 总量：按「其它页字节 + 这一页字节」算，超页数 / 超总字节整页不写，回吐最像的页；
  *   6. 原子写页面 → 更新台账 → 重算索引。
+ *
+ * 安检（`scanThreat`）**不在这里做**：调用方要对 title / summary / sources / body **四样
+ * 一起**过一遍再调本函数——sources 会原样落进 front matter，`wiki read` 时整页原文又回到
+ * 模型，漏检它等于开了个绕过口。
  *
  * 任何异常都折成 `ok:false`，不向调用方抛；拒收时页面与索引保持原样（死链 / 刹车 /
  * 外部改动检测都在写之前）。
@@ -801,24 +830,39 @@ export function writeWikiPage(
   }
   const file = wikiFileOf(cwd, page.slug)
   const ledger = readWikiLedger(cwd)
-  const existing = existsSync(file)
-  if (existing) {
+  let backupPath = ''
+  if (existsSync(file)) {
     let raw: string
     try {
       raw = readFileSync(file, 'utf8')
     } catch (error) {
       return { ok: false, error: `wiki/${page.slug}.md 读不出来：${messageOf(error)}`, notes: '' }
     }
-    const known = ledger.entries[page.slug]
-    if (known === undefined) {
-      return {
-        ok: false,
-        error: `wiki/${page.slug}.md 在磁盘上有，但台账里没有它的记录（可能是手动放进去的）。先 wiki read 一次再改`,
-        notes: '',
+    const parsedDisk = parseWikiPage(raw)
+    const readable = parsedDisk !== null && parsedDisk.meta.slug === page.slug
+    if (!readable) {
+      // 坏页例外（M2）：readWikiPage 返回 null、bumpWikiRead 也不同步 hash，走「先 read 一次」
+      // 是条死路。这里允许直接重建，但先把旧原文留一份 .bak——用户的编辑永远优先，不许静默丢。
+      backupPath = backupBrokenPage(file, raw)
+      if (backupPath === '') {
+        return {
+          ok: false,
+          error: `wiki/${page.slug}.md 已经损坏（front matter 读不出来），想重建但旧内容备份失败；先 wiki archive 归档再重建`,
+          notes: '',
+        }
       }
-    }
-    if (known.hash !== contentHash(raw)) {
-      return { ok: false, error: '这一页被外部改过（编辑器/别的进程），先 wiki read 一次再改', notes: '' }
+    } else {
+      const known = ledger.entries[page.slug]
+      if (known === undefined) {
+        return {
+          ok: false,
+          error: `wiki/${page.slug}.md 在磁盘上有，但台账里没有它的记录（可能是手动放进去的）。先 wiki read 一次再改`,
+          notes: '',
+        }
+      }
+      if (known.hash !== contentHash(raw)) {
+        return { ok: false, error: '这一页被外部改过（编辑器/别的进程），先 wiki read 一次再改', notes: '' }
+      }
     }
   }
   const scanned = scanPages(cwd)
@@ -877,9 +921,10 @@ export function writeWikiPage(
           reads: previous?.reads ?? 0,
         }
       : { ...parsed.meta, bytes, reads: previous?.reads ?? 0 }
+  const rebuilt = backupPath === '' ? '' : `；原页已损坏读不出来，旧内容备份在 wiki/${basename(backupPath)}`
   return {
     ok: true,
-    notes: `已写页 wiki/${page.slug}.md（${String(page.sources.length)} 源，${String(bytes)} 字节）`,
+    notes: `已写页 wiki/${page.slug}.md（${String(page.sources.length)} 源，${String(bytes)} 字节）${rebuilt}`,
     page: view,
   }
 }
@@ -901,9 +946,35 @@ function archivedCount(cwd: string): number {
 }
 
 /**
+ * 归档文件名找空位：`<slug>.md` → `<slug>.<stamp>.md` → `<slug>.<stamp>-1.md` → …
+ *
+ * 为什么不用「查一次 `<slug>.md`、冲突就用 `<slug>.<stamp>.md`」：同一毫秒（假时钟、系统
+ * 时钟回拨、VM 调时）第二次归档会撞上 `<slug>.<stamp>.md`，第三次直接 rename 覆盖第二份
+ * ——等于删掉一版证据，违背「只移不删」。所以这里一路找到第一个不存在的名字，绝不覆盖。
+ */
+function freeArchivePath(archiveDir: string, slug: string, stamp: number): string {
+  const plain = join(archiveDir, `${slug}.md`)
+  if (!existsSync(plain)) return plain
+  for (let index = 0; index < 1000; index += 1) {
+    const candidate =
+      index === 0
+        ? join(archiveDir, `${slug}.${String(stamp)}.md`)
+        : join(archiveDir, `${slug}.${String(stamp)}-${String(index)}.md`)
+    if (!existsSync(candidate)) return candidate
+  }
+  // 极端情况（同毫秒同名已有一千份）：退回随机后缀，仍然一个字节都不覆盖
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const candidate = join(archiveDir, `${slug}.${String(stamp)}-${Math.random().toString(36).slice(2, 10)}.md`)
+    if (!existsSync(candidate)) return candidate
+  }
+  throw new Error('归档目录里同名文件太多，找不到空位')
+}
+
+/**
  * 归档一页：文件移进 `.archive/`，从台账与索引里摘掉。**只移不删**，归档过的页永远能翻回。
  *
- * 同 slug 再归档一次时用 `<slug>.<时刻>.md` 另存，绝不覆盖上一份归档——那等于删掉证据。
+ * 同名文件冲突时按 `<slug>.md` → `<slug>.<时刻>.md` → `<slug>.<时刻>-<n>.md` 找到第一个
+ * 空位再 rename；同一毫秒里归档多次也不会覆盖上一份——那等于删掉证据。
  * 页面不存在 / 已经归档过，分别给可操作的回执。
  */
 export function archiveWikiPage(cwd: string, slug: string, now: number): WikiArchiveResult {
@@ -922,7 +993,7 @@ export function archiveWikiPage(cwd: string, slug: string, now: number): WikiArc
   let target = join(archiveDir, `${slug}.md`)
   try {
     mkdirSync(archiveDir, { recursive: true })
-    if (existsSync(target)) target = join(archiveDir, `${slug}.${String(stamp)}.md`)
+    target = freeArchivePath(archiveDir, slug, stamp)
     renameSync(file, target)
   } catch (error) {
     return { ok: false, error: `归档 wiki/${slug}.md 失败：${messageOf(error)}` }
@@ -942,9 +1013,10 @@ export function archiveWikiPage(cwd: string, slug: string, now: number): WikiArc
  * `/memory wiki stat` 与工具侧 `stat` 的读数。
  *
  * @param cwd - 工作目录。
- * @param enabled - 知识库开关（由配置传入；存储层不知道设置，默认按关着报）。
+ * @param enabled - 知识库开关（**必填**：由调用方从配置传入）。存储层不知道设置，不给默认值
+ *   是为了让漏传在 `tsc` 阶段就红，而不是让 stat 静默报「关着」。
  */
-export function wikiStatOf(cwd: string, enabled: boolean = false): WikiStat {
+export function wikiStatOf(cwd: string, enabled: boolean): WikiStat {
   const scanned = scanPages(cwd)
   const index = indexInfo(cwd)
   return {
@@ -963,6 +1035,9 @@ export function wikiStatOf(cwd: string, enabled: boolean = false): WikiStat {
  *
  * 为什么 read 要同步 hash：用户用编辑器手改过页面后，模型读一遍就等于「我认了现状」，
  * 下一次 write 才不会被外部改动检测挡住。写台账失败不影响这次 read 的结果（吞掉）。
+ *
+ * 坏页（front matter 读不出来）不在这里同步：它本来就 `read` 不到，修它的路是
+ * `write` 直接重建（坏页允许覆盖，旧原文留 `.bak`）或 `archive` 归档后重建。
  */
 export function bumpWikiRead(cwd: string, slug: string, now: number): void {
   if (!isWikiSlug(slug)) return
