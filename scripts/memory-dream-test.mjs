@@ -13,7 +13,7 @@
  * 的回归面。
  *
  * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充，16～20 钉 M2 的
- * 主回合降频与待沉淀队列语义，21～26 钉 M3 的核对候选、判定与出处台账）：
+ * 主回合降频与待沉淀队列语义，21～29 钉 M3 的核对候选、判定与出处台账）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
@@ -71,6 +71,17 @@
  *  26. 核对判定的作用域与互斥：非做梦会话调 `verdicts` 被拒；做梦会话同时给
  *      `operations` / `verdicts`（或 `action` / `verdicts`）被拒，单给 `verdicts` 才走到
  *      候选校验（`index.ts:918-921`、`:695-700`）。
+ *  27. 复审 R1 回归：真实 `.usage.json` 形状（未引用条目是 `{count:0,last:0,injected:N}`）
+ *      下，`injected>=3` 的条目算 dead-weight（不是 stale）、`injected:0` 且无出处的算
+ *      stale、`injected:1` + 1 小时内出处的算 fresh；三类各 1 条
+ *      （`memory-verify.ts` 的分类顺序改成 dead-weight → stale → fresh，`lastRef` 不再
+ *      拿 `usage.last` 冒充「最后动过」）；
+ *  28. 复审 R2 回归：同一格里「A 是 B 的子串」时，`verdicts` 用短条**整条正文**全等能
+ *      判定成功（不再「命中多条」）；用两条共有的片段则被拒，回执提示「请用整条候选正文
+ *      （全等）再写一次」（`index.ts` 的 `runVerdicts` 先全等再子串）；
+ *  29. 复审 R2 回归：global 与 workspace 各一条**完全同正文**时，`verdicts` 不带 `target`
+ *      被拒并列出涉及的格子；带 `target: 'workspace'` 只判 workspace 那条，global 那条
+ *      仍在、`.verify.json` 只记 workspace 的 key。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -1673,7 +1684,7 @@ await assertion(20, '复盘默认关：配置读出 false、满轮数不起复�
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 八、M3 核对候选、判定与出处台账（第 21～26 条）
+ * 八、M3 核对候选、判定与出处台账（第 21～29 条）
  *
  * 这一节全部走「真 memory 插件 + 真 beginDream/endDream/memory 工具 + 假模型」：
  * 候选是插件按真盘算的，判定经真工具的 `verdicts` 分支落盘，台账由真 endDream 写。
@@ -2089,6 +2100,168 @@ await assertion(26, '非做梦会话调 verdicts 被拒；做梦会话 operation
     await mem.cleanup()
   }
   return detail
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 八·二、M3 复审回归（第 27～29 条）
+ *
+ * 第一轮审查判 FAIL 的两条必须改（候选分类用的 usage 形状不真实、嵌套/跨格正文无法定位）。
+ * 这三条只钉修复后的**外部可观察行为**：分类 reason、判定回执、盘上条目与台账内容。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 27. 复审 R1 回归：真实 .usage.json 形状（{count:0,last:0,injected:N}）下的候选分类
+await assertion(27, 'R1 回归：真实 usage 形状下 injected≥3 算 dead-weight（不是 stale）、injected:0 无出处算 stale、injected:1+1 小时内出处算 fresh', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const heavyText = '死重条目：从没被引用、但注入过 5 轮'
+  const staleText = '陈旧条目：没出处也没用量，只能按 0 算很久没动'
+  const freshText = '新鲜条目：刚写进来、注入过 1 轮还没被引用'
+  for (const text of [heavyText, staleText]) {
+    const written = mem.service.write([{ target: 'workspace', action: 'add', content: text }], workspace)
+    assert.equal(written.ok, true, `种子条目「${text}」应写入成功，实际 ${JSON.stringify(written)}`)
+  }
+  const freshReply = await runUserMemory(mem, { target: 'workspace', action: 'add', type: 'feedback', content: freshText })
+  assert.ok(freshReply.includes('已更新'), `新鲜条目应直写成功，实际「${freshReply.slice(0, 80)}」`)
+  // 真实台账形状：没被引用过的条目 `last` 恒为 0（`bumpInjected` 只动 injected 维），
+  // 「最后动过」只能由出处台账给。旧实现把 `usage.last ?? origin.at ?? 0` 当最后时刻，
+  // 于是所有没被引用过的条目都先命中 stale，dead-weight 永远出不来。
+  writeUsage({
+    [keyOf('workspace', heavyText)]: { count: 0, last: 0, injected: 5, lastInjected: clock.now - 3_600_000 },
+    [keyOf('workspace', staleText)]: { count: 0, last: 0, injected: 0, lastInjected: 0 },
+    [keyOf('workspace', freshText)]: { count: 0, last: 0, injected: 1, lastInjected: clock.now - 1_800_000 },
+  })
+  // 把「现在」推离写入时刻 30 分钟：新鲜照样成立（阈值 24 小时），但不再是「同一毫秒」的边界。
+  clock.now += 30 * 60 * 1000
+  const brief = mem.service.beginDream({ sessionId: 'probe-27-candidates', cwd: workspace })
+  try {
+    const reasonOf = (text) => brief.candidates.find((candidate) => candidate.text === text)?.reason
+    assert.equal(reasonOf(heavyText), 'dead-weight', `注入 5 轮零引用应算死重（不是 stale），实际「${String(reasonOf(heavyText))}」`)
+    assert.equal(reasonOf(staleText), 'stale', `没出处、injected:0 应算陈旧，实际「${String(reasonOf(staleText))}」`)
+    assert.equal(reasonOf(freshText), 'fresh', `injected:1 + 1 小时内出处应算新鲜，实际「${String(reasonOf(freshText))}」`)
+    const counts = { 'dead-weight': 0, stale: 0, fresh: 0 }
+    for (const candidate of brief.candidates) counts[candidate.reason] += 1
+    assert.deepEqual(counts, { 'dead-weight': 1, stale: 1, fresh: 1 }, `三类候选应各 1 条，实际 ${JSON.stringify(counts)}`)
+    assert.equal(brief.candidates.length, 3, `候选总数应是 3 条，实际 ${String(brief.candidates.length)} 条`)
+    const freshCandidate = brief.candidates.find((candidate) => candidate.text === freshText)
+    assert.equal(freshCandidate?.origin !== undefined, true, '新鲜候选应带出处（它的分类就靠出处时刻）')
+    return 'usage={count:0,last:0,injected:5}→dead-weight；{count:0,last:0,injected:0}+无出处→stale；{count:0,last:0,injected:1}+30 分钟前出处→fresh；三类各 1 条'
+  } finally {
+    mem.service.endDream()
+    await mem.cleanup()
+  }
+})
+
+// 28. 复审 R2 回归：嵌套正文（短条是长条的子串）先全等再子串
+await assertion(28, 'R2 回归：嵌套正文用短条整条正文能判定成功；用两条共有的片段被拒并提示「用整条候选正文（全等）再写一次」', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  // 长条正文完整包含短条：子串匹配同时命中两条，全等匹配只命中短条。
+  const shortText = '构建一律用 pnpm'
+  const longText = '构建一律用 pnpm，Node 24 也支持'
+  // 公共片段必须**不等于**任何一条的整条正文：若拿短条的整条正文当片段，新逻辑会按全等
+  // 判给短条（这正是修复要的行为），验不到「片段被拒」那一面。
+  const commonFragment = '一律用 pnpm'
+  for (const text of [shortText, longText]) {
+    const written = mem.service.write([{ target: 'workspace', action: 'add', content: text }], workspace)
+    assert.equal(written.ok, true, `种子条目「${text}」应写入成功，实际 ${JSON.stringify(written)}`)
+  }
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-nested-exact', { verdicts: [{ old_text: shortText, verdict: 'confirmed' }] }),
+      memoryStep('call-nested-fragment', { verdicts: [{ old_text: commonFragment, verdict: 'confirmed' }] }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const texts = captured.captured.brief?.candidates.map((candidate) => candidate.text) ?? []
+    assert.ok(texts.includes(shortText) && texts.includes(longText), `两条嵌套正文都应进候选，实际 ${JSON.stringify(texts)}`)
+    const exactText = String(toolRowOf(rows, 'call-nested-exact').text)
+    assert.match(exactText, /核对完成：确认 1 条、纠正 0 条、删除 0 条/u, `短条整条正文应判定成功（不再「命中多条」），实际「${exactText.slice(0, 140)}」`)
+    const fragmentText = String(toolRowOf(rows, 'call-nested-fragment').text)
+    assert.match(fragmentText, /同时命中 2 条候选/u, `公共片段应被拒并说明命中多条，实际「${fragmentText.slice(0, 160)}」`)
+    assert.match(fragmentText, /整条候选正文（全等）/u, '拒绝回执应给出可操作提示：用整条候选正文（全等）再写一次')
+    const verify = readVerifyLedger()
+    const confirmed = verify === null ? [] : Object.values(verify.entries).filter((item) => item.verdict === 'confirmed')
+    assert.equal(confirmed.length, 1, `只有被接受的那条 confirmed 应进 .verify.json，实际 ${String(confirmed.length)} 条`)
+    assert.equal(readLedger()?.records?.at(-1)?.verdicts?.confirmed, 1, '账本应只记 1 条确认（被拒的片段不算）')
+    return `短条「${shortText}」整条正文→确认 1 条；公共片段「${commonFragment}」→「同时命中 2 条候选，请用整条候选正文（全等）再写一次」；.verify.json 只记 1 条`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 29. 复审 R2 回归：跨格完全同正文，靠可选 target 消歧
+await assertion(29, 'R2 回归：global 与 workspace 同一条正文时，verdicts 不带 target 被拒并列出格子；带 target=workspace 只判 workspace 那条', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const sameText = '提交信息用中文写'
+  for (const target of ['global', 'workspace']) {
+    const written = mem.service.write([{ target, action: 'add', content: sameText }], workspace)
+    assert.equal(written.ok, true, `${target} 的种子应写入成功，实际 ${JSON.stringify(written)}`)
+  }
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-cross-no-target', { verdicts: [{ old_text: sameText, verdict: 'confirmed' }] }),
+      memoryStep('call-cross-target', { verdicts: [{ old_text: sameText, target: 'workspace', verdict: 'confirmed' }] }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const brief = captured.captured.brief
+    const sameCandidates = (brief?.candidates ?? []).filter((candidate) => candidate.text === sameText)
+    assert.equal(sameCandidates.length, 2, `两格的同正文条目都应是候选，实际 ${String(sameCandidates.length)} 条`)
+    assert.deepEqual(
+      [...new Set(sameCandidates.map((candidate) => candidate.target))].sort(),
+      ['global', 'workspace'],
+      '候选应覆盖 global 与 workspace 两格',
+    )
+    const noTargetText = String(toolRowOf(rows, 'call-cross-no-target').text)
+    assert.match(noTargetText, /请带 target 指明哪一格/u, `不带 target 应被拒并提示带 target，实际「${noTargetText.slice(0, 180)}」`)
+    assert.ok(
+      noTargetText.includes('全局') && noTargetText.includes('本工作区'),
+      `回执应列出涉及的格子（全局、本工作区），实际「${noTargetText.slice(0, 180)}」`,
+    )
+    const targetText = String(toolRowOf(rows, 'call-cross-target').text)
+    assert.match(targetText, /核对完成：确认 1 条、纠正 0 条、删除 0 条/u, `带 target=workspace 应判定成功，实际「${targetText.slice(0, 140)}」`)
+    // 只判了 workspace 那条：global 仍在盘上，.verify.json 只记 workspace 的 key。
+    const cellsNow = mem.service.cells(workspace)
+    const globalEntries = cellsNow.find((cell) => cell.target === 'global')?.entries ?? []
+    const workspaceEntries = cellsNow.find((cell) => cell.target === 'workspace')?.entries ?? []
+    assert.equal(globalEntries.some((entry) => memoryLib.entryText(entry) === sameText), true, 'global 那条不该被动')
+    assert.equal(workspaceEntries.some((entry) => memoryLib.entryText(entry) === sameText), true, 'workspace 那条也不该被删（confirmed 不改盘）')
+    const verify = readVerifyLedger()
+    assert.ok(verify !== null, '.verify.json 应已落盘')
+    const keys = Object.keys(verify.entries)
+    assert.equal(keys.length, 1, `.verify.json 只应记 workspace 那条，实际 ${JSON.stringify(keys)}`)
+    assert.equal(keys[0], keyOf('workspace', sameText), `.verify.json 的 key 应是 workspace 的条目指纹，实际 ${String(keys[0])}`)
+    assert.equal(verify.entries[keyOf('global', sameText)], undefined, 'global 那条不该进 .verify.json')
+    const history = verify.history.filter((item) => item.text === sameText)
+    assert.equal(history.length, 1, 'history 只应有一条判定流水')
+    assert.equal(history[0]?.target, 'workspace', `history 的 target 应是 workspace，实际 ${String(history[0]?.target)}`)
+    return `两格同正文都在候选；不带 target→「请带 target 指明哪一格」（列出全局、本工作区）；带 target=workspace→确认 1 条，global 仍在、.verify.json 只有 workspace 的 key`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
