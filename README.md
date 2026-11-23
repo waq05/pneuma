@@ -181,7 +181,7 @@ numa config show              # 查看当前生效的端点/模型/key 来源（
 
 首启会在 `~/.dsc/profiles/default/` 铺一份 profile（已有就不动）。把一个改过的功能包放进
 `~/.dsc/profiles/default/node_modules/@pneuma/<id>` 再重启，就顶替应用里那份，不用重新打包：
-64 个功能包支持这样覆盖；`llm` / `session` / `tools` / `approval` 这 19 个核心包声明为 pinned，
+65 个功能包支持这样覆盖；`llm` / `session` / `tools` / `approval` 这 19 个核心包声明为 pinned，
 不认覆盖，profile 里放同名副本时会告警并写清哪一份不生效。核心契约包 `@pneuma/runtime` 同样跟应用走。
 `numa plugin list` 的每一行会标出现在到底用的是谁：`← profile 覆盖`，或者 pinned 让路时那句说明。
 删掉一个可选包后应用照常启动，插件中心把那一行标成缺包。
@@ -249,7 +249,7 @@ src/core/           自研引擎（零 UI 依赖）
 src/adapter/        core 事件 → 快照投影（transcript 折叠 + core-runtime）
 src/contract.ts     UI ⇄ 运行时 的中性契约（DscRuntime）
 src/host/kernel.ts  内核装配器：建 Context、挂应用自带的行、挂外部插件（103 行）
-src/packages/       96 个包：84 个功能包（含 20 个界面单元、界面骨架与渲染器）+ 12 个库包（package.json + cordis.patch.yml + index.ts）
+src/packages/       97 个包：85 个功能包（含 20 个界面单元、界面骨架与渲染器）+ 12 个库包（package.json + cordis.patch.yml + index.ts）
 src/packages/tui/app/  ink UI（App/ChatView/Composer/ToolCard/ApprovalCard/SessionPicker/StatusBar）
 desktop/            Electron 桌面端：主进程 + 独立运行时子进程；界面就是插件壳（旧渲染层已删除）
 ui-shell/           桌面与手机共用的界面壳（插件化：布局 + 基元 + 官方界面插件；产物落 lib/ui/assets）
