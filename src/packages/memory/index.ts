@@ -574,6 +574,16 @@ export const memoryPlugin: Plugin.Object = {
               touched: [],
             }
           }
+          // 5. 这条队列项本批已经写过了（R3）：`taken` 会挡住第二次，但回执不能误导模型
+          //    以为「不在队列里」而换个写法重试。
+          const alreadyTaken = pending.find((item) => {
+            if (!taken.has(item.id) || item.target !== op.target) return false
+            const text = normalizeText(item.content)
+            return text === content || content.includes(text)
+          })
+          if (alreadyTaken !== undefined) {
+            return { block: '这条队列项本批已经写过了，不用重复写。', consumed: [], touched: [] }
+          }
           return {
             block: '做梦轮只新增队列里的事实，这条不在队列里（或格子不对）——队列之外的条目这一轮不写，留着下次再说。',
             consumed: [],
@@ -588,25 +598,36 @@ export const memoryPlugin: Plugin.Object = {
             touched: [],
           }
         }
-        const hits = snapshot.filter((item) => item.text.includes(oldText))
-        if (hits.length === 0) {
-          return { block: `你要改的这句不在这一轮的候选里（命中 0 条）：「${oldText}」`, consumed: [], touched: [] }
-        }
-        if (hits.length > 1) {
+        // R2：只在 `op.target` 这一格的快照里数命中——跨格完全同正文时，另一格那条不该
+        // 让这一格的定位失败。先找整条全等（嵌套正文的唯一解），再退回子串。
+        const sameTarget = snapshot.filter((item) => item.target === op.target)
+        const exactHits = sameTarget.filter((item) => item.text === oldText)
+        let hit: { target: MemoryTarget; entry: string; text: string; key: string }
+        if (exactHits.length === 1) {
+          hit = exactHits[0] as { target: MemoryTarget; entry: string; text: string; key: string }
+        } else if (exactHits.length > 1) {
           return {
-            block: `「${oldText}」命中 ${String(hits.length)} 条以上，给一段更长的原文，让它只落一条。`,
+            block: `「${oldText}」在「${TARGET_LABELS[op.target]}」这一格里有 ${String(exactHits.length)} 条完全相同的正文，先人工清理掉重复条目再来改。`,
             consumed: [],
             touched: [],
           }
-        }
-        const hit = hits[0] as { target: MemoryTarget; entry: string; text: string; key: string }
-        // 格子对不上：先告诉它在哪一格，比笼统说「不在候选里」更好改。
-        if (hit.target !== op.target) {
-          return {
-            block: `「${oldText}」在「${TARGET_LABELS[hit.target]}」那一格，不是在「${TARGET_LABELS[op.target]}」：改它请把 target 写成 ${hit.target}。`,
-            consumed: [],
-            touched: [],
+        } else {
+          const hits = sameTarget.filter((item) => item.text.includes(oldText))
+          if (hits.length === 0) {
+            return {
+              block: `你要改的这句不在这一轮的候选里（「${TARGET_LABELS[op.target]}」这一格命中 0 条）：「${oldText}」`,
+              consumed: [],
+              touched: [],
+            }
           }
+          if (hits.length > 1) {
+            return {
+              block: `「${oldText}」在「${TARGET_LABELS[op.target]}」这一格命中 ${String(hits.length)} 条，请用整条候选正文（全等）再写一次。`,
+              consumed: [],
+              touched: [],
+            }
+          }
+          hit = hits[0] as { target: MemoryTarget; entry: string; text: string; key: string }
         }
         if (!candidateKeys.has(hit.key)) {
           const listed = candidates.map((candidate) => `- ${candidate.text}`).join('\n')
@@ -628,14 +649,16 @@ export const memoryPlugin: Plugin.Object = {
     const VERDICT_LABELS: Record<VerifyVerdict, string> = { confirmed: '确认', corrected: '纠正', dropped: '删除' }
 
     /** 拍一份开工前的条目快照：出处记账做差集用（三格小文件，成本可忽略）。 */
-    function entriesSnapshot(): Array<{ target: MemoryTarget; entry: string }> {
+    function entriesSnapshot(atCwd: string): Array<{ target: MemoryTarget; entry: string }> {
       // 必须用「静默读」：`readCell` 会做外部改动检测并刷新 lastKnown，先读一遍就等于替
       // 用户确认了外部编辑，紧接着的写入就不再被漂移闸门拦住（M3 回归用例踩过）。
+      // 目录必须与真正落盘的 `scope.cwd` 一致（R3）：后台会话调工具时 `cwd()` 是用户正
+      // 看着的那条会话，两者可能不同，用错目录会静默漏记出处。
       const enabled = enabledCells()
       const out: Array<{ target: MemoryTarget; entry: string }> = []
       for (const target of MEMORY_TARGETS) {
         if (!enabled[target]) continue
-        for (const entry of readEntriesQuiet(target, cwd())) out.push({ target, entry })
+        for (const entry of readEntriesQuiet(target, atCwd)) out.push({ target, entry })
       }
       return out
     }
@@ -651,11 +674,16 @@ export const memoryPlugin: Plugin.Object = {
      * 台账写失败不影响任何回执：出处是审计面，不能反过来卡住记忆。
      *
      * @param pre - 落盘前拍的三格条目快照（{@link entriesSnapshot}）。
+     * @param atCwd - 这次写入实际落盘用的工作目录（`scope.cwd`，不是 `cwd()`）。
      * @param origin - 这次写入的出处（谁、哪条会话、什么时候）。
      */
-    function recordOriginDiff(pre: ReadonlyArray<{ target: MemoryTarget; entry: string }>, origin: WriteOrigin): void {
+    function recordOriginDiff(
+      pre: ReadonlyArray<{ target: MemoryTarget; entry: string }>,
+      atCwd: string,
+      origin: WriteOrigin,
+    ): void {
       const post = new Map<MemoryTarget, string[]>()
-      for (const cell of cells()) post.set(cell.target, cell.entries)
+      for (const cell of readAllCells(atCwd, config.limits, enabledCells())) post.set(cell.target, cell.entries)
       for (const target of MEMORY_TARGETS) {
         const before = pre.filter((item) => item.target === target).map((item) => item.entry)
         const after = post.get(target) ?? []
@@ -681,14 +709,16 @@ export const memoryPlugin: Plugin.Object = {
      *
      * 校验全部在落盘之前：
      *   1. 只在做梦轮里可用；
-     *   2. 非空数组、每项形状对；
-     *   3. 每条 `old_text` 在本轮候选里唯一命中（0 条 / 多条 / 同一条重复出现都拒）；
+     *   2. 非空数组、每项形状对（可选 `target` 必须是三格之一）；
+     *   3. 每条 `old_text` 在本轮候选里定位：**先整条全等**（嵌套正文的唯一解），全等 0 条
+     *      再退回子串唯一匹配；子串多条拒、同一条候选在批里出现两次拒；不带 target 但
+     *      整条正文在多个格子都出现时，要求带 target；
      *   4. `corrected` 的 `content` 与 `quote` 非空且 `content.includes(quote)`；
      *   5. 有写操作才落盘（`confirmed` 不碰盘）；失败按现有写失败口径计数回话。
      *
-     * 成功后：`dropped` 的原条目追加进 `.archive.md`；三种判定都进 `dreaming.verdicts`，
-     * 由 `endDream` 一次写进 `.verify.json`（`corrected` 的新正文指纹同时进 entries，
-     * 冷却期对改后的新正文也生效）；出处台账走同一段差集记账。
+     * 成功后：`dropped` 的原样条目（带类型前缀）追加进 `.archive.md`；三种判定都进
+     * `dreaming.verdicts`，由 `endDream` 一次写进 `.verify.json`（`corrected` 的新正文指纹
+     * 从落盘结果里取，冷却期对改后的新正文也生效）；出处台账走同一段差集记账。
      *
      * @returns 回给模型的话（成功时是「核对完成：确认 X 条、纠正 Y 条、删除 Z 条」+ 逐条明细）。
      */
@@ -714,18 +744,41 @@ export const memoryPlugin: Plugin.Object = {
         if (oldText === '' || (verdict !== 'confirmed' && verdict !== 'corrected' && verdict !== 'dropped')) {
           return 'verdicts 里每一项都得是 {old_text, verdict, content?, quote?}：old_text 必填，verdict 取 confirmed | corrected | dropped。'
         }
-        const hits = candidates.map((candidate, index) => (candidate.text.includes(oldText) ? index : -1)).filter((index) => index >= 0)
-        if (hits.length === 0) {
-          const listed = candidates.map((candidate) => `- ${candidate.text}`).join('\n')
-          return [
-            `「${oldText}」不在这一轮的核对候选里：这一轮只准核对下面这些条目：`,
-            listed === '' ? '（这一轮没有核对候选。）' : listed,
-          ].join('\n')
+        // R2：可选 target 消歧（跨格完全同正文时唯一手段）。非法值直接拒。
+        let target: MemoryTarget | undefined
+        if (row.target !== undefined && row.target !== null) {
+          const alias = aliasOf(row.target) as MemoryTarget
+          if (!MEMORY_TARGETS.includes(alias)) return 'verdicts 的 target 取 memory | user | workspace（memory = 全局事实）。'
+          target = alias
         }
-        if (hits.length > 1) {
-          return `「${oldText}」同时命中 ${String(hits.length)} 条候选，给一段更长的原文，让它只落一条。`
+        const pool = candidates
+          .map((candidate, index) => ({ candidate, index }))
+          .filter(({ candidate }) => target === undefined || candidate.target === target)
+        // R2：嵌套正文（A 的正文是 B 的子串）用子串永远指不准 A——先找整条全等。
+        const exactHits = pool.filter(({ candidate }) => candidate.text === oldText)
+        let index: number
+        if (exactHits.length === 1) {
+          index = (exactHits[0] as { index: number }).index
+        } else if (exactHits.length > 1) {
+          const cells = [...new Set(exactHits.map(({ candidate }) => candidate.target))]
+          if (cells.length === 1) {
+            return `「${oldText}」在「${TARGET_LABELS[cells[0] as MemoryTarget]}」这一格里有 ${String(exactHits.length)} 条完全相同的正文，先人工清理掉重复条目再来判定。`
+          }
+          return `「${oldText}」这条正文在多个格子都是整条（${cells.map((cell) => TARGET_LABELS[cell]).join('、')}），请带 target 指明哪一格。`
+        } else {
+          const hits = pool.filter(({ candidate }) => candidate.text.includes(oldText))
+          if (hits.length === 0) {
+            const listed = pool.map(({ candidate }) => `- [${TARGET_LABELS[candidate.target]}] ${candidate.text}`).join('\n')
+            return [
+              `「${oldText}」不在这一轮的核对候选里${target === undefined ? '' : `（「${TARGET_LABELS[target]}」这一格）`}：这一轮只准核对下面这些条目：`,
+              listed === '' ? '（这一轮没有核对候选。）' : listed,
+            ].join('\n')
+          }
+          if (hits.length > 1) {
+            return `「${oldText}」同时命中 ${String(hits.length)} 条候选：请用整条候选正文（全等）再写一次，或带 target 指明哪一格。`
+          }
+          index = (hits[0] as { index: number }).index
         }
-        const index = hits[0] as number
         if (used.has(index)) {
           return `同一条候选在批里出现了两次（「${(candidates[index] as DreamCandidateView).text.slice(0, 40)}」），一条候选只给一个结论。`
         }
@@ -734,7 +787,7 @@ export const memoryPlugin: Plugin.Object = {
           const content = typeof row.content === 'string' ? row.content.trim() : ''
           const quote = typeof row.quote === 'string' ? row.quote.trim() : ''
           if (content === '' || quote === '' || !content.includes(quote)) {
-            return '引文必须出现在新正文里：corrected 要给 content（新正文）与 quote（原文里的一段，且必须是 content 的一部分）。'
+            return '引文必须出现在新正文里：corrected 要给 content（新正文）与 quote（你查到的原文片段，且必须是 content 的一部分）。'
           }
           plans.push({ index, verdict, content, quote })
           continue
@@ -760,7 +813,9 @@ export const memoryPlugin: Plugin.Object = {
         }
         if (plan.verdict === 'dropped') ops.push({ action: 'remove', target: candidate.target, oldText })
       }
-      const pre = ops.length > 0 ? entriesSnapshot() : []
+      const pre = ops.length > 0 ? entriesSnapshot(scope.cwd) : []
+      /** 落盘后的三格现状：`corrected` 的冷却键从这里取（R3），不用 content 现算。 */
+      let writtenCells: MemoryCell[] = []
       if (ops.length > 0) {
         const result = applyMemoryOperations(ops, scope.cwd, { limits: config.limits })
         if (!result.ok) {
@@ -776,38 +831,51 @@ export const memoryPlugin: Plugin.Object = {
           return `没写进去：${result.error}${extra}\n${current}`
         }
         failedWrites.delete(scope.sessionId)
-        // 判错删掉的条目先留档再算完：记忆文件里已经找不回来，归档是唯一退路（失败不影响回执）。
+        writtenCells = result.cells
+        // 判错删掉的条目先留档再算完：归档用**原样条目**（带 `[类型] ` 前缀，从开工快照
+        // 按 key 取），别用去前缀的正文——否则归档里丢了类型（2026-11 复审 R3）。
         for (const plan of plans) {
           if (plan.verdict !== 'dropped') continue
           const candidate = candidates[plan.index] as DreamCandidateView
-          appendArchive(candidate.target, scope.cwd, [candidate.text])
+          appendArchive(candidate.target, scope.cwd, [entriesByKey.get(candidate.key) ?? candidate.text])
         }
-        recordOriginDiff(pre, {
+        recordOriginDiff(pre, scope.cwd, {
           sessionId: scope.sessionId,
-          file: scope.sessionPath,
+          file: scope.sessionPath ?? '',
           at: Date.now(),
           source: 'dream',
         })
         rebuild()
+      }
+      /**
+       * `corrected` 的新正文指纹：从**落盘后**的条目里找「正文全等」的那条取（R3）。
+       * 不能拿 content 现算 `formatEntry`——模型把 content 写成 `[feedback] …` 时会错位。
+       * 取不到（比如同正文多条）就不记 newKey，不阻断判定。
+       */
+      const newKeyOf = (target: MemoryTarget, content: string): string | undefined => {
+        const cell = writtenCells.find((row) => row.target === target)
+        const exact = (cell?.entries ?? []).filter((entry) => entryText(entry) === content.trim())
+        return exact.length === 1 ? entryUsageKey(target, exact[0] as string) : undefined
       }
       const now = Date.now()
       const tally: DreamVerdictTally = { confirmed: 0, corrected: 0, dropped: 0 }
       for (const plan of plans) {
         const candidate = candidates[plan.index] as DreamCandidateView
         tally[plan.verdict] += 1
-        dream.verdicts.push(
-          plan.verdict === 'corrected'
-            ? {
-                at: now,
-                verdict: 'corrected',
-                sessionId: scope.sessionId,
-                target: candidate.target,
-                text: plan.content as string,
-                quote: plan.quote as string,
-                newKey: entryUsageKey(candidate.target, plan.content as string),
-              }
-            : { at: now, verdict: plan.verdict, sessionId: scope.sessionId, target: candidate.target, text: candidate.text },
-        )
+        if (plan.verdict === 'corrected') {
+          const newKey = newKeyOf(candidate.target, plan.content as string)
+          dream.verdicts.push({
+            at: now,
+            verdict: 'corrected',
+            sessionId: scope.sessionId,
+            target: candidate.target,
+            text: plan.content as string,
+            quote: plan.quote as string,
+            ...(newKey === undefined ? {} : { newKey }),
+          })
+          continue
+        }
+        dream.verdicts.push({ at: now, verdict: plan.verdict, sessionId: scope.sessionId, target: candidate.target, text: candidate.text })
       }
       const details = plans.map((plan) => {
         const candidate = candidates[plan.index] as DreamCandidateView
@@ -896,10 +964,11 @@ export const memoryPlugin: Plugin.Object = {
             items: {
               type: 'object',
               properties: {
-                old_text: { type: 'string', description: '候选条目的原文片段（唯一命中一条候选）' },
+                old_text: { type: 'string', description: '定位候选的正文片段：先按整条正文全等匹配，再退回子串（唯一命中一条候选）' },
+                target: { type: 'string', description: '（可选）候选在哪一格：memory | user | workspace；跨格出现同一条正文时用它消歧' },
                 verdict: { type: 'string', description: 'confirmed | corrected | dropped' },
-                content: { type: 'string', description: 'corrected 的新正文（必须包含 quote 原文）' },
-                quote: { type: 'string', description: 'corrected 用的原文引文（必须是 content 里的一段）' },
+                content: { type: 'string', description: 'corrected 的新正文（必须包含 quote）' },
+                quote: { type: 'string', description: 'corrected 用的原文片段：你查到的 transcript / 代码 / 工单里的一段，必须是 content 的一部分' },
               },
               required: ['old_text', 'verdict'],
             },
@@ -1019,7 +1088,7 @@ export const memoryPlugin: Plugin.Object = {
         }
         // M3 出处记账：落盘前拍一份三格条目快照，成功后按差集记「谁写的、什么时刻」。
         // 放在审批之后：被用户拒掉的写入不该在台账里留任何痕迹。
-        const preEntries = entriesSnapshot()
+        const preEntries = entriesSnapshot(scope.cwd)
         const result = applyMemoryOperations(parsed.ops, scope.cwd, {
           limits: config.limits,
           addOnly: reviewingSession === scope.sessionId,
@@ -1044,9 +1113,9 @@ export const memoryPlugin: Plugin.Object = {
         // M3 出处记账：落盘成功后按 pre/post 条目差集记台账（新增记出处、消失删出处）。
         // 台账失败不影响回执：它是审计面，不能反过来卡住记忆本身。
         // 服务侧（设置页/脚本）走 `service.write`，不记台账——「服务侧不传 = 人工来源」。
-        recordOriginDiff(preEntries, {
+        recordOriginDiff(preEntries, scope.cwd, {
           sessionId: scope.sessionId,
-          file: scope.sessionPath,
+          file: scope.sessionPath ?? '',
           at: Date.now(),
           source: isDreaming(scope.sessionId) ? 'dream' : 'agent',
         })
@@ -1547,12 +1616,12 @@ export const memoryPlugin: Plugin.Object = {
             const index = form.entry === '' ? Number.NaN : Number(form.entry)
             if (!Number.isFinite(index)) return t('action.noEntrySelected')
             // 设置页删除也是落盘路径：出处台账跟着删（source = user，服务侧人工来源）。
-            const preEntries = entriesSnapshot()
+            const preEntries = entriesSnapshot(cwd())
             const result = applyMemoryOperations([{ target: form.cell, action: 'remove', oldText: selectedCell().entries[index] }], cwd(), {
               limits: config.limits,
             })
             if (!result.ok) return result.error
-            recordOriginDiff(preEntries, { sessionId: '', file: '', at: Date.now(), source: 'user' })
+            recordOriginDiff(preEntries, cwd(), { sessionId: '', file: '', at: Date.now(), source: 'user' })
             form.entry = ''
             rebuild()
             ctx.emit('dsc/changed')

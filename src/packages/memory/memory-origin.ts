@@ -49,8 +49,14 @@ export function originFile(): string {
   return join(memoryRoot(), '.origin.json')
 }
 
-/** 读进来的一行够不够当一条出处：字段缺一个就丢掉（照 pending 的 `isPendingItem`）。 */
-function isOriginRecord(value: unknown): value is OriginRecord {
+/**
+ * 读进来的一行够不够当一条出处：关键字段缺一个就丢掉（照 pending 的 `isPendingItem`）。
+ *
+ * `file` 是**容错**的（M3 复审 R3）：老调用方 / 探针可能没传 `sessionPath`，写出来的
+ * 记录缺 `file`；这种记录仍然是有用的出处（至少知道谁、什么时候写的），读成空串而不是
+ * 整条丢弃——丢掉会让这些条目在下一次读时全变成「无台账」。
+ */
+function isOriginRecord(value: unknown): boolean {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const row = value as Record<string, unknown>
   return (
@@ -58,7 +64,7 @@ function isOriginRecord(value: unknown): value is OriginRecord {
     typeof row.text === 'string' &&
     (row.source === 'dream' || row.source === 'agent' || row.source === 'user') &&
     typeof row.sessionId === 'string' &&
-    typeof row.file === 'string' &&
+    (row.file === undefined || typeof row.file === 'string') &&
     typeof row.at === 'number' &&
     Number.isFinite(row.at)
   )
@@ -77,7 +83,16 @@ function readRaw(): OriginLedger {
   if (entries === null || typeof entries !== 'object' || Array.isArray(entries)) return {}
   const out: OriginLedger = {}
   for (const [key, value] of Object.entries(entries as Record<string, unknown>)) {
-    if (key !== '' && isOriginRecord(value)) out[key] = value
+    if (key === '' || !isOriginRecord(value)) continue
+    const row = value as Record<string, unknown>
+    out[key] = {
+      target: row.target as MemoryTarget,
+      text: row.text as string,
+      source: row.source as OriginRecord['source'],
+      sessionId: row.sessionId as string,
+      file: typeof row.file === 'string' ? row.file : '',
+      at: row.at as number,
+    }
   }
   return out
 }

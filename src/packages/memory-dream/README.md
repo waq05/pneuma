@@ -4,19 +4,19 @@
 
 ## Model Experience（模型体验）
 
-- 一轮做梦 = 一条临时会话：文件落在 `~/.dsc/memory/dreams/<工作区名>-<时间戳>.jsonl`，跑完 `close()`，只留最近 30 条（连会话文件旁的 `.lock` 锚点与孤儿锁一起清，否则做一轮梦就永久多一个 lock）（runner.ts:37、126-166、171）。放在记忆目录下，所以不进会话列表、也不进 `session_search` 索引。
-- 系统提示带「你现在能看到的记忆条目」快照 + 「核对候选」（M3，最多 5 条，一条一行 `- [格子/类型] 正文（原因：久未使用 | 注入多轮零引用 | 新写入待核对）`）+ 「待沉淀队列」+ 规矩 + 「回顾 → 核对判定 → 消化队列」的做法（prompt.ts:53-96）；队列只列 `target/type/正文`，内部 `id` 不给模型看；候选也不渲染内部 `key` 与出处文件路径。开工口令单独一句（prompt.ts:98）。
-- 核对判定（M3）：模型用 `memory` 工具的 `verdicts` 参数对候选逐条给 `confirmed` / `corrected` / `dropped`；`corrected` 要带新正文 `content` 与原文引文 `quote`（`quote` 必须出现在 `content` 里），`dropped` 的原文追加进 `.archive.md`。真正拦住越界的是 `memory` 包的工具侧硬边界，提示词只是第一道说明。
-- 工具只放行 `memory`、`session_search`、`read`、`grep` 四个：`tools()` 先过滤一遍，守卫再拦一道，模型凭空喊别的工具名会被拒并写明理由（runner.ts:48、57-66）。`wiki` 工具到 M5 才加，现在不在名单里。
-- 条目一条都没有、待沉淀队列也空时整轮跳过（`outcome: 'skipped'`），不烧模型请求（runner.ts:201-205）。
-- 预算：每次 `usage` 自增请求数，到 `dreamMaxTurns`（默认 6）就 `cancel()`；单轮墙钟 `dreamSeconds`（默认 180 秒）到点也 `cancel()`；取消后按 `aborted` 收尾，不算失败（runner.ts:241-300）。
-- 一轮什么时候算收完：`turn/end` 只记原因，等 `onIdle`（循环连 git 聚合都收完才调）才结算并关会话；墙钟到点立即结算，另有 `maxMs + 15 秒`宽限兜底——某个工具或流不吃 abort 时，这一轮也不会永远挂着、把布尔锁和写租约占住（runner.ts:207-212、265-292）。
-- 做梦花的 token 也记进 `~/.dsc/usage/usage.jsonl`，`sid` 是 dream 会话 id，按它过滤就能单看做梦的账（runner.ts:241）。
+- 一轮做梦 = 一条临时会话：文件落在 `~/.dsc/memory/dreams/<工作区名>-<时间戳>.jsonl`，跑完 `close()`，只留最近 30 条（连会话文件旁的 `.lock` 锚点与孤儿锁一起清，否则做一轮梦就永久多一个 lock）（`DREAM_SESSION_FILES_KEEP` / `trimDreamFiles`）。放在记忆目录下，所以不进会话列表、也不进 `session_search` 索引。
+- 系统提示带「你现在能看到的记忆条目」快照 + 「核对候选」（M3，最多 5 条，一条一行 `- [格子/类型] 正文（原因：久未使用 | 注入多轮零引用 | 新写入待核对）`）+ 「待沉淀队列」+ 规矩 + 「回顾 → 核对判定 → 消化队列」的做法（`dreamSystemPrompt`）；队列只列 `target/type/正文`，内部 `id` 不给模型看；候选也不渲染内部 `key` 与出处文件路径。开工口令单独一句（`dreamPrompt`）。
+- 核对判定（M3）：模型用 `memory` 工具的 `verdicts` 参数对候选逐条给 `confirmed` / `corrected` / `dropped`；`corrected` 要带新正文 `content` 与 `quote`——你查到的原文片段（transcript / 代码 / 工单），`quote` 必须出现在 `content` 里；`dropped` 的原样条目（带类型前缀）追加进 `.archive.md`。定位先按整条正文全等、再退回子串（嵌套正文用整条就能指准）；同一条正文出现在多个格子时带 `target` 消歧。真正拦住越界的是 `memory` 包的工具侧硬边界，提示词只是第一道说明。
+- 工具只放行 `memory`、`session_search`、`read`、`grep` 四个：`tools()` 先过滤一遍，守卫再拦一道，模型凭空喊别的工具名会被拒并写明理由（`DREAM_TOOL_ALLOW` / `dreamGuards`）。`wiki` 工具到 M5 才加，现在不在名单里。
+- 条目一条都没有、待沉淀队列也空时整轮跳过（`outcome: 'skipped'`），不烧模型请求（`runDream` 的跳过分支）。
+- 预算：每次 `usage` 自增请求数，到 `dreamMaxTurns`（默认 6）就 `cancel()`；单轮墙钟 `dreamSeconds`（默认 180 秒）到点也 `cancel()`；取消后按 `aborted` 收尾，不算失败（`runDream` 的预算与结算路径）。
+- 一轮什么时候算收完：`turn/end` 只记原因，等 `onIdle`（循环连 git 聚合都收完才调）才结算并关会话；墙钟到点立即结算，另有 `maxMs + 15 秒`宽限兜底——某个工具或流不吃 abort 时，这一轮也不会永远挂着、把布尔锁和写租约占住（`runDream` 的结算与兜底计时器）。
+- 做梦花的 token 也记进 `~/.dsc/usage/usage.jsonl`，`sid` 是 dream 会话 id，按它过滤就能单看做梦的账。
 - 写入边界：做梦轮 `add` 只准新增开工时那一轮发下去的待沉淀队列里的事实（正文匹配 + 同一格，一条 add 只消化一条），`replace` / `remove` 只准动这一轮【核对候选】里的条目（还要在开工快照里唯一命中）；队列之外的 `add`、候选之外的改动都直接拒（由 `memory` 包在工具入口实现：`memory/index.ts` 的 `dreamBoundaryOf`）。**做梦会消化队列**：落盘成功的 add 对应的条目从 `.pending.json` 删掉，没写完的留着下一轮。
 - 收工不删队列：`endDream` 清「做梦进行中」标记、记这一轮的核对判定，没被消化的待沉淀条目原样留在队列里（删除只发生在 add 落盘成功之后）。
-- 账本多一个 `verdicts` 字段（M3）：这一轮确认 / 纠正 / 删除各几条，三项全 0 时不写；`/dream list` 对有的轮多显示一行「核对：确认 X · 纠正 Y · 删除 Z」（`describeRecord`，index.ts:135-150）。
-- 节拍：`dsc/turn-start` / `dsc/turn-end` 维护忙集合（只覆盖**发总线事件**的 agent；后台队友不发，见 Known Limitations），`dsc/agent-status` 补审批卡那一路；dream 会话自己那条状态直接忽略，免得把 `isBusy()` 永久占真（index.ts:256-282）。四道闸门顺序是忙 → 间隔 → 跨天重置 → 当日上限 → 连续失败熔断（scheduler.ts:167 起的构造与 `canRun`）。
-- 命令：`/dream now` 立刻跑一轮（绕过节拍，仍受忙与失败熔断约束）；`/dream list` 列最近 20 轮（index.ts:283-303）。拒绝理由会直接回给用户。
+- 账本多一个 `verdicts` 字段（M3）：这一轮确认 / 纠正 / 删除各几条，三项全 0 时不写；`/dream list` 对有的轮多显示一行「核对：确认 X · 纠正 Y · 删除 Z」（`describeRecord`）。
+- 节拍：`dsc/turn-start` / `dsc/turn-end` 维护忙集合（只覆盖**发总线事件**的 agent；后台队友不发，见 Known Limitations），`dsc/agent-status` 补审批卡那一路；dream 会话自己那条状态直接忽略，免得把 `isBusy()` 永久占真。四道闸门顺序是忙 → 间隔 → 跨天重置 → 当日上限 → 连续失败熔断（`scheduler.ts` 的 `DreamScheduler` / `canRun`）。
+- 命令：`/dream now` 立刻跑一轮（绕过节拍，仍受忙与失败熔断约束）；`/dream list` 列最近 20 轮（命令注册）。拒绝理由会直接回给用户。
 - 停用之后，模型侧少掉的只有「空闲自己做一轮」这件事：`memory` 工具照常，模型的读写能力一条不少。
 
 ## Known Limitations（已知限制）
@@ -35,5 +35,5 @@
 - 行 id `memory-dream`，包名 `@pneuma/memory-dream`，`pneuma.order` 285（memory 是 280，做梦排在记忆之后）。
 - `resolution: overridable`：profile 里同名的新版本可以覆盖它。
 - 默认开、可在插件中心单独停用（`pneuma.toggleable: true`）：`cordis.patch.yml` 里没有 `disabled`；运行期的开关是 `plugins.json` 的 `dreamEnabled = false`。
-- `inject` 五个服务：`session`、`llm`、`tools`、`memory`、`commands`（index.ts:151）。
-- 账本 `~/.dsc/memory/.dreams.json`：`budget`（上次跑完时刻、当天日期、轮数、连续失败）与 `records`（最近 20 轮）同一个文件；写入走「临时文件 + rename」原子替换，记忆包的 `dreams()` 读同一份 `records`（index.ts:87-139）。
+- `inject` 五个服务：`session`、`llm`、`tools`、`memory`、`commands`。
+- 账本 `~/.dsc/memory/.dreams.json`：`budget`（上次跑完时刻、当天日期、轮数、连续失败）与 `records`（最近 20 轮）同一个文件；写入走「临时文件 + rename」原子替换，记忆包的 `dreams()` 读同一份 `records`（`readLedger` / `writeLedger`）。

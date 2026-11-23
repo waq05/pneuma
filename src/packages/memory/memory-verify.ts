@@ -222,14 +222,19 @@ interface CandidateRanking {
 /**
  * 算这一轮的核对候选（纯函数，不碰盘）。
  *
- * 分类（每个条目只归一类，按优先级先命中先算）：
- *   - `stale`：从没被引用过（`count = 0`），且 `last` 距今超过 `pruneAfterDays` 天；
- *     `last = usage.last ?? origin.at ?? 0`（老条目没有台账，`last = 0`，直接算陈旧）。
- *   - `dead-weight`：注入满 {@link VERIFY_DEAD_WEIGHT_MIN_TURNS} 轮、一次没被引用过。
- *   - `fresh`：有出处台账，且写入不到 {@link VERIFY_FRESH_MS}（24 小时）。
+ * 分类（每个条目只归一类，判定顺序即优先级；2026-11 复审 R1 修正）：
+ *   - `dead-weight`：注入满 {@link VERIFY_DEAD_WEIGHT_MIN_TURNS} 轮、一次没被引用过
+ *     （`count === 0`）。必须排在 stale 前：真实 `.usage.json` 里只要被注入过一条，
+ *     就是 `{count:0,last:0,injected:N}`——`last=0` 不代表「刚写过」。
+ *   - `stale`：从没被引用过（`count = 0`），且 `lastRef` 距今超过 `pruneAfterDays` 天。
+ *     `lastRef = count > 0 ? (usage.last ?? 0) : (origin.at ?? 0)`：没被引用过时
+ *     用「写入时刻」当最后引用时刻；连出处都没有就按 0（直接算陈旧）。
+ *   - `fresh`：有出处台账，且写入不到 {@link VERIFY_FRESH_MS}（24 小时）——这条不看 count，
+ *     「新写进来待核对」与有没有被引用过无关。
  *
  * 排除：台账里冷却期（默认 {@link VERIFY_COOLDOWN_MS}，7 天）内核对过的条目。
- * 排序：`stale` 按 `last` 升序 → `dead-weight` 按注入轮数降序 → `fresh` 按写入时刻降序，
+ * 排序：组间 `stale` → `dead-weight` → `fresh`（设计稿口径；注意它与判定优先级不同）：
+ * `stale` 按 `lastRef` 升序 → `dead-weight` 按注入轮数降序 → `fresh` 按写入时刻降序，
  * 同值按 key 升序；取前 `max`（默认 {@link VERIFY_CANDIDATES_MAX}）条。
  */
 export function verifyCandidates(input: {
@@ -263,19 +268,22 @@ export function verifyCandidates(input: {
       const origin = input.origins[key]
       const count = usage?.count ?? 0
       const injected = usage?.injected ?? 0
-      const last = usage?.last ?? origin?.at ?? 0
+      // 没被引用过时 `usage.last` 恒为 0（`bumpInjected` 的形状），「最后动过」只能用写入时刻。
+      const lastRef = count > 0 ? (usage?.last ?? 0) : (origin?.at ?? 0)
 
       let reason: DreamCandidateView['reason'] | null = null
       let group = 0
       let order = 0
-      if (count === 0 && input.now - last >= staleBefore) {
-        reason = 'stale'
-        group = 0
-        order = last
-      } else if (injected >= VERIFY_DEAD_WEIGHT_MIN_TURNS && count === 0) {
+      // R1：dead-weight 必须先判。否则 count=0 ⇒ last=0 ⇒ 现在减 0 恒大于任何陈旧阈值，
+      // 所有没被引用过的条目都会先命中 stale，死重永远出不来。
+      if (injected >= VERIFY_DEAD_WEIGHT_MIN_TURNS && count === 0) {
         reason = 'dead-weight'
         group = 1
         order = -injected
+      } else if (count === 0 && input.now - lastRef >= staleBefore) {
+        reason = 'stale'
+        group = 0
+        order = lastRef
       } else if (origin !== undefined && input.now - origin.at < VERIFY_FRESH_MS) {
         reason = 'fresh'
         group = 2

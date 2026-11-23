@@ -384,8 +384,18 @@ function planOperations(
     if (oldText === '') return { ok: false, error: `${op.action === 'replace' ? '替换' : '删除'}记忆要说清楚动的是哪一条（old_text）` }
     const hits = list.filter((entry) => entry.includes(oldText))
     if (hits.length === 0) return { ok: false, error: `没有找到写着「${oldText.slice(0, 40)}」的记忆` }
-    if (hits.length > 1) return { ok: false, error: `「${oldText.slice(0, 40)}」在 ${String(hits.length)} 条记忆里都出现了，说得更具体一点` }
-    const index = list.indexOf(hits[0] as string)
+    // 子串命中多条时先找「整条正文全等」的那条（M3 复审 R2）：嵌套条目（短正文是长正文
+    // 的子串）用整条正文写就能唯一确定；还唯一不了才要求更具体的原文。
+    let index: number
+    if (hits.length === 1) {
+      index = list.indexOf(hits[0] as string)
+    } else {
+      const exact = hits.filter((entry) => entryText(entry) === oldText)
+      if (exact.length !== 1) {
+        return { ok: false, error: `「${oldText.slice(0, 40)}」在 ${String(hits.length)} 条记忆里都出现了，说得更具体一点` }
+      }
+      index = list.indexOf(exact[0] as string)
+    }
     if (op.action === 'remove') {
       list.splice(index, 1)
       notes.push('已删掉')
