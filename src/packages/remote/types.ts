@@ -23,12 +23,12 @@ import type { RemoteUploads } from '@pneuma/runtime/core/remote/uploads.js'
 export const REMOTE_PROTOCOL_VERSION = 3
 
 /**
- * 设备 token 的 Cookie 名（壳档的浏览器凭据）。
+ * 设备 token 的 Cookie 名（手机壳的浏览器凭据）。
  *
- * 为什么要 Cookie 而不是像经典档那样把 token 放在 JS 里：壳的数据通道是 EventSource——
+ * 为什么要 Cookie 而不是把 token 放在 JS 里：壳的数据通道是 EventSource——
  * **它没有任何办法带自定义头**（浏览器 API 如此），Bearer 走不通；同源的 Cookie 会自动
  * 带上，于是 SSE 与 POST 两个入口共用一份凭据。包成 HttpOnly：页面脚本读不到它，
- * 少了 XSS 顺手牵羊的那条路（经典档的 localStorage 没有这层）。
+ * 少了 XSS 顺手牵羊的那条路（token 不进 localStorage）。
  */
 export const REMOTE_COOKIE = 'dsc_remote'
 
@@ -87,7 +87,7 @@ const REMOTE_COVERAGE: NotInvokableRemotely extends never
 void REMOTE_COVERAGE
 
 /**
- * 壳（remote-web 切壳后手机加载的那份界面）在这条链路上能调的方法。
+ * 壳（手机端加载的那份界面，就是 `ui-shell` 的产物）在这条链路上能调的方法。
  *
  * 底子是 {@link REMOTE_METHODS}（移动端的既有口径：凭据写入、设置写入、装东西、
  * 宿主生命周期一律不开）；这里只多两条**壳的基本交互**绕不开的：
@@ -162,8 +162,6 @@ export interface RemoteServerDeps {
   port: number
   lan: boolean
   throttleMs: number
-  /** 静态资源目录（默认 `lib/remote/assets`，配置可改）。 */
-  assetsDir: string
   pairing: RemotePairing
   tickets: TicketStore
   /** 上传落盘（POST /api/upload）。 */
@@ -185,8 +183,8 @@ export interface RemoteServerDeps {
   /** 按 endpoint 删订阅。 */
   pushUnsubscribe(endpoint: string): boolean
   /**
-   * 壳档的伺服面（remote-web 切壳）：`null` = 按经典档伺服 `assetsDir`。
-   * 造法见 `remote.ts`（启动图 / 数据通道 / 凭据判定都在插件里装配）。
+   * 手机壳的伺服面：`null` = 壳产物还没构建，路由层给说明占位页（不回落旧界面）。
+   * 造法见 `index.ts`（启动图 / 数据通道 / 凭据判定都在插件里装配）。
    */
   shellUi: RemoteShellUi | null
 }

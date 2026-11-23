@@ -23,9 +23,7 @@
 
 **非目标（本期不做，写清免得误会）**
 
-- 手机远程界面 `remote-web`：它有一套独立的样式表（`remote-web/src/styles.css:57-59` 的
-  `--font-ui`），不复用 `@dsc/*` 包（`remote-web/src/**` 里没有任何 `@dsc/` import），
-  本期不同步。
+- 手机远程界面：经典档已于 2026-11-23 删除，手机端跑的就是与桌面同源的插件壳，字体栈与桌面一起生效；本期不再有「手机界面单独对齐」这项工作（见 §5 的 P2）。
 - 侧栏终端（xterm）：字体硬编码在 `src/packages/ui-terminal/ui/ui.tsx:141`，P2 再开。
 - 字体可用性探测 / 下拉预览：P2。
 
@@ -286,7 +284,7 @@ tokens 里的计算值（内联样式优先级更高），不需要改生成器�
   英文界面无缺译（`node scripts/ui-locale-test.mjs`）；`pnpm run check:ui` 全绿。
 
 **P1**：代码字号独立（§3.6）。字号 px 档已经并进 P0-c（用户点名要的那一项）。
-**P2**：终端字体（`ui-terminal/ui/ui.tsx:141`）、字体探测与预览、`remote-web` 对齐。
+**P2**：终端字体（`ui-terminal/ui/ui.tsx:141`）、字体探测与预览。
 
 ## 6 验收命令（每批都跑，跑过才写「通过」）
 

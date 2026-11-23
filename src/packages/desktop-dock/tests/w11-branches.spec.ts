@@ -8,7 +8,7 @@
  * @module dsc/packages/desktop-dock/tests/w11-branches.spec
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, expect, test } from 'vitest'
@@ -22,6 +22,11 @@ mkdirSync(FALLBACK, { recursive: true })
 
 const dock = await import('../index.js')
 const { desktopDockPlugin, workspacePathInside } = dock
+
+// 附件仓库与默认 store 换成临时目录（视频用例会把字节落进 <root>/objects/…）：
+// 必须在 `process.env.DSC_HOME` 指到临时目录之后再 import，path-policy 的 HOME 是模块加载时算的。
+const { AttachmentStore, MAX_MEDIA_BYTES, setAttachmentStoreForTest } =
+  await import('../../../core/attachments.js')
 
 const created: string[] = []
 const tempDir = (prefix: string): string => {
@@ -231,6 +236,61 @@ test('fs-read：超大图片 / 超大 PDF 标 tooLarge；图片与二进制扩�
   expect(await h.service.handle('fs-read', { file: 'pic.png' })).toMatchObject({ kind: 'image', tooLarge: false })
   expect(await h.service.handle('fs-read', { file: 'tool.exe' })).toMatchObject({ kind: 'binary' })
   expect(await h.service.handle('fs-read', { file: 'big.txt' })).toMatchObject({ kind: 'text', tooLarge: true })
+})
+
+test('fs-read：视频按魔数认（不信扩展名）→ 落附件仓库回同源 url；超 200MiB 直接 tooLarge', async () => {
+  const repo = tempDir('fs-video-')
+  // mp4：`ftyp` 在偏移 4、品牌 `isom` 在偏移 8（与 core/attachments.ts 的 sniffMedia 同口径）。
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom', 'ascii'), Buffer.alloc(8)])
+  writeFileSync(join(repo, 'clip.mp4'), mp4)
+  // 扩展名撒谎：`.dat` 里装着 mp4 字节，也应当认成视频（判据是魔数，不是扩展名）。
+  writeFileSync(join(repo, 'renamed.dat'), mp4)
+  // 浏览器放不了的容器（mov / quicktime）也照实回 mime，由界面决定画不画 <video>。
+  writeFileSync(
+    join(repo, 'clip.mov'),
+    Buffer.concat([Buffer.from([0, 0, 0, 0x14]), Buffer.from('ftypqt  ', 'ascii')]),
+  )
+  // 超上限的视频用稀疏文件造：只写头再截断，测试不必真占 200MiB 内存与磁盘写入。
+  const huge = join(repo, 'huge.mp4')
+  writeFileSync(huge, Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom', 'ascii')]))
+  truncateSync(huge, MAX_MEDIA_BYTES + 1)
+
+  const store = new AttachmentStore({ root: tempDir('attach-') })
+  setAttachmentStoreForTest(store)
+  try {
+    const h = mount(repo)
+    const video = (await h.service.handle('fs-read', { file: 'clip.mp4' })) as {
+      kind: string
+      mime: string
+      bytes: number
+      url: string
+    }
+    expect(video).toMatchObject({ kind: 'video', mime: 'video/mp4', bytes: mp4.length })
+    // url 形状就是附件路由：64 位 sha + 原文件名（界面直接塞给 <video src>）。
+    expect(video.url).toMatch(/^\/api\/attachments\/[0-9a-f]{64}\?name=clip\.mp4$/)
+    const sha = /^\/api\/attachments\/([0-9a-f]{64})/.exec(video.url)?.[1] ?? ''
+    // 字节真的落进仓库（store.pathOf 只收合法 sha，取不到就是没落盘）。
+    expect(readFileSync(store.pathOf(sha))).toEqual(mp4)
+
+    // 同一份字节换名字再读：内容寻址，sha 不变、不重复落盘。
+    const renamed = (await h.service.handle('fs-read', { file: 'renamed.dat' })) as { kind: string; mime: string; url: string }
+    expect(renamed).toMatchObject({ kind: 'video', mime: 'video/mp4' })
+    expect(/^\/api\/attachments\/([0-9a-f]{64})/.exec(renamed.url)?.[1]).toBe(sha)
+
+    expect(await h.service.handle('fs-read', { file: 'clip.mov' })).toMatchObject({
+      kind: 'video',
+      mime: 'video/quicktime',
+    })
+
+    // 超 200MiB：先 stat 判大小、连头都不必读，回「过大」+ 字节数（不带 url，界面不画播放器）。
+    expect(await h.service.handle('fs-read', { file: 'huge.mp4' })).toMatchObject({
+      kind: 'tooLarge',
+      tooLarge: true,
+      bytes: MAX_MEDIA_BYTES + 1,
+    })
+  } finally {
+    setAttachmentStoreForTest(null)
+  }
 })
 
 test('参数净化：换行与选项注入位都拒；空分支名也拒', async () => {

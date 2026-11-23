@@ -19,7 +19,9 @@
  * ## 与 dsh 的口径对齐与差异
  *
  * 对齐：目录形状 `<DSC_HOME>/attachments/v1/objects/<sha 前 2 位>/<sha>`、内容寻址去重、
- * 只收 PNG / JPEG / WebP / GIF 四类图片、非图片文件按字节原样存、单图 20MiB。
+ * 非图片文件按字节原样存、单图 20MiB。图片范围比 dsh 宽一档：除 PNG / JPEG / WebP / GIF
+ * 这四类「能直接喂视觉端点」的，还收 BMP / ICO / SVG / AVIF（界面显示得出来；喂模型时
+ * BMP 转码、其余三种明确报错，判据拆在 `isVisionImageMime`）。
  *
  * 差异：dsh 在服务端用 sharp 做像素级规范化（EXIF、色彩空间、长边、质量阶梯）。本仓库
  * 没有原生图像依赖，**规范化放在界面层**（`ui-shell/src/plugins/composer/attachments.ts`
@@ -38,15 +40,30 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { open, rm, stat } from 'node:fs/promises'
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { copyFile, open, rm, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import type { IncomingMessage } from 'node:http'
 import { formatBytes } from './bytes.js'
+import { bmpToPng, MAX_IMAGE_BYTES } from './image-codec.js'
 import { dscPath } from './path-policy.js'
 
-/** 单张图片上限（与 dsh `maxImageBytes` 的默认值一致）。 */
-export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+/**
+ * 单张图片上限（与 dsh `maxImageBytes` 的默认值一致）。
+ *
+ * 定义在 `image-codec.ts`：BMP 转码器也要用同一条线，放在依赖更浅的那一层才不会两个
+ * 模块互相 import 成环。这里转出这个名字，既有 import 路径都不用改。
+ */
+export { MAX_IMAGE_BYTES }
 
 /** 单个视频 / 其它文件上限。比 dsh 的「通用文件不设限」保守，理由是本机磁盘不是仓库。 */
 export const MAX_MEDIA_BYTES = 200 * 1024 * 1024
@@ -106,14 +123,74 @@ export interface SniffedMedia {
   mime: string
 }
 
-/** 读文件头用的字节数：视频的 ftyp 在前 16 字节内，再留一点余量。 */
-const HEAD_BYTES = 64
+/**
+ * 读文件头用的字节数：视频的 ftyp 在前 16 字节内，再留一点余量。
+ *
+ * 2026-11 起到 1024：SVG 是文本，`<svg` 可能出现在 XML 声明、注释之后，只读 64 字节
+ * 会把合法的 SVG 当二进制文件（文本嗅探的窗口见 {@link sniffMedia}）。
+ */
+const HEAD_BYTES = 1024
+
+/** SVG 文本嗅探的窗口大小（只在前 1024 字节里找根元素，不整篇读）。 */
+const SVG_SNIFF_BYTES = 1024
+
+/** ASCII 空白：跳过 BOM/空白后再找根元素（XML 允许元素前有声明与注释）。 */
+function isTextWhitespace(byte: number): boolean {
+  return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d
+}
+
+/**
+ * BMP 的 DIB 头长度白名单（文件偏移 14 起的 4 字节）。
+ *
+ * 12 = BITMAPCOREHEADER，40 = BITMAPINFOHEADER，52 / 56 = BITMAPV2/V3INFOHEADER，
+ * 64 = OS/2 2.x，108 = BITMAPV4HEADER，124 = BITMAPV5HEADER。
+ *
+ * 为什么不能只看前两个字节 `BM`：任何以字母 B、M 开头的文本（例如一份 `BMW 报告.txt`）
+ * 都会命中，接着显示层会把这段文本当图塞进 `<img>`，用户只看到一片空白。DIB 头长度是紧挨着
+ * 的固定位置字段，多判这一下就把文本误判挡在门外。
+ */
+const BMP_DIB_HEADER_BYTES = new Set([12, 40, 52, 56, 64, 108, 124])
+
+/**
+ * 文本嗅探 SVG。
+ *
+ * 为什么按文本认、不按魔数：SVG 就是一段 XML，没有固定魔数。判据取四条——
+ *   1. 窗口里**没有 NUL**：有它就说明不是文本，别拿一段二进制去 `toString` 猜；
+ *   2. 跳过 UTF-8 BOM 与空白之后，文档必须以 `<svg` / `<?xml` / `<!--` / `<!DOCTYPE svg`
+ *      开头：只有这几种前导算 SVG 文档；否则任意二进制或 HTML 里恰好出现 `<svg` 都会中；
+ *   3. 窗口里 `<svg` 必须出现在 `<html` 之前：带内联 `<svg>` 的 `.html` 是网页，浏览器
+ *      按 SVG 解析它只会失败，不能当图；
+ *   4. 大小写不敏感：XML 标签本身大小写敏感，但现实里有人写 `<SVG`，浏览器也照收。
+ *
+ * 解码用 `latin1`：非 ASCII 字节一一对应、不丢字节（真按 UTF-8 解，遇到坏序列会被替换成
+ * U+FFFD，反而可能把 `<svg` 前后的字节错位）。
+ */
+function looksLikeSvg(head: Buffer): boolean {
+  const window = head.subarray(0, SVG_SNIFF_BYTES)
+  if (window.includes(0)) return false
+  let start = 0
+  if (window.length >= 3 && window[0] === 0xef && window[1] === 0xbb && window[2] === 0xbf) start = 3
+  while (start < window.length && isTextWhitespace(window[start] ?? 0)) start += 1
+  const text = window.subarray(start).toString('latin1').toLowerCase()
+  const rootAllowed = text.startsWith('<svg')
+    || text.startsWith('<?xml')
+    || text.startsWith('<!--')
+    || text.startsWith('<!doctype svg')
+  if (!rootAllowed) return false
+  const svgAt = text.indexOf('<svg')
+  if (svgAt === -1) return false
+  const htmlAt = text.indexOf('<html')
+  return htmlAt === -1 || svgAt < htmlAt
+}
 
 /**
  * 按文件头认类型。
  *
  * 只认常见、能给模型或播放器直接用的格式；认不出的按 `file` 原样存（模型拿路径自己看）。
- * 图片四类与 dsh 一致：PNG / JPEG / WebP / GIF。
+ * 图片八类：PNG / JPEG / WebP / GIF / BMP / ICO / SVG / AVIF。
+ *
+ * **顺序有讲究**：AVIF 也是 `ftyp` 容器，必须排在后面「ftyp → video/mp4」那条兜底之前，
+ * 否则 AVIF 会被整族判成 MP4（这是本批最需要钉住的回归点）。
  */
 export function sniffMedia(head: Buffer): SniffedMedia {
   if (head.length >= 8
@@ -128,10 +205,30 @@ export function sniffMedia(head: Buffer): SniffedMedia {
     const gif = head.subarray(0, 6).toString('ascii')
     if (gif === 'GIF87a' || gif === 'GIF89a') return { kind: 'image', mime: 'image/gif' }
   }
+  // BMP：`BM` 之外还要求偏移 14 的 DIB 头长度是已知值（理由见 BMP_DIB_HEADER_BYTES：
+  // 只看前两字节会把 `BMW 报告.txt` 这类文本认成图）。
+  if (head.length >= 18
+    && head[0] === 0x42 && head[1] === 0x4d
+    && BMP_DIB_HEADER_BYTES.has(head.readUInt32LE(14))) {
+    return { kind: 'image', mime: 'image/bmp' }
+  }
+  // ICO / CUR 共用 6 字节头；只认 ICO（`00 00 01 00`），且偏移 4 的图像数量必须大于 0——
+  // 全零开头的二进制同样满足前四个字节，只看那四个字节会误判。CUR 的类型字段是 2。
+  if (head.length >= 6
+    && head[0] === 0x00 && head[1] === 0x00 && head[2] === 0x01 && head[3] === 0x00
+    && head.readUInt16LE(4) > 0) {
+    return { kind: 'image', mime: 'image/x-icon' }
+  }
   if (head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF') {
     const form = head.subarray(8, 12).toString('ascii')
     if (form === 'WEBP') return { kind: 'image', mime: 'image/webp' }
     if (form === 'AVI ') return { kind: 'video', mime: 'video/x-msvideo' }
+  }
+  // AVIF：同样是 `ftyp` 容器，品牌 `avif` / `avis`（AVIF 序列）。**必须在下面 MP4 兜底之前**：
+  // 那条兜底对任何不认识的 ftyp 品牌都回 video/mp4，晚判一步这张图就会被当视频发出去。
+  if (head.length >= 12 && head.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = head.subarray(8, 12).toString('ascii')
+    if (brand === 'avif' || brand === 'avis') return { kind: 'image', mime: 'image/avif' }
   }
   // MP4 / MOV / M4V：`ftyp` 在偏移 4，品牌在偏移 8。
   if (head.length >= 12 && head.subarray(4, 8).toString('ascii') === 'ftyp') {
@@ -144,11 +241,37 @@ export function sniffMedia(head: Buffer): SniffedMedia {
   if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
     return { kind: 'video', mime: 'video/webm' }
   }
+  // SVG 放最后：它是唯一按文本嗅探的格式，前面那些固定魔数都没命中才值得读一遍文本。
+  if (looksLikeSvg(head)) return { kind: 'image', mime: 'image/svg+xml' }
   return { kind: 'file', mime: 'application/octet-stream' }
 }
 
-/** 按魔数结果判断一个对象是不是可渲染图片。 */
+/**
+ * 按魔数结果判断一个对象是不是**能显示**的图片（界面能画出来就算）。
+ *
+ * 注意它不等于「能喂视觉端点」：SVG / ICO / AVIF 浏览器画得出来，但视觉端点只吃四类
+ * 光栅图。拆成两个判据的理由见 {@link isVisionImageMime}。
+ */
 export function isImageMime(mime: string): boolean {
+  return mime === 'image/png'
+    || mime === 'image/jpeg'
+    || mime === 'image/webp'
+    || mime === 'image/gif'
+    || mime === 'image/bmp'
+    || mime === 'image/x-icon'
+    || mime === 'image/svg+xml'
+    || mime === 'image/avif'
+}
+
+/**
+ * 判断一个 MIME 能不能直接喂视觉端点（模型请求里的 image 块）。
+ *
+ * 为什么必须与 {@link isImageMime} 分开：视觉端点只接受 PNG / JPEG / WebP / GIF 四类，
+ * 把 BMP / SVG / ICO / AVIF 原样塞进 `image_url`，**整条请求会被端点拒绝**——不是那张图
+ * 降级，是这一轮对话失败。所以「能显示」（界面 `<img>` 吃得下）与「能喂模型」是两件事：
+ * BMP 要转码（见 `image-codec.ts`），其余三种只能给用户看、给模型一句说明。
+ */
+export function isVisionImageMime(mime: string): boolean {
   return mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'image/gif'
 }
 
@@ -242,6 +365,69 @@ export class AttachmentStore {
       this.publish(tmp, target)
     }
     return this.meta(sha, sniffed, name, bytes.length)
+  }
+
+  /**
+   * 把磁盘上的一份文件流式落盘（fs-read 的视频预览、display_media 的本地文件与下载结果都走这条）。
+   *
+   * 为什么要有这条：HTTP 上传那条走 {@link saveStream}，而磁盘文件这条以前是调用方自己
+   * `readFileSync` 再交给 {@link save}——200MiB 的视频会先整份进内存、再复制一遍写盘。这里改成
+   * 「stat 判大小 + 流式算 sha + 内核态 copyFile」，进程内存只占一个读缓冲。
+   *
+   * 为什么用 `copyFile` 而不是 `rename`：源文件是用户的，不能移走；`copyFile` 是内核态拷贝，
+   * 不经过 JS 堆。
+   *
+   * 顺序：stat 判大小 → 读头嗅探 → 流式算 sha（边读边数，超限立刻停）→ 目标对象已存在就直接
+   * 返回（内容寻址去重，不重复写盘）→ 否则 `copyFile` 到 `<root>/tmp/` 再走 {@link publish}
+   * 原子改名。
+   */
+  async saveFile(path: string, name: string): Promise<AttachmentMeta> {
+    const info = await stat(path).catch((error: unknown) => {
+      throw new AttachmentError(`读不了 ${path}：${error instanceof Error ? error.message : String(error)}`)
+    })
+    if (!info.isFile()) throw new AttachmentError(`不是普通文件：${path}`)
+    if (info.size === 0) throw new AttachmentError('空文件不能作为附件')
+    // 先用最宽一档拦（图片更严的 20MiB 等嗅探出类别后按 limitFor 再判）。
+    if (info.size > MAX_MEDIA_BYTES) throw new AttachmentError(`文件超过 ${formatBytes(MAX_MEDIA_BYTES)} 上限`)
+    const sniffed = sniffMedia(await readHead(path))
+    const limit = limitFor(sniffed.kind)
+    const label = sniffed.kind === 'image' ? '图片' : '文件'
+    if (info.size > limit) throw new AttachmentError(`${label}超过 ${formatBytes(limit)} 上限`)
+    // 只算 sha、不整读：createReadStream 每块喂哈希。stat 之后文件若被写大，这里立刻中止
+    // （与 saveStream 同一句报错），不会先把超限字节写进仓库。
+    const hash = createHash('sha256')
+    let bytes = 0
+    const source = createReadStream(path)
+    try {
+      for await (const chunk of source) {
+        const buffer = chunk as Buffer
+        bytes += buffer.length
+        if (bytes > limit) throw new AttachmentError(`${label}超过 ${formatBytes(limit)} 上限`)
+        hash.update(buffer)
+      }
+    } catch (error) {
+      // for-await 抛错时迭代器会销毁读流；这里再 destroy 一次兜底（已销毁时是空操作）。
+      source.destroy()
+      throw error
+    }
+    // 0 字节只在「stat 之后被截断」时才到得了这里（开头已拦过一次）。
+    if (bytes === 0) throw new AttachmentError('空文件不能作为附件')
+    const sha = hash.digest('hex')
+    const target = this.pathOf(sha)
+    if (existsSync(target)) return this.meta(sha, sniffed, name, bytes)
+    const tmpDirectory = join(this.root, 'tmp')
+    mkdirSync(tmpDirectory, { recursive: true })
+    mkdirSync(join(this.root, 'objects', sha.slice(0, 2)), { recursive: true })
+    const tmp = join(tmpDirectory, `${sha}.${randomBytes(4).toString('hex')}`)
+    try {
+      await copyFile(path, tmp)
+      this.publish(tmp, target)
+    } catch (error) {
+      // 拷贝到一半失败（磁盘满、源文件被删）：删掉半截临时文件，别留垃圾。
+      await rm(tmp, { force: true }).catch(() => undefined)
+      throw error
+    }
+    return this.meta(sha, sniffed, name, bytes)
   }
 
   /**
@@ -373,6 +559,10 @@ export function setAttachmentStoreForTest(store: AttachmentStore | null): void {
  * - `/api/attachments/<sha>` 读成 base64；文件不在了就抛错，让这一轮明确失败，
  *   而不是把一条坏链接发给端点；
  * - 其它字符串（远端 http 图）原样返回。
+ *
+ * 这里是**视觉端点那一档**：只有 PNG / JPEG / WebP / GIF 原样发；BMP 现场转成 PNG
+ * （端点不吃 BMP，整条请求会被拒）；SVG / ICO / AVIF 直接抛一句说明——它们能在界面里
+ * 显示，但没有能转成光栅的纯 JS 解码器，硬发就是整轮对话失败。
  */
 export function resolveImageForRequest(url: string): string {
   if (url.startsWith('data:')) return url
@@ -384,7 +574,15 @@ export function resolveImageForRequest(url: string): string {
   const head = readFileSync(store.pathOf(sha)).subarray(0, HEAD_BYTES)
   const sniffed = sniffMedia(head)
   if (sniffed.kind !== 'image') throw new AttachmentError(`这个附件不是图片：${sha.slice(0, 12)}…`)
-  return `data:${sniffed.mime};base64,${store.read(sha).toString('base64')}`
+  if (isVisionImageMime(sniffed.mime)) {
+    return `data:${sniffed.mime};base64,${store.read(sha).toString('base64')}`
+  }
+  if (sniffed.mime === 'image/bmp') {
+    return `data:image/png;base64,${bmpToPng(store.read(sha)).toString('base64')}`
+  }
+  throw new AttachmentError(
+    `这个附件是 ${sniffed.mime}，不能直接喂视觉端点（只吃 PNG/JPEG/WebP/GIF）；用 read 看，画面在会话区。`,
+  )
 }
 
 /**

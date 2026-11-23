@@ -38,11 +38,13 @@ interface Harness {
 
 interface ReadResult {
   path: string
-  kind: 'text' | 'image' | 'bytes' | 'binary'
+  kind: 'text' | 'image' | 'bytes' | 'binary' | 'video' | 'tooLarge'
   mime?: string
   base64?: string
   text?: string
   size?: number
+  bytes?: number
+  url?: string
   tooLarge: boolean
 }
 
@@ -277,6 +279,55 @@ describe('预览分流：二进制与 bytes', () => {
     })
     await flush()
     expect(textOf(query(fallback.container, '.file-preview-empty'))).toContain('未知')
+  })
+
+  test('视频容器浏览器不认（mov）：一句说明 + 下载入口，不画空播放器', async () => {
+    const sha = 'b'.repeat(64)
+    const url = `/api/attachments/${sha}?name=clip.mov`
+    const read: ReadResult = {
+      path: 'C:/repo/clip.mov',
+      kind: 'video',
+      mime: 'video/quicktime',
+      bytes: 4096,
+      url,
+      tooLarge: false,
+    }
+    const { container } = mount(harnessOf(() => Promise.resolve(read)), PreviewTab, {
+      id: 'mov-tab',
+      kind: 'preview',
+      path: 'C:/repo/clip.mov',
+    })
+    await flush()
+
+    // 关键：不出现 <video>（空播放器只会留一块黑框），改为说明文案。
+    expect(container.querySelector('video')).toBeNull()
+    const placeholder = container.querySelector('.file-preview-video-unsupported')
+    expect(textOf(placeholder)).toContain('video/quicktime')
+    expect(textOf(placeholder)).toContain('4 KB')
+    // 附件路由是 inline 下载，所以带上 download 属性才是「下载到本地」。
+    const link = container.querySelector('.file-preview-download') as HTMLAnchorElement
+    expect(link.getAttribute('href')).toBe(url)
+    expect(link.hasAttribute('download')).toBe(true)
+  })
+
+  test('视频过大：tooLarge 占位认 bytes 字段（视频回包不带 size）', async () => {
+    const read: ReadResult = {
+      path: 'C:/repo/huge.mp4',
+      kind: 'tooLarge',
+      bytes: 300 * 1024 * 1024,
+      tooLarge: true,
+    }
+    const { container } = mount(harnessOf(() => Promise.resolve(read)), PreviewTab, {
+      id: 'huge-tab',
+      kind: 'preview',
+      path: 'C:/repo/huge.mp4',
+    })
+    await flush()
+
+    const empty = container.querySelector('.file-preview-empty')
+    expect(textOf(empty)).toContain('文件过大')
+    expect(textOf(empty)).toContain('300 MB')
+    expect(container.querySelector('video')).toBeNull()
   })
 
   test('bytes 非 PDF 且有 base64：走表格视图（占位最终消失）', async () => {

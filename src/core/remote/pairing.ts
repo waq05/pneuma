@@ -22,7 +22,7 @@ import { readJsonFile, remoteFiles, writeJsonFile, type RemoteFiles } from './st
  */
 export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
-/** 码长度（与 remote-web 的输入框长度一致，改这里要两边一起改）。 */
+/** 码长度（与配对页 `/pair.js` 的输入框长度一致，改这里要两边一起改）。 */
 export const CODE_LENGTH = 8
 
 /** 码有效期半小时（30 分钟）。 */

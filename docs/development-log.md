@@ -634,7 +634,7 @@ Windows 桌面控制（PowerShell + Win32 API）。安全姿态和子智能体�
 
 ## 阶段 28：远程操控宿主补全——增量帧、重连补帧、上传与推送（0.6.12 批 A）
 
-0.6.6 的 remote 插件（阶段 22）对**每条连接**各自节流推**全量**快照：手机每 80ms 收一次整份会话（几十 KB 起），弱网下流量高；断线重连只能重建一整帧，没有「补上我漏掉的那几帧」这条路。这一批按一份**两批并行开发共用的协议契约 v3**改造宿主半边：全局 seq（跨连接连续）、按条目 id 做 diff 的增量帧、最近 120 帧环形缓冲与 `&lastSeq=N` 重连补帧，另外补上上传端点、浏览器推送（Web Push）与通知 Webhook。**手机界面那一半（remote-web 的增量合并、上传入口、推送订阅与 Service Worker）由并行批次 B 承担，本批不碰 `remote-web/`。**
+0.6.6 的 remote 插件（阶段 22）对**每条连接**各自节流推**全量**快照：手机每 80ms 收一次整份会话（几十 KB 起），弱网下流量高；断线重连只能重建一整帧，没有「补上我漏掉的那几帧」这条路。这一批按一份**两批并行开发共用的协议契约 v3**改造宿主半边：全局 seq（跨连接连续）、按条目 id 做 diff 的增量帧、最近 120 帧环形缓冲与 `&lastSeq=N` 重连补帧，另外补上上传端点、浏览器推送（Web Push）与通知 Webhook。**手机界面那一半（remote-web 的增量合并、上传入口、推送订阅与 Service Worker）由并行批次 B 承担，本批不碰 `remote-web/`。** <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 
 契约 v3 的帧形状（宿主与界面两边都按这一份写代码）：
 
@@ -664,7 +664,7 @@ Windows 桌面控制（PowerShell + Win32 API）。安全姿态和子智能体�
 
 诚实边界：① **手机界面那一半不在本批**：增量帧的合并、`lastSeq` 的记账与重连、上传入口、推送订阅与 Service Worker 的显示都由并行批次 B 做，本批只验宿主半边（自检里的「客户端重放视图」是我按契约写的可执行说明，不是批 B 的实现）。② **Web Push 的「真的送到手机」没法在自检里验**：host-test 注入假发送器验数据层与 404/410 清理，e2e 里验到的是路由（公钥、订阅入库去重、退订），真机上还得人工验一次（iOS 必须先把页面加到主屏幕）。③ 上传配额淘汰按 mtime 从旧到新，同一毫秒写入的文件之间顺序不稳定（生产上无所谓，自检里用 `utimesSync` 把时间钉死才可复现）。④ 一次推送的两条腿是**串行** await 的（先 Web Push 再 Webhook）：某台订阅超时会把它后面的 Webhook 推后最多 5 秒，没做并发，登记在 roadmap。⑤ 会话切换的「立即全量」靠 `sessionId` 变号；同一会话内的整体重排（压缩之类）不触发全量，靠 diff 自然收敛。⑥ `removedIds` 在常规流里很少出现（条目只在回滚/清空时消失），自检里是用合成快照逐格验的。⑦ 设置分区的「发送测试推送」在两条腿都关着时只会告诉你「没开 / 没配」，不会替你打开。
 
-发布（0.6.12）：手机界面那一半（批次 B）同批落地——`remote-web/src/lib/reduce.ts` 的帧归并（全量重置 / 增量按 id 合并）、`client.ts` 的 `lastSeq` 记账与补帧重连、上传入口（图片 canvas 压缩长边 1568 走 `images[]`，其它文件走 `/api/upload` 后拼「`[附件] <path>`」，总量 8MB）、PWA（manifest + Service Worker，`isSecureContext` 才注册）、推送订阅开关；`remote-web/selfcheck.mjs` **91/91**（归并 15 / 帧序号 6 / 假 socket 客户端 30+ / Web Push 12 / 附件 20 / PWA 产物 6）。批次 B 就地修掉一个跨批次口径坑：宿主在推送开关关着时回 403，客户端原先把 403 当凭据失效会踢回配对页——现在只有 401 算凭据失效，403 原样显示宿主的提示。`.webmanifest` 的 mime 宿主没配，界面用 `manifest.json`（application/json）绕开。汇总复验（Lead 本机）：host-test 134/134、e2e 78/78、selfcheck 91/91、根 typecheck/build 0 错、integration 95 / approval-floor 53 / sandbox 193 / compact 全绿。诚实边界：Web Push 只在 https（或 localhost）能注册——局域网明文 http 下界面会如实提示，锁屏送达靠 Webhook 那条腿（Bark/ntfy）；iOS 真机的通知权限、加主屏幕、大图压缩耗时待人工验收。
+发布（0.6.12）：手机界面那一半（批次 B）同批落地——`remote-web/src/lib/reduce.ts` 的帧归并（全量重置 / 增量按 id 合并）、`client.ts` 的 `lastSeq` 记账与补帧重连、上传入口（图片 canvas 压缩长边 1568 走 `images[]`，其它文件走 `/api/upload` 后拼「`[附件] <path>`」，总量 8MB）、PWA（manifest + Service Worker，`isSecureContext` 才注册）、推送订阅开关；`remote-web/selfcheck.mjs` **91/91**（归并 15 / 帧序号 6 / 假 socket 客户端 30+ / Web Push 12 / 附件 20 / PWA 产物 6）。批次 B 就地修掉一个跨批次口径坑：宿主在推送开关关着时回 403，客户端原先把 403 当凭据失效会踢回配对页——现在只有 401 算凭据失效，403 原样显示宿主的提示。`.webmanifest` 的 mime 宿主没配，界面用 `manifest.json`（application/json）绕开。汇总复验（Lead 本机）：host-test 134/134、e2e 78/78、selfcheck 91/91、根 typecheck/build 0 错、integration 95 / approval-floor 53 / sandbox 193 / compact 全绿。诚实边界：Web Push 只在 https（或 localhost）能注册——局域网明文 http 下界面会如实提示，锁屏送达靠 Webhook 那条腿（Bark/ntfy）；iOS 真机的通知权限、加主屏幕、大图压缩耗时待人工验收。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 
 ---
 
@@ -751,7 +751,7 @@ Windows 桌面控制（PowerShell + Win32 API）。安全姿态和子智能体�
 | 二维码深色块从**令牌探针**算出具体 hex（`qrcode` 只吃 hex），light 传全透明露出卡片底色 | `--dsc-text-primary` 是带 4% 透明的 `color-mix`，直接喂给库会被拒；light 全透明让深浅两套主题共用一条规则，不用各配一张图 |
 | 样式走令牌、不写死颜色：弹窗只画卡内五块（二维码 / 码行 / 地址行 / 倒计时 / 动作行），遮罩与卡片复用原语层 `.dsc-overlay` | 与确认框同一档浮层（`--dsc-z-modal`），设置面板的 `overflow` 与 `backdrop-filter` 都绕开走 portal |
 
-验收：`remote-host-test` **140/140**（新增两条：`replace:true` 时已有活码也照发新码、旧码当场 401）、`remote-e2e` **82/82**、`remote-web/selfcheck` **118/118**（含负向验证：把文案改回「1 小时」或在 effect 里塞自动提交 → 3 条当场失败，还原后 SHA256 一致）、桌面与根 `typecheck`/`build` **0 错**、`fold-check` 218/218、`step-groups-check` 210/210、`step-seed-check` 28/28、`integration-check` 与 `settings-sections-check` 全绿。新增隔离截图用例 `desktop/shots/pair-shots.ps1`（`?pair=1` 钩子：开设置到「远程控制」并自动点一次「连接手机」，走真宿主真配对码、隔离 HOME）：弹窗在场、二维码 `data:image/png;base64,…` 且实测 **220×220**、码为 8 位字母数字、倒计时「剩余有效时间 29:56」、两个复制钮、「重新生成」按钮、卡片宽 416px 且二维码底座取到卡片底色与 10px 圆角。
+验收：`remote-host-test` **140/140**（新增两条：`replace:true` 时已有活码也照发新码、旧码当场 401）、`remote-e2e` **82/82**、`remote-web/selfcheck` **118/118**（含负向验证：把文案改回「1 小时」或在 effect 里塞自动提交 → 3 条当场失败，还原后 SHA256 一致）、桌面与根 `typecheck`/`build` **0 错**、`fold-check` 218/218、`step-groups-check` 210/210、`step-seed-check` 28/28、`integration-check` 与 `settings-sections-check` 全绿。新增隔离截图用例 `desktop/shots/pair-shots.ps1`（`?pair=1` 钩子：开设置到「远程控制」并自动点一次「连接手机」，走真宿主真配对码、隔离 HOME）：弹窗在场、二维码 `data:image/png;base64,…` 且实测 **220×220**、码为 8 位字母数字、倒计时「剩余有效时间 29:56」、两个复制钮、「重新生成」按钮、卡片宽 416px 且二维码底座取到卡片底色与 10px 圆角。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 
 诚实边界：① **真机扫码没测**（iOS 相机 / 微信扫）：二维码的编码正确性只用「库里算出来的 data URL 与地址一致」间接保证，最终要人工扫一次才算数；② 「旧码当场作废」只有宿主层断言（`replace` 两条），没在手机上验「扫描旧二维码被拒」；③ 深色主题出了截图，浅色只验了规则从同一份令牌取值，没出浅色图；④ 换 IP / 换端口 = 换浏览器 origin = 记忆不共享（会被当新设备重新配对），这是浏览器安全模型，代码注释里写明了，界面不提；⑤ 弹窗里的「重新生成」按钮的点击路径没有截图断言（人在手机上验收时顺手点一下最直接）。
 
@@ -776,7 +776,7 @@ Windows 桌面控制（PowerShell + Win32 API）。安全姿态和子智能体�
 | 浅色主题把「今天实际生效的百分比」**显式写全** | 原来浅色只覆盖种子与三个混比，填充/描边/文字的百分比是继承深色块默认值的；深色一改，浅色会跟着变。把 10/7/5/4/3% 这一整套在浅色块里写明，浅色一像素不动（截图实测：分隔线仍是品牌蓝 8.8%、导航选中仍是白底 + 蓝描边） |
 | 强调面上的字改成深色 `#0f1115`（dsh 的 `label-primary-foreground`） | 品牌蓝 `#5686fe` 上白字对比度只有 3:1 出头，深字约 6:1——dsh 自己的浅蓝按钮也是深字 |
 
-验收：根与桌面 `typecheck`/`build` **0 错**；`remote-host-test` 140/140、`remote-e2e` 82/82、`settings-sections-check` 与 `integration-check` 全绿、`fold-check` 218/218、`step-groups-check` 210/210、`step-seed-check` 28/28；`remote-web/selfcheck` **131/131**（新增 13 条视口断言：取值优先级、0/NaN 回落、最小值夹取、取整、安装即写、两侧监听器计数、卸载不留）。新增两个隔离截图用例并把证据量到数字上：
+验收：根与桌面 `typecheck`/`build` **0 错**；`remote-host-test` 140/140、`remote-e2e` 82/82、`settings-sections-check` 与 `integration-check` 全绿、`fold-check` 218/218、`step-groups-check` 210/210、`step-seed-check` 28/28；`remote-web/selfcheck` **131/131**（新增 13 条视口断言：取值优先级、0/NaN 回落、最小值夹取、取整、安装即写、两侧监听器计数、卸载不留）。新增两个隔离截图用例并把证据量到数字上： <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 - `desktop/shots/settings-shots.ps1`：12 行设置全部有 0.5px 分隔线（白 6%）、**最后一行无线**、11 处说明全在左栏（右栏 0 处）、控件右缘距行右缘稳定 2px、导航选中项 `#2c2c2e` + 1px 白 12% 内描边、标题区底边同档线宽；
 - 深色计算值实测（骨架页挂真 CSS 读 `getComputedStyle`）：`--dsc-bg-page` = `color(srgb .0824 .0824 .0902)` = **#151517**、`--dsc-bg-side` = **#1b1b1c**、`--dsc-bg-card` = **#232324**、`--dsc-bg-raised` 与 `--dsc-composer-fill` = **#2c2c2e**、`--dsc-text-primary` = **#f9fafb**（次级/三级/四级 82/66/47% 恰好落在 `#cfd3d6`/`#adb2b8`/`#81858c`）、`--dsc-accent` = **#5686fe**、四档描边 = 白 20/16/12/6%，与 dsh 令牌逐条相符；
 - 手机输入框：真产物（`lib/remote/assets`）在浏览器里实测 `--app-h` 被写成 `799px` = 可见高度；骨架页把 `--app-h` 压到 `innerHeight-120` 后，发送框底边随之落到 679px（**始终在可见区内**，这正是真机上被顶出去的那一段）。
@@ -807,7 +807,7 @@ Windows 桌面控制（PowerShell + Win32 API）。安全姿态和子智能体�
 | 出厂四个文件第一次启动写出、**已存在的绝不覆盖** | 与 `ensureBuiltinRoles` 同一套规矩：用户改过的一直是他的。内置四个删不掉（删了下次启动又长回来，只会让人以为没删掉），想改就直接编辑 |
 | 工具白名单之外，**不把模型 / 权限模式 / 思考强度放进模式** | 模型与权限各有自己的旋钮与默认值，模式里再存一份会出现「切个模式偷偷换了模型/放宽了权限」这种意外。三条旋钮各管各的，是这一批反复守住的线 |
 
-验收：根与桌面 `typecheck`/`build` **0 错**；新增 `shots/preset-check.mjs` **77/77**（出厂落盘与不覆盖、默认档逐字节等价、极简只给 bash 而注册表仍全量、自定义模式文件生效、坏 frontmatter 带 problem 不崩、白名单写不存在的工具静默取交集、切档写进会话状态并能在重开会话时还原、`/preset` 中文别名、`visible()` 恒为 `list()` 子集、PTC 的 sdk 目录与 describe、真实工具调用与调用清单、console 回传、探索档拦下写命令且文件真没被写出来、调用次数上限、打断、截断、runtime_api 七个主题）；既有网全绿：`settings-sections-check`、`modes-runtime-smoke`、`modes-security-check`、`integration-check`、`memory-check`、`tool-search-check`、`self-improve-check` 181/181、`team-check`、`remote-host-test` 140/140、`remote-e2e` 82/82、`remote-web/selfcheck` 131/131、`fold-check` 218/218、`step-groups-check` 210/210、`step-seed-check` 28/28。
+验收：根与桌面 `typecheck`/`build` **0 错**；新增 `shots/preset-check.mjs` **77/77**（出厂落盘与不覆盖、默认档逐字节等价、极简只给 bash 而注册表仍全量、自定义模式文件生效、坏 frontmatter 带 problem 不崩、白名单写不存在的工具静默取交集、切档写进会话状态并能在重开会话时还原、`/preset` 中文别名、`visible()` 恒为 `list()` 子集、PTC 的 sdk 目录与 describe、真实工具调用与调用清单、console 回传、探索档拦下写命令且文件真没被写出来、调用次数上限、打断、截断、runtime_api 七个主题）；既有网全绿：`settings-sections-check`、`modes-runtime-smoke`、`modes-security-check`、`integration-check`、`memory-check`、`tool-search-check`、`self-improve-check` 181/181、`team-check`、`remote-host-test` 140/140、`remote-e2e` 82/82、`remote-web/selfcheck` 131/131、`fold-check` 218/218、`step-groups-check` 210/210、`step-seed-check` 28/28。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 
 界面证据（新增 `desktop/shots/presets-shots.ps1`，三种取景 × 明暗，量到 DOM 上）：
 - 面板：5 张卡（内置 4 + 自定义 1，自定义那个是从隔离 HOME 里读的真文件）、分组「内置 4 / 自定义 1」、标准档卡上有「当前」与「新会话默认」两个标、导航选中项是「模式」；
@@ -1826,7 +1826,7 @@ V1 欠账（侧栏状态点 working/waiting 两档、T16 标题生成、/export 
 - 插件清单目前只认 `lib/ui/plugins/manifest.json`（内置插件由 ui-shell 构建产出）。第三方插件的界面半边走同一份清单与同一批字段，但"从 `~/.dsc/plugins/*.js` 发现第三方界面半边"要等阶段 5。
 - **没有运行时数据**：这一版界面只显示插件自己的东西与宿主身份，没有 WebSocket 帧通道，会话/用量/审批都不在里面（阶段 2 桌面接运行时数据时再加）。
 - 没有 HMR、没有懒加载（`immediately` 字段已进清单但没人消费）、没有信任确认 UI 与 `apiVersion` 门禁（阶段 5）。
-- remote 的 `/plugins` 路由已接上共享解析，但手机端界面（`remote-web/`）还没加载插件——加载插件的是插件版壳，阶段 3/4 才轮到它。
+- remote 的 `/plugins` 路由已接上共享解析，但手机端界面（`remote-web/`）还没加载插件——加载插件的是插件版壳，阶段 3/4 才轮到它。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 - ui-shell 是独立包：要先 `pnpm -C ui-shell install` 再 `pnpm build:ui`；界面服务的产物不进 npm 包的话，装出来的 CLI 跑 `DSC_UI_SERVER=1` 只会看到"界面资产未构建"的占位页（发布时的产物携带策略待阶段 6 定）。
 
 ## 阶段 91：桌面壳的窗口改成宿主伺服的 web 文档（未发版，C-真 第二步）
@@ -1997,7 +1997,7 @@ V1 欠账（侧栏状态点 working/waiting 两档、T16 标题生成、/export 
 - **没有 markdown 渲染**：正文里的代码块、表格、链接现在是纯文本。老渲染层有一整套（`markdown-text.tsx` + 高亮），搬它要连样式一起搬。
 - **每帧重渲染**：消息流与侧栏订阅的是整份快照，宿主每推一帧就重画一次（与老渲染层同款做法）。现在几十行看不出问题；等界面复杂到能测出卡顿，再按选择器细分订阅（消息流按「条目 id 列表」这类投影订阅）。
 - **没有虚拟滚动**：几千条的长会话会一次性渲染完。老渲染层有折叠与视口裁剪（`use-chat-viewport.ts`），这里还没有。
-- 移动端（`remote-web/`）与 TUI 还没用这套区段：现在只有浏览器/桌面窗口这一份壳在跑它们。
+- 移动端（`remote-web/`）与 TUI 还没用这套区段：现在只有浏览器/桌面窗口这一份壳在跑它们。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 - 侧栏只做了「列表 + 切换」，改名、置顶、归档、分叉这些行内操作还没做（宿主方法都已经在界面通道的放行面里）。
 
 ## 阶段 95：旧界面的样式与控制面搬进壳——输入区、审批类卡、六槽布局（未发版，C-真 第四步下半）
@@ -10835,7 +10835,7 @@ B 的空白页上；某个会话的删除命令被钩子拦下，理由却是「
 
 顺带修的几处小的：并排审查宽原来在 `useEffect` 里铺变量（首帧是默认宽、下一帧才跳），搬到 `useLayoutEffect`；`src/packages/commands/index.ts` 里 23 条注册 spec 抄了第二份 args/description（运行时本来就被表覆盖，等于死数据），改成 `builtinSpec(name)` 只从表取；TUI 的英文名去掉斜杠，三端显示同一个名字；手机拉命令清单失败时给一句话，不再静默。
 
-**两条探针为什么这么写**：宽度这件事的坑在「读」，所以 `panel-prefs-test` 既跑 `readPrefs` 的真实现（临时 `DSC_HOME` + 手写 settings.json），也**直接 import 面板模块**并用假 localStorage 跑一遍回落与落盘——只查源码字符串的话，「回落」这件事本身测不到。菜单那条把手机的纯逻辑（`remote-web/src/lib/commands.ts`）真跑起来，因为它是这轮唯一新增的判据。
+**两条探针为什么这么写**：宽度这件事的坑在「读」，所以 `panel-prefs-test` 既跑 `readPrefs` 的真实现（临时 `DSC_HOME` + 手写 settings.json），也**直接 import 面板模块**并用假 localStorage 跑一遍回落与落盘——只查源码字符串的话，「回落」这件事本身测不到。菜单那条把手机的纯逻辑（`remote-web/src/lib/commands.ts`）真跑起来，因为它是这轮唯一新增的判据。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 
 
 ## 二十九、新会话不落盘、上下文回填、折叠设置即时生效、过程区去卡片（2026-10-29）
@@ -17230,7 +17230,7 @@ TUI 接通后，桌面端的 @ 面板仍只从会话 cwd 懒递归——同一�
 真机加载的还是 `lib/ui/assets/style-<旧哈希>.css`；第一轮真机验收因此被旧 CSS 原样演了一遍报障
 （7 条红），差点被当成「没修好」。真机验收的命令一律是 `pnpm run build && pnpm run build:ui` 再跑探针。
 
-**这次没动的同根因残留**（要修就单开一轮）：手机远程页 `remote-web/src/pages/SessionsPage.tsx`
+**这次没动的同根因残留**（要修就单开一轮）：手机远程页 `remote-web/src/pages/SessionsPage.tsx` <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
 与终端 `/resume` 选择器（`src/packages/tui/app/App.tsx`）各自手写了一份「当前组置顶 + 其余按最近
 写入」的工作区分组，症状同源；行尾 `+ / ⋯` 的 `:focus-within`（`views.css` 里
 `.group-row:focus-within .row-actions`）也是「点一次就常驻」，但它们属于纯追加的悬停钮，不在本次
@@ -17557,3 +17557,130 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 `takePrepared()` 升级工具行时仍按名字配对（老口径），`index` 只用来认「同一条调用的多次更新」——
 两条口径没并成一条；另外重试 / 流恢复后同 index 会命中上一轮留下的行，`ts` 保留第一次尝试的时刻
 （差几十毫秒到几秒，比原来留重复行好），这两条都记在 adapter 的 `prepared` 注释里。
+
+## 2026-11-22：图像 / 视频生成与 OCR 识图（0.9.3）
+
+**为什么做**：输入侧早就完备（贴图 / 视频 / 文件都能进会话），输出侧是零——模型能看图，却不能画图、也不能把生成结果放回会话里；识图也只有「把图递给视觉模型」一条路，没有本地 / 云两条退路。用户要的是「配好 API 就能在会话里生图、生视频、认字」，不是又一个孤立工具。于是按四批落：批 0 先把会话区媒体卡打通（假数据），批 1–2 做 `media-gen`（三协议适配器 + 设置分区 + 两个工具），批 3 做 `ocr`（三引擎 + 回落链），批 4 收文档、清单快照与门禁（本节就是批 4 的交付物之一）。
+
+**三块东西**
+
+| 块 | 落成什么样 | 落在哪 |
+| --- | --- | --- |
+| 媒体卡 | `ui-transcript` 认 `presentation` 里的 `card: 'media'`：图片网格 + 灯箱、视频就地播放、浏览器放不了的 MIME 退成下载卡、失败态画原因；头行徽章「1 张图 · PNG 128 KB」/「视频 · MP4 3.2 MB」；过程组新类别「生成媒体」；轨迹页一张媒体卡都不画 | `src/packages/ui-transcript/ui/tool-card/media-model.ts`、`media-view.tsx`、`factory.tsx` |
+| media-gen | `generate_image` / `generate_video` 两个工具（`risk: 'write'`），三个内置协议 `openai-images` / `async-template` / `jimeng-seedance`，设置分区 `media-gen`（order 12，进设置页左栏），对外可选服务 `provide('mediaGen', { registerAdapter, listAdapters })`；行 order 3785、**默认关**、标实验档 | `src/packages/media-gen/`（17 个文件） |
+| ocr | `ocr_image` 工具（`risk: 'read'`），三个引擎 `vision` / `windows` / `cloud`（阿里云读光），默认引擎不可用就按回落顺序自动换、每次回落发一条通知；设置分区 `ocr`（order 13）；对外可选服务 `provide('ocr', { registerEngine, listEngines })`；行 order 3786、**默认关**、标实验档 | `src/packages/ocr/`（15 个文件） |
+
+**关键取舍（为什么这么定）**
+
+- **卡片走 `presentation` 槽，宿主零改动**：生成结果不能走「工具返回图」——`tool/result` 事件与工具卡契约里都没有图片字段；而 `presentation` 的落盘 / 刷新重放 / 按 callId 缝回工具卡是 `web_search` 已经跑通的现成链路。所以内核一行没改，只给 `ui-transcript` 加了一种卡形态。代价是卡片数据会原样写进会话 jsonl，因此只带同源 `url` 与元数据、不带 base64，prompt 截到 500 字。
+- **生成物复用附件仓库**：内容寻址、同字节去重、同源路由支持 Range（视频拖进度条靠它）都是现成的，生成侧只是调附件仓库的 `save(name, bytes)` 拿 sha / url。图片 20MiB、视频 200MiB 的上限沿用它，设置里的「单文件上限」只能再往下调。
+- **密钥只写不读**：服务密钥单独进 `~/.dsc/credentials.yaml`（mode 600），设置页只显示「已配置 / 未配置」，不回显、不写 `plugins.json` 明文、不进卡片。这条与 `web-search` 把 key 写 `plugins.json` 的旧做法**不同**：凭据库本来就是干这个的，新包不再复制旧惯例。
+- **两个包默认关、工具照常注册**：默认关是安全与体验的共同要求（不配 API 就完全无副作用）。但工具**不因没配服务而消失**：总开关关着 / 服务表空 / 没密钥时 `run` 返回一句可执行指引（「设置 → 图像 / 视频生成」），模型能转告用户，也不会因为保存配置后没热重载而看不到工具。
+- **协议 / 引擎做成可选服务**：`provide()` 出来的东西第三方插件用 `ctx.get('mediaGen')` / `ctx.get('ocr')` 读，**不写进 `inject`**——写进去就把第三方插件绑死在一个默认关的包上。id 撞名当场抛错，不静默覆盖内置项。
+- **异步视频只有里程碑，没有百分比**：工具没有进度通道（`tool/result` 只在结束时发一次），第一版在「提交成功 / 开始生成 / 下载中」发 `dsc/notice`；真进度条要另加 `ctx.surfaces` 与界面组件，成本翻倍，留第二版。
+
+**怎么验的（真实读数）**
+
+- 媒体卡：包内单测 `media-model.spec.ts` 19 条 + `media-view.spec.tsx` 12 条 = **31 条**（自动进 `pnpm run test` 的 ui 层）；真 Electron 截图探针 `desktop/shots/_verify-media-cards.mjs` 跑 **31 条断言**，产物是 `_media-cards.png` 与 `_media-cards-more.png`（图片 / 视频 / 失败 / 降级四态；本机跑、不进 CI）。
+- `media-gen`：**42 条**单测（`src/packages/media-gen/tests/media-gen.spec.ts`）——配置归一、密钥 ref、模板字面替换、三个适配器的假 fetch（含 429/5xx 重试一次、中断取消、里程碑通知）、落盘与卡片契约、设置分区字段与只写不读。
+- `ocr`：**43 条**单测（`src/packages/ocr/tests/ocr.spec.ts`）——回落链、读图魔数与 6MB 上限、视觉引擎请求形状、Windows 引擎（注入假 PowerShell）、阿里云 V3 签名、工具回执与外部内容围栏、设置分区。
+- **Windows OCR 真机实测**：Windows + Windows PowerShell 5.1 + en-US / zh-Hans-CN 语言包，一张中英混排 PNG 识别为 `Hello OCR 2026 / 你好，识图测试`，`chi_sim` 约 0.95 秒。WinRT 的中文结果会在汉字间插空格，包内只合并汉字 / 中文标点之间的空白，英文单词间的空格保留。
+- **阿里云签名官方向量比对**：`ACS3-HMAC-SHA256` 的 canonical request 哈希、StringToSign、Signature 与官方文档示例**逐字节一致**（golden 用例钉在单测里）。
+- 清单快照：`node scripts/plugin-inventory-check.mjs` 先报且只报「插件：多了 media-gen」「插件：多了 ocr」两处；`--write` 后 80 → **82 个插件**，设置分区 **27 个不变**（两个包默认关、分区不挂载），界面单元 **22 个不变**（媒体卡长在 `ui-transcript` 里）。
+- 批 4 门禁：`pnpm run docs-check`、`node scripts/plugin-inventory-check.mjs`（--write 后再跑一次）、`pnpm run probe-inventory`、`pnpm run check:style`、`git status --porcelain`；全量 `pnpm run check:all` 由收口时统一跑，本批不重复跑。
+
+**诚实边界（没验到的）**
+
+- **即梦 / Seedance 未实测**：手上没有火山方舟账号（开通 Seedance 还要求账户余额 > 200 元或资源包）。适配器按 2026-11-22 官方文档做请求组装：`Authorization: Bearer <ARK_API_KEY>`、提交 `POST /api/v3/contents/generations/tasks` → `{ id }`、轮询 `GET …/tasks/{id}` 读 `status` + `content.video_url`、`DELETE` 只能取消 queued 任务；字段与线上不符只影响这一个适配器，另外两个协议不受牵连。
+- **阿里云 OCR 未实测**：没有 AccessKey，真调用没跑过；签名只证明「本地算出来与官方示例一致」，服务端是否接受这套请求头组合，要等有账号的人跑一次。
+- 媒体卡只有 Web / 桌面能看：TUI 只显示文本与路径；`presentation` 数据本身在 TUI 里不会丢。
+- 没有图生图 / 局部重绘 / 首尾帧 / 视频编辑，也没有转码、抽帧、压缩（仓库没有 ffmpeg / sharp 依赖）；浏览器放不了的格式只有下载卡。
+- `async-template` 的模板字段只能手改 `~/.dsc/plugins.json`：设置页服务表只画四列（名称 / 协议 / BaseURL / 模型），保存时按服务名合并，不会冲掉手写的模板。
+
+## 2026-11-23：任意图片 / 视频进会话区（media-view，0.9.3）
+
+**为什么做**：11-22 那批把「生成」补上之后，我用即梦官方 CLI 实际走了一遍，发现洞在**产出方**：媒体卡的渲染层早就通到底（图片网格、灯箱、视频播放器、按 MIME 降级），但只有 `generate_image` / `generate_video` 能产出卡片数据。CLI 生成、ffmpeg 拼、下载得到的文件，模型只能回一句路径——用户还得自己去文件管理器找。补的是「把已有媒体放上会话区」这条通道，不是又一个生成器。
+
+**决定了什么**
+
+- **单独成包、默认开**（`@pneuma/media-view`，`order` 3787，`toggleable`，不进「实验」档）。塞进 `media-gen` 会让「看一眼本地视频」先去开一个要 API key 的默认关包；塞进 `tools-default` 则把「工具对界面说话」的 `presentation` 槽混进内核读写工具。新包不连外部服务、不要密钥、没有设置项，所以默认开。
+- **一个工具 `display_media(sources[])`**：本地路径或 http(s) 直链 → 按魔数认类型（不信扩展名）→ 落附件仓库（内容寻址、图片 ≤20MiB / 视频 ≤200MiB）→ `presentation` 媒体卡。`risk: 'read'`；同一批只能图片或只能视频（混排会报出误导读数，直接拒绝）。
+- **标准档 `read` 读到图片也出读图卡**：回执文本与 `read_image` 逐字相同，读图卡原先只认 `read_image` 这个名字。现在认两个，`read` 多加一道「结果里真有那句图片回执」的判据，并让普通 read 卡让位。
+- **dock 预览页签支持视频**：`fs-read` 新增 `video` 回包（按魔数认、≤200MiB、落附件仓库只回同源地址），页签按它画 `<video>`；mov/avi 这类浏览器不认的容器给下载入口。几十 MB 的 base64 不进 fs-read 回包。
+- **过程分组多一类 `display`**：`display_media` 不是生成，归进 `media` 会让组头说「已生成媒体」；现在组头说「已显示媒体」。
+- **极简模式不动**：白名单仍是 `tools: shell, read_image`（`config-core/presets.ts:134`）——极简模式的定义和对照口径不因新工具而变，所以那一档没有 `display_media`。
+- **不做「自动从工具输出里认路径」**：日志里随便一个 `out.png` 就弹卡，噪声大，还暗开一条读任意文件的隐式通道。
+
+**怎么验的（真实读数）**
+
+- 包内单测 **19 条**（`src/packages/media-view/tests/media-view.spec.ts`）：魔数分类、URL 下载假 fetch、非 2xx、混排 / 非媒体 / 超限 / 空参数 / 超 12 个 / 路径不存在、卡片契约、清单与译本。
+- 界面单测：`ui-preview` 两个 spec 共 **21 条**（新增 3 条视频用例：可播 / 不可播 / >200MiB 占位）；`ui-transcript` 读图卡 **21 条** + `factory.spec` **12 条**（新增 `read` 图片优先、`read` 文本回落）；`w12-process-groups` 新增「生成归 media、显示归 display」一条。
+- **真机（`desktop/shots/_verify-media-display.mjs`，25 条断言 25/25 全过）**：直接 import 构建产物里的 `createDisplayMediaTool()`，用真实文件调 `run`，拿它返回的 `text` / `presentation` 写会话记录，再在桌面里断言——图片卡 `<img>` 解码出 480×320；即梦 CLI 现场生成的 5 秒 720p 视频（10 积分，h264 1248×704，10.7MB）在卡片里 `readyState = 4`、`videoWidth = 1248`、时长 5 秒；`read` 读图卡从 dock `fs-read` 读回并解码；重开同一会话卡片与播放器都重建。截图 `_media-display.png` / `_media-display-video.png`。
+- 清单：82 → **83 个插件**，设置分区 27 个不变，界面单元 22 个不变。
+- 门禁：`build`（84 功能包 / 84 行）、`typecheck`、`typecheck:spec`、`check:plugin`（五条断言全过）、`check:style`、`law`、`docs-check`、`probe-inventory` 全绿；`check:ui` 与 `pnpm test` 只剩已知的 dev 基线红（`ui-command-menu-test.mjs` 的 TUI 断言、`usage-layout.spec.tsx` 的日期相关断言）；全量测试里并发负载下抖过的 lsp / ui-runtime 两个文件单跑复验全过。
+
+**诚实边界**
+
+- 模型看不到视频画面：回执只有文件名 / 格式 / 大小，要「看」得抽帧喂视觉模型，本批没做。
+- 预览页签的视频只在桌面端；手机遥控页没有 dock 页签，视频仍走会话区媒体卡。
+- bmp / svg 等附件仓库认成「文件」的格式不显示（`<img>` 能画的只有 PNG / JPEG / WebP / GIF）。
+- 大视频首次预览整读一次算 sha（≤200MiB）；`display_media` 的 http(s) 下载整段进内存，没做流式。
+
+## 2026-11-23（同日第二批）：模型看视频画面 / 手机端 / 图片格式 / 流式（0.9.3）
+
+**为什么做**：上一批交付时列了四条边界，用户逐条点名要：① 模型要能看视频画面 ② 手机端补上 ③ bmp / svg 等附件适配 ④ 大视频流式。四条各自都有「以前为什么没做」的原因，这一批逐个拆掉。
+
+**决定了什么**
+
+- **抽帧只能用 ffmpeg**：工具结果带图这条通道本来就通（`ToolOutput.images` → 多模态 content），缺的是「把视频变成图」。浏览器端那套 canvas 抽帧跑在界面里，而宿主没有反向问界面要东西的通道（dock 全是界面→宿主），借不到。所以宿主侧起 ffmpeg：查找顺序 = 设置里的路径 → 环境变量 `DSC_FFMPEG` → PATH，都没有就报一句可操作的错，不假装成功。新工具 `view_video`（`risk: 'read'`）：10%–90% 等距取点或按模型给的 `at` 秒数，帧落附件仓库后以 data URL 给模型，同时拼一张关键帧卡让用户核对「模型到底看到了哪几帧」。设置分区 `media-view`（order 14）：ffmpeg 路径 / 抽帧数量 1–12 / 帧宽 320–1280，写 `plugins.json` 的 `config`，保存后下一次调用生效。
+- **手机端先纠正一个判断**：手机默认跑的是**插件壳**（不是 `remote-web`）。媒体卡只吃同源附件地址，在手机上本来就能画；真正坏的是两处依赖 `dock` 的地方（`dock` 不在手机方法白名单）：读图卡取不到像素、预览页签整块不可用。修法：`read` 读到图片时额外带一份 `card: 'media'` 的 presentation，工具卡装配按宿主能力二选一——有原生桥（桌面）→ 读图卡优先；没有（手机 / 浏览器）→ 媒体卡优先。窄屏加两档（≤640px / ≤480px）：网格钉两列、长文件名省略、视频高度不超 `min(420px, 40vh)`、灯箱 `100dvh`。经典档 `remote-web`（回落档）也补上媒体卡与全屏浮层。
+- **图片八种，但只有四种能喂模型**：`sniffMedia` 新增 BMP / ICO / SVG / AVIF，其中 **AVIF 也是 ftyp 容器，必须排在 mp4 兜底之前**，否则会被整族判成视频（钉了回归）。魔数收紧：BMP 除 `BM` 外要看偏移 14 的 DIB 头长度、ICO 要看图像数量 > 0、SVG 要看文档开头且 `<svg` 在 `<html` 之前——只看前两字节会把「BMW 报告.txt」和带内联 `<svg>` 的 HTML 都认成图。「能显示」与「能喂视觉端点」拆成两个判据（`isImageMime` / `isVisionImageMime`）：端点只吃 PNG / JPEG / WebP / GIF，塞别的进去整条请求被拒；所以 BMP 用纯 JS 转成 PNG（`core/image-codec.ts`：BITMAPINFOHEADER + BI_RGB + 24/32bpp，zlib deflate 编 PNG），SVG / ICO / AVIF 只显示不喂模型。SVG 走附件路由时加 `content-security-policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`：`<img>` 里安全，但用户直接打开附件地址时那是同源文档。
+- **流式三处**：`AttachmentStore.saveFile(path, name)`（`createReadStream` 边读边算 sha、`copyFile` 进临时文件再原子改名，源文件不搬走）；`downloadToFile(url)`（`Readable.fromWeb` → 写临时文件，content-length 先判、流中超限立刻中止并清理、中断同样清理）；三处调用点全换（dock `fs-read` 视频分支、`display_media` 本地与远端、`view_video` 的远端源）。
+- **过程分组多一类 `watch`**：`view_video` 既不是生成也不是显示，组头说「已看视频画面」（`media` 会说「已生成」、`display` 会说「已显示」，都对不上）。
+
+**怎么验的（真实读数）**
+
+- 单测：`media-view` 两个 spec 共 **56 条**（`display_media` 28 + `view_video` 28，抽帧全部用注入的假 ffmpeg，不依赖本机装没装）；新增 `core/image-codec.spec.ts`（BMP 转 PNG 逐像素回读）与 `core/attachments-stream.spec.ts`（11 条：sha 与 `save()` 一致、去重、0 字节 / 超限、8MiB 走通且证明没调 `readFileSync`、三条魔数负向）；`w12-attachments-extra`（八图 / 五视频 / AVIF 回归 / SVG BOM 与大小写 / 1024 窗口）、`w14-fs-tools`（`read` 三档文案 + 媒体卡）、`w13-ui-server-extra`（SVG CSP）、`factory.spec.tsx`（桌面 / 手机两态选卡）、`remote-web/selfcheck` **157/157**、`ui-transcript` 的 `w12-process-groups` 新增 `view_video → watch` 一条。 <!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史记录 -->
+- **真机读数（`view_video`）**：对即梦 CLI 生成的 5.02 秒 1248×704 视频抽 6 帧 → 0.5 / 1.3 / 2.1 / 2.9 / 3.7 / 4.5 秒，640 宽、单帧 38–42KB、合计 **245,109 B**、整次 **1.5 秒**，6 个对象全在附件仓库里，`presentation.result.kind = 'image'`、items 6 件、url 全是同源附件地址。回执原文：「从 jimeng-cat.mp4（5.0 秒）里抽了 6 帧给你看：…。原画面 1248×704，帧缩到最宽 640 像素。你看不到帧与帧之间的运动，只能从这些静帧推断。」
+- **真机探针**：`_verify-media-display.mjs`（回归）**25/25 全过**；新增 `_verify-media-mobile.mjs` **21/21 全过**——390×844 视口 `innerWidth=390`、`scrollWidth=390`（无横向溢出）、图片卡宽 271、点缩略图开出 **390×844** 铺满灯箱且 Esc 能关、视频卡宽 256 / 高 145、`readyState=4`、`videoWidth=1248`、时长 5 秒。截图 `_media-mobile.png`（图片卡 + 视频卡同框）与 `_media-mobile-lightbox.png`。
+- 清单：83 个插件不变、设置分区 **27 → 28**（新增 `media-view`）、界面单元 22 不变。
+- 门禁：`build`（84 功能包 / 84 行）、`typecheck`、`typecheck:spec`、`check:plugin`（五条断言全过、换包 e2e 17 PASS / 0 FAIL）、`check:core`（17/17）、`check:remote`（105/105）、`check:style`（2189 个文件）、`law`（0 违规）、`docs-check`（1127 处 0 违规）、`probe-inventory` 全绿；`check:ui` **48/49**、`pnpm test` **8417 passed / 4 failed**——剩下的红全是已知基线（TUI 面板 title 列、`usage-layout` 日期相关）与并发抖动（3 条 lsp 单跑 **57/57** 全过）。
+
+**诚实边界**
+
+- 模型看到的是**静帧**，运动过程看不到；帧与帧之间发生了什么只能从前后画面推断。
+- ffmpeg 是外部依赖：没装就没有 `view_video`（工具报一句可操作的错），但 `display_media` 与手机显示不受影响。
+- SVG / ICO / AVIF 的像素模型看不到（回执明说「你看不到像素」）；AVIF 浏览器能显示，但 Node 里没有解码器。
+- 手机端的「读图卡脱钩」由「非桌面分支」的单测覆盖；390×844 的视觉证据来自 CDP 设备模拟（同一份壳产物、断点只看视口宽），**不是真机**。
+- `at` 超过 12 个时保留最早的 12 个（不做均匀重采样）。
+## 2026-11-23（同日第三批）：删掉经典档手机界面（remote-web）
+
+**为什么删**：手机端默认加载的一直是插件壳（`src/packages/remote/index.ts` 的 `readUiMode` 默认 `'shell'`），`remote-web/` 只剩两个用处——`DSC_REMOTE_UI=classic` / 配置 `ui:'classic'` 时切过去，以及壳产物缺失时当兜底。前一种没人用，后一种说明「连界面都没构建」，回落到一份更老的界面反而让人以为一切正常。用户拍板删除，整套一起走。
+
+**删了什么**
+
+- `remote-web/` 44 个受版本控制文件（源码、`selfcheck.mjs`、PWA 清单与图标、vite/tsconfig、`package.json`）。
+- 只测它的两个探针：`scripts/ui-phone-command-test.mjs`（手机输入框 `/` 菜单）、`scripts/ui-remote-web-e2e.mjs`（390×844 真机走查）；以及迁自前者的单测 `tests/phone-commands.spec.ts`（它 import 的就是 `remote-web/src/lib/commands.ts`，不删 `typecheck:spec` 必挂）。
+- 构建链上的成员：`release.yml` 的 `pnpm -C remote-web build`、`pnpm-workspace.yaml` 的第 13 行、`pnpm-lock.yaml` 里 `remote-web` 那个 importer（只删这一块，0 增 28 删；`pnpm install --frozen-lockfile --lockfile-only` 自检 0）。
+
+**改成什么**
+
+- `src/packages/remote/` 只剩壳一档：删 `readUiMode` / `remoteAssetsDir` / `readAssetsDir` 与 `shellUiOf` 的 classic 分支，server deps 不再有 `assetsDir`。
+- 壳产物缺失时：`GET /` 回一张 200 说明页（「手机端界面还没构建」+ 在仓库根执行 `pnpm run build:ui` + 重启宿主），其它 GET 照旧 404，对话流同时一条 notice。未配对时 `GET /` 仍是配对页、`/pair.js` 仍拿得到——这条没动。
+- 扫描器与清单同步：`docs-check` 的顶层目录、`style-check` 与 `law` 的扫描目录、`law` 的 manual-confirm 与 whitelist 规则、`ui-command-menu-test` 里读 remote-web 的几条断言、`dup-scan` 的示例注释、探针基线（`ui` 49→48、`uiE2e` 8→7）、`.gitignore` 的示例注释。
+- 正名：`tests/e2e/ui-remote-web.e2e.ts` → `ui-mobile-shell.e2e.ts`——它测的一直是壳产物（`startUiHost` + 390×844 真机），名字是历史叫法，断言与驱动一行没动。
+- 7 处指向已删目录的注释改成现在的形态（`core/remote/frames.ts`、`core/remote/pairing.ts`、`ui-core/frames.ts`、`ui-layout/app.tsx`、`ui-renderer/styles.css`、`ui-primitives/compat.ts`、`ui-shell/vite.config.ts`）。
+
+**验证（最终树，已清 `DSC_HOME`）**
+
+- 构建：`pnpm run build` 0（84 功能包 / 84 行）、`pnpm run build:ui` 0（22 份插件产物）。
+- 静态：`typecheck` 0、`typecheck:spec` 0、`check:style` 0（2168 文件）、`law` 0（0 违规 0 警告）、`docs-check` 0（1126 处 0 违规）、`probe-inventory` 0、`ci-coverage` 0。
+- 门禁：`check:plugin` 0（五条断言全过、换包 e2e 17 PASS）、`check:core` 0（17/17）、`check:remote` 0（**106/106**，新增一条占位页断言）、`check:ui` 1（**47/48**，唯一红是既有基线「TUI 面板用 title 当第一列」，该探针 142/143）。
+- 测试：`npx vitest run --project unit src/packages/remote/` 0（7 文件 70 用例）、`--project integration src/packages/remote/` 0（2 文件 40 用例）；全量 `pnpm test` **8412 passed / 6 failed**——5 条 lsp 是并发抖动（五个文件单跑 **67/67** 全过）、1 条 `usage-layout.spec.tsx` 是日期相关基线。
+- P0 通道：`pnpm run check:p0` 18/19，唯一红 `compact-carry-session-check.mjs` 是**既有问题**（`todo` 的提醒备忘加了 `appendNote`，探针的假会话没跟上；这两个文件本分支相对 `dev` 零改动），不是本批引入。
+
+**诚实边界**
+
+- 壳产物不存在时手机端不再有任何可用界面（以前能退到经典档），只剩说明页——这是删除的代价，换来的是不再维护两套界面。
+- 本机 `lib/remote` 旧产物已手动清掉（gitignored，构建不清理它）；打包产物里若还有旧 `lib/remote`，下一次完整打包会自然消失。
+- `docs/archive/**` 与历史开发记录里仍提到 remote-web——那是历史事实，不改写；`docs-check` 对这些行加了行级 ignore（`development-log.md` 本身在它的排除名单里，加 ignore 只为口径一致）。

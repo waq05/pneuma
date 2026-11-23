@@ -16,7 +16,7 @@
  * 动态调用（首参不是字面量）必须逐条登记在 `scripts/law/manual-confirm.json`
  * （`{file, line, reason, owner}`），新增未登记即违规；登记项对不上实际调用也算违规
  * （否则改了行号就静默放行）。动态调用的登记口径按设计 §Q2 的计数面
- * （`src/**` + `desktop/electron/**` + `ui-shell/src/**` + `remote-web/src/**`），
+ * （`src/**` + `desktop/electron/**` + `ui-shell/src/**`），
  * 因为那张表本身就是那份「10 处」清单的账本。
  *
  * 扫描面与计数口径见 docs/research/harness-engineering/numa/design/02-quality-cicd.md §Q2。
@@ -33,7 +33,6 @@ const SCAN_ROOTS = [
   { dir: 'src', exts: ['.ts', '.tsx', '.mjs'] },
   { dir: 'desktop/electron', exts: ['.ts'] },
   { dir: 'ui-shell/src', exts: ['.ts', '.tsx', '.mjs'] },
-  { dir: 'remote-web/src', exts: ['.ts', '.tsx', '.mjs'] },
 ]
 const JUDGED_RECEIVERS = new Set(['channel', 'protocol'])
 const EXEMPT_RECEIVERS = new Set(['native', 'ipcRenderer', 'getHostNative()'])

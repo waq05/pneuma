@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CHECKER = path.join(HERE, 'law-check.mjs')
 const WHITELIST = "export const INVOKABLE_METHODS = ['submit', 'listModels'] as const\n"
-const BASE_DIRS = ['desktop/electron', 'ui-shell/src', 'remote-web/src', 'src/core', 'src/packages']
+const BASE_DIRS = ['desktop/electron', 'ui-shell/src', 'src/core', 'src/packages']
 
 function git(cwd, args) {
   execFileSync('git', args, { cwd, stdio: 'ignore' })

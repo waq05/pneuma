@@ -282,11 +282,6 @@ console.log('\n[5] 壳侧接线')
   // 终端面板：中文名取 title，英文名取 label 的第一段（菜单里不摆参数）。
   const tui = read('src/packages/tui/app/Composer.tsx')
   check('TUI 面板用 title 当第一列', tui.includes('item.title === undefined ? item.label :') && tui.includes("item.label.split(' ')[0]"), '')
-  // 手机：菜单、筛选、派发三件事都在。
-  const phone = read('remote-web/src/lib/commands.ts')
-  check('手机命令位判定与桌面同口径', phone.includes('if (!value.startsWith(\'/\')) return null') && phone.includes('if (/\\s/.test(word)) return null'), '')
-  check('手机发送前把命令挑出来走 runUiCommand', read('remote-web/src/pages/ChatPage.tsx').includes("invoke<boolean>('runUiCommand', [command])"), '')
-  check('手机菜单有分组标题与图标格', read('remote-web/src/components/CommandMenu.tsx').includes('cmd-section') && read('remote-web/src/components/CommandMenu.tsx').includes('cmd-icon'), '')
   const menu = read('src/packages/ui-composer/ui/command-menu.ts')
   check('清单一次取、模块级缓存（打字每一拍不问宿主）', menu.includes('let cache: ShellCommandView[] | null = null') && menu.includes('if (cache !== null)'), '')
   check('取不到时整会话不反复问（并给一句提示）', menu.includes('let unavailable = false') && composer.includes("t('error.commandChannel')"), '')

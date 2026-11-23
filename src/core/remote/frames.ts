@@ -1,7 +1,7 @@
 /**
  * 远程协议的帧流：**宿主级全局 seq** + 全量/增量 diff + 最近 120 帧环形缓冲。
  *
- * 协议 v3 定下的几条（remote-web 与宿主两批共用的契约）：
+ * 协议 v3 定下的几条（宿主与手机界面两批共用的契约；那份界面 2026-11-23 起就是插件壳本身）：
  *
  *   全量帧  `{type:'snapshot', seq, full:true, ...快照字段}`
  *   增量帧  `{type:'delta', seq, full:false, meta, added, updated, removedIds, liveEntries}`

@@ -1,0 +1,42 @@
+{
+  "name": "@pneuma/media-gen",
+  "version": "0.9.3",
+  "description": "配好生成服务后，模型能在会话里画图、生成视频；结果进附件仓库并以媒体卡显示，密钥只进凭据库",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 3785,
+    "resolution": "overridable",
+    "title": "图像 / 视频生成",
+    "description": "配好生成服务后，模型能在会话里画图、生成视频；结果进附件仓库并以媒体卡显示，密钥只进凭据库",
+    "settingsSection": "media-gen",
+    "toggleable": true,
+    "experimental": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

@@ -6,8 +6,10 @@
  * @module dsc/core/tools/fs-tools
  */
 import { promises as fs } from 'node:fs'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import type { ToolEntry, ToolOutput } from '../tools.js'
+import { attachmentStore, isVisionImageMime, type AttachmentMeta } from '../attachments.js'
+import { bmpToPng } from '../image-codec.js'
 import { diffLines, type DiffHunk } from '../diff-text.js'
 import { noteRead, noteWrite, readBlockReason, staleEditReason, staleOverwriteReason, writeHardBlockReason } from '../path-policy.js'
 import { sandboxPermissionProperties } from './sandbox-args.js'
@@ -32,9 +34,32 @@ const IMAGE_MIME: Record<string, string> = {
   webp: 'image/webp',
   bmp: 'image/bmp',
   svg: 'image/svg+xml',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
 }
 /** 一张图进上下文的尺寸上限：6MB 原图 base64 后约 8MB，与输入框贴图同一条红线。 */
 const IMAGE_MAX_BYTES = 6 * 1024 * 1024
+
+/**
+ * 读图卡的媒体卡片数据。
+ *
+ * 为什么每张图都要带一份：手机端跑的是插件壳，但 `dock` 不在手机的方法白名单里
+ * （`src/packages/remote/index.ts:16-18`），读图卡在手机上取不到像素、只能是一张空卡；
+ * 媒体卡只带附件仓库的同源 url，浏览器自己就能画。桌面端由工具卡装配按「有没有原生桥」
+ * 让读图卡优先（`ui-transcript/ui/tool-card/factory.tsx`），这份数据不会变成第二张卡。
+ *
+ * @param meta 附件仓库落盘后的元数据（`url` 已是 `/api/attachments/<sha>`）
+ */
+function imagePresentationOf(meta: AttachmentMeta): ToolOutput['presentation'] {
+  return {
+    call: { card: 'media', kind: 'image' },
+    result: {
+      card: 'media',
+      kind: 'image',
+      items: [{ sha: meta.sha, url: meta.url, mime: meta.mime, bytes: meta.bytes, name: meta.name }],
+    },
+  }
+}
 
 /** 变更摘要里 diff 段最多保留多少行（超出砍尾并标 truncated，防一次整篇重写撑爆条目与日志）。 */
 const CHANGE_DIFF_LINE_LIMIT = 800
@@ -80,7 +105,7 @@ export function createReadTool(lineLimit = READ_DEFAULT_LINE_LIMIT): ToolEntry {
     name: 'read',
     description:
       '读取文件内容。文本文件输出「行号 + 制表符 + 原文」，可指定起始行与行数；' +
-      '图片文件（png/jpg/gif/webp/bmp/svg）直接作为图片附件加载，用视觉看图即可，不用转 base64。' +
+      '图片文件（png/jpg/gif/webp/bmp/svg/ico/avif）直接加载成图片附件，用视觉看图即可，不用转 base64。' +
       '读代码、配置、日志一律用它，不要用 bash 跑 cat/head/tail——那样拿不到行号，也没法续读。' +
       '要整写覆盖一个已存在的文件之前必须先读过它，本工具会记下你读过哪个版本。',
     parameters: {
@@ -107,9 +132,34 @@ export function createReadTool(lineLimit = READ_DEFAULT_LINE_LIMIT): ToolEntry {
         }
         const bytes = await fs.readFile(file)
         noteRead(file, ctx.sessionId)
+        const name = basename(file)
+        const store = attachmentStore()
+        // 第一档：视觉端点只吃这四种（见 `isVisionImageMime`），行为与文案一个字都不动。
+        if (isVisionImageMime(mime)) {
+          const meta = store.save(name, bytes)
+          return {
+            text: `已加载图片 ${file}（${mime}，${stat.size} 字节），图在附件里。`,
+            images: [`data:${mime};base64,${bytes.toString('base64')}`],
+            presentation: imagePresentationOf(meta),
+          }
+        }
+        // 第二档：BMP 端点不认，现场转成 PNG 再发；回执仍写 image/bmp——读图卡靠这句
+        // 固定文案认领（`read-image-model.ts` 的正则），改一个字节那张卡就出不来。
+        if (mime === 'image/bmp') {
+          const png = bmpToPng(bytes)
+          const meta = store.save(name, png)
+          return {
+            text: `已加载图片 ${file}（${mime}，${stat.size} 字节），图在附件里。`,
+            images: [`data:image/png;base64,${png.toString('base64')}`],
+            presentation: imagePresentationOf(meta),
+          }
+        }
+        // 第三档：SVG / ICO / AVIF 能显示但端点不认，也没有纯 JS 解码器——不返回 images，
+        // 只把字节落进仓库让会话区画出来，并用一句话告诉模型「你看不到像素」。
+        const meta = store.save(name, bytes)
         return {
-          text: `已加载图片 ${file}（${mime}，${stat.size} 字节），图在附件里。`,
-          images: [`data:${mime};base64,${bytes.toString('base64')}`],
+          text: `已加载图片 ${file}（${mime}，${stat.size} 字节）。这个格式视觉接口不认，画面已在会话区显示，你看不到像素。`,
+          presentation: imagePresentationOf(meta),
         }
       }
       const raw = await fs.readFile(file, 'utf8')

@@ -2989,9 +2989,10 @@ span.tc-web-link {
   white-space: pre-wrap;
 }
 
-/* 第五、第六张卡的头行读数（web 的结果条数 / 图片的格式与体积）：与前四枚同一档。 */
+/* 第五、第六、第七张卡的头行读数（web 的结果条数 / 图片的格式与体积 / 媒体的张数与格式）：与前四枚同一档。 */
 .tc-web-count,
-.tc-shot-badge {
+.tc-shot-badge,
+.tc-media-badge {
   color: var(--dsc-text-tertiary);
   flex: 0 0 auto;
   font-size: var(--dsc-fs-tool);
@@ -3041,6 +3042,138 @@ span.tc-web-link {
   font-size: var(--dsc-fs-ui);
   margin: 0;
   padding: var(--dsc-sp-1) 0;
+}
+
+/* ── 媒体工具卡：图像 / 视频生成的结果（2026-11-22）──
+   外框与 read_image 的 `.tc-shot` 同一档（四级底 + 三级描边 + 块圆角）：两者都是「一张卡
+   里放一件媒体」，读者在这两块做的也是同一件事——看、点开、下载。生成物是宿主附件仓库里
+   的同源对象，卡片只拿地址，所以这里只量展示尺寸，不碰字节。 */
+.tc-media {
+  background: var(--dsc-fill-quaternary);
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: var(--dsc-r-block);
+  font-size: var(--dsc-fs-ui);
+  margin-top: var(--dsc-sp-1);
+  overflow: hidden;
+  padding: var(--dsc-sp-2) var(--dsc-sp-5);
+}
+
+/* 多张图铺成网格：列宽按可用宽度自适应，窄屏自动落成一列（不写死列数）。 */
+.tc-media-grid {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+}
+
+/* 视频与下载卡竖排：一次生成只有一个视频，横着排会让播放器窄成一条。 */
+.tc-media-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dsc-sp-1);
+}
+
+/* 缩略图：整块是按钮（点开灯箱），固定 4:3 展示框——同一批图的卡片高度才一致。 */
+.tc-media-thumb {
+  aspect-ratio: 4 / 3;
+  background: var(--dsc-fill-tertiary);
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: var(--dsc-r-control);
+  cursor: zoom-in;
+  display: block;
+  overflow: hidden;
+  padding: 0;
+}
+
+.tc-media-thumb img {
+  display: block;
+  height: 100%;
+  object-fit: contain;
+  width: 100%;
+}
+
+.tc-media-thumb:focus-visible {
+  outline: 1px solid var(--dsc-accent);
+  outline-offset: 2px;
+}
+
+/* 视频卡：播放器 + 一行文件名 / 体积（与用户气泡的 `.user-video-card` 同一种读法）。 */
+.tc-media-video-card {
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: var(--dsc-r-control);
+  margin: 0;
+  overflow: hidden;
+}
+
+.tc-media-video {
+  background: var(--dsc-fill-tertiary);
+  display: block;
+  max-height: min(420px, 40vh);
+  width: 100%;
+}
+
+.tc-media-caption {
+  align-items: baseline;
+  display: flex;
+  gap: var(--dsc-sp-1);
+  padding: var(--dsc-sp-1);
+}
+
+/* 下载卡（浏览器播不了的容器）：一行文件名 + 一行格式与体积，整卡可点。 */
+.tc-media-download {
+  align-items: baseline;
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: var(--dsc-r-control);
+  color: var(--dsc-accent-text);
+  display: flex;
+  gap: var(--dsc-sp-1);
+  padding: var(--dsc-sp-1);
+  text-decoration: none;
+}
+
+.tc-media-download:hover {
+  text-decoration: underline;
+}
+
+.tc-media-download:focus-visible {
+  outline: 1px solid var(--dsc-accent);
+  outline-offset: 2px;
+}
+
+/* 文件名可截断（生成工具给的名字可能很长），体积是读数、不参与截断。 */
+.tc-media-name {
+  color: var(--dsc-text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-media-meta {
+  color: var(--dsc-text-quaternary);
+  flex: 0 0 auto;
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-tool);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「生成中」「生成失败：原因」：一句话，不是内容（与 `.tc-shot-note` 同一档）。 */
+.tc-media-note {
+  color: var(--dsc-text-tertiary);
+  margin: 0;
+  padding: var(--dsc-sp-1) 0;
+}
+
+/* 卡片数据认不出时摊的结果原文：等宽、限高内滚，不裁字（与 `.tc-web-raw` 同一档）。 */
+.tc-media-raw {
+  color: var(--dsc-text-secondary);
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-caption);
+  line-height: 1.6;
+  margin: 0;
+  max-height: min(240px, 30vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /* ── 工具卡的「将做的改动」（dsh 的 intended diff：write/edit 进行中摊出将产生的 diff） ── */
@@ -13567,6 +13700,72 @@ body.resizing iframe {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ── 手机窄屏：媒体卡与放大浮层（2026-11-23「手机端媒体显示」批）──
+   基准视口是 390×844 与 360×640（手机壳与桌面壳是同一份产物，只能靠视口宽分辨）。
+   这一档只补「窄屏上会坏」的三处，不动桌面档：
+     1. 多图网格：基础规则是左右各 12px 内距 + auto-fill 的 148px 下限——390 上刚好够两列
+        （302px = 148×2 + 6），360 上只剩一列，同一批图在两种手机上一张是缩略图、一张是巨图。
+        窄屏钉死两列，列宽下限归零（minmax(0, 1fr)），长文件名 / 大图都撑不出横向滚动；
+     2. 说明行：文件名与「PNG · 128 KB」并排时，长文件名会把读数挤出卡片；让文件名
+        可收缩、说明行允许换行；
+     3. 灯箱：遮罩铺满**可见**视口（手机浏览器工具栏收起后的 100dvh），图片尺寸收进
+        视口内。点遮罩 / 按 Esc 关的交互在 ImageLightbox 里，这一批不动它。
+   视频的高度上限在基础规则里已经是 min(420px, 40vh)（比 60vh 更保守），这一档只钉
+   「不超容器宽」，不把它放宽。 */
+@media (max-width: 640px) {
+  /* 头行徽章：窄屏一行里还有动词、工具名、摘要、状态四样。放不下就省略，不许把行撑破。 */
+  .tc-media-badge {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* 说明行：文件名收缩后仍有省略号；格式与体积是读数，不参与收缩。 */
+  .tc-media-caption,
+  .tc-media-download {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .tc-media-name {
+    flex: 1 1 auto;
+  }
+  /* 视频：基础规则已限高 40vh；这里钉住宽度上限，防止播放器按自然尺寸把卡片顶宽。 */
+  .tc-media-video {
+    height: auto;
+    max-width: 100%;
+  }
+  /* 放大浮层：手机浏览器里 100vh 是「工具栏收起」的大视口，图上缘会被地址栏挡住；
+     dvh 才是当前可见高度。图片再各留 12px 呼吸，避免贴着屏幕边缘。 */
+  .img-lightbox {
+    height: 100vh;
+    height: 100dvh;
+    padding: 12px;
+  }
+  .img-lightbox img {
+    height: auto;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    max-width: calc(100vw - 24px);
+    width: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  /* 390 / 360 两个基准宽度：左右各 12px 内距在 360 上把两列缩略图压到 ~133，收成 6px。 */
+  .tc-media {
+    padding: var(--dsc-sp-2);
+  }
+  /* 窄屏固定两列：auto-fill 在 360 上只剩一列，图会大得没有「一组图」的感觉；
+     minmax(0, 1fr) 保证缩略图永远按容器缩、不横向溢出。 */
+  .tc-media-grid {
+    gap: 4px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tc-media-thumb {
+    min-width: 0;
+  }
 }
 
 /* 追加区：新样式段一律加在这行之下，加完把这行挪到文件末尾（trace-check 的末尾纪律断言认这行） */

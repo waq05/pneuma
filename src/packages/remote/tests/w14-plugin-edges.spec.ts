@@ -5,7 +5,6 @@
  * 走插件自己的设置分区与动作面：
  *
  *   - 局域网地址挑不出时回落到 127.0.0.1（`lanAddress` 的 null 分支）；
- *   - `ui: 'classic'` 时手机端不建插件版壳（`shellUiOf` 的 classic 分支）；
  *   - 设置分区的字段/值/保存（端口与 webhook 的非法值、合法值）；
  *   - 「发送测试推送」在没开推送 / 开了但没订阅时的回执；
  *   - `release-owner` 动作与 `process.once('exit')` 里的主控位释放。
@@ -147,20 +146,6 @@ function mount(passed: Record<string, unknown>, prefs = makePrefs()): Harness {
   }
 }
 
-/** 找一个空闲端口（listen 0 拿号后立刻放掉）。 */
-async function freePort(): Promise<number> {
-  const { createServer } = await import('node:net')
-  return await new Promise<number>((resolvePort, rejectPort) => {
-    const server = createServer()
-    server.once('error', rejectPort)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address !== null ? address.port : 0
-      server.close(() => resolvePort(port))
-    })
-  })
-}
-
 const opened: Harness[] = []
 afterEach(() => {
   for (const harness of opened.splice(0)) {
@@ -233,17 +218,5 @@ describe('动作面', () => {
   })
 })
 
-describe('服务启动：classic 档不建插件版壳', () => {
-  test('ui: classic 时起服务不报壳产物问题；端口真的在听', async () => {
-    const port = await freePort()
-    const harness = open({ ui: 'classic' }, makePrefs({ enabled: true, port }))
-    // 等 applyPrefs 里的异步启动完成：服务在听之后设置分区状态文案会变成「运行中」。
-    const section = harness.sections[0]
-    if (section === undefined) throw new Error('没有注册 remote 设置分区')
-    await vi.waitFor(() => {
-      const status = section.fields().find((field) => String(field.text ?? '').includes('127.0.0.1'))
-      expect(status).toBeDefined()
-    })
-    expect(harness.notices.some((line) => line.includes('远程壳产物不存在'))).toBe(false)
-  })
-})
+// 2026-11-23 经典档已删：原「服务启动：classic 档不建插件版壳」整条移除
+// （`ui: 'classic'` 分支与 `readUiMode` 都不存在了，现在只有壳一档）。

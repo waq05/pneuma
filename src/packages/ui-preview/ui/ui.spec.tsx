@@ -43,11 +43,13 @@ interface Harness {
 /** `fs-read` 回来的一份结果（只列本 spec 用到的字段）。 */
 interface ReadResult {
   path: string
-  kind: 'text' | 'image' | 'bytes' | 'binary'
+  kind: 'text' | 'image' | 'bytes' | 'binary' | 'video' | 'tooLarge'
   mime?: string
   base64?: string
   text?: string
   size?: number
+  bytes?: number
+  url?: string
   tooLarge: boolean
 }
 
@@ -195,6 +197,32 @@ describe('预览页签：分流与原生打开', () => {
 
     expect(textOf(container.querySelector('.file-preview-empty'))).toBe('二进制文件（42 B），暂不支持预览。')
     expect(container.querySelector('.file-preview-wrap')).toBeNull()
+  })
+
+  test('视频：宿主给的同源附件地址直接塞进 <video src>，带 controls / playsInline，不画 base64', async () => {
+    // 64 位小写十六进制 sha：地址形状就是宿主的 `/api/attachments/<sha>?name=…`。
+    const sha = 'a'.repeat(64)
+    const url = `/api/attachments/${sha}?name=clip.mp4`
+    const read: ReadResult = {
+      path: 'C:/repo/clip.mp4',
+      kind: 'video',
+      mime: 'video/mp4',
+      bytes: 2048,
+      url,
+      tooLarge: false,
+    }
+    const harness = harnessOf(() => Promise.resolve(read))
+    const { container } = mount(harness, PreviewTab, tab('C:/repo/clip.mp4'))
+    await flush()
+
+    const video = container.querySelector('.file-preview-video video') as HTMLVideoElement
+    expect(video).not.toBeNull()
+    expect(video.getAttribute('src')).toBe(url)
+    expect(video.hasAttribute('controls')).toBe(true)
+    expect(video.hasAttribute('playsinline')).toBe(true)
+    expect(video.getAttribute('preload')).toBe('metadata')
+    // 视频不走 base64：回包里就没有 base64 字段，画面上也不该出现 data URI。
+    expect(container.innerHTML).not.toContain('data:video')
   })
 
   test('有原生桥时点「系统打开」调 openPath；失败把原因写进提示条', async () => {

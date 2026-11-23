@@ -33,6 +33,11 @@ export const SUMMARY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read: ['file_path', 'path'],
   read_file: ['file_path', 'path'],
   read_image: ['file_path', 'path'],
+  // 生成媒体（2026-11-22）：摘要就是那句画面描述——它是这张卡唯一能说明「生成了什么」的字段。
+  generate_image: ['prompt'],
+  generate_video: ['prompt'],
+  // 识图：看的是哪个文件的文字（路径本身就是摘要）。
+  ocr_image: ['path'],
   write: ['file_path', 'path'],
   edit: ['file_path', 'path'],
   glob: ['pattern', 'path'],
@@ -195,6 +200,13 @@ export const KNOWN_TOOLS: Readonly<
   run_code: { verb: t('primitives.tool.runCode'), Icon: IconCode },
   pwsh: { verb: t('primitives.tool.bash'), Icon: IconTerminal },
   read_image: { verb: t('primitives.tool.readImage'), Icon: IconFolder },
+  // 生成媒体（2026-11-22）：动词沿用「操作」那一族的说法（生成，不是「画」），图标从现有
+  // Icon* 里挑同族的两枚——生图用星火（与 skill / 子智能体同一枚「产生内容」的记号），
+  // 生视频用活动脉冲（画面在动），不另造图形。
+  generate_image: { verb: t('primitives.tool.generateImage'), Icon: IconSpark },
+  generate_video: { verb: t('primitives.tool.generateVideo'), Icon: IconActivity },
+  // OCR 是「把图里的字读出来」，归读图那一族；图标用搜索（在画面里找文字），与 grep 同族。
+  ocr_image: { verb: t('primitives.tool.ocrImage'), Icon: IconSearch },
   web_search: { verb: t('primitives.tool.webSearch'), Icon: IconGlobe },
   session_search: { verb: t('primitives.tool.sessionSearch'), Icon: IconSearch },
   todo_write: { verb: t('primitives.tool.todoWrite'), Icon: IconQueue },

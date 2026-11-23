@@ -259,7 +259,6 @@ function buildDeps(overrides: {
   port: number
   throttleMs?: number
   shellUi?: RemoteShellUi | null
-  assetsDir?: string
   pairing?: RemotePairing
   tickets?: TicketStore
   snapshot?: RemoteSnapshot
@@ -283,7 +282,6 @@ function buildDeps(overrides: {
     port: overrides.port,
     lan: false,
     throttleMs: overrides.throttleMs ?? 20,
-    assetsDir: overrides.assetsDir ?? mkdtempSync(join(HOME, 'assets-')),
     pairing,
     tickets,
     uploads,
@@ -548,12 +546,12 @@ describe('createRemoteServer：HTTP 路由', () => {
     expect(((await empty.json()) as { error: string }).error).toContain('endpoint')
   })
 
-  test('静态与服务：资产缺失给占位页、未匹配的 POST 404', async () => {
+  test('静态与服务：壳产物缺失给说明占位页、未匹配的 POST 404', async () => {
     const testCase = await startRemote()
     const page = await fetch(`${testCase.url}/`)
     expect(page.status).toBe(200)
     expect(page.headers.get('content-type')).toContain('text/html')
-    expect(await page.text()).toContain('界面资产未构建')
+    expect(await page.text()).toContain('界面还没构建')
 
     const missing = await fetch(`${testCase.url}/api/nope`, { method: 'POST' })
     expect(missing.status).toBe(404)
@@ -996,12 +994,12 @@ describe('remotePlugin.apply：设置分区与生命周期', () => {
     harness.setPrefs({ remote: { ...harness.prefs.remote, enabled: true } })
     await waitUntil(() => fieldText(section, '运行状态').includes('运行中'))
     expect(fieldText(section, '运行状态')).toContain(`127.0.0.1:${port}`)
-    expect(harness.notices.join('\n')).toContain('远程壳产物不存在')
+    expect(harness.notices.join('\n')).toContain('手机端界面产物不存在')
 
     await waitForHttp(`http://127.0.0.1:${port}/`)
     const page = await fetch(`http://127.0.0.1:${port}/`)
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain('界面资产未构建')
+    expect(await page.text()).toContain('界面还没构建')
 
     harness.setPrefs({ remote: { ...harness.prefs.remote, enabled: false } })
     expect(harness.notices).toContain('远程控制已关闭，已连接的设备已断开')

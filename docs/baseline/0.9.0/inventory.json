@@ -209,6 +209,24 @@
       "bundle": null
     },
     {
+      "file": "media-gen",
+      "name": "图像 / 视频生成",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "media-gen",
+      "bundle": null
+    },
+    {
+      "file": "media-view",
+      "name": "媒体显示",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "media-view",
+      "bundle": null
+    },
+    {
       "file": "memory",
       "name": "长期记忆",
       "enabled": true,
@@ -233,6 +251,15 @@
       "toggleable": false,
       "source": "builtin",
       "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "ocr",
+      "name": "OCR 识图",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "ocr",
       "bundle": null
     },
     {
@@ -787,6 +814,12 @@
       "id": "log",
       "title": "运行日志",
       "order": 880,
+      "builtin": true
+    },
+    {
+      "id": "media-view",
+      "title": "媒体显示",
+      "order": 14,
       "builtin": true
     },
     {
