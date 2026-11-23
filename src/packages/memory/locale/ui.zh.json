@@ -15,7 +15,7 @@
   "field.writeApproval.label": "每次写入都要我点头",
   "field.writeApproval.help": "开了之后模型每记一条都要弹一张审批卡。记忆这东西一被打断就不记了，默认关。",
   "field.feedbackOnly.label": "主回合只直写用户纠正过的事",
-  "field.feedbackOnly.help": "开着时普通回合只直接记 feedback（你纠正或确认过的做法）和删除；其余事实先排队，等后台做梦时落盘。关掉等于回到「模型想记就记」。",
+  "field.feedbackOnly.help": "开着时普通回合只直接记 feedback（你纠正或确认过的做法）和删除；其余事实先排队，等后台做梦时落盘。关掉等于回到「模型想记就记」。这条依赖「做梦器」包：关掉做梦器（或卸载）时队列不会被消化，请同时把本项关掉。",
   "field.reviewEnabled.label": "每隔几轮自动做一次记忆复盘",
   "field.reviewEnabled.help": "默认关：后台做梦负责沉淀，只有不想开做梦的人才需要它。",
   "field.reviewEveryTurns.label": "每隔多少轮用户发言复盘一次",

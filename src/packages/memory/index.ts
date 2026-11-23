@@ -30,6 +30,7 @@ import {
   entryUsageKey,
   MEMORY_TARGETS,
   MEMORY_TYPES,
+  MEMORY_TYPE_LABELS,
   memoryFileOf,
   pruneCells,
   readAllCells,
@@ -38,6 +39,7 @@ import {
   readEval,
   readUsage,
   renderMemoryPrompt,
+  scanThreat,
   TARGET_LABELS,
   usedChars,
   writeEval,
@@ -85,6 +87,15 @@ const CONFIG_KEY = 'memory'
 
 /** 一条记忆里一轮连续失败几次就本轮别再试了（额度满时模型会一条条撞，越撞越烧上下文）。 */
 const FAILED_WRITES_PER_TURN = 3
+
+/**
+ * 单条待沉淀事实的字符上限（还要再跟格子额度取 min）。
+ *
+ * 为什么入队前就卡住：队列条目早晚要经 `applyMemoryOperations` 落盘，太长或不过安检的
+ * 条目在梦境那里会被整批拒，队列只进不出，每轮做梦重试还撞满失败熔断，直到 30 天过期。
+ * 1000 字 ≈ 一屏，正常一条事实远用不到；比格子额度小是常态，取 min 保证两种口径都过。
+ */
+const PENDING_ITEM_CHARS_CAP = 1000
 
 /** 做梦轮一次最多带多少条待沉淀事实：再多模型一轮也写不完，剩下的下一轮接着给。 */
 const DREAM_PENDING_LIMIT = 20
@@ -307,15 +318,24 @@ export const memoryPlugin: Plugin.Object = {
      * 必须写明「这一轮不用再试」——否则模型会以为只是暂时失败，接着换参数重试，
      * 一条事实在队列里排上四五遍，还把这一轮的工具预算烧掉。
      *
-     * @param total - 入队后队列总条数。
-     * @param count - 本批入队几条（用于说清排在第几位）。
+     * 只说总条数、不报「第几条」：同正文去重会让本批与既有条目合并（两条变一条），
+     * 按「入队前条数 + 本批条数」推出来的位次会算错；总条数是入队后真实读到的。
+     *
+     * @param total - 入队成功后队列总条数。
      */
-    function pendingReply(total: number, count: number): string {
-      const position =
-        count <= 1
-          ? `这一条是第 ${String(total)} 位`
-          : `这一批排在第 ${String(Math.max(1, total - count + 1))}-${String(total)} 位`
-      return `已记入待沉淀队列（队列现在 ${String(total)} 条，${position}），做梦时会落盘。主回合只直接记用户纠正过或明确要求记的事，这一轮不用再试。`
+    function pendingReply(total: number): string {
+      return `已记入待沉淀队列（队列现在 ${String(total)} 条），做梦时会落盘。主回合只直接记用户纠正过或明确要求记的事，这一轮不用再试。`
+    }
+
+    /**
+     * 入队写盘失败时的回话：**不能**说「已入队/不用再试」。
+     *
+     * 写失败 = 这条事实没记下，模型唯一正确的补救是把它写进回话让用户看见；
+     * 说成成功会让一条事实静默消失，而且模型之后也不会再提。
+     */
+    function pendingFailedReply(count: number): string {
+      const which = count <= 1 ? '这条事实' : `这 ${String(count)} 条事实`
+      return `队列写盘失败，${which}没记下：请${count <= 1 ? '把这条事实' : '把这几条事实'}直接写在回话里告诉用户，让他决定要不要重试。`
     }
 
     /** 把工具入参里的操作折成一条队列项：正文按入参原样存，时间与 id 现在生成。 */
@@ -383,8 +403,15 @@ export const memoryPlugin: Plugin.Object = {
     let userTurns = 0
     /** 本会话已经走完的回合数（评估报表的「轮数」口径，`dsc/session-open` 复位）。 */
     let evalTurns = 0
-    /** 自动复盘那一轮：只准新增。 */
-    let reviewing = false
+    /**
+     * 自动复盘那一轮是哪条会话（null = 现在不是复盘轮）。
+     *
+     * 为什么记会话 id 而不是布尔（2026-11 审查 R3）：复盘窗口是「叫醒 → 那条会话下一次
+     * 回合收尾」之间的几秒，这期间后台队友 / 做梦会话也可能调 memory 工具；用插件级布尔
+     * 会让它们一起绕过降频（甚至被 `addOnly` 限制）。按会话 id 精确匹配，只对发起复盘
+     * 的那条会话生效。
+     */
+    let reviewingSession: string | null = null
     /**
      * 哪些会话在这段（本轮用户发言之后）已经直写过记忆：复盘跳过，免得同一个事实写两遍。
      * 同样按会话记：做梦轮在后台写成功，不该让用户下一回合的自动复盘被跳过。
@@ -445,10 +472,18 @@ export const memoryPlugin: Plugin.Object = {
      * 「只准消化队列」：主回合排队的事实必须有个落盘的口，而队列是主回合自己按同一套
      * 策略筛出来的，梦境照单写入不引入新的写入面。
      *
-     * 「正文匹配」的判据（M2）：两边先去首尾空白、把连续空白折成一个空格，然后**相等或
-     * 互相包含**都算命中；`target` 必须相同。放宽成互相包含是因为模型写 add 时常会补一点
-     * 上下文（「本仓库用 pnpm 构建」vs 队列里的「本仓库用 pnpm」），逐字相等会让它反复
-     * 重试；而「一条 add 只消化一条队列事实」把放宽的代价限住了。
+     * 「正文匹配」的判据（M2 第一版 → 2026-11 审查 C2 收紧成三级）：两边先去首尾空白、
+     * 把连续空白折成一个空格；`target` 与 `type` 都必须相同。
+     *   1. **全等** → 放行并消化；
+     *   2. 模型写的**包含**队列整条正文（模型补全了上下文）→ 放行并消化；
+     *   3. 队列正文**包含**模型写的（模型写的是片段）→ **拒绝**，把队列原文贴回去，
+     *      否则片段落盘、整条被删，后半截信息永久丢失；
+     *   4. 多组命中（模型一条正文同时包含队列里多条）→ 拒绝，让它挑一条照原文写，
+     *      避免「写了 A 却删了 B」这种配错；
+     *   5. 类型对不上 → 拒绝并说明队列里这条是什么类型。
+     * 第一版把「互相包含」当同一个放行条件，片段会把整条吃掉（审查 C2 举的
+     * 「先 pnpm run build」命中「构建要先跑 pnpm run build 再 check-core」）；现在
+     * 包含方向是单向的，反方向只作为拒绝理由。
      *
      * 批量 `operations` 里有一条不合法就整批拒——与「要么全成要么全败」的既有口径一致，
      * 不留下「前几条改了、后几条被拒」的半批状态。
@@ -461,26 +496,65 @@ export const memoryPlugin: Plugin.Object = {
       const pending = dreaming?.pending ?? []
       const taken = new Set<string>()
       const consumed: string[] = []
+      /** 队列正文与模型 add 正文的比对口径（同一套归一化）。 */
+      const normalizeText = (value: string): string => value.trim().replace(/\s+/gu, ' ')
       for (const op of ops) {
         if (op.action === 'add') {
-          const content = (op.content ?? '').trim().replace(/\s+/gu, ' ')
+          const content = normalizeText(op.content ?? '')
+          const type = op.type ?? 'fact'
           if (content === '') {
             return { block: '做梦轮新增必须给出内容：写的是上面【待沉淀队列】里的哪一条。', consumed: [] }
           }
-          const hit = pending.find((item) => {
-            if (taken.has(item.id) || item.target !== op.target) return false
-            const text = item.content.trim().replace(/\s+/gu, ' ')
-            return text === content || text.includes(content) || content.includes(text)
-          })
-          if (hit === undefined) {
+          // 只在「没被这一批前面的 add 占用、格子相同」的条目里找。
+          const available = pending.filter((item) => !taken.has(item.id) && item.target === op.target)
+          const sameType = available.filter((item) => item.type === type)
+          // 1. 全等：模型照队列原文写（最常见、也最安全的一种）。
+          const exact = sameType.find((item) => normalizeText(item.content) === content)
+          if (exact !== undefined) {
+            taken.add(exact.id)
+            consumed.push(exact.id)
+            continue
+          }
+          // 2. 模型写得比队列更全：只在唯一命中时放行；命中多条说明这条正文同时覆盖了
+          //    队列里好几条，挑哪条都可能配错，退回让模型一条一条写。
+          const fuller = sameType.filter((item) => content.includes(normalizeText(item.content)))
+          if (fuller.length === 1) {
+            const hit = fuller[0] as DreamPendingView
+            taken.add(hit.id)
+            consumed.push(hit.id)
+            continue
+          }
+          if (fuller.length > 1) {
+            const listed = fuller.slice(0, 3).map((item) => `「${item.content}」`).join('、')
             return {
-              block: '做梦轮只新增队列里的事实，这条不在队列里（或格子不对）——队列之外的条目这一轮不写，留着下次再说。',
+              block: `这条正文同时包含队列里的多条事实（${listed}），别合并着写：一次 add 只写其中一条的原文。`,
               consumed: [],
             }
           }
-          taken.add(hit.id)
-          consumed.push(hit.id)
-          continue
+          // 3. 类型对不上：正文能对上（全等/更全/片段），但 type 不同。
+          const wrongType = available.find((item) => {
+            if (item.type === type) return false
+            const text = normalizeText(item.content)
+            return text === content || content.includes(text) || text.includes(content)
+          })
+          if (wrongType !== undefined) {
+            return {
+              block: `这条在队列里的类型是「${MEMORY_TYPE_LABELS[wrongType.type]}」，add 要带同样的 type（${wrongType.type}）再写；确认一下是不是记错格子或类型了。`,
+              consumed: [],
+            }
+          }
+          // 4. 片段：模型只写了队列那条的一部分 → 拒绝，把原文贴回去让它照抄。
+          const fragment = available.find((item) => normalizeText(item.content).includes(content))
+          if (fragment !== undefined) {
+            return {
+              block: `你写的是这条的片段，请照队列里的原文写全：${fragment.content}`,
+              consumed: [],
+            }
+          }
+          return {
+            block: '做梦轮只新增队列里的事实，这条不在队列里（或格子不对）——队列之外的条目这一轮不写，留着下次再说。',
+            consumed: [],
+          }
         }
         const oldText = (op.oldText ?? '').trim()
         if (oldText === '') {
@@ -543,7 +617,7 @@ export const memoryPlugin: Plugin.Object = {
         'action：add 新增、replace 改写（用 old_text 定位那条）、remove 删除（同样靠 old_text）。要一次改多条就传 operations。',
         'type（可选）：fact 客观事实（默认）；feedback = 用户纠正/确认过的做法，正文写清 Why 与 How to apply；reference = 外部资料 / 出处指针。不填按 fact。',
         '什么该记：不看代码也想不起来、以后每次都用得上的稳定事实（构建命令、发布口径、用户定的命名与取舍）。',
-        '写多少：主回合只**直接**记两样——用户纠正/确认过的做法（type=feedback）与删除（remove）；用户明确说「记住」时随便记。其余 add / replace 会自动排进待沉淀队列，后台做梦时落盘，别换个写法反复试。',
+        '写多少：主回合只**直接**记三样——feedback（用户纠正/确认过的做法）、remove、replace（它自带 old_text 定位，属于纠正）；其余 add 会排进待沉淀队列，后台做梦时落盘。用户明确说「记住」时随便写。别换个写法反复试。',
         '什么别记：本轮任务本身、代码或 git log 里读得到的东西、密钥与口令、还没验证的猜测、用户一时的情绪。',
         '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
         '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
@@ -588,7 +662,7 @@ export const memoryPlugin: Plugin.Object = {
         if (blocked.length > 0) {
           return `这些记忆分区在设置里是关着的：${blocked.map((op) => TARGET_LABELS[op.target]).join('、')}`
         }
-        if (reviewing && parsed.ops.some((op) => op.action !== 'add')) {
+        if (reviewingSession === scope.sessionId && parsed.ops.some((op) => op.action !== 'add')) {
           return '现在是自动复盘那一轮，只准 add。要改写或删除，等用户下一次开口时再做。'
         }
         // 做梦轮的硬边界放在审批之前：边界不靠人签，先自己挡住（见 dreamBoundaryOf）。
@@ -602,27 +676,50 @@ export const memoryPlugin: Plugin.Object = {
         // M2 主回合写记忆降频：非做梦轮只直写「删除」「feedback」「用户明确要求记的」，
         // 其余 add / replace 原文进待沉淀队列，等做梦时落盘（见 `docs/memory-design.md` M2 表）。
         // 两处有意例外写在这里：
-        //   - `reviewing`（回合末自动复盘那一轮）整轮绕过：它本来就只准 add、频次很低，
-        //     再拦一道会让复盘永远写不进任何东西；
+        //   - 自动复盘那一轮（`reviewingSession === scope.sessionId`）整轮绕过：它本来就只准
+        //     add、频次很低，再拦一道会让复盘永远写不进任何东西；
         //   - 做梦轮不走这里（上面的 dreamBoundaryOf 已经把 add 的范围限死在队列内）。
         // 策略入队**不碰** `failedWrites`：这是正常路径，不是写失败——记进去三次就会把
         // 本回合所有写入（包括删除和 feedback）一起锁死（详细设计 §0.1 坑二）。
         let queued: MemoryOperation[] = []
-        if (!isDreaming(scope.sessionId) && !reviewing && config.feedbackOnly && !explicitTurnOf(scope.sessionId)) {
+        if (!isDreaming(scope.sessionId) && reviewingSession !== scope.sessionId && config.feedbackOnly && !explicitTurnOf(scope.sessionId)) {
           const direct: MemoryOperation[] = []
           for (const op of parsed.ops) {
             // 内容空着的 add / replace 不排队：留给 applyMemoryOperations 按原口径拒掉，
             // 否则队列里会躺一条永远写不进去的空事实。
             const blank = op.action !== 'remove' && (op.content ?? '').trim() === ''
-            if (blank || op.action === 'remove' || (op.type ?? 'fact') === 'feedback') direct.push(op)
+            // R1（2026-11 审查，偏离设计稿）：`replace` 一律直写、不入队。
+            // 入队只存正文、丢掉 `old_text`，做梦只认 add，于是「改某一条」会退化成
+            // 「新增一条」——旧条目还在，出现互相矛盾的重复。replace 自带定位、频率
+            // 远低于 add、本质是纠正，直接放行比排队更符合语义。队列只收 `add`。
+            const alwaysDirect = op.action === 'remove' || op.action === 'replace'
+            if (blank || alwaysDirect || (op.type ?? 'fact') === 'feedback') direct.push(op)
             else queued.push(op)
           }
+          // R2：入队前先按落盘口径预检（安检 + 单条长度），不过的整批拒、明说原因。
+          // 不预检的话，条目录进队列后在梦境那里永远写不进（安检/额度整批拒），
+          // 队列只进不出，每轮做梦重试还撞满失败熔断，直到 30 天过期。
+          const unfit = queued.find((op) => {
+            const content = (op.content ?? '').trim()
+            return scanThreat(content) !== '' || content.length > Math.min(config.limits[op.target], PENDING_ITEM_CHARS_CAP)
+          })
+          if (unfit !== undefined) {
+            const content = (unfit.content ?? '').trim()
+            const reason = scanThreat(content)
+            if (reason !== '') {
+              return `没写进去：这条没通过记忆安检（${reason}），不会排进待沉淀队列。换一种说法，或者直接把事实写在回话里告诉用户。`
+            }
+            const cap = Math.min(config.limits[unfit.target], PENDING_ITEM_CHARS_CAP)
+            return `没写进去：这条 ${String(content.length)} 字，超过待沉淀队列的单条上限 ${String(cap)} 字，不会排队。请压缩成一条短事实再写，或者直接写在回话里告诉用户。`
+          }
           if (direct.length === 0) {
-            const total = appendPending(
+            const appended = appendPending(
               scope.cwd,
               queued.map((op) => pendingItemOf(op, scope.sessionId)),
             )
-            return pendingReply(total, queued.length)
+            // C1：写失败不许回「已入队」——这条事实实际没记下。
+            if (!appended.ok) return pendingFailedReply(queued.length)
+            return pendingReply(appended.total)
           }
           // 放行堆照原路走（审批 → 原子落盘）；入队堆等落盘成功后再进队列。
           parsed.ops = direct
@@ -633,11 +730,18 @@ export const memoryPlugin: Plugin.Object = {
         // 上面的 dreamBoundaryOf 与额度硬拒兜底，不靠一张没人签的卡——这正是「授权只给
         // 看得见的人」；M2 再把边界收紧成「只准动核对候选」。
         if (config.writeApproval && !isDreaming(scope.sessionId)) {
+          // R4（2026-11 审查）：卡上显示的入参必须与**真要落盘**的一致。降频后
+          // `parsed.ops` 已收窄成直写那几条，原始 `args` 里还带着只会入队的操作，
+          // 用户会以为它们也要写盘。这里用收窄后的 operations 做摘要，并补一句
+          // 「另有 N 条入队」，让卡上信息与实际动作对得上。
+          const approvalArgs = Array.isArray(args.operations) ? { ...args, operations: parsed.ops } : args
+          const queueNote =
+            queued.length === 0 ? '' : `（另有 ${String(queued.length)} 条会排进待沉淀队列，不会落盘）`
           const decision = await ctx.approval.decide(
             {
               toolName: 'memory',
-              argsSummary: argsSummary(args).slice(0, 160),
-              args,
+              argsSummary: `${argsSummary(approvalArgs).slice(0, 160)}${queueNote}`,
+              args: approvalArgs,
               cwd: scope.cwd,
               // 卡跟发起调用的会话走（P0-6）：后台会话写记忆时，别把卡记到
               // 用户正看着的那条会话名下（目标续跑会被挡、审计也会记错会话）。
@@ -648,7 +752,10 @@ export const memoryPlugin: Plugin.Object = {
           )
           if (decision === 'reject') return '用户没有批这次记忆写入。'
         }
-        const result = applyMemoryOperations(parsed.ops, scope.cwd, { limits: config.limits, addOnly: reviewing })
+        const result = applyMemoryOperations(parsed.ops, scope.cwd, {
+          limits: config.limits,
+          addOnly: reviewingSession === scope.sessionId,
+        })
         if (!result.ok) {
           const count = (failedWrites.get(scope.sessionId) ?? 0) + 1
           failedWrites.set(scope.sessionId, count)
@@ -663,7 +770,8 @@ export const memoryPlugin: Plugin.Object = {
         }
         failedWrites.delete(scope.sessionId)
         // 做梦轮：这条 add 真的落盘了，才把它对应的队列条目删掉；没被消化的条目留着
-        // 下一轮，模型这轮写不下不算丢（见 `endDream` 的注释）。
+        // 下一轮，模型这轮写不下不算丢（见 `endDream` 的注释）。删不掉只影响下一轮可能
+        // 重复写一次（applyMemoryOperations 对同一条是幂等的），不值得把成功回话改成失败。
         if (dreamConsumed.length > 0) removePending(scope.cwd, dreamConsumed)
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
         // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
@@ -679,13 +787,15 @@ export const memoryPlugin: Plugin.Object = {
           })
           .join('\n')
         // 混合批次：直写的部分已经落盘，排队的部分再进队列，两段分开说清（哪些写了、
-        // 哪些排到第几位）。入队放在落盘成功之后，避免「写没写成、队列却多了一批」。
+        // 哪些排进了队列）。入队放在落盘成功之后，避免「写没写成、队列却多了一批」。
+        // C1：队列写失败时照样明说「没记下」，不能说成已入队。
         if (queued.length === 0) return written
-        const total = appendPending(
+        const appended = appendPending(
           scope.cwd,
           queued.map((op) => pendingItemOf(op, scope.sessionId)),
         )
-        return `${written}\n\n${pendingReply(total, queued.length)}`
+        if (!appended.ok) return `${written}\n\n${pendingFailedReply(queued.length)}`
+        return `${written}\n\n${pendingReply(appended.total)}`
       },
     }
 
@@ -803,7 +913,10 @@ export const memoryPlugin: Plugin.Object = {
           const body = cell.entries.map((entry, index) => `    ${entryLabel(entry, index)}`).join('\n')
           return `  ${TARGET_LABELS[cell.target]}（${usage}）${cell.filePath}\n${body === '' ? '    （还没东西）' : body}${cell.problem === '' ? '' : `\n    ⚠ ${cell.problem}`}`
         })
-        ui.notice(`长期记忆（注入给模型的栏位 ${String(snapshot.length)} 字；写入后本会话下一次请求就用最新的）：\n${lines.join('\n')}`)
+        // 待沉淀队列的可见性（2026-11 审查 C3）：主回合排队的事实平时看不见，用户会以为
+        // 已经写进记忆了。做梦器关掉/卸载时队列不会被消化，这一行是唯一的提示面。
+        const queuedCount = readPending(cwd()).length
+        ui.notice(`长期记忆（注入给模型的栏位 ${String(snapshot.length)} 字；写入后本会话下一次请求就用最新的）：\n${lines.join('\n')}\n待沉淀队列：${String(queuedCount)} 条（做梦时落盘）`)
       },
     ), 'memory: commands.register')
 
@@ -1224,7 +1337,7 @@ export const memoryPlugin: Plugin.Object = {
       // 等它们自己的回合收尾再清）。原来这里是全局归零，会把后台做梦会话的计数一起抹掉。
       failedWrites.delete(owner)
       wroteThisTurn.delete(owner)
-      reviewing = false
+      if (reviewingSession === owner) reviewingSession = null
       evalTurns = 0
       // 过期提醒只在「写入/整理之后的那一个回合」有效：新打开一条会话，先把它自己
       // 名下的旧提醒清掉（别的会话各有一条，等它们自己的回合收尾再清）。
@@ -1263,8 +1376,8 @@ export const memoryPlugin: Plugin.Object = {
       if (config.enabled) evalTurns += 1
       const wrote = wroteThisTurn.has(owner)
       wroteThisTurn.delete(owner)
-      if (reviewing) {
-        reviewing = false
+      if (reviewingSession === owner) {
+        reviewingSession = null
         return
       }
       // 隐式反馈：回话里复述到的条目记一次「被引用」（整理排序用，不对外）。
@@ -1276,11 +1389,11 @@ export const memoryPlugin: Plugin.Object = {
       if (!substantiveUserBlock(lastUserMessageText(ctx.session.current().messages))) return
       userTurns += 1
       if (userTurns % config.reviewEveryTurns !== 0) return
-      reviewing = true
+      reviewingSession = owner
       try {
         ctx.agent.followup(reviewPrompt(cells()), undefined, undefined, 'notice')
       } catch (error) {
-        reviewing = false
+        reviewingSession = null
         ctx.emit('dsc/notice', `记忆复盘没能启动：${errText(error)}`)
       }
     })

@@ -139,31 +139,41 @@ export function readPending(cwd: string, limit?: number): PendingItem[] {
   return limit === undefined ? all : all.slice(0, Math.max(0, limit))
 }
 
+/** 一次队列写操作的结果：`ok=false` 表示这次没写进盘（调用方必须按「没记下」回话）。 */
+export interface PendingWriteResult {
+  /** 写盘成功没有。读侧永远不抛，写侧失败也不会抛，只把结果交回去。 */
+  ok: boolean
+  /** 写完之后队列里**实际**有多少条（失败时是写之前的条数）。 */
+  total: number
+}
+
 /**
- * 入队一批条目，返回入队后队列的总条数。
+ * 入队一批条目，返回写盘结果与写完后队列的总条数。
  *
  * 同正文的旧条目会被新的替换（`content` 去重）；超过上限从最老的开始丢。
- * 写盘失败时返回队列里**实际还剩**的条数（本批没进去），让回话别虚报。
  */
-export function appendPending(cwd: string, items: readonly PendingItem[]): number {
+export function appendPending(cwd: string, items: readonly PendingItem[]): PendingWriteResult {
   const now = Date.now()
   const existing = normalizePending(readRaw(cwd), now)
   const merged = normalizePending([...items, ...existing], now)
   const ok = writeAll(cwd, merged)
-  return ok ? merged.length : existing.length
+  return { ok, total: ok ? merged.length : existing.length }
 }
 
 /**
- * 删掉队列里这些 id 的条目，返回删除后剩余条数。
+ * 删掉队列里这些 id 的条目，返回写盘结果与剩余条数。
  *
  * 做梦轮把一条事实真的写进记忆之后调它；没被消化的条目不会被删（留给下一轮）。
+ * 删不掉只影响「下一轮可能重复写一次」，危害比入队失败小，口径仍与
+ * {@link appendPending} 一致，调用方可以自己决定要不要当失败处理。
  */
-export function removePending(cwd: string, ids: readonly string[]): number {
-  if (ids.length === 0) return readPendingAll(cwd).length
+export function removePending(cwd: string, ids: readonly string[]): PendingWriteResult {
+  const existing = readPendingAll(cwd)
+  if (ids.length === 0) return { ok: true, total: existing.length }
   const drop = new Set(ids)
-  const remaining = readPendingAll(cwd).filter((item) => !drop.has(item.id))
-  writeAll(cwd, remaining)
-  return remaining.length
+  const remaining = existing.filter((item) => !drop.has(item.id))
+  const ok = writeAll(cwd, remaining)
+  return { ok, total: ok ? remaining.length : existing.length }
 }
 
 /** 队列现在有多少条（过期与重复的已剔掉）。 */

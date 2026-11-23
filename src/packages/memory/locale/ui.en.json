@@ -15,7 +15,7 @@
   "field.writeApproval.label": "Ask me before every write",
   "field.writeApproval.help": "Once on, every entry the model saves raises an approval card. Memory that keeps getting interrupted stops being written, so this is off by default.",
   "field.feedbackOnly.label": "Only write corrections directly in normal turns",
-  "field.feedbackOnly.help": "When on, normal turns only save feedback (practices you corrected or confirmed) and deletions directly; other facts queue up and land during background dreaming. Turn it off to let the model write anything it wants.",
+  "field.feedbackOnly.help": "When on, normal turns only save feedback (practices you corrected or confirmed) and deletions directly; other facts queue up and land during background dreaming. Turn it off to let the model write anything it wants. This depends on the memory-dream package: if dreaming is disabled or uninstalled the queue is never drained, so turn this off as well.",
   "field.reviewEnabled.label": "Review memory automatically every few turns",
   "field.reviewEnabled.help": "Off by default: background dreaming handles settling; only needed if you do not want dreaming.",
   "field.reviewEveryTurns.label": "User turns between reviews",
