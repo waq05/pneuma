@@ -151,7 +151,7 @@ export const myPlugin: Plugin.Object = {
 「运行内核」这一档不再存在：每个包都能停用，停了以后依赖它的行会挂不上并逐个报出原因。
 默认关的仍是那 13 个（见下），只是判据从元数据表换成了行上的 `disabled: true`。
 
-功能档一览（83 个功能包里默认开 5 个、关 15 个；下表最后五个收在「实验」档，不在官方档里；钩子只占一个包与一个设置页）：
+功能档一览（84 个功能包里默认开 6 个、关 15 个；下表最后五个收在「实验」档，不在官方档里；钩子只占一个包与一个设置页）：
 
 | 插件 | 默认 | 设置分区 | 干什么 |
 | --- | --- | --- | --- |
@@ -173,6 +173,7 @@ export const myPlugin: Plugin.Object = {
 | `ops` 文档与批量读取 | 关（实验） | `ops` | 十三个工具：七个只读（`ops_read_pdf` / `ops_read_docx` / `ops_read_table` / `ops_read_files` / `ops_diff` / `ops_stat` / `ops_inspect_local_file`）+ 六个写类（`ops_write_file` / `ops_edit_file` / `ops_copy` / `ops_move` / `ops_remove` / `ops_replace`，都带 SHA-256 修订锚；整写、多处替换、整目录替换三件另有 `dryRun`）。写类不自己判沙箱档位，授权统一走守卫链与审批卡；审批卡会按工具语义推演「将做的改动」（整写、多处替换、单文件替换、复制/移动的目标、整篇删除），目录替换退回参数摘要。内核是 dsh-ops 的 Rust worker（独立进程、JSON 进 JSON 出），装一次 `dsh-ops` 就有；没装就一个工具都不注册，设置页写清找过哪些位置 |
 | `media-gen` 图像 / 视频生成 | 关（实验） | `media-gen` | 配好服务商 API 后，模型能调 `generate_image` / `generate_video`，生成物落进附件仓库并以媒体卡出现在会话区（图片网格 + 灯箱、视频播放器、浏览器放不了的格式退成下载卡）。三个内置协议适配器 `openai-images` / `async-template` / `jimeng-seedance`，第三方插件可再注册新协议。限制：即梦 / Seedance 适配器**未实测**（没有可用账号）、`async-template` 的模板字段要手改 `~/.dsc/plugins.json`、视频没有百分比进度（只有里程碑通知）；默认关，密钥只进 `~/.dsc/credentials.yaml` 且只写不读 |
 | `ocr` OCR 识图 | 关（实验） | `ocr` | 一个 `ocr_image` 工具把本地图片里的文字读成纯文本：视觉模型 / Windows 本地 WinRT / 阿里云读光三引擎，默认引擎不可用时按配置的回落顺序自动换下一个，每次回落发一条通知说明原因。限制：阿里云引擎**未实测**（签名用官方验证向量钉住，服务端是否接受待有账号的人跑一次）、Windows 引擎要系统装了 OCR 语言包；默认关，密钥只写不读 |
+| `media-view` 媒体显示 | 开 | — | 一个 `display_media` 工具把本地文件或 http(s) 直链的图片 / 视频放进会话区媒体卡（图点开灯箱、视频就地播放、浏览器放不了的容器退成下载卡）。字节先落附件仓库（内容寻址去重、图片 ≤20MiB、视频 ≤200MiB），卡片只带同源 `/api/attachments/<sha>` 引用；类型按文件头魔数判，不信扩展名。不连外部服务、不要密钥、没有设置项，所以默认开。限制：同一批只能是图片或只能是视频；bmp/svg 这类附件仓库认成「文件」的格式不显示；模型看不到视频画面内容。同批还改了两处现有界面：标准档 `read` 读到图片时也出这张图卡（不再只落一段文字），dock 预览页签点开 mp4/webm/ogg 能直接播、mov/avi 给下载入口 |
 
 默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 13 个：`subagent`（含任务板）、`computer-use`、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`、`media-gen`、`ocr`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 workspace-write 不挡正常的工作区读写。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
 
@@ -1151,6 +1152,14 @@ dock 的操作名：`term-spawn` / `term-input` / `term-kill` / `fs-list` / `fs-
 
 `Dock.tsx` 四个 tab（terminal / browser / files / git），宽度夹在 300~820，双击复位 420；
 shell 候选 5 个，选中的存 renderer 的 `localStorage['dsc.dockShell']`。
+
+`fs-read` 的回包有五种：`text` / `image`（≤5MB，base64 进回包）/ `binary` / `bytes`（PDF、xlsx，
+≤10MB）/ `video`（2026-11-23 起）。视频按文件头魔数认（mp4 / mov / m4v / webm / avi，不信扩展名），
+≤200MiB 时把字节落附件仓库、只回 `/api/attachments/<sha>?name=…` 同源地址给 `<video>` 播——
+几十 MB 的 base64 走 fs-read 回包会顶内存与界面通道请求体上限；超过 200MiB 回 `tooLarge`，
+连文件头都不读。预览页签（`src/packages/ui-preview/ui/ui.tsx`）按这个回包画
+`<video controls playsInline preload="metadata">`（拖动进度条靠附件路由的 Range），
+mov / avi 这类浏览器不认的容器退成一句说明 + 下载入口，不画空播放器。
 
 ### 审查与 Git 改动预览都走预览页签（2026-11-08 起）
 

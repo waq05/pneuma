@@ -17596,3 +17596,32 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 - 媒体卡只有 Web / 桌面能看：TUI 只显示文本与路径；`presentation` 数据本身在 TUI 里不会丢。
 - 没有图生图 / 局部重绘 / 首尾帧 / 视频编辑，也没有转码、抽帧、压缩（仓库没有 ffmpeg / sharp 依赖）；浏览器放不了的格式只有下载卡。
 - `async-template` 的模板字段只能手改 `~/.dsc/plugins.json`：设置页服务表只画四列（名称 / 协议 / BaseURL / 模型），保存时按服务名合并，不会冲掉手写的模板。
+
+## 2026-11-23：任意图片 / 视频进会话区（media-view，0.9.3）
+
+**为什么做**：11-22 那批把「生成」补上之后，我用即梦官方 CLI 实际走了一遍，发现洞在**产出方**：媒体卡的渲染层早就通到底（图片网格、灯箱、视频播放器、按 MIME 降级），但只有 `generate_image` / `generate_video` 能产出卡片数据。CLI 生成、ffmpeg 拼、下载得到的文件，模型只能回一句路径——用户还得自己去文件管理器找。补的是「把已有媒体放上会话区」这条通道，不是又一个生成器。
+
+**决定了什么**
+
+- **单独成包、默认开**（`@pneuma/media-view`，`order` 3787，`toggleable`，不进「实验」档）。塞进 `media-gen` 会让「看一眼本地视频」先去开一个要 API key 的默认关包；塞进 `tools-default` 则把「工具对界面说话」的 `presentation` 槽混进内核读写工具。新包不连外部服务、不要密钥、没有设置项，所以默认开。
+- **一个工具 `display_media(sources[])`**：本地路径或 http(s) 直链 → 按魔数认类型（不信扩展名）→ 落附件仓库（内容寻址、图片 ≤20MiB / 视频 ≤200MiB）→ `presentation` 媒体卡。`risk: 'read'`；同一批只能图片或只能视频（混排会报出误导读数，直接拒绝）。
+- **标准档 `read` 读到图片也出读图卡**：回执文本与 `read_image` 逐字相同，读图卡原先只认 `read_image` 这个名字。现在认两个，`read` 多加一道「结果里真有那句图片回执」的判据，并让普通 read 卡让位。
+- **dock 预览页签支持视频**：`fs-read` 新增 `video` 回包（按魔数认、≤200MiB、落附件仓库只回同源地址），页签按它画 `<video>`；mov/avi 这类浏览器不认的容器给下载入口。几十 MB 的 base64 不进 fs-read 回包。
+- **过程分组多一类 `display`**：`display_media` 不是生成，归进 `media` 会让组头说「已生成媒体」；现在组头说「已显示媒体」。
+- **极简模式不动**：白名单仍是 `tools: shell, read_image`（`config-core/presets.ts:134`）——极简模式的定义和对照口径不因新工具而变，所以那一档没有 `display_media`。
+- **不做「自动从工具输出里认路径」**：日志里随便一个 `out.png` 就弹卡，噪声大，还暗开一条读任意文件的隐式通道。
+
+**怎么验的（真实读数）**
+
+- 包内单测 **19 条**（`src/packages/media-view/tests/media-view.spec.ts`）：魔数分类、URL 下载假 fetch、非 2xx、混排 / 非媒体 / 超限 / 空参数 / 超 12 个 / 路径不存在、卡片契约、清单与译本。
+- 界面单测：`ui-preview` 两个 spec 共 **21 条**（新增 3 条视频用例：可播 / 不可播 / >200MiB 占位）；`ui-transcript` 读图卡 **21 条** + `factory.spec` **12 条**（新增 `read` 图片优先、`read` 文本回落）；`w12-process-groups` 新增「生成归 media、显示归 display」一条。
+- **真机（`desktop/shots/_verify-media-display.mjs`，25 条断言 25/25 全过）**：直接 import 构建产物里的 `createDisplayMediaTool()`，用真实文件调 `run`，拿它返回的 `text` / `presentation` 写会话记录，再在桌面里断言——图片卡 `<img>` 解码出 480×320；即梦 CLI 现场生成的 5 秒 720p 视频（10 积分，h264 1248×704，10.7MB）在卡片里 `readyState = 4`、`videoWidth = 1248`、时长 5 秒；`read` 读图卡从 dock `fs-read` 读回并解码；重开同一会话卡片与播放器都重建。截图 `_media-display.png` / `_media-display-video.png`。
+- 清单：82 → **83 个插件**，设置分区 27 个不变，界面单元 22 个不变。
+- 门禁：`build`（84 功能包 / 84 行）、`typecheck`、`typecheck:spec`、`check:plugin`（五条断言全过）、`check:style`、`law`、`docs-check`、`probe-inventory` 全绿；`check:ui` 与 `pnpm test` 只剩已知的 dev 基线红（`ui-command-menu-test.mjs` 的 TUI 断言、`usage-layout.spec.tsx` 的日期相关断言）；全量测试里并发负载下抖过的 lsp / ui-runtime 两个文件单跑复验全过。
+
+**诚实边界**
+
+- 模型看不到视频画面：回执只有文件名 / 格式 / 大小，要「看」得抽帧喂视觉模型，本批没做。
+- 预览页签的视频只在桌面端；手机遥控页没有 dock 页签，视频仍走会话区媒体卡。
+- bmp / svg 等附件仓库认成「文件」的格式不显示（`<img>` 能画的只有 PNG / JPEG / WebP / GIF）。
+- 大视频首次预览整读一次算 sha（≤200MiB）；`display_media` 的 http(s) 下载整段进内存，没做流式。

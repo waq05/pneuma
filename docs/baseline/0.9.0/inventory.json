@@ -218,6 +218,15 @@
       "bundle": null
     },
     {
+      "file": "media-view",
+      "name": "媒体显示",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "memory",
       "name": "长期记忆",
       "enabled": true,

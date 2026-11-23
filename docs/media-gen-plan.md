@@ -432,3 +432,74 @@ mediaUrlPath: 'data.video_url'
 | text × N | `key:<服务名>` | 空 | 云 OCR 密钥，只写不读 |
 | button | `test` | — | 测试默认引擎 |
 | switch | `autoOcrAttachments` | 关 | 文本模型收到图时自动 OCR（第二版实现，先占位不生效） |
+
+## 附录 D：通用媒体显示（media-view，2026-11-23）
+
+### D.1 为什么要单独一批
+
+前两批把「生成」做完后，实际使用暴露出一个洞：媒体卡的渲染层是通的（图片网格、灯箱、视频播放器，
+`ui-transcript/ui/tool-card/media-view.tsx`），但**只有生成工具能产出这张卡**。用官方 CLI（即梦
+`dreamina-canvas`）或 ffmpeg 生成 / 下载的文件，模型只能回一句路径，用户还得自己去文件管理器找。
+补的不是「再做一个生成器」，而是「把已有的媒体放上会话区」这一条通道。
+
+### D.2 为什么是新包、默认开，而不是塞进 media-gen
+
+- 放进 media-gen：那个包默认关、要用户自备 API key；为了「看一眼本地视频」被迫去开一个要密钥的
+  包，说不通。
+- 放进 tools-default：显示能力要写 `presentation`（`src/core/tools.ts` 的 `ToolPresentation`，是
+  「工具对界面说话」的槽）；内置工具集是内核侧的读写工具，混进去会把两条边界搅在一起。
+- 新建 `media-view` 包：默认开（不连外部服务、不要密钥、无设置项）、可停用、插件页可见。`pneuma.order`
+  3787，`cordis.patch.yml` 不写 `disabled: true`。
+
+### D.3 数据流
+
+`display_media(sources: string[])` → 本地路径 / http(s) 直链 → `sniffMedia` 按魔数认类型（不信扩展名）
+→ `attachmentStore().save()`（内容寻址去重、图片 ≤20MiB、视频 ≤200MiB）→ `presentation`
+`{ card:'media', kind, items:[{sha,url,mime,bytes,name}] }` → 会话 jsonl → 重放 → 媒体卡。
+`risk: 'read'`：只读源文件 / 公网直链，不写用户文件；附件仓库的写入是缓存（与 `read_image` 把图读进
+对话同属「读」这一档）。同一批只能一种类型：卡片头行徽章与网格 / 列表布局按 `kind` 走，混排会报出
+误导读数，所以直接拒绝并提示分两次。
+
+### D.4 同批改的两处现有界面
+
+1. **标准档 `read` 读到图片也出读图卡**：`read` 读图的回执与 `read_image` 逐字相同
+   （`core/tools/fs-tools.ts:103-113` vs `tools-default/image-tool.ts:57-60`），读图卡原先只认
+   `read_image` 这个名字，于是标准档读图只落一段文字。现在认两个名字；`read` 另外要求结果里真有
+   那句图片回执（否则一次文本读取会被画成空图卡），并让普通 read 卡让位。
+2. **dock 预览页签支持视频**：`fs-read` 新增 `video` 回包（按魔数认、≤200MiB、落附件仓库只回
+   `/api/attachments/<sha>` 同源地址），预览页签按它画 `<video controls playsInline preload="metadata">`；
+   mov/avi 这类浏览器不认的容器退成说明 + 下载入口，不画空播放器。几十 MB 的 base64 不进 fs-read 回包。
+
+### D.5 明确不动
+
+- 极简模式的白名单仍是 `tools: shell, read_image`（`config-core/presets.ts:134`）：极简模式的定义与
+  对照口径是产品设定，不因一个新工具而改。所以极简模式里没有 `display_media`。
+- 没有「自动从工具输出里认媒体路径」的魔法：日志里随便一个 `out.png` 就弹卡，噪声大，还暗开一条读
+  任意文件的隐式通道。要显示就明确调工具。
+
+### D.6 验证台账
+
+- 包内单测：`src/packages/media-view/tests/media-view.spec.ts` **19 条**——魔数分类（png / jpeg /
+  webm EBML）、URL 下载假 fetch、非 2xx、混排 / 非媒体 / 超限 / 空参数 / 超 12 个 / 路径不存在、
+  卡片契约字段、清单与译本。
+- 界面单测：`ui-preview` 两个 spec 共 **21 条**（新增 3 条视频用例：可播容器、不可播容器、>200MiB
+  占位）；`ui-transcript` 的读图卡 spec **21 条** + `factory.spec` **12 条**（新增 `read` 图片优先、
+  `read` 文本回落）。
+- 清单：`node scripts/plugin-inventory-check.mjs --write` 后 **83 个插件**（82 → 83）、设置分区
+  **27 个不变**（新包无设置分区）、界面单元 **22 个不变**。
+- 真机：`desktop/shots/_verify-media-display.mjs`（**25 条断言 25/25 全过**）—— 直接 import 构建产物里的 `createDisplayMediaTool()`
+  用真实文件调 `run`，把返回的 `text` / `presentation` 原样写成会话记录，再在桌面里断言图片解码、
+  视频 `readyState ≥ 2` 且 `videoWidth > 0`、`read` 读图卡从 dock `fs-read` 读回、
+  重开会话卡片重建。样本用即梦 CLI 现场生成的 5 秒 720p 视频（10 积分，h264 1248×704，10.7MB）。
+- 门禁：`pnpm run build`（84 功能包 / 84 行）、`typecheck`、`typecheck:spec`、`check:plugin`、
+  `check:style`、`law`、`docs-check`、`probe-inventory` 全绿；`check:ui` 与 `pnpm test` 只剩已知的
+  dev 基线红（`ui-command-menu-test.mjs` 的 TUI 断言、`usage-layout.spec.tsx` 的日期相关断言）。
+
+### D.7 诚实边界
+
+- 模型看不到视频画面：`display_media` 只给回执（文件名 / 格式 / 大小），要看画面得抽帧喂视觉模型，
+  本批没做。
+- 预览页签的视频只在桌面端：手机遥控页没有 dock 页签，视频仍走会话区媒体卡。
+- bmp / svg 这类附件仓库认成「文件」的格式不显示（`<img>` 能画的只有 PNG / JPEG / WebP / GIF）。
+- 大视频首次预览会整读一次文件算 sha（≤200MiB），第二次命中同一对象。
+- `display_media` 的 http(s) 下载是整段进内存，没做流式；超 200MiB 的远端视频会先下载再被仓库拒绝。
