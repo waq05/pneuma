@@ -1,0 +1,40 @@
+{
+  "name": "@pneuma/media-view",
+  "version": "0.9.3",
+  "description": "把本地文件或 http(s) 直链里的图片、视频显示到会话区：用户能看见、视频能播放，模型自己看不到画面",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 3787,
+    "resolution": "overridable",
+    "title": "媒体显示",
+    "description": "把本地文件或 http(s) 直链里的图片、视频显示到会话区：用户能看见、视频能播放，模型自己看不到画面",
+    "toggleable": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

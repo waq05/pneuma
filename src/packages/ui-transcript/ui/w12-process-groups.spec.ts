@@ -37,6 +37,15 @@ describe('activityOf：计划类工具', () => {
   })
 })
 
+describe('activityOf：媒体类工具', () => {
+  test('生成与显示分开：generate_* 归 media，display_media 归 display', () => {
+    expect(activityOf('generate_image')).toBe('media')
+    expect(activityOf('generate_video')).toBe('media')
+    // 显示已有文件不是「生成」：混进 media 会让组头说「已生成媒体」。
+    expect(activityOf('display_media')).toBe('display')
+  })
+})
+
 describe('normalizeDetail：只认字符串与全字符串数组', () => {
   test('数字 / 混合数组 / 对象给空串', () => {
     expect(normalizeDetail(123)).toBe('')

@@ -74,6 +74,8 @@ const ACTIVITY_ICON: Record<ProcessActivity | 'thinking', ReactNode> = {
   tools: <IconBolt size={12} />,
   // 生成媒体（2026-11-22）：与工具摘要里 `generate_video` 同一枚活动脉冲，不另造图形。
   media: <IconActivity size={12} />,
+  // 显示媒体（2026-11-23）：`display_media` 只是把已有文件放上屏，与生成同一枚脉冲，不另造图形。
+  display: <IconActivity size={12} />,
 }
 
 /**
