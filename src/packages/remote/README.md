@@ -5,9 +5,16 @@
 ## Model Experience（模型体验）
 
 - 不注册工具、不注册提示段、不做投影：它对模型没有直接贡献，全部工作在 HTTP / WebSocket 服务与界面快照上（index.ts:427-431）。
-- 手机端默认拿到与桌面同源的插件壳；经典档（remote-web 自己的移动端应用）留在 `DSC_REMOTE_UI=classic` 或配置 `ui: 'classic'` 后面（文件头 37-42）。
+- 手机端只有壳一档（`ui-shell` 产物，与桌面同源）；经典档已于 2026-11-23 删除，壳产物缺失时给说明占位页（见下一节）。
 - 唯一碰得到模型可见面的地方：命令输出经 `transcript.system` 落成会话条目，手机与桌面读同一份（index.ts:80）。
 - 停用之后，模型侧没有变化：不注册工具与提示段，也就没有可少的东西；用户侧失去手机接入、审批卡与轮完成的推送（文件头 1-4、20-22）。
+
+## 手机壳（只有一档）
+
+- 手机端加载的就是与桌面同源的**插件壳**（`ui-shell` 产物，`lib/ui/assets`）：静态产物、启动图（`/boot.js`）、数据通道（`/api/events` + `/api/invoke`）三件都从 remote 这一侧出。
+- 壳产物没构建时不再回落任何旧界面：`GET /` 给一张说明占位页（一句人话 + `pnpm run build:ui` + 重启宿主），对话流里同时说一声（routes.ts 的 `SHELL_MISSING_HTML`、index.ts 的 `shellUiOf`）。经典档（`remote-web/`）已于 2026-11-23 删除。
+- 未配对时 `GET /` 仍是配对页、`/pair.js` 仍拿得到；配对成功换 HttpOnly 设备 Cookie（EventSource 带不了自定义头）。
+- 数据通道的方法白名单是 `REMOTE_SHELL_METHODS`（`types.ts`）：底子是 `REMOTE_METHODS`，多出 `setUiPrefs`、`restoreSessions`、`listUiCommands` / `runUiCommand`、设置页两块只读投影（`getModelConfig` / `listPresets` / `readPreset`）、`usePreset`、`superagentPeekSession`；每条都要过 `validateUiArgs` 的形校验，凭据写入与宿主生命周期一律不在里面。
 
 ## Known Limitations（已知限制）
 

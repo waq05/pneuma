@@ -1,15 +1,18 @@
 /**
- * 「手机尺寸下的远程壳」真机走查（迁自 `scripts/ui-remote-web-e2e.mjs`，断言 1:1）：
- * 真宿主 + 真 Chromium，窗口 390×844。
+ * 「手机尺寸下的插件壳」真机走查：真宿主 + 真 Chromium，窗口 390×844。
  *
  * 为什么要有这条：移动端此前只有单测（`ui-mobile-shell-test.mjs` 128 条断言行的是纯逻辑）。
  * 真浏览器在窄屏下会不会横向溢出、19 条插件装不装得上、槽位有没有故障，只有真跑一次才算数。
+ *
+ * 名字里的历史：这条原先叫 `ui-remote-web`（对应 `scripts/ui-remote-web-e2e.mjs`），但测的
+ * 一直是**壳产物**——手机加载的就是与桌面同一份壳。2026-11-23 删掉经典档手机界面时一并正名，
+ * 断言与驱动一行没动。
  *
  * 与探针的差异：截图与读数落 `os.tmpdir()`（探针落 `desktop/shots/`，那条夜跑通道保留）；
  * 「Electron 在 / 界面壳产物在」两条环境检查由 freshness 预检承担（不满足整文件 skip）；
  * 「宿主起来了 / 驱动写出读数文件」两道 gate 由 beforeAll 承担——gate 失败整组红并带原因。
  *
- * @module dsc/tests/e2e/ui-remote-web.e2e
+ * @module dsc/tests/e2e/ui-mobile-shell.e2e
  */
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,11 +38,11 @@ const HEIGHT = 844
 const fresh = probeFreshness()
 if (!fresh.ok) console.warn(skipReason(fresh))
 
-describe.skipIf(!fresh.ok)('ui-remote-web e2e：手机尺寸下的远程壳（390×844，真机）', () => {
-  const { home } = mkdtempHome('dsc-remote-web-')
+describe.skipIf(!fresh.ok)('ui-mobile-shell e2e：手机尺寸下的插件壳（390×844，真机）', () => {
+  const { home } = mkdtempHome('dsc-mobile-shell-')
   const outDir = join(home, 'out')
-  const shot = join(outDir, 'remote-web-mobile.png')
-  const resultPath = join(outDir, 'remote-web-mobile.json')
+  const shot = join(outDir, 'mobile-shell.png')
+  const resultPath = join(outDir, 'mobile-shell.json')
 
   let host: UiHost | null = null
   let parsed: { error?: string; probe?: { width?: number; composer?: boolean; plugins?: number; loaded?: number; failed?: string[]; faults?: number; overflow?: number } } | null = null
@@ -49,7 +52,7 @@ describe.skipIf(!fresh.ok)('ui-remote-web e2e：手机尺寸下的远程壳（39
     rmSync(shot, { force: true })
     const port = await freePort()
     host = await startUiHost({
-      label: 'remote-web',
+      label: 'mobile-shell',
       envExtra: {
         HOME: home,
         USERPROFILE: home,

@@ -4,8 +4,8 @@
  *
  * 这套扫描是 2026-10-28 全仓审查的主力工具——十四批整改里收掉的 40 组重复，
  * 绝大多数是它先扫出来的。当时它是一段每用一次手敲一遍的临时脚本，扫描范围写死成
- * `src` 与 `ui-shell/src`，于是 `remote-web` 与（当时还没删的）旧渲染层从来没被扫过。
- * 现在收成正经工具，范围由命令行给。
+ * `src` 与 `ui-shell/src`，于是 `ui-shell/src` 之外的界面代码与（当时还没删的）旧渲染层
+ * 从来没被扫过。现在收成正经工具，范围由命令行给。
  *
  * 它只看两件事：
  *   1. 花括号块，且按行数算不超过 `--max-lines`（默认 10）；
@@ -16,7 +16,7 @@
  *
  * 用法：
  *   node scripts/dup-scan.mjs                     # 默认扫 src 与 ui-shell/src
- *   node scripts/dup-scan.mjs remote-web/src      # 扫指定目录
+ *   node scripts/dup-scan.mjs ui-shell/src       # 扫指定目录
  *   node scripts/dup-scan.mjs --max-lines 20 src  # 放宽到 20 行
  *   node scripts/dup-scan.mjs --strict            # 有重复就退出码 1（给门禁用）
  *

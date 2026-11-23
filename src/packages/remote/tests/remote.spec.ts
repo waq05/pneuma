@@ -1,15 +1,14 @@
 /**
  * @pneuma/remote 的包级测试：钉 5 条不变量。
- * 为什么只钉这些：起服务、抢主控位要真端口与磁盘，这里只钉清单、包形态、入口对象，以及纯路径函数 remoteAssetsDir 的落点。
+ * 为什么只钉这些：起服务、抢主控位要真端口与磁盘，这里只钉清单、包形态、入口对象。
  *
  * 迁移说明：装配行改成 `YAML.parse` 后断言结构；入口直接 import 源码，不再依赖 `lib/` 产物。
  * @module @pneuma/remote/tests
  */
 import { readFileSync } from 'node:fs'
-import { isAbsolute, sep } from 'node:path'
 import YAML from 'yaml'
 import { expect, test } from 'vitest'
-import { remoteAssetsDir, remotePlugin } from '../index.js'
+import { remotePlugin } from '../index.js'
 
 /** 按相对本文件的路径读文本。 */
 const read = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8')
@@ -60,8 +59,5 @@ test('README：模型体验与已知限制两段都在', () => {
   expect(readme).toContain('## Known Limitations')
 })
 
-test('静态资源目录：绝对路径且落在 remote/assets', () => {
-  const dir = remoteAssetsDir()
-  expect(isAbsolute(dir)).toBe(true)
-  expect(dir.endsWith(['remote', 'assets'].join(sep))).toBe(true)
-})
+// 2026-11-23 经典档已删：原「静态资源目录：绝对路径且落在 remote/assets」用例随
+// `remoteAssetsDir()` 一起移除——经典档的静态目录不存在了，壳产物目录由 `uiAssetsDir()` 管。

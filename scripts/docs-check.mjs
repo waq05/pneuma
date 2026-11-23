@@ -44,7 +44,7 @@ const VERSION = 1
 /** 门禁名：`NUMA_GATE_DISABLE` 里出现它就整条跳过。 */
 const GATE = 'docs-check'
 /** 仓库根的顶层源码目录（检出后必然存在）。`lib/` 之类构建产物不在其中：干净检出里没有它们。 */
-const TOP_LEVEL_DIRS = new Set(['.github', 'bin', 'desktop', 'docs', 'examples', 'remote-web', 'scripts', 'src', 'tests', 'ui-shell'])
+const TOP_LEVEL_DIRS = new Set(['.github', 'bin', 'desktop', 'docs', 'examples', 'scripts', 'src', 'tests', 'ui-shell'])
 /** 不扫的文档子树（目录名，相对 `docs/`）与文件。理由见 design/03-spec.md §3。 */
 const EXCLUDED_DIRS = new Set(['archive', 'code-review', 'research'])
 const EXCLUDED_FILES = new Set(['development-log.md'])

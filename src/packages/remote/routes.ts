@@ -20,8 +20,14 @@ import { serveStatic as serveAssets } from '@pneuma/runtime/core/web-static.js'
 import { bearerToken, hostHeaderAllowed, isRecord, readBody, readBodyBytes, sendJson } from './http.js'
 import { REMOTE_COOKIE, REMOTE_COOKIE_MAX_AGE_MS, type RemoteServerDeps } from './types.js'
 
-/** 资源目录不存在（界面还没构建）时 `/` 返回的占位页。 */
-const PLACEHOLDER_HTML = `<!doctype html>
+/**
+ * 壳产物不存在（没跑过 `pnpm run build:ui`）时 `GET /` 返回的说明页。
+ *
+ * 为什么不再回落旧界面：经典档（remote-web）已于 2026-11-23 删除，没有第二份界面可退；
+ * 手机这时既拿不到壳也拿不到任何页面。给一张人话说明页 + 构建命令，比白屏或 500 有用：
+ * 用户照着跑一条命令、重启宿主，刷新就有了。
+ */
+const SHELL_MISSING_HTML = `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -29,19 +35,14 @@ const PLACEHOLDER_HTML = `<!doctype html>
     <title>Pneuma 远程控制</title>
   </head>
   <body style="font-family: system-ui, sans-serif; margin: 0; padding: 24px; line-height: 1.7">
-    <h1 style="font-size: 20px">远程控制已就绪，但界面资产未构建</h1>
-    <p>宿主这一半（HTTP + WebSocket）已经起来了，缺的是手机端的页面文件。</p>
-    <p>在仓库的 <code>remote-web/</code> 下执行 <code>pnpm install &amp;&amp; pnpm build</code>，
-       产物会落到 <code>lib/remote/assets</code>，刷新本页即可。</p>
+    <h1 style="font-size: 20px">手机端界面还没构建</h1>
+    <p>宿主这一半（HTTP + WebSocket）已经起来了，缺的是手机端要加载的那份壳产物。</p>
+    <p>在仓库根目录执行 <code>pnpm run build:ui</code>，然后重启宿主，刷新本页即可。</p>
     <p style="color: #666">（本机地址 <code id="here"></code>）</p>
     <script>document.getElementById('here').textContent = location.origin</script>
   </body>
 </html>
 `
-
-function serveStatic(res: ServerResponse, pathname: string, assetsDir: string): void {
-  serveAssets(res, pathname, assetsDir, { placeholderHtml: PLACEHOLDER_HTML })
-}
 
 /**
  * 壳档的配对页：还没配对的手机只看得到它（外加 /pair.js）。
@@ -179,8 +180,8 @@ export function createRequestHandler(ctx: RouteContext): (req: IncomingMessage, 
       return
     }
     deps.notice(`远程设备「${outcome.name}」已配对，可以在设置里吊销`)
-    // 顺手把设备 token 包进 HttpOnly Cookie：壳档的 SSE（EventSource 带不了自定义头）
-    // 与 POST invoke 靠它认设备；经典档的 Bearer 流程不受影响（token 照旧回给调用方）。
+    // 顺手把设备 token 包进 HttpOnly Cookie：手机壳的 SSE（EventSource 带不了自定义头）
+    // 与 POST invoke 靠它认设备；Bearer 也照旧认（脚本与命令行用得上，token 同样回给调用方）。
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
@@ -356,8 +357,8 @@ export function createRequestHandler(ctx: RouteContext): (req: IncomingMessage, 
         sendJson(res, 401, { ok: false, error: '设备凭据无效或已被吊销，请重新配对' })
         return
       }
-      // 数据通道（壳档）：SSE 推帧 + POST 调方法。方法面是远程子集、实参过
-      // validateUiArgs（都在 remote.ts 装配时定好，这里只按凭据放行）。
+      // 数据通道（手机壳）：SSE 推帧 + POST 调方法。方法面是远程子集、实参过
+      // validateUiArgs（都在 index.ts 装配时定好，这里只按凭据放行）。
       if (req.method === 'POST' && url.pathname === '/api/invoke') {
         await shell.events.handleInvoke(req, res)
         return
@@ -405,7 +406,20 @@ export function createRequestHandler(ctx: RouteContext): (req: IncomingMessage, 
         })
         return
       }
-      serveStatic(res, url.pathname, deps.assetsDir)
+      // 壳产物缺失、也没有第二份界面可回落：`/` 给说明页，别让手机看到白屏或 500；
+      // 别的路径照旧 404（不拿一张 HTML 冒充 JS/CSS，与 web-static.ts 的旧口径一致）。
+      // 这页不需要配对凭据——它什么都干不了，只教人怎么把界面建出来。
+      if (url.pathname === '/') {
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': Buffer.byteLength(SHELL_MISSING_HTML),
+          'cache-control': 'no-store',
+        })
+        res.end(req.method === 'HEAD' ? undefined : SHELL_MISSING_HTML)
+        return
+      }
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('没有这个文件')
       return
     }
     sendJson(res, 404, { ok: false, error: '没有这条路由' })

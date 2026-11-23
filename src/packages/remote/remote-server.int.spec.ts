@@ -6,8 +6,8 @@
  *
  *   [5] `hostHeaderAllowed`：IP 字面量 / localhost 放行，域名与端口不符拒绝——攻击者的
  *       网页解析到 127.0.0.1 时，请求从本机发出，能看的是 Host 头（web-http.ts:95 的两条规矩）。
- *   [6] `createRemoteServer` 在**桩依赖**下（不起宿主）的最小事实：静态目录不存在时 `/`
- *       返回「资产未构建」占位页（200，界面还没构建时走的就是这条）、别的路径 404、
+ *   [6] `createRemoteServer` 在**桩依赖**下（不起宿主）的最小事实：壳产物不存在时 `/`
+ *       返回「手机端界面还没构建」说明占位页（200，界面还没构建时走的就是这条）、别的路径 404、
  *       域名 Host 被 403、上传没 token 是 401 而不是 403（先过 Host 闸再过 token 闸）。
  *   [7] 白名单：凭据 / 设置 / 宿主生命周期 12 个方法一概不在 `REMOTE_METHODS` 里；
  *       壳那档放行设置页的只读投影与切模式（getModelConfig / listPresets / readPreset /
@@ -17,8 +17,8 @@
  * ## 桩的两个关键点（探针原样，注释保留）
  *
  * - `shellUi: null`：类型上是必填（`RemoteShellUi | null`，只有「有壳」与「没有」两种）。
- *   显式给 null = 这条桩走「没开壳档」的经典资产路径——路由按 `!== null` 判空，漏了这一项
- *   会是 undefined 而不是 null，两条静态兜底断言当场 500（本探针 2026-10-13 之前一直红在
+ *   显式给 null = 这条桩走「壳产物没构建」的说明占位页——路由按 `!== null` 判空，漏了这一项
+ *   会是 undefined 而不是 null，请求当场 500（本探针 2026-10-13 之前一直红在
  *   这：批次 8 的 lib 对照复现过同样两条）。
  * - `snapshot()` 的桩是 `as unknown as RemoteSnapshot`：RuntimeSnapshot 的必填面（StatusView /
  *   RuntimeSurfaces）属于界面契约，由组装层自己的测试覆盖；传输层只把它原样透传给帧流
@@ -117,8 +117,6 @@ beforeAll(async () => {
     port: stubPort,
     lan: false,
     throttleMs: 80,
-    // 指到一个不存在的目录：界面还没构建时走的就是这一条
-    assetsDir: join(home.home, '没有这个目录'),
     pairing: new pairingMod.RemotePairing({ dir: join(home.home, 'pairing-server') }),
     tickets: new ticketsMod.TicketStore(),
     // shellUi 必须显式给 null：漏了这一项会是 undefined 而不是 null，静态兜底两条当场 500
@@ -171,10 +169,10 @@ describe('Host 头校验（防 DNS rebinding）', () => {
 })
 
 describe('HTTP 服务端（桩依赖）', () => {
-  test('静态目录不存在时 / 返回「资产未构建」占位页', async () => {
+  test('壳产物缺失时 / 返回「手机端界面还没构建」说明占位页', async () => {
     const home1 = await httpCall(stubPort, '/')
     expect(home1.status).toBe(200)
-    expect(home1.body.includes('资产未构建')).toBe(true)
+    expect(home1.body.includes('界面还没构建')).toBe(true)
   })
 
   test('别的路径找不到就 404', async () => {

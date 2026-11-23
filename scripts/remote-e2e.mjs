@@ -664,13 +664,20 @@ try {
   const setHook = await hostInvoke(host, 'setSettingValue', ['remote', 'notifyWebhook', webhookUrl])
   check('设置页存得下通知 Webhook（不带占位符 = ntfy 那种 POST JSON）', setHook.value?.ok === true, JSON.stringify(setHook.value))
 
-  // ── 1. 壳档静态（手机端切壳）：没配对之前，除配对页与它的脚本什么都拿不到 ──────
-  console.log('壳档静态与凭据闸')
+  // ── 1. 手机壳静态：没配对之前，除配对页与它的脚本什么都拿不到 ──────────────
+  console.log('手机壳静态与凭据闸')
+  // 2026-11-23 起手机端只有壳一档（经典档已删），没有回落可退：壳产物不在就直接判红，
+  // 并在原因里写清先构建，免得跑的人以为是宿主坏了。
   const shellIndex = existsSync(join(repo, 'lib', 'ui', 'assets', 'index.html'))
   const page = await httpCall('/')
   check(
-    shellIndex ? '未配对的 GET / 是配对页（不是界面本体）' : '壳产物不在时退回经典档（先在仓库构建 ui-shell）',
-    shellIndex ? page.status === 200 && page.body.includes('配对码') && page.body.includes('/pair.js') : page.status === 200,
+    '壳产物已构建（这轮没有回落档可退；先在仓库跑 pnpm run build:ui）',
+    shellIndex,
+    shellIndex ? 'lib/ui/assets/index.html 在' : 'lib/ui/assets/index.html 不在',
+  )
+  check(
+    '未配对的 GET / 是配对页（不是界面本体）',
+    shellIndex && page.status === 200 && page.body.includes('配对码') && page.body.includes('/pair.js'),
     `${String(page.status)} ${page.body.slice(0, 80)}`,
   )
   const pairJs = await httpCall('/pair.js')

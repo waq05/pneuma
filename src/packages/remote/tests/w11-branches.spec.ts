@@ -46,7 +46,7 @@ afterEach(() => {
   }
   vi.useRealTimers()
   vi.restoreAllMocks()
-  delete process.env['DSC_REMOTE_UI']
+  // 2026-11-23 经典档已删：不再需要清 `DSC_REMOTE_UI`（读它的 `readUiMode` 已删，只剩壳一档）。
 })
 
 afterAll(() => {
