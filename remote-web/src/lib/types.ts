@@ -19,6 +19,23 @@ export type EffortLevel = 'default' | 'off' | 'low' | 'high' | 'max'
 /** 一次工具调用的展示状态。 */
 export type ToolStatus = 'preparing' | 'running' | 'done' | 'failed' | 'rejected'
 
+/**
+ * 工具卡上的**卡片数据**（dsh 的插件词汇）。
+ *
+ * 与宿主 `src/contract/transcript.ts:101-109` 的 `ToolPresentationView` **逐字对齐**
+ * （字段名、可选性、`Record<string, unknown>` 的宽收口径都一样）；改那边就回来改这里。
+ * 遥控端目前只消费 `card: 'media'` 这一种（图片 / 视频生成物），其余卡只留 `card` 标签，
+ * 由 protocol.ts 洗过之后再交给组件——组件拿不到未校验的未知负载。
+ */
+export interface ToolPresentationView {
+  /** 调用阶段的卡片（`presentation.call`）。 */
+  call?: { card: string } & Record<string, unknown>
+  /** 完成阶段的卡片（`presentation.result`）。 */
+  result?: { card: string } & Record<string, unknown>
+  /** 可重放的展示投影（与值无关的纯数据）；遥控端不渲染它，归一化时丢掉。 */
+  meta?: unknown
+}
+
 /** 工具卡片视图（字段口径见宿主 src/contract.ts 的 ToolCallView）。 */
 export interface ToolCallView {
   callId: string
@@ -28,6 +45,14 @@ export interface ToolCallView {
   status: ToolStatus
   startedAt?: number
   durationMs?: number
+  /**
+   * 这次调用带给界面的卡片数据；宿主没给、或给的形状读不懂时缺省。
+   *
+   * 为什么遥控端也要这一项：生成工具（`generate_image` / `generate_video`）的产物只在这份
+   * 卡片数据里（附件 sha、同源地址、mime、体积），结果文本只是「已生成 1 张图」这种给人看的
+   * 一句话，反解只会画错图（宿主 `media-model.ts` 的文件头记过同一笔账）。
+   */
+  presentation?: ToolPresentationView
 }
 
 /** 压缩落点标记（第几次压缩，1 基）。 */

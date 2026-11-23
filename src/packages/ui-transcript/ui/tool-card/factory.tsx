@@ -22,6 +22,7 @@ import {
   diffLines,
   DiffRows,
   createT,
+  getHostNative,
   IconChevronDown,
   IconChevronUp,
   openTrace,
@@ -246,6 +247,22 @@ function ToolCard(props: FactoryComponentProps<typeof TOOLCARD_FACTORY>): ReactN
 const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'pwsh'])
 
 /**
+ * 当前宿主是不是有原生桥的桌面窗口。
+ *
+ * 判据就是 `getHostNative().available`：桌面窗口的 preload 会挂 `window.dscNative`，
+ * 手机 / 浏览器 / 插件壳里没有。为什么包一层 try：`getHostNative` 只读全局对象、正常
+ * 不抛，但工具卡也可能在 TUI / 单测一类非浏览器环境被渲染，那里取桥失败要按「非桌面」
+ * 降级——宁可让媒体卡顶上，也不要一次取桥异常把整张卡渲染带崩。
+ */
+function isDesktopShell(): boolean {
+  try {
+    return getHostNative().available === true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 工具卡视图（纯展示）：一行头（状态点 + 图标 + 动词 + 摘要 + 状态）+ 展开后的额外块 /
  * 参数 / 结果。局部组件由调用方传入；**没有槽上下文的那条路直接渲染它**。
  *
@@ -315,7 +332,6 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
   const readCard = readCall !== null && variant === 'chat' && readImageCall === null
   const searchCard = searchCall !== null && variant === 'chat'
   const todoCard = todoCall !== null && variant === 'chat'
-  const readImageCard = readImageCall !== null && variant === 'chat'
   // web 卡：结果一律按「结构化优先、文本兜底」解析一次（模型是纯函数，代价可忽略）。
   // 轨迹页一次都不解析——那一页的判据与数据面无关。
   const webResult = useMemo(
@@ -331,8 +347,8 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
     [readCard, call.resultText],
   )
   const readImageFacts = useMemo(
-    () => (readImageCard ? readImageFactsOf(call.resultText) : null),
-    [readImageCard, call.resultText],
+    () => (readImageCall !== null && variant === 'chat' ? readImageFactsOf(call.resultText) : null),
+    [readImageCall, variant, call.resultText],
   )
   /**
    * 第七张卡（2026-11-22，图像 / 视频生成）：判据**只看卡片数据**，与前面几张都不同。
@@ -353,7 +369,22 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
     () => (variant === 'chat' ? mediaResultOf(call.presentation) : null),
     [variant, call.presentation],
   )
-  const mediaCard = variant === 'chat' && (mediaCall !== null || mediaResult !== null)
+  /**
+   * 读图卡与媒体卡的优先级（2026-11-23，图片格式适配批）。
+   *
+   * `read` 读到图片时也会交一份 `card: 'media'` 的卡片数据，那份是**给没有 dock 的终端**
+   * 准备的：手机端跑的是插件壳，`dock` 不在方法白名单（`src/packages/remote/index.ts:16-18`），
+   * 读图卡展开体按路径现读像素这条路在手机上走不通，只会画出一张空卡。桌面端反过来：
+   * 读图卡有 dock、还能点路径开预览，观感一直是那样，不能被媒体卡顶掉，也不该两张卡叠着画。
+   *
+   * 所以按宿主能力挑**一张**：有原生桥（桌面窗口）→ 读图卡优先；没有（手机 / 浏览器）→
+   * 媒体卡优先。只有一张卡认领时不用挑，各画各的。
+   */
+  const desktopShell = isDesktopShell()
+  const readImageDetected = readImageCall !== null && variant === 'chat'
+  const mediaDetected = variant === 'chat' && (mediaCall !== null || mediaResult !== null)
+  const readImageCard = readImageDetected && (desktopShell || !mediaDetected)
+  const mediaCard = mediaDetected && (!desktopShell || !readImageDetected)
   const searchResult = useMemo(
     () => (searchCard && searchCall !== null ? searchResultOf(searchCall.kind, call.resultText) : null),
     [searchCard, searchCall, call.resultText],

@@ -964,6 +964,262 @@ check(
   `${String(wired.windowListeners())}/${String(wired.viewportListeners())}`,
 )
 
+// ── 9. 媒体卡（presentation 归一化 + 视图 + 组件接线） ────────────────────────
+//
+// 生成工具的产物只在卡片数据里（`ToolCallView.presentation`），所以这一节钉三件事：
+//   1. 协议层把未知结构洗成能画的形状：坏件丢件、坏 kind 整份不认、别家卡只留 card；
+//   2. media.ts 的视图判据（真代码，Node 直接载入）；
+//   3. 组件接线（`.tsx` 载不动 JSX，按源码核对——与上面 LoginPage / sw.js 的验法一致）。
+
+console.log('媒体卡（presentation 归一化 + 视图 + 组件接线）')
+
+const { normalizeEntry } = await import('./src/lib/protocol.ts')
+const {
+  mediaBadgeOf,
+  mediaCallOf,
+  mediaResultOf,
+  isImageMime,
+  isPlayableVideoMime,
+  shortMimeOf,
+} = await import('./src/lib/media.ts')
+
+const SHA_A = 'a'.repeat(64)
+const SHA_B = 'b'.repeat(64)
+/** 一件合法的生成物；`overrides` 用来单独改坏某个字段。 */
+const mediaItem = (overrides = {}) => ({
+  sha: SHA_A,
+  url: `/api/attachments/${SHA_A}?name=a.png`,
+  mime: 'image/png',
+  bytes: 131072,
+  name: 'a.png',
+  ...overrides,
+})
+/** 一份合法的媒体卡卡片数据。 */
+const mediaPresentation = (overrides = {}) => ({
+  call: { card: 'media', kind: 'image', prompt: '一只橘猫' },
+  result: { card: 'media', kind: 'image', items: [mediaItem()] },
+  ...overrides,
+})
+/** 把 presentation 塞进一条工具条目（走真正的 normalizeEntry）。 */
+const toolEntry = (presentation) =>
+  normalizeEntry({ kind: 'tool', id: 1, call: { name: 'generate_image', status: 'done', presentation } })
+
+const goodEntry = toolEntry(mediaPresentation())
+check(
+  'presentation：合法媒体卡被归一化保留（call.kind 与 result.items 都在）',
+  goodEntry !== null &&
+    goodEntry.call.presentation?.call?.kind === 'image' &&
+    goodEntry.call.presentation?.result?.items?.length === 1,
+  JSON.stringify(goodEntry?.call.presentation),
+)
+check(
+  'presentation 不是对象：整份丢掉，不抛（回落通用工具卡）',
+  toolEntry('不是对象')?.call.presentation === undefined && toolEntry(null)?.call.presentation === undefined,
+)
+
+const badUrlEntry = toolEntry(
+  mediaPresentation({
+    result: { card: 'media', kind: 'image', items: [mediaItem(), mediaItem({ sha: SHA_B, url: 'https://evil.example/x.png' })] },
+  }),
+)
+check(
+  'presentation：url 不是 /api/attachments/ 的件被丢（外部地址不进 <img src>）',
+  badUrlEntry?.call.presentation?.result?.items?.length === 1,
+  JSON.stringify(badUrlEntry?.call.presentation?.result?.items),
+)
+
+const twelveEntry = toolEntry(
+  mediaPresentation({
+    result: {
+      card: 'media',
+      kind: 'image',
+      items: Array.from({ length: 13 }, (_, index) => mediaItem({ name: `第${String(index)}张.png` })),
+    },
+  }),
+)
+check(
+  'presentation：最多留 12 件（多出来的丢，界面不被一次几十张的清单拖死）',
+  twelveEntry?.call.presentation?.result?.items?.length === 12,
+  String(twelveEntry?.call.presentation?.result?.items?.length),
+)
+
+const badBytesEntry = toolEntry(
+  mediaPresentation({
+    result: { card: 'media', kind: 'image', items: [mediaItem({ bytes: -1 }), mediaItem({ name: 'b.png' })] },
+  }),
+)
+check(
+  'presentation：坏件（bytes 负数）只丢那一件，好件照留',
+  badBytesEntry?.call.presentation?.result?.items?.length === 1 &&
+    badBytesEntry?.call.presentation?.result?.items?.[0]?.name === 'b.png',
+  JSON.stringify(badBytesEntry?.call.presentation?.result?.items),
+)
+
+const audioEntry = toolEntry(mediaPresentation({ result: { card: 'media', kind: 'audio', items: [mediaItem()] } }))
+check(
+  'presentation：kind 只认 image / video（audio 整份不认，回落通用卡）',
+  audioEntry?.call.presentation?.result === undefined && mediaResultOf(audioEntry?.call.presentation ?? null) === null,
+  JSON.stringify(audioEntry?.call.presentation),
+)
+
+const webEntry = toolEntry({ result: { card: 'web', hits: 3, urls: ['https://example.com'] } })
+check(
+  'presentation：非媒体卡只留 card 标签（未知负载不带进界面状态）',
+  webEntry?.call.presentation?.result?.card === 'web' && webEntry?.call.presentation?.result?.['hits'] === undefined,
+  JSON.stringify(webEntry?.call.presentation),
+)
+
+const failedPresentation = {
+  result: { card: 'media', kind: 'image', state: 'failed', reason: '  额度用完了  ' },
+}
+const failedResult = mediaResultOf(toolEntry(failedPresentation)?.call.presentation ?? null)
+check(
+  'presentation：失败态是合法形状（state: failed + 去空白的 reason，没有 items）',
+  failedResult !== null &&
+    failedResult.state === 'failed' &&
+    failedResult.items.length === 0 &&
+    failedResult.reason === '额度用完了',
+  JSON.stringify(failedResult),
+)
+check(
+  'presentation：认不出的 state 整份不认（界面与宿主口径已经不一致时不猜）',
+  toolEntry({ result: { card: 'media', kind: 'image', state: 'weird', items: [mediaItem()] } })?.call.presentation?.result ===
+    undefined,
+)
+check(
+  'presentation：失败态 reason 给了非字符串 → 整份不认（不把数字画成原因）',
+  toolEntry({ result: { card: 'media', kind: 'image', state: 'failed', reason: 42 } })?.call.presentation?.result === undefined,
+)
+
+// ── 媒体卡视图（真代码） ──
+
+const imageResult = mediaResultOf(toolEntry(mediaPresentation())?.call.presentation ?? null)
+check(
+  'media.ts：图片结果 → kind image / 一件 / state ok，徽章「1 张图 · PNG 128 KB」',
+  imageResult !== null &&
+    imageResult.kind === 'image' &&
+    imageResult.items.length === 1 &&
+    imageResult.state === 'ok' &&
+    mediaBadgeOf(imageResult) === '1 张图 · PNG 128 KB',
+  mediaBadgeOf(imageResult),
+)
+
+const videoResult = mediaResultOf(
+  toolEntry({
+    call: { card: 'media', kind: 'video', model: 'seedance' },
+    result: {
+      card: 'media',
+      kind: 'video',
+      items: [
+        mediaItem({
+          url: `/api/attachments/${SHA_A}?name=clip.mp4`,
+          mime: 'video/mp4',
+          bytes: 3355443,
+          name: 'clip.mp4',
+        }),
+      ],
+    },
+  })?.call.presentation ?? null,
+)
+check(
+  'media.ts：视频结果 → 徽章「视频 · MP4 3.2 MB」',
+  videoResult !== null && mediaBadgeOf(videoResult) === '视频 · MP4 3.2 MB',
+  mediaBadgeOf(videoResult),
+)
+
+check(
+  'media.ts：MIME 分流（png 是图、mp4 能播、quicktime 播不了 → 下载卡）',
+  isImageMime('image/png') === true &&
+    isPlayableVideoMime('video/mp4') === true &&
+    isPlayableVideoMime('video/quicktime') === false &&
+    isImageMime('video/mp4') === false,
+)
+check('media.ts：shortMimeOf 把 image/png 缩成 PNG', shortMimeOf('image/png') === 'PNG' && shortMimeOf('nope') === 'nope')
+check(
+  'media.ts：调用阶段卡片读到 prompt / kind（结果还没回来时画「生成中」）',
+  (() => {
+    const call = mediaCallOf(mediaPresentation())
+    return call !== null && call.kind === 'image' && call.prompt === '一只橘猫' && call.model === null
+  })(),
+)
+check(
+  'media.ts：非媒体卡 / 坏形状一律 null（调用方回落通用卡，不画半张卡）',
+  mediaCallOf({ call: { card: 'web', kind: 'image' } }) === null &&
+    mediaResultOf({ result: { card: 'web' } }) === null &&
+    mediaResultOf({ result: { card: 'media', kind: 'image', items: [] } }) === null,
+)
+check('media.ts：失败态不画徽章（「0 张图」会被当成真生成了一张空文件）', mediaBadgeOf(failedResult) === '')
+
+// ── 组件接线（源码核对） ──
+//
+// `.tsx` 里的 JSX Node 载不动（类型擦除不转 JSX），所以这里按源码钉「该做的事都接上了」：
+// 有 `<img>` / `<video>`、加载失败有 onError、全屏浮层有 role=dialog + Esc + 点遮罩关。
+// 和本文件核对 LoginPage / sw.js 是同一种验法。
+
+const mediaCardSource = readFileSync(
+  fileURLToPath(new URL('./src/components/MediaCard.tsx', import.meta.url)),
+  'utf8',
+)
+const toolCardSource = readFileSync(
+  fileURLToPath(new URL('./src/components/ToolCard.tsx', import.meta.url)),
+  'utf8',
+)
+const remoteStyles = readFileSync(fileURLToPath(new URL('./src/styles.css', import.meta.url)), 'utf8')
+
+check('MediaCard：图片用 <img> 画（地址来自卡片数据，不碰字节）', mediaCardSource.includes('<img src={item.url}'))
+check(
+  'MediaCard：视频用 <video controls playsInline preload="metadata">（手机内联播放、先只取元数据）',
+  mediaCardSource.includes('<video') &&
+    mediaCardSource.includes('controls') &&
+    mediaCardSource.includes('playsInline') &&
+    mediaCardSource.includes('preload="metadata"'),
+)
+check(
+  'MediaCard：图片与视频都挂了 onError 失败兜底（附件被清理时不画空框）',
+  mediaCardSource.includes('onError={() => { onFail(item) }}'),
+)
+check(
+  'MediaCard：全屏浮层是 role=dialog + aria-modal（读屏知道这是一层浮层）',
+  mediaCardSource.includes('role="dialog"') && mediaCardSource.includes('aria-modal="true"'),
+)
+check(
+  'MediaCard：Esc 与点遮罩都能关（keydown 监听 + 遮罩 onClick）',
+  mediaCardSource.includes("event.key === 'Escape'") &&
+    mediaCardSource.includes("window.addEventListener('keydown', onKeyDown)") &&
+    /className="media-lightbox"[\s\S]{0,200}?onClick=\{onClose\}/.test(mediaCardSource),
+)
+check('MediaCard：浮层挂到 body（工具卡 overflow: hidden 会把它裁掉）', mediaCardSource.includes('createPortal'))
+check(
+  'ToolCard：有媒体卡时画 MediaCard（保留头行；判据走 media.ts 的真函数）',
+  toolCardSource.includes('mediaResultOf(call.presentation)') &&
+    toolCardSource.includes('mediaCallOf(call.presentation)') &&
+    toolCardSource.includes('<MediaCard result={mediaResult}'),
+)
+
+/** 组件里用到的类名（静态 className 与条件分支里的字符串），逐个在 styles.css 找规则。 */
+const mediaClassTokens = new Set()
+for (const match of mediaCardSource.matchAll(/className="([^"]+)"/g)) {
+  for (const token of match[1].split(/\s+/)) if (token !== '') mediaClassTokens.add(token)
+}
+for (const match of mediaCardSource.matchAll(/'((?:media|toolcard)-[a-z-]+)'/g)) mediaClassTokens.add(match[1])
+for (const token of ['toolcard-media', 'toolcard-badge']) {
+  if (toolCardSource.includes(token)) mediaClassTokens.add(token)
+}
+const missingMediaClasses = [...mediaClassTokens].filter(
+  (name) => !new RegExp(`\\.${name}[\\s,{:]`).test(remoteStyles),
+)
+check(
+  'MediaCard / ToolCard 用到的类名在 styles.css 里都有规则（没有裸类名）',
+  mediaClassTokens.size >= 12 && missingMediaClasses.length === 0,
+  JSON.stringify({ count: mediaClassTokens.size, missing: missingMediaClasses }),
+)
+check(
+  'styles.css：媒体卡是移动优先的两列网格 + 视频 60vh 上限 + 灯箱铺满 dvh',
+  /\.media-grid \{[\s\S]*?grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/.test(remoteStyles) &&
+    /\.media-video \{[\s\S]*?max-height: 60vh/.test(remoteStyles) &&
+    /\.media-lightbox \{[\s\S]*?height: 100dvh/.test(remoteStyles),
+)
+
 // ── 收尾 ─────────────────────────────────────────────────────────────────────
 
 console.log(`\n${failures === 0 ? 'PASS' : 'FAIL'}  ${total - failures}/${total} 条断言通过`)

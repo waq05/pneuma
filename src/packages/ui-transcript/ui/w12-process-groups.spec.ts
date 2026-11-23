@@ -44,6 +44,14 @@ describe('activityOf：媒体类工具', () => {
     // 显示已有文件不是「生成」：混进 media 会让组头说「已生成媒体」。
     expect(activityOf('display_media')).toBe('display')
   })
+
+  test('看视频画面自成一类：view_video 归 watch，不混进 media / display', () => {
+    // 2026-11-23 加：抽帧喂视觉模型既不是生成、也不是把文件放上屏，
+    // 组头说「已显示媒体」会让读者以为会话里多了一张视频卡。
+    expect(activityOf('view_video')).toBe('watch')
+    expect(activityOf('display_media')).toBe('display')
+    expect(activityOf('generate_video')).toBe('media')
+  })
 })
 
 describe('normalizeDetail：只认字符串与全字符串数组', () => {

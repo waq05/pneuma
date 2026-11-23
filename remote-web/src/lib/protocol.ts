@@ -19,6 +19,7 @@ import type {
   SessionSummary,
   StatusView,
   ToolCallView,
+  ToolPresentationView,
   ToolStatus,
   TodoItemView,
   TodoView,
@@ -68,6 +69,138 @@ function pickNumber(source: Rec, ...keys: string[]): number | null {
 
 const TOOL_STATUSES: readonly ToolStatus[] = ['preparing', 'running', 'done', 'failed', 'rejected']
 
+// ── 卡片数据（presentation）────────────────────────────────────────────────
+//
+// 遥控端只消费媒体卡（`generate_image` / `generate_video` 的产物），但 presentation 是宿主
+// 插件交来的**未知结构**：跨版本、可能被日志手改过。所以这里只抄渲染真的要用到的字段，
+// 其余一律丢——unknown 一律不进组件，组件拿到的形状是 protocol 层拍过板的。
+//
+// 三条硬判据（与宿主 `media-model.ts` / `core/attachments.ts` 同一口径）：
+//   1. `url` 只认同源附件前缀：`<img src>` / `<video src>` / `<a href>` 会把外部字符串当
+//      资源地址用，`javascript:` 或跨站地址到这一步就该被丢掉；
+//   2. `kind` 只认 `image` / `video`：它决定画网格还是播放器，猜不得；
+//   3. 一件生成物的五个字段（sha / url / mime / bytes / name）缺一个就丢这一件——半件
+//      生成物画出来只会让人认错图。
+
+/** 附件同源地址的前缀（宿主 `core/attachments.ts` 的 `attachmentUrl` 只会写这一族）。 */
+const ATTACHMENT_PREFIX = '/api/attachments/'
+
+/** 附件 sha 的合法形状（64 位小写十六进制，与宿主 `core/attachments.ts` 同一条）。 */
+const SHA_RE = /^[0-9a-f]{64}$/
+
+/** 媒体卡的两档 kind（图片 / 视频）。 */
+const PRESENTATION_KINDS: readonly string[] = ['image', 'video']
+
+/** 一张媒体卡最多认这么多件生成物；多出来的丢掉（一次生成正常到不了十几件）。 */
+const MAX_PRESENTATION_ITEMS = 12
+
+/**
+ * 调用阶段卡片（`presentation.call`）的归一化。
+ *
+ * 非媒体卡只留 `card` 标签：遥控端没有画它们的组件，把未知负载原样带进界面状态纯属浪费。
+ * 媒体卡额外认 `kind` 与三个说明字段（prompt / model / provider）；`kind` 给了认不出的值
+ * 就整份不认（回落通用工具卡，比把视频画成网格强）。
+ */
+function normalizePresentationCall(raw: unknown): ({ card: string } & Record<string, unknown>) | undefined {
+  const source = asRecord(raw)
+  if (source === null) return undefined
+  const card = pickString(source, 'card')
+  if (card === null || card.trim() === '') return undefined
+  const out: { card: string } & Record<string, unknown> = { card }
+  if (card !== 'media') return out
+  const kind = pickString(source, 'kind')
+  if (kind === null || !PRESENTATION_KINDS.includes(kind)) return undefined
+  out.kind = kind
+  for (const key of ['prompt', 'model', 'provider'] as const) {
+    const value = source[key]
+    if (value === undefined) continue
+    // 「没说」与「说了一个读不懂的值」是两件事：后者直接丢整份，不猜。
+    if (typeof value !== 'string') return undefined
+    out[key] = value
+  }
+  return out
+}
+
+/**
+ * 一件生成物的五个字段校验。
+ *
+ * @returns 归一化后的一件；形状不对返回 null（调用方丢这一件，不丢整张卡）
+ */
+function normalizePresentationItem(raw: unknown): Record<string, unknown> | null {
+  const source = asRecord(raw)
+  if (source === null) return null
+  const url = pickString(source, 'url')
+  if (url === null || !url.startsWith(ATTACHMENT_PREFIX)) return null
+  const sha = pickString(source, 'sha')
+  if (sha === null || !SHA_RE.test(sha)) return null
+  const mime = pickString(source, 'mime')
+  if (mime === null || mime.trim() === '') return null
+  const bytes = pickNumber(source, 'bytes')
+  if (bytes === null || !Number.isSafeInteger(bytes) || bytes < 0) return null
+  const name = pickString(source, 'name')
+  if (name === null || name.trim() === '') return null
+  return { sha, url, mime: mime.trim(), bytes, name: name.trim() }
+}
+
+/**
+ * 结果卡片（`presentation.result`）的归一化。
+ *
+ * 失败态是合法形状：`state: 'failed'` + 可选 `reason`，此时不读 `items`（宿主不保证有清单）。
+ * 成功态只收数组里的合法件，最多 {@link MAX_PRESENTATION_ITEMS} 件；坏了就丢那一件——
+ * 遥控端的取舍与宿主「一条坏的就整份不认」宽一档：手机上丢一张图，剩下的照看。
+ */
+function normalizePresentationResult(raw: unknown): ({ card: string } & Record<string, unknown>) | undefined {
+  const source = asRecord(raw)
+  if (source === null) return undefined
+  const card = pickString(source, 'card')
+  if (card === null || card.trim() === '') return undefined
+  if (card !== 'media') return { card }
+  const kind = pickString(source, 'kind')
+  if (kind === null || !PRESENTATION_KINDS.includes(kind)) return undefined
+  const out: { card: string } & Record<string, unknown> = { card, kind }
+  const state = source['state']
+  if (state !== undefined) {
+    // 只认 'failed' 这一档；别的值说明宿主与界面口径已经不一致，整份不认。
+    if (state !== 'failed') return undefined
+    out.state = 'failed'
+    const reason = source['reason']
+    if (reason !== undefined) {
+      if (typeof reason !== 'string') return undefined
+      out.reason = reason
+    }
+    return out
+  }
+  const items: Record<string, unknown>[] = []
+  for (const item of asArray(source['items'])) {
+    const view = normalizePresentationItem(item)
+    if (view === null) continue
+    items.push(view)
+    if (items.length >= MAX_PRESENTATION_ITEMS) break
+  }
+  out.items = items
+  return out
+}
+
+/**
+ * 整份卡片数据（`presentation`）的归一化。
+ *
+ * `meta` 不带：它是「与值无关的展示投影」，遥控端没有消费方，而它的形状是未知的
+ * （可能很大、可能带嵌套对象），进界面状态没有收益。
+ *
+ * @returns 归一化后的卡片数据；不是对象、或 call / result 一个都没留下时 undefined
+ */
+function normalizePresentation(raw: unknown): ToolPresentationView | undefined {
+  const source = asRecord(raw)
+  if (source === null) return undefined
+  const view: ToolPresentationView = {}
+  const call = normalizePresentationCall(source['call'])
+  if (call !== undefined) view.call = call
+  const result = normalizePresentationResult(source['result'])
+  if (result !== undefined) view.result = result
+  if (view.call === undefined && view.result === undefined) return undefined
+  return view
+}
+
 function normalizeToolCall(raw: unknown): ToolCallView | null {
   const source = asRecord(raw)
   if (source === null) return null
@@ -89,6 +222,8 @@ function normalizeToolCall(raw: unknown): ToolCallView | null {
   if (startedAt !== null) call.startedAt = startedAt
   const durationMs = pickNumber(source, 'durationMs')
   if (durationMs !== null) call.durationMs = durationMs
+  const presentation = normalizePresentation(source['presentation'])
+  if (presentation !== undefined) call.presentation = presentation
   return call
 }
 

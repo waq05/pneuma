@@ -76,6 +76,8 @@ const ACTIVITY_ICON: Record<ProcessActivity | 'thinking', ReactNode> = {
   media: <IconActivity size={12} />,
   // 显示媒体（2026-11-23）：`display_media` 只是把已有文件放上屏，与生成同一枚脉冲，不另造图形。
   display: <IconActivity size={12} />,
+  // 看视频画面（2026-11-23）：`view_video` 抽帧喂视觉模型，也不是生成/显示，同一枚脉冲。
+  watch: <IconActivity size={12} />,
 }
 
 /**

@@ -105,7 +105,11 @@ function expand(card: ReturnType<typeof render>): void {
   fireEvent.click(card.container.querySelector('.tool-click') as HTMLElement)
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  // 桌面桥是测试里临时挂上去的全局桩：每个用例结束都要摘掉，否则后面的用例会误判成桌面端。
+  Reflect.deleteProperty(globalThis, 'dscNative')
+})
 
 // ── 对话页：五张专用卡各自被选中（判据 = 名字 + 参数 + 对话页） ───────────────
 
@@ -253,5 +257,47 @@ test('read + 文本结果 → 仍是普通 read 卡（图片卡不认领文本�
   expect(card.container.querySelector('.tc-shot-badge')).toBeNull()
   expand(card)
   expect(card.container.querySelector('.tc-read-lines')).not.toBeNull()
+  expect(card.container.querySelector('.tc-shot')).toBeNull()
+})
+
+// ── read 图卡 vs 媒体卡：按宿主有没有原生桥挑一张 ───────────────────────────────
+
+/** read 读到图片时的两份数据：读图卡靠固定回执文案认领，媒体卡来自 presentation。 */
+const SHOT_SHA = 'a'.repeat(64)
+const readImageWithMediaEntry = entryOf({
+  name: 'read',
+  argsText: JSON.stringify({ path: 'shot.png' }),
+  resultText: '已加载图片 D:\\work\\shot.png（image/png，12288 字节），图在附件里。',
+  presentation: {
+    call: { card: 'media', kind: 'image' },
+    result: {
+      card: 'media',
+      kind: 'image',
+      items: [{ sha: SHOT_SHA, url: `/api/attachments/${SHOT_SHA}?name=shot.png`, mime: 'image/png', bytes: 12288, name: 'shot.png' }],
+    },
+  },
+})
+
+/** 桌面窗口的原生桥桩：`getHostNative().available` 只认 `globalThis.dscNative.call` 是函数。 */
+function stubDesktopBridge(): void {
+  Object.assign(globalThis, { dscNative: { version: 3, call: async () => null } })
+}
+
+test('桌面端（有原生桥）：read 图卡优先，媒体卡让位——不能叠出第二张卡', () => {
+  stubDesktopBridge()
+  const card = renderCard(readImageWithMediaEntry)
+  expect(card.container.querySelector('.tc-shot-badge')?.textContent).toContain('PNG')
+  expect(card.container.querySelector('.tc-media-badge')).toBeNull()
+  expand(card)
+  expect(card.container.querySelector('.tc-shot')).not.toBeNull()
+  expect(card.container.querySelector('.tc-media')).toBeNull()
+})
+
+test('手机 / 浏览器（没有原生桥）：媒体卡优先——读图卡取不到像素，不能画一张空卡', () => {
+  const card = renderCard(readImageWithMediaEntry)
+  expect(card.container.querySelector('.tc-shot-badge')).toBeNull()
+  expect(card.container.querySelector('.tc-media-badge')?.textContent).toContain('1 张图')
+  expand(card)
+  expect(card.container.querySelector('.tc-media')).not.toBeNull()
   expect(card.container.querySelector('.tc-shot')).toBeNull()
 })
