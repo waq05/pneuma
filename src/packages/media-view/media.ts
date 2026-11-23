@@ -20,8 +20,13 @@
  *
  * @module @pneuma/media-view/media
  */
-import { isAbsolute, resolve } from 'node:path'
-import { displayName } from '@pneuma/runtime/core/attachments.js'
+import { createWriteStream } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { Readable, Transform, type TransformCallback } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { displayName, MAX_MEDIA_BYTES } from '@pneuma/runtime/core/attachments.js'
 import type { AttachmentKind } from '@pneuma/runtime/core/attachments.js'
 import { formatBytes } from '@pneuma/runtime/core/bytes.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
@@ -54,7 +59,7 @@ export interface MediaCardData {
 }
 
 /** 能显示的格式范围（报错与 README 共用一句话）。 */
-export const SUPPORTED_FORMATS = 'PNG / JPEG / WebP / GIF 图片与 MP4 / MOV / WebM / AVI 视频'
+export const SUPPORTED_FORMATS = 'PNG / JPEG / WebP / GIF / BMP / SVG / ICO / AVIF 图片与 MP4 / MOV / WebM / AVI 视频'
 
 /** 常见 MIME 的短标签：头行徽章与回执里用，别把 `image/png` 整串塞进一句话。 */
 const MIME_LABELS: Record<string, string> = {
@@ -62,6 +67,10 @@ const MIME_LABELS: Record<string, string> = {
   'image/jpeg': 'JPEG',
   'image/webp': 'WebP',
   'image/gif': 'GIF',
+  'image/bmp': 'BMP',
+  'image/svg+xml': 'SVG',
+  'image/x-icon': 'ICO',
+  'image/avif': 'AVIF',
   'video/mp4': 'MP4',
   'video/webm': 'WebM',
   'video/quicktime': 'MOV',
@@ -129,11 +138,14 @@ async function readBodyText(response: Response): Promise<string> {
   }
 }
 
-/** 下载到的字节与展示名。 */
-export interface DownloadedSource {
-  bytes: Buffer
+/** 下载落盘后的临时文件（调用方负责删）。 */
+export interface DownloadedFile {
+  /** 临时文件绝对路径：在 `os.tmpdir()` 下的一次性目录里，用完连同目录一起删。 */
+  path: string
   /** 从 URL 猜到的展示名；猜不到是空串。 */
   name: string
+  /** 实际写入的字节数。 */
+  bytes: number
 }
 
 /** 下载选项（测试塞假 fetch，运行时用全局 fetch）。 */
@@ -145,12 +157,19 @@ export interface DownloadOptions {
 }
 
 /**
- * 下载一个 http(s) 直链。
+ * 下载一个 http(s) 直链到临时文件。
+ *
+ * 为什么不把字节拿进内存：视频动辄几十 MB，`arrayBuffer()` 会先攒一整份 Buffer，交给附件仓库
+ * 时还要再复制一次；改成 `Readable.fromWeb` → `createWriteStream` 边下边写，进程内存只剩
+ * 流缓冲那一小块，同时边写边数字节，超上限立刻停。
+ *
+ * 临时文件的清理责任在调用方：成功时调用方用 `finally` 删 `path` 所在目录；失败路径（超限、
+ * 中断、读不出来）这里自己删。
  *
  * 为什么不信 `Content-Type`：类型最终由调用方按文件头魔数判（`sniffMedia`），这里只负责把
  * 字节拿全。非 2xx 的错误带上状态码与 body 前 500 字——模型与用户都要能看出「是 403 还是 502」。
  */
-export async function downloadSource(url: string, options: DownloadOptions): Promise<DownloadedSource> {
+export async function downloadToFile(url: string, options: DownloadOptions): Promise<DownloadedFile> {
   if (!isRemoteSource(url)) throw new Error(`不是 http(s) 地址：${url}`)
   let response: Response
   try {
@@ -163,15 +182,42 @@ export async function downloadSource(url: string, options: DownloadOptions): Pro
     const text = bodySnippet(await readBodyText(response))
     throw new Error(`下载失败：${url} 返回 HTTP ${String(response.status)} ${text === '' ? '（响应体为空）' : text}`)
   }
-  let bytes: Buffer
+  // 先看声明长度：别先下满 200MiB 再说太大。声明不可信（服务端可能不写或写错），
+  // 所以下面「边写边数」的判据仍然保留。
+  const declared = Number(response.headers.get('content-length') ?? '')
+  if (Number.isFinite(declared) && declared > MAX_MEDIA_BYTES) {
+    throw new Error(`下载失败：${url} 文件超过 ${formatBytes(MAX_MEDIA_BYTES)} 上限`)
+  }
+  if (response.body === null) throw new Error(`下载失败：${url} 拿到的是空文件`)
+  const directory = await mkdtemp(join(tmpdir(), 'dsc-media-view-'))
+  const path = join(directory, 'download.bin')
+  const overLimit = (): Error => new Error(`下载失败：${url} 文件超过 ${formatBytes(MAX_MEDIA_BYTES)} 上限`)
+  let bytes = 0
+  // 计数放在管道里：读到多少算多少，超过上限就在这一块上中止，后面的字节一个都不写。
+  const counter = new Transform({
+    transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
+      bytes += chunk.length
+      if (bytes > MAX_MEDIA_BYTES) {
+        callback(overLimit())
+        return
+      }
+      callback(null, chunk)
+    },
+  })
   try {
-    bytes = Buffer.from(await response.arrayBuffer())
+    await pipeline(Readable.fromWeb(response.body), counter, createWriteStream(path), { signal: options.signal })
   } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined)
     if (options.signal.aborted) throw new Error('已按你的停止取消显示媒体。')
+    // 自己抛的「超过上限」原样往上抛，别再包成「响应体读不出来」。
+    if (error instanceof Error && error.message.startsWith('下载失败：')) throw error
     throw new Error(`下载失败：${url} 的响应体读不出来（${errText(error)}）`)
   }
-  if (bytes.length === 0) throw new Error(`下载失败：${url} 拿到的是空文件`)
-  return { bytes, name: nameOfUrl(url) }
+  if (bytes === 0) {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+    throw new Error(`下载失败：${url} 拿到的是空文件`)
+  }
+  return { path, name: nameOfUrl(url), bytes }
 }
 
 /**
@@ -184,8 +230,10 @@ export function itemOf(meta: { sha: string; url: string; mime: string; bytes: nu
 /**
  * 按附件仓库的类别确认「这件能显示」，否则给一句说清范围的错。
  *
- * 附件仓库把认不出的格式一律存成 `file`（pdf / txt / svg / bmp 都在这一档）：它们不是
- * 播放器或 `<img>` 吃得下的东西，硬画只会出现一张空白卡，所以现在就说清支持哪些格式。
+ * 附件仓库把认不出的格式一律存成 `file`（pdf / txt 都在这一档）：它们不是播放器或
+ * `<img>` 吃得下的东西，硬画只会出现一张空白卡，所以现在就说清支持哪些格式。
+ * 判据只看 `kind`：图片那一档现在含 BMP / SVG / ICO / AVIF（`sniffMedia` 已认），
+ * 浏览器 `<img>` 本身就画得出来，不需要在这里再按 MIME 细分。
  */
 export function assertDisplayable(kind: AttachmentKind, source: string): asserts kind is MediaKind {
   if (kind === 'image' || kind === 'video') return

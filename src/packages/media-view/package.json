@@ -29,6 +29,7 @@
     "resolution": "overridable",
     "title": "媒体显示",
     "description": "把本地文件或 http(s) 直链里的图片、视频显示到会话区：用户能看见、视频能播放，模型自己看不到画面",
+    "settingsSection": "media-view",
     "toggleable": true
   },
   "engines": {

@@ -211,6 +211,16 @@ function parseRange(header: string | undefined, size: number): { start: number; 
   return { start, end }
 }
 
+/**
+ * SVG 附件额外的 CSP。
+ *
+ * 为什么只给 SVG 加：SVG 走 `<img>` 加载时浏览器本来就不会执行里面的脚本，但用户把附件地址
+ * 直接在标签页里打开时，它就是一个**同源文档**——SVG 里的 `<script>` 会在本服务这个
+ * authority 下跑起来，等于把「界面服务」的凭据面暴露给一个用户文件。收成
+ * `default-src 'none'` 之后它仍然画得出来（图形、内联样式不受影响），脚本与外部资源都被掐死。
+ */
+const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+
 /** 把仓库里的一段字节流出去（Range 命中回 206，否则 200）。 */
 function sendAttachment(res: ServerResponse, path: string, mime: string, size: number, range: string | undefined, headOnly: boolean): void {
   const base = {
@@ -219,6 +229,8 @@ function sendAttachment(res: ServerResponse, path: string, mime: string, size: n
     'accept-ranges': 'bytes',
     'content-disposition': 'inline',
     'x-content-type-options': 'nosniff',
+    // SVG 是唯一「打开展示就能跑」的图片格式，多加一道 CSP（理由见常量注释）。
+    ...(mime === 'image/svg+xml' ? { 'content-security-policy': SVG_CONTENT_SECURITY_POLICY } : {}),
   }
   const span = parseRange(range, size)
   if (span === null) {

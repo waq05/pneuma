@@ -309,6 +309,25 @@ describe('附件路由：上传、读取、Range、HEAD 与错误面', () => {
     expect(headRange.status).toBe(206)
     expect(headRange.body).toBe('')
   })
+
+  test('SVG 附件额外带 CSP（直接打开也不让脚本在同源跑）；位图不带', async () => {
+    // 带 <script> 的 SVG：字节原样伺服，靠响应头把脚本面掐死——这是「用户直接打开附件地址」
+    // 那条路的防线，`<img>` 那条路浏览器本来就不执行脚本。
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8')
+    const uploadedSvg = await http(handle.port, 'POST', '/api/attachments?name=x.svg', { cookie }, svg)
+    expect(uploadedSvg.status).toBe(200)
+    const parsedSvg = JSON.parse(uploadedSvg.body) as { attachment: { sha: string; mime: string } }
+    expect(parsedSvg.attachment.mime).toBe('image/svg+xml')
+
+    const svgGet = await http(handle.port, 'GET', `/api/attachments/${parsedSvg.attachment.sha}`, { cookie })
+    expect(svgGet.status).toBe(200)
+    expect(String(svgGet.headers['content-security-policy'] ?? '')).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    )
+    // 上面那条 CSP 只给 SVG：位图（PNG）照旧不额外加头。
+    const pngGet = await http(handle.port, 'GET', `/api/attachments/${sha}`, { cookie })
+    expect(pngGet.headers['content-security-policy']).toBeUndefined()
+  })
 })
 
 describe('签名密钥文件的落盘分支', () => {

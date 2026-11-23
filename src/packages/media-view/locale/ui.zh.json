@@ -1,0 +1,13 @@
+{
+  "section.title": "媒体显示",
+  "section.subtitle": "调好 ffmpeg 与抽帧参数，模型就能用 view_video 真的看见视频画面；保存后下一次调用立刻生效。",
+  "field.ffmpegPath.label": "ffmpeg 路径",
+  "field.ffmpegPath.placeholder": "留空自动找；例如 C:\\Users\\me\\bin\\ffmpeg.exe",
+  "field.ffmpegPath.help": "留空就自动找 PATH 里的 ffmpeg（也会读环境变量 DSC_FFMPEG）；装了却提示找不到时，在这里填完整路径。",
+  "field.frameCount.label": "抽帧数量",
+  "field.frameCount.help": "每次 view_video 默认抽几帧（1–12）。帧越多越能看清前后变化，但请求里的图片也越多、越贵。",
+  "field.frameWidth.label": "帧宽 / 像素",
+  "field.frameWidth.help": "抽出来的帧缩到这个宽度以内（320–1280）。视频本身更窄时保持原宽，不会放大。",
+  "save.notNumber": "这里要填一个数字",
+  "save.unknownKey": "这个分区没有这项：{key}"
+}

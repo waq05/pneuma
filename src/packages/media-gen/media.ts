@@ -33,7 +33,7 @@ import {
   MAX_MEDIA_BYTES,
   attachmentStore,
   displayName,
-  isImageMime,
+  isVisionImageMime,
   sniffMedia,
 } from '@pneuma/runtime/core/attachments.js'
 import { formatBytes } from '@pneuma/runtime/core/bytes.js'
@@ -198,8 +198,9 @@ export function limitBytesOf(kind: MediaKind, maxFileMb: number): number {
  * 核一条适配器产出的真实类型与大小。
  *
  * 判据顺序：先按魔数 sniff（不信服务商给的 Content-Type / 协议字段），魔数认得出就以它为准；
- * 认不出时才退回适配器给的 MIME，但**类别必须对**（图就是图、视频就是视频）。图片另外
- * 只认附件仓库能渲染的四类（PNG / JPEG / WebP / GIF），别的格式界面画不出来，宁可现在报错。
+ * 认不出时才退回适配器给的 MIME，但**类别必须对**（图就是图、视频就是视频）。图片另外只认
+ * 视觉端点吃得下的四类（PNG / JPEG / WebP / GIF）；BMP / SVG / ICO / AVIF 界面画得出来但
+ * 端点不认，这里宁可现在报错，也不让整条请求被拒。
  */
 export function resolveItemMime(item: MediaGenItem, kind: MediaKind): string {
   const sniffed = sniffMedia(item.bytes.subarray(0, 64))
@@ -208,7 +209,9 @@ export function resolveItemMime(item: MediaGenItem, kind: MediaKind): string {
   if (!mime.startsWith(`${kind}/`)) {
     throw new Error(`生成服务返回了 ${mime === '' ? '未知格式' : mime}，不是${kind === 'image' ? '图片' : '视频'}`)
   }
-  if (kind === 'image' && !isImageMime(mime)) {
+  // 这里是「能不能喂给生成服务当参考图 / 返回值」的口径，不是「界面能不能显示」：
+  // 视觉端点只吃 PNG / JPEG / WebP / GIF，BMP / SVG / ICO / AVIF 原样发出去会让整条请求失败。
+  if (kind === 'image' && !isVisionImageMime(mime)) {
     throw new Error(`生成服务返回的图片格式 ${mime} 浏览器显示不了（只支持 PNG / JPEG / WebP / GIF）`)
   }
   return mime
@@ -295,7 +298,8 @@ export function loadReferenceImage(value: string, cwd: string): string {
     throw new Error(`参考图超过 ${formatBytes(MAX_IMAGE_BYTES)} 上限：${path}`)
   }
   const sniffed = sniffMedia(bytes.subarray(0, 64))
-  if (sniffed.kind !== 'image' || !isImageMime(sniffed.mime)) {
+  // 参考图要原样发给生成服务，判据与视觉端点同一档（能显示 ≠ 能喂端点，见 isVisionImageMime）。
+  if (sniffed.kind !== 'image' || !isVisionImageMime(sniffed.mime)) {
     throw new Error(`参考图不是 PNG / JPEG / WebP / GIF：${path}`)
   }
   return `data:${sniffed.mime};base64,${bytes.toString('base64')}`

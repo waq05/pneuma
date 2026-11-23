@@ -12,8 +12,9 @@
  *
  * 扩展名与 URL 的 `Content-Type` 都不可信（`.png` 里可能是 pdf、图床可能一律回
  * `application/octet-stream`），所以一律 `sniffMedia` 按文件头判；认不出的一律报「不在支持范围」，
- * 而不是硬存成一张空白卡。图片只认 PNG / JPEG / WebP / GIF（界面 `<img>` 画得出的四类），
- * 视频认 MP4 / MOV / M4V / WebM / AVI（浏览器放不了的格式由媒体卡自己降级成下载卡）。
+ * 而不是硬存成一张空白卡。图片认 PNG / JPEG / WebP / GIF / BMP / SVG / ICO / AVIF（附件仓库
+ * 判成 `image` 的那些，界面 `<img>` 都画得出来），视频认 MP4 / MOV / M4V / WebM / AVI
+ * （浏览器放不了的格式由媒体卡自己降级成下载卡）。
  *
  * ## 失败一律抛错
  *
@@ -22,8 +23,9 @@
  *
  * @module @pneuma/media-view/tools
  */
-import { readFileSync, statSync } from 'node:fs'
-import { basename } from 'node:path'
+import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import {
   MAX_MEDIA_BYTES,
   attachmentStore,
@@ -39,7 +41,7 @@ import {
   SUPPORTED_FORMATS,
   assertDisplayable,
   cardOf,
-  downloadSource,
+  downloadToFile,
   isRemoteSource,
   itemOf,
   localPathOf,
@@ -47,8 +49,25 @@ import {
   type MediaKind,
 } from './media.js'
 
-/** 判魔数只读前 64 字节（与 `core/attachments.ts` 的 HEAD_BYTES 同一个口径）。 */
-const HEAD_BYTES = 64
+/**
+ * 判魔数只读前 1024 字节（与 `core/attachments.ts` 的 `HEAD_BYTES` 同一个口径）。
+ *
+ * 不是 64：SVG 是文本，`<svg` 可能落在 XML 声明 / 注释之后，只读 64 字节会把合法的 SVG
+ * 当成普通文件拒掉。
+ */
+const HEAD_BYTES = 1024
+
+/** 只读文件头一段：判类型只需要开头这 1024 字节，不整读文件。 */
+function readHeadBytes(path: string): Buffer {
+  const buffer = Buffer.alloc(HEAD_BYTES)
+  const fd = openSync(path, 'r')
+  try {
+    const read = readSync(fd, buffer, 0, HEAD_BYTES, 0)
+    return buffer.subarray(0, read)
+  } finally {
+    closeSync(fd)
+  }
+}
 
 /**
  * 读并收口 `sources` 参数。
@@ -77,10 +96,10 @@ function fallbackRemoteName(index: number, mime: string): string {
   return `remote-${String(index + 1)}.${mime.split('/')[1] ?? 'bin'}`
 }
 
-/** 落附件仓库；把仓库的报错（超上限、空文件）包成一句面向用户的话。 */
-function saveAttachment(name: string, bytes: Buffer): AttachmentMeta {
+/** 落附件仓库（流式）；把仓库的报错（超上限、空文件）包成一句面向用户的话。 */
+async function saveAttachment(path: string, name: string): Promise<AttachmentMeta> {
   try {
-    return attachmentStore().save(name, bytes)
+    return await attachmentStore().saveFile(path, name)
   } catch (error) {
     throw new Error(`保存附件失败：${errText(error)}`)
   }
@@ -89,10 +108,11 @@ function saveAttachment(name: string, bytes: Buffer): AttachmentMeta {
 /**
  * 读一件本地文件：路径护栏 → 存在 / 是普通文件 / 非空 / 不超上限 → 按魔数判类型 → 落仓库。
  *
- * 读之前先 `stat`：几百 MB 的视频如果先 `readFileSync` 再判上限，内存会先被吃掉一大截。
+ * 读之前先 `stat`：几百 MB 的视频如果先整读再判上限，内存会先被吃掉一大截。判完类型再走
+ * `saveFile` 流式入库，不再 `readFileSync`（200MiB 视频不整份进内存）。
  * 上限先按「所有附件类别里最宽的一档」（200MiB）拦，图片更严的 20MiB 由仓库自己再判一次。
  */
-function loadLocalFile(source: string, ctx: ToolContext): AttachmentMeta {
+async function loadLocalFile(source: string, ctx: ToolContext): Promise<AttachmentMeta> {
   const path = localPathOf(ctx.cwd, source)
   // 路径护栏：与 read / read_image / ocr_image 同一份名单（凭据、私钥、dsc 自己的控制文件）。
   const blocked = readBlockReason(path)
@@ -108,24 +128,30 @@ function loadLocalFile(source: string, ctx: ToolContext): AttachmentMeta {
   if (info.size > MAX_MEDIA_BYTES) {
     throw new Error(`${path} 有 ${formatBytes(info.size)}，超过单文件上限 ${formatBytes(MAX_MEDIA_BYTES)}。`)
   }
-  let bytes: Buffer
+  // 先读文件头判类型再入库：认不出的格式（pdf / txt）不该先存进附件仓库再报错。
+  let head: Buffer
   try {
-    bytes = readFileSync(path)
+    head = readHeadBytes(path)
   } catch (error) {
     throw new Error(`读不了 ${path}：${errText(error)}`)
   }
-  const sniffed = sniffMedia(bytes.subarray(0, HEAD_BYTES))
-  assertDisplayable(sniffed.kind, path)
-  return saveAttachment(basename(path), bytes)
+  assertDisplayable(sniffMedia(head).kind, path)
+  return saveAttachment(path, basename(path))
 }
 
-/** 下载一件远端文件：拿全字节 → 按魔数判类型 → 落仓库。 */
+/** 下载一件远端文件到临时文件 → 按魔数判类型 → 落仓库 → 删临时文件。 */
 async function loadRemoteFile(source: string, index: number, ctx: ToolContext): Promise<AttachmentMeta> {
-  const downloaded = await downloadSource(source, { signal: ctx.signal })
-  const sniffed = sniffMedia(downloaded.bytes.subarray(0, HEAD_BYTES))
-  assertDisplayable(sniffed.kind, source)
-  const name = downloaded.name === '' ? fallbackRemoteName(index, sniffed.mime) : downloaded.name
-  return saveAttachment(name, downloaded.bytes)
+  const downloaded = await downloadToFile(source, { signal: ctx.signal })
+  try {
+    // 类型仍按文件头判（响应头里的 Content-Type 不可信）；判不出可显示的就不入库。
+    const sniffed = sniffMedia(readHeadBytes(downloaded.path))
+    assertDisplayable(sniffed.kind, source)
+    const name = downloaded.name === '' ? fallbackRemoteName(index, sniffed.mime) : downloaded.name
+    return await saveAttachment(downloaded.path, name)
+  } finally {
+    // 临时文件和它所在的一次性目录是下载层的产物：用完就删，失败也不留垃圾。
+    await rm(dirname(downloaded.path), { recursive: true, force: true }).catch(() => undefined)
+  }
 }
 
 /** 建 `display_media` 工具。 */
@@ -134,7 +160,7 @@ export function createDisplayMediaTool(): ToolEntry {
     name: 'display_media',
     description: [
       '把本地文件或 http(s) 直链的图片 / 视频显示到会话区：用户能在会话里看见图、直接播放视频。',
-      '模型自己看不到视频内容（画面只能靠文字描述得知），所以结果里会回报文件名、格式与大小。',
+      '模型看不到视频内容；要看画面用 view_video 抽帧（它会真的把静帧发给你），这里只回报文件名、格式与大小。',
       '生成、下载、截图、录制得到的媒体，都用它展示给用户，而不是只回一句文件路径。',
       `支持 ${SUPPORTED_FORMATS}；单文件图片 20MiB、视频 200MiB；一次最多 ${String(MAX_SOURCES)} 个，同一批只能是图片或只能是视频（分两次显示）。`,
     ].join(''),
@@ -159,7 +185,7 @@ export function createDisplayMediaTool(): ToolEntry {
       const metas: AttachmentMeta[] = []
       for (const [index, source] of sources.entries()) {
         if (ctx.signal.aborted) throw new Error('已按你的停止取消显示媒体。')
-        metas.push(isRemoteSource(source) ? await loadRemoteFile(source, index, ctx) : loadLocalFile(source, ctx))
+        metas.push(isRemoteSource(source) ? await loadRemoteFile(source, index, ctx) : await loadLocalFile(source, ctx))
       }
       // 混排只会得到一张「只能画一半」的卡：卡片按 kind 只有一个值，图片网格与播放器不能同卡。
       const kinds = metas.map((meta) => meta.kind)

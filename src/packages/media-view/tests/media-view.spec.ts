@@ -15,9 +15,10 @@
  *
  * @module @pneuma/media-view/tests
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, test, vi } from 'vitest'
 import type { ToolContext, ToolEntry, ToolOutput } from '@pneuma/runtime/core/tools.js'
 
@@ -27,12 +28,13 @@ process.env.DSC_HOME = home
 const work = join(home, 'work')
 mkdirSync(work, { recursive: true })
 
-const { AttachmentStore, setAttachmentStoreForTest } = await import('@pneuma/runtime/core/attachments.js')
+const { AttachmentStore, MAX_MEDIA_BYTES, setAttachmentStoreForTest } =
+  await import('@pneuma/runtime/core/attachments.js')
 // 附件仓库换成临时目录：默认仓库会写到 DSC_HOME，这里显式建一份，测试之间互不干扰。
 setAttachmentStoreForTest(new AttachmentStore({ root: join(home, 'attachments') }))
 
 const { createDisplayMediaTool } = await import('../tools.js')
-const { nameOfUrl } = await import('../media.js')
+const { downloadToFile, mimeLabel, nameOfUrl, SUPPORTED_FORMATS } = await import('../media.js')
 const { mediaViewPlugin } = await import('../index.js')
 
 afterAll(() => {
@@ -58,11 +60,41 @@ function tinyWebm(): Buffer {
   return Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.alloc(32, 0)])
 }
 
+/** 一段能被认成 BMP 的字节（`BM` + 偏移 14 的 DIB 头长度 40；后面的字段 display_media 不解码）。 */
+function tinyBmp(): Buffer {
+  return Buffer.concat([Buffer.from('BM', 'ascii'), Buffer.alloc(12), Buffer.from([40, 0, 0, 0]), Buffer.alloc(46)])
+}
+
+/** 一段能被文本嗅探认成 SVG 的字节。 */
+function tinySvg(): Buffer {
+  return Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>', 'utf8')
+}
+
 /** 往临时工作目录写一个文件，返回绝对路径。 */
 function writeFixture(name: string, bytes: Buffer): string {
   const path = join(work, name)
   writeFileSync(path, bytes)
   return path
+}
+
+/** 把若干字节包成 fetch 响应体那样的流（一段一段到达，模拟边下边写）。 */
+function streamOf(chunks: readonly Buffer[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(new Uint8Array(chunk))
+      controller.close()
+    },
+  })
+}
+
+/** 当前 tmpdir 下下载层建的一次性目录（断言失败路径清了临时文件用）。 */
+function downloadDirs(): Set<string> {
+  return new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('dsc-media-view-')))
+}
+
+/** 删掉 downloadToFile 返回的临时目录（正常路径由 tools.ts 的 finally 收尾，这里单测自己收）。 */
+async function removeDownload(path: string): Promise<void> {
+  await rm(dirname(path), { recursive: true, force: true })
 }
 
 /** 工具上下文（ToolContext 的最小可用形状）。 */
@@ -120,7 +152,8 @@ describe('工具 schema', () => {
       maxItems: 12,
       items: { type: 'string' },
     })
-    expect(String(tool.description)).toContain('模型自己看不到视频内容')
+    expect(String(tool.description)).toContain('模型看不到视频内容')
+    expect(String(tool.description)).toContain('用 view_video 抽帧')
     expect(String(tool.description)).toContain('一次最多 12 个')
   })
 })
@@ -182,6 +215,36 @@ describe('本地文件', () => {
     const item = onlyItem(await runTool({ sources: ['rel.png'] }))
     expect(item['name']).toBe('rel.png')
   })
+
+  test('BMP 也认：kind=image、mime 按魔数判、卡片照常给', async () => {
+    const bytes = tinyBmp()
+    const path = writeFixture('old.bmp', bytes)
+    const output = await runTool({ sources: [path] })
+    expect(output.text).toContain('1 张图（BMP')
+    const card = cardOfOutput(output)
+    expect(card.call).toEqual({ card: 'media', kind: 'image' })
+    const item = onlyItem(output)
+    expect(item['mime']).toBe('image/bmp')
+    expect(item['bytes']).toBe(bytes.length)
+  })
+
+  test('SVG 走文本嗅探：kind=image、mime=image/svg+xml', async () => {
+    const path = writeFixture('icon.svg', tinySvg())
+    const item = onlyItem(await runTool({ sources: [path] }))
+    expect(item['mime']).toBe('image/svg+xml')
+    expect(item['name']).toBe('icon.svg')
+  })
+
+  test('支持范围与短标签补上 BMP / SVG / ICO / AVIF', () => {
+    expect(SUPPORTED_FORMATS).toContain('BMP')
+    expect(SUPPORTED_FORMATS).toContain('SVG')
+    expect(SUPPORTED_FORMATS).toContain('ICO')
+    expect(SUPPORTED_FORMATS).toContain('AVIF')
+    expect(mimeLabel('image/bmp')).toBe('BMP')
+    expect(mimeLabel('image/svg+xml')).toBe('SVG')
+    expect(mimeLabel('image/x-icon')).toBe('ICO')
+    expect(mimeLabel('image/avif')).toBe('AVIF')
+  })
 })
 
 // ── http(s) 直链 ────────────────────────────────────────────────────────────
@@ -239,6 +302,105 @@ describe('http(s) 直链', () => {
   })
 })
 
+// ── 下载落盘（downloadToFile）───────────────────────────────────────────────
+
+describe('downloadToFile', () => {
+  test('流式 body 落盘：内容与字节数对，名字取 URL 里那段', async () => {
+    const chunks = [tinyPng(0x11), Buffer.alloc(4096, 0x22)]
+    const fetchImpl = (async () => new Response(streamOf(chunks), { status: 200 })) as unknown as typeof fetch
+    const downloaded = await downloadToFile('https://cdn.example.com/shots/a.png', {
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    try {
+      expect(downloaded.bytes).toBe(chunks.reduce((sum, chunk) => sum + chunk.length, 0))
+      expect(readFileSync(downloaded.path)).toEqual(Buffer.concat(chunks))
+      expect(downloaded.name).toBe('a.png')
+    } finally {
+      await removeDownload(downloaded.path)
+    }
+  })
+
+  test('非 2xx：文案带状态码与 body 前 500 字', async () => {
+    const fetchImpl = (async () =>
+      new Response('storage exploded: ' + 'x'.repeat(600), { status: 503 })) as unknown as typeof fetch
+    await expect(
+      downloadToFile('https://cdn.example.com/x.png', { signal: new AbortController().signal, fetchImpl }),
+    ).rejects.toThrow(/HTTP 503.*storage exploded/)
+  })
+
+  test('content-length 超上限：还没下就先报错，不建临时文件', async () => {
+    const before = downloadDirs()
+    const fetchImpl = (async () =>
+      new Response(null, {
+        status: 200,
+        headers: { 'content-length': String(MAX_MEDIA_BYTES + 1) },
+      })) as unknown as typeof fetch
+    await expect(
+      downloadToFile('https://cdn.example.com/huge.mp4', { signal: new AbortController().signal, fetchImpl }),
+    ).rejects.toThrow(/超过 .* 上限/)
+    expect([...downloadDirs()].filter((name) => !before.has(name))).toEqual([])
+  })
+
+  test('响应体边写边数超上限：中止并清掉临时文件', async () => {
+    const before = downloadDirs()
+    // 两段各约 100MiB：第二段让累计字节越过 200MiB，在写入第二段前中止（盘上只落 100MiB）。
+    let pulled = 0
+    const fetchImpl = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += 1
+            if (pulled > 2) {
+              controller.close()
+              return
+            }
+            controller.enqueue(new Uint8Array(MAX_MEDIA_BYTES / 2 + (pulled === 2 ? 1 : 0)))
+          },
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch
+    await expect(
+      downloadToFile('https://cdn.example.com/big.mp4', { signal: new AbortController().signal, fetchImpl }),
+    ).rejects.toThrow(/超过 .* 上限/)
+    expect([...downloadDirs()].filter((name) => !before.has(name))).toEqual([])
+  })
+
+  test('signal 中断：清理临时文件，抛「已按你的停止取消显示媒体。」', async () => {
+    const before = downloadDirs()
+    const controller = new AbortController()
+    // 只给一段就不关：模拟服务端还在慢慢传，让 signal 有机会打断。
+    const fetchImpl = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(inner) {
+            inner.enqueue(new Uint8Array(1024))
+          },
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch
+    const pending = downloadToFile('https://cdn.example.com/slow.mp4', { signal: controller.signal, fetchImpl })
+    setTimeout(() => {
+      controller.abort()
+    }, 30)
+    await expect(pending).rejects.toThrow('已按你的停止取消显示媒体。')
+    expect([...downloadDirs()].filter((name) => !before.has(name))).toEqual([])
+  })
+
+  test('空 body / 空流：都抛「拿到的是空文件」', async () => {
+    const nullBody = (async () => new Response(null, { status: 200 })) as unknown as typeof fetch
+    await expect(
+      downloadToFile('https://cdn.example.com/x.png', { signal: new AbortController().signal, fetchImpl: nullBody }),
+    ).rejects.toThrow(/拿到的是空文件/)
+    const before = downloadDirs()
+    const emptyStream = (async () => new Response(streamOf([]), { status: 200 })) as unknown as typeof fetch
+    await expect(
+      downloadToFile('https://cdn.example.com/x.png', { signal: new AbortController().signal, fetchImpl: emptyStream }),
+    ).rejects.toThrow(/拿到的是空文件/)
+    expect([...downloadDirs()].filter((name) => !before.has(name))).toEqual([])
+  })
+})
+
 // ── 报错文案 ────────────────────────────────────────────────────────────────
 
 describe('报错', () => {
@@ -274,17 +436,25 @@ describe('报错', () => {
 // ── 插件装配 ────────────────────────────────────────────────────────────────
 
 describe('插件装配（index.ts）', () => {
-  test('apply 注册 display_media；effect 与 disposer 都把它注销', () => {
+  test('apply 注册 display_media / view_video 与设置分区；effect 与 disposer 都回收（2026-11-23 加 view_video 时同步）', () => {
     const registered: ToolEntry[] = []
+    const sections: string[] = []
     const effects: (() => void)[] = []
     let offCalls = 0
+    const tracker = (): (() => void) => () => {
+      offCalls += 1
+    }
     const ctx = {
       tools: {
         register: (tool: ToolEntry) => {
           registered.push(tool)
-          return () => {
-            offCalls += 1
-          }
+          return tracker()
+        },
+      },
+      settings: {
+        registerSection: (section: { id: string }) => {
+          sections.push(section.id)
+          return tracker()
         },
       },
       effect: (run: () => unknown) => {
@@ -294,19 +464,20 @@ describe('插件装配（index.ts）', () => {
       },
     }
     const dispose = mediaViewPlugin.apply?.(ctx as never, {} as never) as (() => void) | undefined
-    expect(registered.map((tool) => tool.name)).toEqual(['display_media'])
-    expect(effects).toHaveLength(1)
+    expect(registered.map((tool) => tool.name)).toEqual(['display_media', 'view_video'])
+    expect(sections).toEqual(['media-view'])
+    expect(effects).toHaveLength(3)
     dispose?.()
-    expect(offCalls).toBe(1)
-    effects[0]?.()
-    expect(offCalls).toBe(2)
+    expect(offCalls).toBe(3)
+    for (const off of effects) off()
+    expect(offCalls).toBe(6)
   })
 })
 
 // ── 清单与译本 ──────────────────────────────────────────────────────────────
 
 describe('清单与译本', () => {
-  test('package.json：默认开、order 3787、无 settingsSection、exports 键集与 media-gen 一致', () => {
+  test('package.json：默认开、order 3787、settingsSection=media-view、exports 键集与 media-gen 一致', () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       name: string
       version: string
@@ -321,7 +492,7 @@ describe('清单与译本', () => {
       title: '媒体显示',
       toggleable: true,
     })
-    expect(manifest.pneuma['settingsSection']).toBeUndefined()
+    expect(manifest.pneuma['settingsSection']).toBe('media-view')
     expect(Object.keys(manifest.exports).sort()).toEqual(['.', './cordis.patch.yml', './locale/*.json', './package.json'])
   })
 

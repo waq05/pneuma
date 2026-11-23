@@ -45,12 +45,14 @@ function safeArg(value: unknown, allowNewline = false): string {
 }
 
 /**
- * 判视频魔数要读的文件头字节数。
+ * 判媒体魔数要读的文件头字节数。
  *
- * 与 `core/attachments.ts` 的 `HEAD_BYTES` 同值（那个没导出）：mp4 的 `ftyp` 在偏移 4、
- * RIFF 的容器名在偏移 8，64 字节足够，再往上加只是白读。
+ * 与 `core/attachments.ts` 的 `HEAD_BYTES` 同口径（那个没导出）。2026-11 从 64 放宽到 1024：
+ * SVG 是文本，`<svg` 可能落在 XML 声明 / 注释之后，只读 64 字节会把合法的 SVG 认成二进制
+ * 文件（文本嗅探窗口见 `sniffMedia`）。mp4 的 `ftyp` 在偏移 4、RIFF 的容器名在偏移 8，
+ * 多读的字节不参与这两个判定。
  */
-const MEDIA_HEAD_BYTES = 64
+const MEDIA_HEAD_BYTES = 1024
 
 /**
  * 只读文件头一段字节。
@@ -263,6 +265,9 @@ const IMAGE_MIME: Record<string, string> = {
   bmp: 'image/bmp',
   ico: 'image/x-icon',
   svg: 'image/svg+xml',
+  // AVIF 与 PNG 一样是 `<img>` 直接吃的格式（Chromium / Safari 都支持）：读图卡在桌面端
+  // 按扩展名走 fs-read 现读，不补这一条 AVIF 就会被当成文本读成乱码。
+  avif: 'image/avif',
 }
 
 /** 走 base64 整读再由 renderer 解析的格式（fs-read 按 kind:'bytes' 回）。 */
@@ -525,7 +530,8 @@ export const desktopDockPlugin: Plugin.Object = {
             }
             if (sniffed?.kind === 'video') {
               if (stat.size > MAX_MEDIA_BYTES) return { path: file, kind: 'tooLarge', tooLarge: true, bytes: stat.size }
-              const meta = attachmentStore().save(basename(file), readFileSync(file))
+              // 流式入库：以前是 readFileSync 整段读进内存再 save，200MiB 视频会顶爆进程堆。
+              const meta = await attachmentStore().saveFile(file, basename(file))
               return { path: file, kind: 'video', mime: meta.mime, bytes: meta.bytes, url: meta.url }
             }
           }
