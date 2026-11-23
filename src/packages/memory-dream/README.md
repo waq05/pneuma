@@ -11,14 +11,16 @@
 - 预算：每次 `usage` 自增请求数，到 `dreamMaxTurns`（默认 6）就 `cancel()`；单轮墙钟 `dreamSeconds`（默认 180 秒）到点也 `cancel()`；取消后按 `aborted` 收尾，不算失败（runner.ts:241-300）。
 - 一轮什么时候算收完：`turn/end` 只记原因，等 `onIdle`（循环连 git 聚合都收完才调）才结算并关会话；墙钟到点立即结算，另有 `maxMs + 15 秒`宽限兜底——某个工具或流不吃 abort 时，这一轮也不会永远挂着、把布尔锁和写租约占住（runner.ts:207-212、265-292）。
 - 做梦花的 token 也记进 `~/.dsc/usage/usage.jsonl`，`sid` 是 dream 会话 id，按它过滤就能单看做梦的账（runner.ts:241）。
-- 节拍：`dsc/turn-start` / `dsc/turn-end` 维护忙集合（后台队友只发这两个事件，也纳入），`dsc/agent-status` 补审批卡那一路；dream 会话自己那条状态直接忽略，免得把 `isBusy()` 永久占真（index.ts:256-278）。四道闸门顺序是忙 → 间隔 → 跨天重置 → 当日上限 → 连续失败熔断（scheduler.ts:167 起的构造与 `canRun`）。
+- 写入边界：做梦轮只准 `replace` / `remove` 开工快照里能唯一命中的条目，`add` 直接拒（由 `memory` 包在工具入口实现：`memory/index.ts` 的 `dreamBoundaryOf`）；提示词里那句「只准动这些条目」只是第一道说明，真正拦住的是这条工具侧硬边界。M2 的候选集是它的收紧版。
+- 节拍：`dsc/turn-start` / `dsc/turn-end` 维护忙集合（只覆盖**发总线事件**的 agent；后台队友不发，见 Known Limitations），`dsc/agent-status` 补审批卡那一路；dream 会话自己那条状态直接忽略，免得把 `isBusy()` 永久占真（index.ts:256-282）。四道闸门顺序是忙 → 间隔 → 跨天重置 → 当日上限 → 连续失败熔断（scheduler.ts:167 起的构造与 `canRun`）。
 - 命令：`/dream now` 立刻跑一轮（绕过节拍，仍受忙与失败熔断约束）；`/dream list` 列最近 20 轮（index.ts:283-303）。拒绝理由会直接回给用户。
 - 停用之后，模型侧少掉的只有「空闲自己做一轮」这件事：`memory` 工具照常，模型的读写能力一条不少。
 
 ## Known Limitations（已知限制）
 
 - M1 骨架：还没有候选集与待沉淀队列，做梦轮看到的是全部条目快照，挑哪几条全凭模型判断；`/dream list` 也只有时间、结果、请求数、动过的工具，看不到逐条判定（M3 补）。
-- 策略闸门还没做：做梦轮同样能 `remove` 不在快照里的老条目（M2 的「只准动候选条目」才会在 `memory` 工具入口拦下）；「不准新增」目前只靠提示词，工具本身没拦 add。
+- 边界是「整份开工快照」而不是候选集：做梦轮虽被限制成只准 `replace` / `remove` 快照里唯一命中的条目、`add` 直接拒（`memory` 包的 `dreamBoundaryOf`），但它能看到并改写全部条目，还没有「只挑该核对的那几条」的收敛（M2 候选集补）。
+- 后台队友干活期间**拦不住做梦**：`subagent` 自己的 MiniAgent 只改本地状态、转发转录，从不 `ctx.emit` `dsc/turn-start` / `dsc/turn-end`，也不发 `dsc/agent-status`，所以忙集合收集不到队友，做梦可以和它并发烧模型。M1 只登记这条缺口，M2 再接线。
 - 失败熔断靠「连续两轮失败」判，不看失败原因；端点没配好时会连空两轮再熔断（这正是要它停下来的场景）。
 - 没有设置分区：所有可调项（`dreamEnabled` / `idleMinutes` / `dreamEveryHours` / `dreamMaxPerDay` / `dreamMaxTurns` / `dreamSeconds`）只认 `~/.dsc/plugins.json` 里 `memory-dream` 那一项的 `config`，设置页改不了（M1 范围）。
 - 做梦会话里的 `usage` 行会进全局用量统计；桌面端「用量」面板会不会把它算进某条会话的账没有实测（按 `sid` 可以过滤）。

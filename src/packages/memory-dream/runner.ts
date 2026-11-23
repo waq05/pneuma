@@ -262,8 +262,9 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
         },
         // 循环彻底闲下来才调（runTurn 的 finally 跑完之后，见 loop.ts 的 enqueueTurn）：
         // 正常收工以此结算，会话这时才关，不会和 git 聚合抢。
+        // 缺省按 `aborted`：没收到 `turn/end` 就说明这一轮没收干净，不冒充成功。
         onIdle: () => {
-          finished.resolve(endReason ?? 'completed')
+          finished.resolve(endReason ?? 'aborted')
         },
         // 与主 agent 同一条缝：端点声明什么协议由 llm 服务派发。
         stream: (api, request, handlers) => deps.services.llm.stream(api, request, handlers),
@@ -276,10 +277,14 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
       // 插件侧的登记失败不该让这一轮起不来
     }
     // 单轮墙钟上限：模型卡死时不能让「有 dream 在跑」的布尔锁一直挂着。
-    // 到点先 cancel，再直接结算——工具/流不吃 abort 时 turn/end 与 onIdle 都可能永远不来。
+    // 到点先 cancel，再结算——工具/流不吃 abort 时 turn/end 与 onIdle 都可能永远不来。
+    // 口径按已经收到的 `turn/end` 算：可能只是 git 聚合拖过了墙钟，那一轮其实已经
+    // `completed`，不能误记成被打断。代价：结算后 runner 会先 `session.close()`，而循环
+    // 可能还在跑收尾；`Session` 会重开写流（append 模式），最多少一张「文件已更改」聚合卡。
+    // 这是「绝不挂着」的取舍：宁可丢一张卡，也不能让布尔锁与写租约占死。
     const wall = setTimeout(() => {
       cancel()
-      finished.resolve('aborted')
+      finished.resolve(endReason ?? 'aborted')
     }, Math.max(1000, deps.maxMs))
     wall.unref?.()
     wallTimer = wall

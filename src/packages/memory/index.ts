@@ -255,13 +255,16 @@ export const memoryPlugin: Plugin.Object = {
       '（提醒：你前面加载的记忆副本已过期——本会话刚落盘过记忆写入/整理，以上是重算后的最新一份。）'
 
     /**
-     * 做梦轮的状态（M1 只有「有没有在做梦」这一位）。
+     * 做梦轮的状态：是哪条会话 + 开工那一刻的条目正文快照。
      *
      * 为什么放在插件闭包里而不是服务里：服务方法要读写它（beginDream 置、endDream 清），
-     * 工具入口也要读它（做梦写入静默重算、不挂过期提醒）；放在一处免得两边各存一份。
-     * 形状留成对象是为了 M2 往里加候选键集（`keys`）时不用改已有调用点。
+     * 工具入口也要读它（做梦写入静默重算、不挂过期提醒、做梦边界）；放在一处免得两边各存一份。
+     *
+     * `texts` 是 `beginDream` 读到的 `cells[].text`，做梦轮的写入边界拿它做唯一命中判定
+     *（见 {@link dreamBoundaryOf}）。形状留成对象是为了 M2 往里加候选键集（`keys`）时
+     * 不用改已有调用点。
      */
-    let dreaming: { sessionId: string; cwd: string; startedAt: number } | null = null
+    let dreaming: { sessionId: string; cwd: string; startedAt: number; texts: string[] } | null = null
     /** 这次写入是不是做梦轮发起的：做梦写入不打扰用户（见 0.1 坑一）。 */
     const isDreaming = (sessionId: string): boolean => dreaming !== null && dreaming.sessionId === sessionId
 
@@ -370,6 +373,35 @@ export const memoryPlugin: Plugin.Object = {
       return text
     }
 
+    /**
+     * 做梦轮的最小硬边界：只准 `replace` / `remove` 开工快照里能**唯一命中**的条目，且不新增。
+     *
+     * 为什么要有（2026-11 M1 复审）：做梦轮不再弹审批卡之后，光靠提示词说「只准动这些
+     * 条目」等于给了它静默改写/删除任意记忆条目的通道。这条边界与 M2 的候选集不冲突：
+     * 候选集是它的收紧版（只准动核对候选，而不是整份快照）。
+     *
+     * 批量 `operations` 里有一条不合法就整批拒——与「要么全成要么全败」的既有口径一致，
+     * 不留下「前几条改了、后几条被拒」的半批状态。
+     *
+     * @returns 空串 = 放行；否则是回给模型的话。
+     */
+    function dreamBoundaryOf(ops: readonly MemoryOperation[]): string {
+      const texts = dreaming?.texts ?? []
+      for (const op of ops) {
+        if (op.action === 'add') {
+          return '做梦轮不新增条目——新增走 M2 的待沉淀队列，你这一轮只做纠正与合并。'
+        }
+        const oldText = (op.oldText ?? '').trim()
+        if (oldText === '') {
+          return '做梦轮要改条目必须用 old_text 指明动哪一句：这一轮没有「按位置/按整格」改的口径。'
+        }
+        const hits = texts.filter((text) => text.includes(oldText)).length
+        if (hits === 0) return `你要改的这句不在这一轮的候选里（命中 0 条）：「${oldText}」`
+        if (hits > 1) return `「${oldText}」命中 ${String(hits)} 条以上，给一段更长的原文，让它只落一条。`
+      }
+      return ''
+    }
+
     /** 写完回给模型的话：额度现状 + 这一格现在的条目。 */
     function reportOf(target: MemoryTarget, cell: MemoryCell, notes: string[]): string {
       const head = `${TARGET_LABELS[target]}记忆已更新，额度 ${String(cell.used)}/${String(cell.limit)} 字`
@@ -457,10 +489,17 @@ export const memoryPlugin: Plugin.Object = {
         if (reviewing && parsed.ops.some((op) => op.action !== 'add')) {
           return '现在是自动复盘那一轮，只准 add。要改写或删除，等用户下一次开口时再做。'
         }
+        // 做梦轮的硬边界放在审批之前：边界不靠人签，先自己挡住（见 dreamBoundaryOf）。
+        // 不做梦的会话不命中这里，行为一条不变。
+        if (isDreaming(scope.sessionId)) {
+          const outOfDreamScope = dreamBoundaryOf(parsed.ops)
+          if (outOfDreamScope !== '') return outOfDreamScope
+        }
         // 做梦轮不弹审批卡：这张卡挂在 dream 会话上（`~/.dsc/memory/dreams/`），
         // 用户界面的待办列表只渲染当前查看的会话，他根本看不见，必然等满 180 秒超时；
         // 等卡期间梦境还把这条会话占成「等审批」，做梦节拍跟着停摆。做梦写入的边界由
-        // 候选集（M2）与额度硬拒兜底，不靠一张没人签的卡——这也正是「授权只给看得见的人」。
+        // 上面的 dreamBoundaryOf 与额度硬拒兜底，不靠一张没人签的卡——这正是「授权只给
+        // 看得见的人」；M2 再把边界收紧成「只准动核对候选」。
         if (config.writeApproval && !isDreaming(scope.sessionId)) {
           const decision = await ctx.approval.decide(
             {
@@ -541,7 +580,7 @@ export const memoryPlugin: Plugin.Object = {
             cells.push({ target: cell.target, type: entryType(entry), text, chars: text.length })
           }
         }
-        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt }
+        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, texts: cells.map((cell) => cell.text) }
         return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells }
       },
       endDream: (): void => {

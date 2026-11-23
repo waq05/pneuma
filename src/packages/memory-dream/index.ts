@@ -113,6 +113,9 @@ function writeLedger(ledger: DreamLedger): void {
     mkdirSync(dirname(target), { recursive: true })
     // 为什么不直接 writeFileSync 到目标：写到一半被进程杀掉会留半截 JSON，读侧按空账
     // 处理 → 预算清零、当天轮数从头算。同目录 rename 是原子的，要么旧的要么新的。
+    // 代价：临时文件名带 pid + 时间戳，每次唯一；进程在 writeFileSync 与 rename 之间被
+    // 强杀时，`~/.dsc/memory/` 下会留一份 `.dreams.json.tmp-*` 垃圾（不坏数据，下次不会
+    // 复用这个名字）。正常路径靠 renameSync 把临时文件收走，不落垃圾。
     tmp = `${target}.tmp-${String(process.pid)}-${String(Date.now())}`
     writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8')
     renameSync(tmp, target)
@@ -123,7 +126,7 @@ function writeLedger(ledger: DreamLedger): void {
       try {
         rmSync(tmp, { force: true })
       } catch {
-        // 临时文件删不掉就留给下一轮覆盖
+        // 删不掉就留着：只是一份临时垃圾，不影响账本读取
       }
     }
   }
@@ -193,7 +196,7 @@ export const memoryDreamPlugin: Plugin.Object = {
     const startDream = (manual: boolean): void => {
       if (disposed) return
       if (!config.enabled) {
-        if (manual) ctx.emit('dsc/notice', '做梦器现在是关着的（插件中心 → 做梦器 里可以打开）')
+        if (manual) ctx.emit('dsc/notice', '做梦器现在是关着的（打开 ~/.dsc/plugins.json，把 memory-dream 的 dreamEnabled 改成 true）')
         return
       }
       if (running) {
@@ -251,8 +254,11 @@ export const memoryDreamPlugin: Plugin.Object = {
     }
 
     // ── 节拍：用户活动重置空闲计时，回合起止维护忙集合 ────────────────────────
-    // turn-start 记忙：后台队友不发 `dsc/agent-status`（它由 agent/审批/ask 发），只发
-    // turn-start/end——不在这里记，做梦会和正在干活的队友并发烧模型（M1 复审）。
+    // turn-start/end 记忙只覆盖**发总线事件**的 agent（agent 插件、审批、ask、plan 这些）。
+    // 后台队友（subagent 自己的 MiniAgent）的 emit 只改本地状态、转发转录，从不
+    // `ctx.emit('dsc/turn-start'/'dsc/turn-end')`，也不发 `dsc/agent-status`——所以队友干活
+    // 期间 `working` 仍为空，做梦可以和它并发烧模型。这条 M1 没修，登记在 README 的
+    // Known Limitations，M2 再接线。
     ctx.on('dsc/turn-start', (payload) => {
       // 载荷缺省（老式直接 emit / 探针）时按「只是用户活动」处理，别拿 undefined 去取字段。
       if (payload !== undefined) working.add(payload.sessionId)
