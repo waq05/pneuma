@@ -46,13 +46,14 @@ interface CapturedCommand {
   run: (input: { args: string[]; ui: { notice: (text: string) => void } }) => void
 }
 
-/** 做梦服务里本文件用到的两个口（真实现由 `provide` 交进来）。 */
+/** 做梦服务里本文件用到的几个口（真实现由 `provide` 交进来）。 */
 interface DreamServiceLike {
   cells: () => Array<{ target: string; entries: string[] }>
-  write: (ops: Array<Record<string, unknown>>) => { ok: boolean }
+  write: (ops: Array<Record<string, unknown>>, at?: string) => { ok: boolean; error?: string }
   beginDream: (input: { sessionId: string; cwd: string }) => {
     cells: unknown[]
     pending?: Array<{ id: string; target: string; type: string; content: string }>
+    candidates?: Array<{ key: string; target: string; type: string; text: string; reason: string }>
   }
   endDream: () => { confirmed: number; corrected: number; dropped: number }
 }
@@ -576,5 +577,88 @@ test('做梦轮一条正文同时覆盖多条队列事实：拒写让模型一�
   const reply = await runAs(harness, 'dream-c2-amb', { target: 'workspace', action: 'add', content: '我们用 Vue 3 写前端吧' })
   expect(reply).toContain('同时包含')
   expect(pending.pendingSize(cwd), '有歧义时一条都不消化').toBe(2)
+  harness.service.endDream()
+})
+
+// ── 4. M3 复审 R2/R3 的回归 ──────────────────────────────────────────────────
+
+test('R2 verdicts 匹配：嵌套正文用整条正文全等能判定短条，公共片段仍拒', async () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  const memory = await import('../memory.js')
+  const verify = await import('../memory-verify.js')
+  rmSync(verify.verifyFile(), { force: true })
+  const short = `本仓库用 pnpm-${String(Date.now())}`
+  const long = `${short}，Node 24`
+  expect(harness.service.write([{ target: 'workspace', action: 'add', content: short }], cwd).ok).toBe(true)
+  expect(harness.service.write([{ target: 'workspace', action: 'add', content: long }], cwd).ok).toBe(true)
+  harness.service.beginDream({ sessionId: 'dream-r2-nest', cwd })
+  // 公共片段同时命中两条（旧的「给一段更长的原文」在这里无解），要拒并提示用整条正文。
+  const ambiguous = await runAs(harness, 'dream-r2-nest', { verdicts: [{ old_text: '本仓库用 pnpm', verdict: 'confirmed' }] })
+  expect(ambiguous).toContain('同时命中 2 条候选')
+  expect(ambiguous).toContain('整条候选正文')
+  // 整条正文全等：只命中短条那一条候选，判定通过并进 .verify.json。
+  const exact = await runAs(harness, 'dream-r2-nest', { verdicts: [{ old_text: short, verdict: 'confirmed' }] })
+  expect(exact).toContain('核对完成：确认 1 条')
+  harness.service.endDream()
+  const ledger = verify.readVerify()
+  expect(Object.keys(ledger.entries)).toEqual([memory.entryUsageKey('workspace', short)])
+})
+
+test('R2 verdicts 匹配：跨格同正文不带 target 拒、带 target 能判定', async () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  const memory = await import('../memory.js')
+  const verify = await import('../memory-verify.js')
+  rmSync(verify.verifyFile(), { force: true })
+  const text = `两个格子都记了这句话-${String(Date.now())}`
+  expect(harness.service.write([{ target: 'global', action: 'add', content: text }], cwd).ok).toBe(true)
+  expect(harness.service.write([{ target: 'user', action: 'add', content: text }], cwd).ok).toBe(true)
+  harness.service.beginDream({ sessionId: 'dream-r2-cell', cwd })
+  const ambiguous = await runAs(harness, 'dream-r2-cell', { verdicts: [{ old_text: text, verdict: 'confirmed' }] })
+  expect(ambiguous).toContain('多个格子')
+  expect(ambiguous).toContain('target')
+  const badTarget = await runAs(harness, 'dream-r2-cell', { verdicts: [{ old_text: text, target: 'nope', verdict: 'confirmed' }] })
+  expect(badTarget).toContain('target 取 memory | user | workspace')
+  const targeted = await runAs(harness, 'dream-r2-cell', { verdicts: [{ old_text: text, target: 'user', verdict: 'confirmed' }] })
+  expect(targeted).toContain('核对完成：确认 1 条')
+  harness.service.endDream()
+  const ledger = verify.readVerify()
+  expect(Object.keys(ledger.entries)).toEqual([memory.entryUsageKey('user', text)])
+})
+
+test('R3 dropped 归档的是原样条目（带 [类型] 前缀），不是去前缀正文', async () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  const content = `要删掉的反馈条目-${String(Date.now())}`
+  // 同格留一条保底：把整格删空会被「不能一批清空」拦住（既有口径）。
+  expect(harness.service.write([{ target: 'workspace', action: 'add', content: `留着的条目-${String(Date.now())}` }], cwd).ok).toBe(true)
+  expect(harness.service.write([{ target: 'workspace', action: 'add', content, type: 'feedback' }], cwd).ok).toBe(true)
+  harness.service.beginDream({ sessionId: 'dream-r3-archive', cwd })
+  const reply = await runAs(harness, 'dream-r3-archive', { verdicts: [{ old_text: content, verdict: 'dropped' }] })
+  expect(reply).toContain('删除 1 条')
+  const memory = await import('../memory.js')
+  harness.service.endDream()
+  const archive = memory.archiveFileOf('workspace', cwd)
+  expect(existsSync(archive)).toBe(true)
+  const archived = readFileSync(archive, 'utf8')
+  expect(archived).toContain(`[feedback] ${content}`)
+})
+
+test('R3 同一条队列项批内重复 add：回执说「本批已经写过」，不说「不在队列里」', async () => {
+  const harness = mount()
+  const cwd = harness.session.meta.cwd
+  const text = `队列里的重复项-${String(Date.now())}`
+  pending.appendPending(cwd, [{ id: 'p-r3-dup', at: Date.now(), target: 'workspace', type: 'fact', content: text, reason: 'write-policy' }])
+  harness.service.beginDream({ sessionId: 'dream-r3-dup', cwd })
+  const reply = await runAs(harness, 'dream-r3-dup', {
+    operations: [
+      { target: 'workspace', action: 'add', content: text },
+      { target: 'workspace', action: 'add', content: text },
+    ],
+  })
+  expect(reply).toContain('本批已经写过了')
+  expect(reply).not.toContain('不在队列里')
+  expect(pending.pendingSize(cwd), '整批被拒，队列原样').toBe(1)
   harness.service.endDream()
 })

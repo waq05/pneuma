@@ -55,9 +55,9 @@ function cell(target: MemoryTarget, entries: string[]): MemoryCell {
   return { target, filePath: join(home.home, `${target}.md`), entries, used: 0, limit: 2200, missing: false, problem: '' }
 }
 
-/** 一条「用过」的账（缺省：从没被引用、从没注入）。 */
-function usageRow(injected: number, count = 0, last = 0): { count: number; last: number; injected: number; lastInjected: number } {
-  return { count, last, injected, lastInjected: 0 }
+/** 一条真实形状的使用账：没被引用过时 `count=0` 且 `last=0`（`bumpInjected` 只写这三个字段）。 */
+function usageRow(injected: number): { count: number; last: number; injected: number; lastInjected: number } {
+  return { count: 0, last: 0, injected, lastInjected: 0 }
 }
 
 /** 一条出处记录。 */
@@ -91,7 +91,7 @@ test('三类候选：stale / dead-weight / fresh 各至少一条', () => {
   const rows = verify.verifyCandidates({
     cells: [cell('workspace', [staleText, deadText, freshText])],
     usage: {
-      [memory.entryUsageKey('workspace', deadText)]: usageRow(4, 0, NOW - 2 * DAY_MS),
+      [memory.entryUsageKey('workspace', deadText)]: usageRow(4),
     },
     origins: { [memory.entryUsageKey('workspace', freshText)]: originRow(freshText, NOW - HOUR_MS) },
     verified: emptyVerify(),
@@ -115,11 +115,12 @@ test('优先级与排序：stale 全部在 dead-weight 前、dead-weight 在 fre
   const rows = verify.verifyCandidates({
     cells: [cell('global', texts)],
     usage: {
-      [memory.entryUsageKey('global', '[feedback] 注五轮')]: usageRow(5, 0, NOW - DAY_MS),
-      [memory.entryUsageKey('global', '[feedback] 注三轮')]: usageRow(3, 0, NOW - DAY_MS),
-      [memory.entryUsageKey('global', '陈旧一百天')]: usageRow(0, 0, NOW - 100 * DAY_MS),
+      [memory.entryUsageKey('global', '[feedback] 注五轮')]: usageRow(5),
+      [memory.entryUsageKey('global', '[feedback] 注三轮')]: usageRow(3),
     },
     origins: {
+      // 陈旧条的「最后动过」用出处时刻表达（真实 usage 里 count=0 时 last 恒 0）。
+      [memory.entryUsageKey('global', '陈旧一百天')]: originRow('陈旧一百天', NOW - 100 * DAY_MS, 'global'),
       [memory.entryUsageKey('global', '新一小时')]: originRow('新一小时', NOW - HOUR_MS, 'global'),
       [memory.entryUsageKey('global', '新两小时')]: originRow('新两小时', NOW - 2 * HOUR_MS, 'global'),
     },
@@ -131,6 +132,34 @@ test('优先级与排序：stale 全部在 dead-weight 前、dead-weight 在 fre
   })
   expect(rows.map((row) => row.text)).toEqual(['无台账最老', '陈旧一百天', '注五轮', '注三轮', '新一小时', '新两小时'])
   expect(rows.map((row) => row.reason)).toEqual(['stale', 'stale', 'dead-weight', 'dead-weight', 'fresh', 'fresh'])
+})
+
+test('R1 真实 .usage.json 形状：注入过、last=0 的条目不会误判 stale；lastRef 回退到 origin.at', () => {
+  resetLedgers()
+  const deadText = '注入三轮零引用的做法'
+  const freshText = '一小时前写进来的新事实'
+  const staleByOrigin = '写入 61 天的旧事实'
+  const noLedger = '没有任何台账的老条目'
+  const rows = verify.verifyCandidates({
+    cells: [cell('workspace', [deadText, freshText, staleByOrigin, noLedger])],
+    usage: {
+      // 真实形状：bumpInjected 只写 {count:0,last:0,injected:N}，last=0 不代表「刚写过」。
+      [memory.entryUsageKey('workspace', deadText)]: usageRow(3),
+      [memory.entryUsageKey('workspace', freshText)]: usageRow(1),
+      [memory.entryUsageKey('workspace', staleByOrigin)]: usageRow(1),
+    },
+    origins: {
+      [memory.entryUsageKey('workspace', freshText)]: originRow(freshText, NOW - HOUR_MS),
+      [memory.entryUsageKey('workspace', staleByOrigin)]: originRow(staleByOrigin, NOW - 61 * DAY_MS),
+    },
+    verified: emptyVerify(),
+    pruneAfterDays: 60,
+    now: NOW,
+  })
+  expect(byText(rows, deadText)?.reason, '注入满 3 轮零引用 → dead-weight，优先级高于 stale/fresh').toBe('dead-weight')
+  expect(byText(rows, freshText)?.reason, 'count=0 时 lastRef 用 origin.at（1 小时前）→ fresh').toBe('fresh')
+  expect(byText(rows, staleByOrigin)?.reason, 'origin 在 61 天前 → stale').toBe('stale')
+  expect(byText(rows, noLedger)?.reason, '两者都没有 → lastRef=0 → stale').toBe('stale')
 })
 
 test('冷却期：7 天内核对过的不进候选，8 天前的进', () => {
@@ -337,4 +366,35 @@ test('appendArchive：追加进 .archive.md，原条目仍留在记忆文件里'
   expect(archived).toEqual(['被删掉的老条目', '被删掉的另一条', '第三批归档的条目'])
   // 只移不删的同一份口径：归档不影响记忆文件本身。
   expect(memory.splitEntries(readFileSync(cellFile, 'utf8'))).toEqual(['留在盘上的条目'])
+})
+
+// ── 5. R2：嵌套正文的定位 ────────────────────────────────────────────────────
+
+test('R2 嵌套正文：planOperations 先用整条正文全等定位，短条不会被长条挡住', () => {
+  const workspace = join(home.home, 'nested-workspace')
+  mkdirSync(workspace, { recursive: true })
+  const cellFile = memory.memoryFileOf('workspace', workspace)
+  mkdirSync(dirname(cellFile), { recursive: true })
+  // 短正文是长正文的子串：只按 `includes` 数命中会有 2 条。
+  writeFileSync(cellFile, '本仓库用 pnpm\n§\n本仓库用 pnpm，Node 24\n', 'utf8')
+  const result = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: '本仓库用 pnpm', content: '本仓库用 pnpm，Node 26' }],
+    workspace,
+    { guardDrift: false },
+  )
+  expect(result.ok).toBe(true)
+  const entries = memory.splitEntries(readFileSync(cellFile, 'utf8'))
+  expect(entries, '短条应按整条正文被精确改掉').toContain('本仓库用 pnpm，Node 26')
+  expect(entries, '长条原样保留').toContain('本仓库用 pnpm，Node 24')
+  expect(entries).not.toContain('本仓库用 pnpm')
+  // 反向锚点：两条都命中、又没有整条全等时，仍然按「出现了 N 次」拒绝，不给半截改。
+  writeFileSync(cellFile, '本仓库用 pnpm，Node 24\n§\n本仓库用 pnpm，Node 26\n', 'utf8')
+  const ambiguous = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: '本仓库用 pnpm', content: '本仓库用 npm' }],
+    workspace,
+    { guardDrift: false },
+  )
+  expect(ambiguous.ok).toBe(false)
+  expect(ambiguous.error).toContain('都出现了')
+  expect(memory.splitEntries(readFileSync(cellFile, 'utf8'))).toEqual(['本仓库用 pnpm，Node 24', '本仓库用 pnpm，Node 26'])
 })
