@@ -860,3 +860,150 @@ updated: 2026-11-23
 新增单测：`verify.spec.ts` 10 → **12 条**（+R1 真实形状 1 条、+R2 `planOperations` 嵌套 1 条）；
 `write-policy.spec.ts` 25 → **29 条**（+嵌套 verdicts、+跨格 target、+dropped 原样归档、
 +批内重复 add）。集成探针最终 **31 PASS / 0 FAIL**（`341ae3cf` 21–26、`4b483b15` 27–29、`b825143f` 30–31）。
+
+## 14 M4 实施记录（2026-11-23，已落地）
+
+> 同 §11–§13：本节记「设计稿 → 真实代码」的对照，与 §2–§5 冲突时以本节和代码为准。
+> 口径文件是 `.worktrees/m4-brief.md`（未入库）；brief 与设计稿冲突处以 brief 为准，
+> 冲突点列在 §14.3。
+
+### 14.1 提交
+
+| 提交 | 内容 |
+| --- | --- |
+| `f7008fe3` | `feat(memory)`：新增 `memory-demote.ts`——指针行严格解析/渲染、`notes/` 目录与 slug 校验、原子写（同内容幂等、异内容拒绝、绝不覆盖）；导入方向单向（只用 `dscPath` 与 node 内置） |
+| `23aec82c` | `feat(memory)`：契约加 `MemoryConfig.demoteAtPercent` / `WriteOptions.demoteAtPercent`；`DEFAULT_MEMORY_CONFIG` 用 `memory-demote.ts` 的常量；`planOperations` 六道闸门与 `demoted` 返回、`applyMemoryOperations` 先写 notes 后写格子；修 M3 类型继承 bug（`entryType(hits[0])` → `entryType(list[index])`） |
+| `ca4950b5` | `feat(memory,memory-dream)`：`verifyCandidates` 加 `demote` 档（组 0，最长优先，冷却期同样适用）；`DreamCandidateView.reason` 加 `demote`；`index.ts` 传阈值、系统提示按渲染时拼 notes 绝对路径、工具 description 补指针说明、设置页数字字段与 zh/en 文案；`memory-dream/prompt.ts` 加降级规矩与做法段。既有 `verify.spec.ts` 夹具补 `demoteAtPercent: 0`（断言未改） |
+| `43fe85f3` | `test(memory)`：新增 `demote.spec.ts` 28 条（brief §9 的清单全覆盖，含「notes 写失败整批不写格子」与 M3 bug 两方向回归） |
+| 本条提交 | `docs(memory)`：本节 + 概要设计 v7 / §11 状态表 + 两个包 README |
+
+改动面：4 个代码 / 测试提交 + 1 个文档提交。新增 2 个文件（`memory-demote.ts`、
+`src/packages/memory/tests/demote.spec.ts`），改 8 个（契约、`memory.ts`、`memory-verify.ts`、`index.ts`、
+两份 locale、`memory-dream/prompt.ts`、既有的 `verify.spec.ts` 夹具）。
+
+### 14.2 实际行为（以此为准）
+
+**指针格式**（`memory-demote.ts:34-52` 的常量与正则，`:70` 的 `parsePointer`）：
+
+| 项 | 口径 |
+| --- | --- |
+| 整行 | `^详见\s+(notes\|wiki)\/([^\s/\\]+)\.md\s+——\s*(.+)$`；先 `trim`，所以行首行尾空白不影响 |
+| 摘要 | `——`（两个 U+2014）后面那句话；`trim` 后非空、长度 ≤ `DEMOTE_MAX_SUMMARY`（120） |
+| slug | `[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}`：字母 / 数字 / 中文 / 下划线 / 短横线，不含点、斜杠、空白 |
+| 整行长度 | ≤ `POINTER_MAX_CHARS`（160）；超了返回 `null`，按普通正文处理（不降级） |
+| 渲染 | `pointerText(slug, summary)` 固定拼 `详见 notes/<slug>.md —— <summary>`，与解析互为往返 |
+
+**notes 存储**（`memory-demote.ts:89-111`）：
+
+| 情形 | 行为 |
+| --- | --- |
+| `notes/<slug>.md` 不存在 | 同目录 tmp + `rename` 原子写，正文是旧条目去掉类型前缀后的全文（文件以换行结尾） |
+| 已存在且 `trim` 后内容相同 | 幂等成功（同一轮重试、或同一条降级两次都不报错） |
+| 已存在且内容不同 | 拒绝，回执「notes/<slug>.md 里已经有别的内容了，绝不覆盖」 |
+| slug 非法 | 拒绝，不生成文件 |
+| 写盘失败 | `ok:false` 与可读原因；临时文件清理掉 |
+
+**降级闸门**（`memory.ts:359` 的 `planOperations`，判定顺序即下表顺序）：
+
+| 顺序 | 条件 | 回执要点 |
+| --- | --- | --- |
+| 1 | `pointer.kind === 'wiki'` | 「知识库页面到 M5 才有，别指 wiki/；用 详见 notes/<文件名>.md —— <摘要>」 |
+| 2 | `demoteAtPercent === 0` | 「指针降级在设置里关着（demoteAtPercent = 0）」 |
+| 3 | `cell.used / cell.limit * 100 < demoteAtPercent` | 「「<格名>」只用了 N%，还没到降级线 M%；先别降级」 |
+| 4 | 旧条目本身已经是指针 | 「这条已经是指针了，不用再降级」 |
+| 5 | 旧正文长度 < `DEMOTE_MIN_CHARS`（200） | 「这条只有 N 字，降级省不下额度，别降」 |
+| 6 | 摘要不是旧正文的子串 | 「指针的摘要要原样取自这条正文：<摘要> 在原文里找不到」 |
+| 7 | 同一批里两处指向同一个 slug | 「这一批里有两处都指向 notes/<slug>.md，一次只能降一条」 |
+
+- 任何一条不满足都返回 `ok:false`，一个字节都不写（全成或全败的口径不变）。
+- 通过后：格子写成 `formatEntry(op.type ?? entryType(list[index]), content)`（指针行本身是条目正文，
+  类型沿用被选中那条，不填 `type` 时不再取 `hits[0]`），旧正文收进 `demoted`，回执
+  「已降级成指针（正文在 notes/<slug>.md）」。
+
+**落盘顺序**（`memory.ts:497` 的 `applyMemoryOperations`，`:521-528`）：
+
+1. `planOperations` 全部校验通过；
+2. 逐条 `writeNotesBody`，任一条失败 → `{ ok:false, error: '没能降级成指针：<原因>', notes: [], cells: 读盘时的格子快照 }`，**一个格子都不写**；
+3. 全部 notes 写成功后才按现有逻辑写格子（漂移复检、指纹刷新、回读现状）。
+
+**候选**（`memory-verify.ts:246` 的 `verifyCandidates`，`:258` 入参 `demoteAtPercent`，`:288-292` 分类）：
+
+| 项 | 口径 |
+| --- | --- |
+| 进入条件 | `demoteAtPercent > 0` 且 `cell.limit > 0` 且用量 ≥ 降级线 且 `entryText(entry).length ≥ DEMOTE_MIN_CHARS` 且这条不是指针 |
+| 判定顺序 | `demote` → `dead-weight` → `stale` → `fresh`（每个条目只归一类） |
+| 输出分组 | `demote` 0 → `stale` 1 → `dead-weight` 2 → `fresh` 3；组内 `demote` 按正文字符数降序（先降最长的），同长按 key |
+| 冷却期 | 与 M3 同一套：`.verify.json` 里 7 天内核对过的 key 不进候选（降级也一样） |
+
+**设置与提示词**：
+
+- `readConfig`：`demoteAtPercent: clamp(raw, 0, 100, 90)`（`index.ts:184`）；设置页数字字段
+  min 0 / max 100 / step 5，位置在 `pruneAfterDays` 之后（`index.ts:1485-1493`）；`values()` 回吐
+  （`index.ts:1559`）；`save('demoteAtPercent')` 非有限数返回 `save.notPercent`（`index.ts:1616`）。
+- 三条写入路径都带阈值：做梦判定分支（`index.ts:832`）、工具主/做梦路径（`index.ts:1107`）、
+  `service.write`（`index.ts:1182`，`...options` 在后，调用方可覆盖）。`beginDream` 调
+  `verifyCandidates` 时传 `config.demoteAtPercent`（`index.ts:1214-1221`）。
+- memory 系统段改成渲染时拼（`index.ts:131` 的 `memorySectionText`）：给指针行格式与 notes
+  绝对路径；路径由 `DSC_HOME` 一次定死，同一进程每次渲染逐字相同，不影响前缀缓存。
+- 工具 `description` 补一条指针降级说明（`index.ts:940`）。
+- dream 提示词：`REASON_LABELS.demote = '这一格快满了，这条偏长，可降级成指针'`（`prompt.ts:35`）；
+  规矩段第 3 条讲怎么写指针行、摘要必须是原语（子串）、`quote` 填同一句摘要、别自己写文件、
+  别用 `wiki/`（`prompt.ts:119`）；做法段标题与一条 bullet 补「额度紧时降级」（`prompt.ts:126`、`:130`）。
+
+### 14.3 与设计稿 / brief 的差异
+
+| 设计稿或 brief | 实现 | 原因 |
+| --- | --- | --- |
+| 设计稿 §M4「如果这条知识已经有对应的知识库页，指针直接指向那一页（`详见 wiki/<slug>.md`）」 | `wiki` 指针在 M4 一律拒，回执提示用 `notes/` | brief §1/§3 明确「`wiki/` 指向留给 M5，M4 遇到 `详见 wiki/…` 一律拒绝并说明」；`parsePointer` 仍认 `kind: 'wiki'`，M5 只需放开这一处 |
+| brief §7.8「locale 各加两条（label/help）」 | 实际加了第三条 `save.notPercent`（zh/en 各一条） | 非数字报错需要自己的文案；复用 `save.notIntegerDays`（「多少天算陈旧」）会把用户带偏。仍符合「走现有文案风格」 |
+| brief §5.1 / §9.5 的 M3 bug 复现描述「短条 feedback、长条 fact，用长条整条正文 replace 后仍是 fact」 | 单测按 bug 真正触发条件写：**长条 fact 在前、用短条的整条正文 replace**（旧实现取 `hits[0]` 的 fact 类型，会把 feedback 写成 fact）；brief 描述的方向在旧实现下本来就正确（长条整条正文只命中长条），单测两个方向都覆盖 | 这是猜的：brief 给的是复现意图而不是可复现步骤；按代码实际触发路径写成回归，比照抄一句跑不红的断言有用 |
+| brief §5.1「降级线 `cell.used / cell.limit * 100 < percent`」 | 按读取这一格时的现状算（`cell.used` / `cell.limit`）；同一批里先 add 把额度推过线、再降级不会生效 | 逐字照 brief；这样也不会出现「一批里前脚加内容、后脚把别条降级」的自我循环 |
+| brief §5.2「cells: 现状」 | 返回函数开头读到的格子快照 `[...cells.values()]`，不重新读盘 | notes 失败时格子确实没动；重新读盘会平白刷新 `lastKnown`，把「外部刚改过」这条信息确认掉（与 §13.4 第 8 条同一类风险） |
+| 设计稿 §8 M4 验收写「90% 时 replace 落 notes/、指针行注入、`read` 能取回正文」 | 「指针行注入」不需要额外通道：指针行就是条目正文，自然进注入栏；「`read` 能取回」由 notes 文件路径 + 文件内容保证，探针由测试代理按 M4 补 | 实现比设计稿少一层；注入面一个字节没改 |
+
+### 14.4 已知限制
+
+1. **`notes/` 只增不减**：降级后条目被删或再次改写时，notes 文件仍留在盘上（孤儿文件不进注入，
+   只占磁盘）。没有回收/归档路径，留给 M5/M6。
+2. **`notes/` 没有跨进程锁**：同一 slug 被两个宿主同时以不同正文降级时，后 `rename` 的会盖掉先写的
+   （单进程内会拒）。与 `.origin.json` / `.verify.json` 同类；要彻底解决得加文件锁。
+3. **摘要是子串校验**：只验「摘要出现在旧正文里」，不验语义相关；与 M3 `quote` 校验同一档强度。
+4. **降级线在批内不重算**（见 §14.3 第 4 条）：批内前几条 add 推高用量、同批后续 replace 仍按读取时
+   的百分比判。
+5. **notes 写成功但格子写失败**会留孤儿 notes 文件（跨格半批/漂移检测触发时；与 M1 遗留的
+   「跨格半批落盘」同类，见 §13.4 第 8 条）。
+6. **指针长度限制写死**：`DEMOTE_MIN_CHARS` / `DEMOTE_MAX_SUMMARY` / `POINTER_MAX_CHARS` 都是常量，
+   没有配置项（与 `VERIFY_CANDIDATES_MAX` 同类）。
+7. **降级候选挤占核对额度**：降级档排最前，一格额度长期紧张时，5 条候选可能被降级占满，其它核对
+   候选要等下一轮（冷却期保证同一条不会每轮反复出现）。
+8. **`scanThreat` 只扫新正文**：指针行过安检，旧正文不过第二遍——旧正文本来就在盘上、已经在注入，
+   降级不引入新内容。
+9. **真模型没联调**：与 M3 相同；梦做轮会不会按提示词把 `corrected` 写成指针行，只有假模型 + 单测覆盖。
+
+### 14.5 M5 接入点
+
+- **wiki 指针**：`parsePointer` 已认 `kind: 'wiki'`，唯一拒绝点是 `memory.ts:431-433`；M5 把它换成
+  「查 `wiki/<slug>.md` 存在 → 允许」，并补一个 `wikiFileOf`（紧挨 `notesFileOf`，`memory-demote.ts:94`）。
+- **notes 回收**：指针条目被删/改写时可以反查 `notes/` 里没被任何指针引用的文件并归档；入口是
+  `notesDir()`（`memory-demote.ts:89`）与 `.archive.md` 同一套「只移不删」写法。
+- **候选新档**：`DreamCandidateView.reason`（契约 `src/contract/memory.ts`）已是联合类型，加
+  `wiki-missing` 只需改契约注释、`verifyCandidates` 的分类、`REASON_LABELS`（`prompt.ts:35`）三处。
+- **降级扩展**：如果 M5 要让「已经有知识库页的长条目」直接降级成 wiki 指针，闸门第 1 条与
+  `planOperations` 的 `demoted` 里多带一个 `kind` 即可，`applyMemoryOperations` 的「先写正文后写格子」
+  顺序可以直接复用。
+
+### 14.6 自证（本机实测）
+
+| 门禁 | 结果 |
+| --- | --- |
+| `pnpm run build` | exit 0（tsc + 运行时适配包 + 85 个功能包） |
+| `pnpm run typecheck:spec` | exit 0 |
+| `pnpm run check:style` | exit 0（2185 个文件全部通过） |
+| `npx vitest run --project unit src/packages/memory/tests` | exit 0；10 文件 / **148 条全过**（新增 `demote.spec.ts` 28 条，`verify.spec.ts` 夹具补字段、断言未改） |
+| `pnpm run build:ui` | exit 0 |
+| `pnpm run check:plugin` | exit 0（换包 e2e 17 PASS / 0 FAIL） |
+| `node scripts/memory-dream-test.mjs` | exit 0；**31 PASS / 0 FAIL**（M1/M2/M3 既有断言未改） |
+
+降级单测覆盖的回归面（brief §9 清单）：指针解析 6 条、`writeNotesBody` 5 条、降级闸门 8 条、
+成功路径与类型 3 条、M3 bug 2 条、`demote` 候选 4 条；其中三条专门抓「notes 没写 / 覆盖」、
+「摘要不是原文」、「类型继承取错」。

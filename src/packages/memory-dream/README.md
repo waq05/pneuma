@@ -5,8 +5,9 @@
 ## Model Experience（模型体验）
 
 - 一轮做梦 = 一条临时会话：文件落在 `~/.dsc/memory/dreams/<工作区名>-<时间戳>.jsonl`，跑完 `close()`，只留最近 30 条（连会话文件旁的 `.lock` 锚点与孤儿锁一起清，否则做一轮梦就永久多一个 lock）（`DREAM_SESSION_FILES_KEEP` / `trimDreamFiles`）。放在记忆目录下，所以不进会话列表、也不进 `session_search` 索引。
-- 系统提示带「你现在能看到的记忆条目」快照 + 「核对候选」（M3，最多 5 条，一条一行 `- [格子/类型] 正文（原因：久未使用 | 注入多轮零引用 | 新写入待核对）`）+ 「待沉淀队列」+ 规矩 + 「回顾 → 核对判定 → 消化队列」的做法（`dreamSystemPrompt`）；队列只列 `target/type/正文`，内部 `id` 不给模型看；候选也不渲染内部 `key` 与出处文件路径。开工口令单独一句（`dreamPrompt`）。
+- 系统提示带「你现在能看到的记忆条目」快照 + 「核对候选」（M3，最多 5 条，一条一行 `- [格子/类型] 正文（原因：久未使用 | 注入多轮零引用 | 新写入待核对 | 这一格快满了，这条偏长，可降级成指针）`）+ 「待沉淀队列」+ 规矩 + 「回顾 → 核对判定 → 消化队列 → 额度紧时降级」的做法（`dreamSystemPrompt`）；队列只列 `target/type/正文`，内部 `id` 不给模型看；候选也不渲染内部 `key` 与出处文件路径。开工口令单独一句（`dreamPrompt`）。
 - 核对判定（M3）：模型用 `memory` 工具的 `verdicts` 参数对候选逐条给 `confirmed` / `corrected` / `dropped`；`corrected` 要带新正文 `content` 与 `quote`——你查到的原文片段（transcript / 代码 / 工单），`quote` 必须出现在 `content` 里；`dropped` 的原样条目（带类型前缀）追加进 `.archive.md`。定位先按整条正文全等、再退回子串（嵌套正文用整条就能指准）；同一条正文出现在多个格子时带 `target` 消歧。真正拦住越界的是 `memory` 包的工具侧硬边界，提示词只是第一道说明。
+- 指针降级（M4）：候选原因里多一档「这一格快满了，这条偏长，可降级成指针」（`REASON_LABELS.demote`，排在最前）。做法是用 `verdicts` 的 `corrected` 把正文改写成一行 `详见 notes/<文件名>.md —— <摘要>`，`quote` 填同一句摘要；摘要必须原样取自这条正文（工具侧按子串校验）。旧正文会由 `memory` 包搬进 `notes/`，模型随时可以用 `read` 打开。提示词同时写明「别自己写文件、别用 wiki/（M5 才有）」。
 - 工具只放行 `memory`、`session_search`、`read`、`grep` 四个：`tools()` 先过滤一遍，守卫再拦一道，模型凭空喊别的工具名会被拒并写明理由（`DREAM_TOOL_ALLOW` / `dreamGuards`）。`wiki` 工具到 M5 才加，现在不在名单里。
 - 条目一条都没有、待沉淀队列也空时整轮跳过（`outcome: 'skipped'`），不烧模型请求（`runDream` 的跳过分支）。
 - 预算：每次 `usage` 自增请求数，到 `dreamMaxTurns`（默认 6）就 `cancel()`；单轮墙钟 `dreamSeconds`（默认 180 秒）到点也 `cancel()`；取消后按 `aborted` 收尾，不算失败（`runDream` 的预算与结算路径）。
@@ -22,7 +23,7 @@
 ## Known Limitations（已知限制）
 
 - `/dream list` 能看到每轮「确认 / 纠正 / 删除」的计数，但看不到逐条判定的正文与引文；逐条明细在 `.verify.json` 的 `history` 里（没有命令入口，M4 再补）。
-- 候选集只覆盖「这一轮最该核对的 5 条」：排序依赖 `.usage.json` / `.origin.json` / `.verify.json` 三份台账，台账缺失或损坏时候选会退化成「全按陈旧处理」，不报错也不补偿。
+- 候选集只覆盖「这一轮最该核对的 5 条」：排序依赖 `.usage.json` / `.origin.json` / `.verify.json` 三份台账；M4 起降级档排最前，额度紧时它会把其它核对候选挤出 5 条之外（下一轮再给）。台账缺失或损坏时候选会退化成「全按陈旧处理」，不报错也不补偿。
 - 边界是「整份开工快照 + 这一轮的核对候选」：候选之外的条目做梦轮看到但不准改（工具侧会拒），一轮最多只动 5 条，不追求一次收敛全部条目。
 - 后台队友干活期间**拦不住做梦**：`subagent` 自己的 MiniAgent 只改本地状态、转发转录，从不 `ctx.emit` `dsc/turn-start` / `dsc/turn-end`，也不发 `dsc/agent-status`，所以忙集合收集不到队友，做梦可以和它并发烧模型。M1 只登记这条缺口，M2 再接线。
 - 失败熔断靠「连续两轮失败」判，不看失败原因；端点没配好时会连空两轮再熔断（这正是要它停下来的场景）。

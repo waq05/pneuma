@@ -5,10 +5,11 @@
 ## Model Experience（模型体验）
 
 - 注册工具 `memory`：动作 add / replace / remove，格位 memory（全局）/ user（偏好）/ workspace（本工作区），一次可以传多条 operations（`memoryTool`）。做梦轮另有一个 `verdicts` 参数（M3）：对【核对候选】逐条给 `confirmed` / `corrected` / `dropped`，与 operations 互斥；主回合不用它。
+- 指针降级（M4）：`replace` 的新正文如果是一行 `详见 notes/<文件名>.md —— <摘要>`（严格格式见 `memory-demote.ts`），旧正文自动搬进 `~/.dsc/memory/notes/<文件名>.md`，格子里只留指针行；摘要必须原样取自旧正文（子串）。闸门（`memory.ts` 的 `planOperations`）：`wiki/` 一律拒（M5 才有）、`demoteAtPercent === 0` 拒、这一格用量没到线拒、旧条目已经是指针拒、旧正文不足 200 字拒、摘要不在旧正文里拒、同一批两处指向同一个 slug 拒。任何一条不满足整批不写。落盘顺序是**先写 notes、后写格子**（`applyMemoryOperations`）：notes 写失败一个格子字节都不写，绝不出现「指针在、正文没了」。`notes/` 不在注入里，模型要细节用 `read` 打开（系统提示段里给了绝对路径）。
 - 提示词块：系统提示里只留一段**静态**说明（索引在消息末尾、读写用 memory 工具），`ctx.prompt.register('memory', …)`（`MEMORY_SECTION_TEXT`）；三格清单本身改由尾部投影（order 610）附在请求末尾（`offMemoryTail`）。
 - 写入后立刻重算快照（`rebuild`），本会话下一次请求就用新的；同时置一条「你加载的副本已过期」提醒（`STALE_NOTE`）。提醒**按发起写入的会话 id 记**（`staleNotes`），只拼给那条会话，`dsc/turn-end` / `dsc/session-open` 也只清它自己那条（`dsc/turn-end` / `dsc/session-open` 的处理器）。不能第一次组装就消费：投影链对同一请求跑两遍会给出两份不同的消息。
 - 做梦写入静默重算：做梦轮（`beginDream` 置的标记）写记忆时**不挂**「副本已过期」提醒，也**不弹审批卡**——那张卡挂在 `~/.dsc/memory/dreams/` 的临时会话上，界面的待办列表只渲染当前查看会话，用户看不见、必然等满超时。
-- 做梦轮的硬边界（2026-11 M3）：做梦会话发起的写入里，`add` 只准新增这一轮发下去的待沉淀队列里的事实（M2 三级匹配）；`replace` / `remove` 先在**这一格**的开工快照里按整条正文全等定位、再退回子串，**且**命中条目的指纹必须在这一轮【核对候选】里（最多 5 条，输出按陈旧 / 死重 / 新写入排序，核对过的条目 7 天内不再给）。越界会被拒并列出这一轮的候选正文（`dreamBoundaryOf`）。批量有一条不合法就整批拒。
+- 做梦轮的硬边界（2026-11 M3）：做梦会话发起的写入里，`add` 只准新增这一轮发下去的待沉淀队列里的事实（M2 三级匹配）；`replace` / `remove` 先在**这一格**的开工快照里按整条正文全等定位、再退回子串，**且**命中条目的指纹必须在这一轮【核对候选】里（最多 5 条，输出按降级 / 陈旧 / 死重 / 新写入排序，M4 起最前是多一档「额度紧、可降级」；核对过的条目 7 天内不再给）。越界会被拒并列出这一轮的候选正文（`dreamBoundaryOf`）。批量有一条不合法就整批拒。
 - M3 核对判定：做梦轮用 `verdicts` 给候选下结论——`confirmed` 不碰盘，`corrected` 用 `content` + `quote`（`quote` 是你查到的原文片段，必须出现在 `content` 里）改写，`dropped` 的原样条目归档后删除。`old_text` 先按整条正文全等匹配、再退回子串；同正文出现在多个格子时用可选 `target` 消歧。判定整批要么全接受要么全拒；`endDream` 把这一轮计数写进 `.verify.json` 并把计数返回给做梦器。
 - 出处台账（M3）：每次工具写入落盘成功后按「前/后条目差集」记 `~/.dsc/memory/.origin.json`（新增记出处、消失删出处；服务侧 `service.write` 不记），键复用 `.usage.json` 的 `entryUsageKey`。出处只用于判断「新写入待核对」，不参与注入或清理。
 - 服务契约多三个做梦入口：`beginDream`（交条目快照 + 待沉淀队列 + 核对候选，并置「做梦进行中」）、`endDream`（清标记并返回这一轮确认 / 纠正 / 删除各几条；成功/跳过/打断/出错都要调）、`dreams`（读 `~/.dsc/memory/.dreams.json` 最近 20 轮，账本读取见 `dreams.ts` 的 `readDreams`）。做梦器只给料与驱动，自己不碰磁盘上的记忆文件。
@@ -23,8 +24,11 @@
 - 写记忆默认不弹审批卡：`writeApproval` 默认 false（`DEFAULT_MEMORY_CONFIG`），打开后才走 `ctx.approval.decide`（工具入口的审批分支）；但**做梦轮永远跳过审批**（原因见 Model Experience），打开审批也只管用户会话。
 - 整理（prune）只移不删：陈旧且从没被引用过的条目搬进同目录的 `.archive.md`（文件头 12 行）。
 - 注入有上限：最多 200 行、25000 字（`DEFAULT_MEMORY_CONFIG` 的 `maxIndexLines` / `maxIndexChars`），被预算挤掉的条目不进提示词。
-- 做梦边界按「整份开工快照 + 这一轮的核对候选」判：候选的计算只吃当前条目、`.usage.json`、`.origin.json`、`.verify.json` 与 `pruneAfterDays`，不预估「这条以后还会不会被用」；候选之外的条目这一轮一律不准改（下一轮可能轮到）。
+- 做梦边界按「整份开工快照 + 这一轮的核对候选」判：候选的计算只吃当前条目、`.usage.json`、`.origin.json`、`.verify.json`、`pruneAfterDays` 与 `demoteAtPercent`，不预估「这条以后还会不会被用」；候选之外的条目这一轮一律不准改（下一轮可能轮到）。
 - 与 dsh 同族能力的差异：待确认，本包只说自己前三条设计与 Hermes 的 memory_tool.py 对过（文件头 7 行），没提 dsh。
+- `notes/` 只增不减（M4）：降级搬进去的正文没有回收路径，指针条目后来被删/改写时 notes 文件仍留在盘上（孤儿文件不参与注入，只占磁盘）。
+- `notes/` 写入没有跨进程锁（M4）：同一 slug 被两个宿主同时以**不同**正文降级时，后 rename 的会盖掉先写的（单进程内会拒）；与 `.origin.json` / `.verify.json` 同类。
+- 指针摘要只校验「出现在旧正文里」（M4）：与 M3 的 `quote` 校验同一档强度，摘得对不对仍靠模型。
 
 ## 行与开关
 
@@ -32,4 +36,4 @@
 - resolution 是 overridable：profile 里同名的新版本可以覆盖它（`core/plugin-loader` 的 profile 覆盖逻辑）。
 - 默认开：cordis.patch.yml 里没有 `disabled`。
 - inject 八个服务：`session`、`tools`、`prompt`、`approval`、`agent`、`commands`、`transcript`、`settings`。
-- 数据落在 `~/.dsc/memory/`（文件头 4 行）：三格 `MEMORY.md` / `USER.md`、`.usage.json`、`.eval.json`、`.dreams.json`、`.origin.json`（出处台账）、`.verify.json`（核对台账）与工作区 `.pending.json`；设置分区 id `memory`（`ctx.settings.registerSection` 注册的 `memory` 分区），命令 `/memory show | eval | refresh | prune | pending [drop <序号> | drop all] | clear` 看额度、条目、待沉淀队列与核对统计（`ctx.commands.register` 注册的 `/memory`）。
+- 数据落在 `~/.dsc/memory/`（文件头 5 行）：三格 `MEMORY.md` / `USER.md`、`.usage.json`、`.eval.json`、`.dreams.json`、`.origin.json`（出处台账）、`.verify.json`（核对台账）、`notes/`（M4 指针降级搬进来的正文）与工作区 `.pending.json`；设置分区 id `memory`（`ctx.settings.registerSection` 注册的 `memory` 分区，数字字段 `demoteAtPercent` 默认 90、0 = 关），命令 `/memory show | eval | refresh | prune | pending [drop <序号> | drop all] | clear` 看额度、条目、待沉淀队列与核对统计（`ctx.commands.register` 注册的 `/memory`）。
