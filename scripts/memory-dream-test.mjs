@@ -12,7 +12,7 @@
  * §8（要断言的 10 条），以及 M1 复审后三个修复提交（`bbc764be` / `ccb0d60d` / `36a81978`）
  * 的回归面。
  *
- * 断言清单（1～10 对应设计文档 §8，11～14 是修复回归）：
+ * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
@@ -25,13 +25,16 @@
  *   8. `$DSC_HOME/memory/dreams/` 超过 30 个文件时最旧的被删，正在写的这条还在；
  *   9. `dsc/agent-status` 报 working 时到点不触发；
  *  10. 当天 `count` 到 `dreamMaxPerDay` 后不再触发；
- *  11. 做梦写入不弹审批卡（`memory/index.ts:464` 按 `isDreaming` 放行）；做梦会话自己的
+ *  11. 做梦写入不弹审批卡（`memory/index.ts:503` 按 `isDreaming` 放行）；做梦会话自己的
  *      `dsc/agent-status{state:'awaiting-approval'}` 不进忙集合（`memory-dream/index.ts:274-278`），
  *      下一轮还能起；
  *  12. 失败路径也一定调 `endDream`（`runner.ts:265-291` 的三条结算路径），且进程内
  *      `running` 锁已释放、下一轮 `/dream now` 不被拒；
  *  13. 日志截断时 `.lock` 锚点随 `.jsonl` 一起回收，老版本留下的孤儿锁被清（`runner.ts:126-163`）；
- *  14. 做梦会话连续写失败不污染普通会话的连续失败计数（`memory/index.ts:315`、`:447`、`:482-493`）。
+ *  14. 做梦会话连续写失败不污染普通会话的连续失败计数（`memory/index.ts:315`、`:447`、`:482-493`）；
+ *  15. M1 硬边界（`memory/index.ts:388-403` 的 `dreamBoundaryOf`）：做梦轮禁 `add`、只准
+ *      `replace`/`remove` 开工快照（`beginDream` 时的 `cells[].text`）里唯一命中的条目；
+ *      快照外条目拒改、快照内条目可改，且边界判断在审批之前。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -560,7 +563,7 @@ process.on('exit', () => {
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 六、14 条断言
+ * 六、15 条断言
  * ──────────────────────────────────────────────────────────────────────────── */
 
 let passed = 0
@@ -835,10 +838,10 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
   /** 收尾调 endDream 的次数（真服务的 endDream 外面包一层来数）。 */
   const endDreamCalls = { value: 0 }
   // 做梦轮没有候选条目会直接 skipped（runner.ts:202-205），先种一条让这一轮真跑起来。
-  const seeded = mem.service.write(
-    [{ target: 'workspace', action: 'add', content: '探针种子：构建先跑 pnpm run build' }],
-    workspace,
-  )
+  // 种子必须在 `beginDream` 之前落盘：M1 硬边界只认开工快照里的条目（memory/index.ts:388），
+  // 而做梦轮禁 `add`，所以这一轮拿这条种子做 `replace`，验的仍是「做梦写入不弹审批卡」。
+  const seedText = '探针种子：构建先跑 pnpm run build'
+  const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: seedText }], workspace)
   assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
   /** 做梦轮里那次 memory 工具调用拿到的会话 id（用来模拟审批路径发的状态事件）。 */
   let dreamSessionId = null
@@ -861,7 +864,7 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
     behavior: toolThenFinal(
       'call-memory',
       'memory',
-      JSON.stringify({ target: 'workspace', action: 'add', content: '做梦轮写入的条目：审批不该弹卡' }),
+      JSON.stringify({ target: 'workspace', action: 'replace', old_text: seedText, content: '做梦轮改写后的条目：审批不该弹卡' }),
     ),
     tools: [memoryTool, ...createTools().filter((tool) => tool.name !== 'memory')],
     memoryService: {
@@ -881,11 +884,12 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
     assert.equal(mem.approval.calls, 0, `做梦写入不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次`)
     assert.equal(dreamSessionId, record.sessionId, `被触发的工具调用应属于这一轮 dream 会话（实际 ${String(dreamSessionId)}）`)
     assert.ok(toolOutput.includes('已更新'), `做梦写入应真的落盘成功，工具回话「${toolOutput.slice(0, 80)}」`)
-    const written = mem.service
-      .cells(workspace)
-      .flatMap((cell) => cell.entries)
-      .some((entry) => entry.includes('做梦轮写入的条目'))
-    assert.equal(written, true, '做梦轮写入的条目应出现在记忆文件里')
+    const dreamEntries = mem.service.cells(workspace).flatMap((cell) => cell.entries)
+    assert.ok(
+      dreamEntries.some((entry) => entry.includes('做梦轮改写后的条目')),
+      `种子条目应被 replace 改写成做梦轮的新内容，实际 ${JSON.stringify(dreamEntries)}`,
+    )
+    assert.equal(dreamEntries.some((entry) => entry.includes(seedText)), false, '被 replace 掉的种子原文不该还在')
     assert.equal(endDreamCalls.value, 1, '这一轮收尾应调一次 endDream')
     // 反向对照：同一个 writeApproval=true 的配置，普通会话写入必须问一次审批——证明计数
     // 真接上了，上面那个 0 是 `isDreaming` 放的，不是审批面根本没通。
@@ -906,7 +910,7 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
     assert.equal(ledger.records[1].outcome, 'done', `第二轮应正常收工，实际 ${String(ledger.records[1].outcome)}`)
     assert.equal(ledger.budget.count, 2, `第二轮跑完后当日轮数应为 2，实际 ${String(ledger.budget.count)}`)
     assert.equal(endDreamCalls.value, 2, '第二轮收尾也要调 endDream')
-    return `approval.decide 0 次；${String(dreamSessionId)} 的 awaiting-approval 被忽略，第二轮 done、count=2、endDream=2`
+    return `approval.decide 0 次；种子条目已 replace 成「做梦轮改写后的条目：审批不该弹卡」；${String(dreamSessionId)} 的 awaiting-approval 被忽略，第二轮 done、count=2、endDream=2`
   } finally {
     await handle.cleanup()
     await mem.cleanup()
@@ -1033,6 +1037,115 @@ await assertion(14, '做梦会话连续写失败不污染普通会话的失败�
     assert.equal(written, true, '合格写入应真的落盘')
     return '做梦会话 3 次失败（第三次提示本轮第三次）之后，普通会话的合格写入未被拒且已落盘'
   } finally {
+    await mem.cleanup()
+  }
+})
+
+// 15. 做梦轮禁新增，且只能动开工快照里的条目（M1 硬边界，memory/index.ts:388-403）
+await assertion(15, '做梦轮禁新增，且只能动开工快照里的条目', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { writeApproval: true } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  /** 开工前就存在的种子：既让这一轮真跑起来，也做「快照内放行」的改写对象。 */
+  const seedText = '探针边界种子：提交前先跑 node scripts/check-core.mjs'
+  const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: seedText }], workspace)
+  assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  /** 工作区这一格现在的条目正文（断言「条目没变」用）。 */
+  const entriesOf = () => mem.service.cells(workspace).flatMap((cell) => cell.entries)
+  const baselineCount = entriesOf().length
+
+  // 15a：真做梦轮发 add（runner → 做梦会话作用域 → 工具），应被边界挡在审批之前。
+  let addOutput = ''
+  const realTool = mem.tool
+  const memoryTool = {
+    ...realTool,
+    async run(args, scope) {
+      const out = await realTool.run(args, scope)
+      addOutput = String(out)
+      return out
+    },
+  }
+  const handle = await mountDream({
+    behavior: toolThenFinal(
+      'call-boundary-add',
+      'memory',
+      JSON.stringify({ target: 'workspace', action: 'add', content: '做梦轮想偷偷新增的条目' }),
+    ),
+    tools: [memoryTool, ...createTools().filter((tool) => tool.name !== 'memory')],
+    memoryService: mem.service,
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    await waitDreamFile(record)
+    // 等这一轮的 finally 把端上的做梦状态收干净，再手动置下一次（否则会被迟到的 endDream 清掉）。
+    await realDelay(30)
+    assert.equal(record.outcome, 'done', `被边界拒一次后应能收尾，实际 ${String(record.outcome)}`)
+    assert.match(addOutput, /做梦轮不新增条目/u, `做梦轮 add 应被硬边界拒掉，实际「${addOutput.slice(0, 120)}」`)
+    const afterAdd = entriesOf()
+    assert.equal(afterAdd.length, baselineCount, `被拒的新增不该落盘：条目数 ${String(baselineCount)} → ${String(afterAdd.length)}`)
+    assert.equal(afterAdd.some((entry) => entry.includes('做梦轮想偷偷新增的条目')), false, '被拒的新增内容不该出现在记忆里')
+
+    // 15b/15c：直接置上做梦状态（beginDream），好在「开工之后」插一条普通会话写入。
+    const dreamScope = { sessionId: 'probe-dream-boundary', cwd: workspace }
+    const brief = mem.service.beginDream({ sessionId: dreamScope.sessionId, cwd: workspace })
+    /** 给报告留证的原文与条目数（好让探针输出本身就能当证据引用）。 */
+    const evidence = { outside: '', inside: '', afterAdd: baselineCount, afterOutside: baselineCount, afterInside: baselineCount }
+    try {
+      const externalText = '开工后普通会话写入的新条目'
+      const external = String(
+        await mem.tool.run({ target: 'workspace', action: 'add', content: externalText }, { sessionId: 'probe-user-session', cwd: workspace }),
+      )
+      assert.ok(external.includes('已更新'), `开工后普通会话的写入应成功，实际「${external.slice(0, 80)}」`)
+      assert.equal(brief.cells.some((cell) => cell.text.includes(externalText)), false, '快照里不该有开工之后才写入的条目')
+
+      // 15b：快照外的条目拒改。
+      const outside = String(
+        await mem.tool.run(
+          { target: 'workspace', action: 'replace', old_text: externalText, content: '做梦轮不该改到的新内容' },
+          dreamScope,
+        ),
+      )
+      assert.match(outside, /不在这一轮的候选/u, `快照外条目应被拒，实际「${outside.slice(0, 120)}」`)
+      const afterOutside = entriesOf()
+      evidence.outside = outside.split('\n')[0]
+      evidence.afterOutside = afterOutside.length
+      assert.ok(afterOutside.some((entry) => entry.includes(externalText)), '被拒的条目内容不该被改掉')
+      assert.equal(afterOutside.some((entry) => entry.includes('做梦轮不该改到的新内容')), false, '被拒的新内容不该落盘')
+
+      // 15c：快照内的条目放行。
+      const inside = String(
+        await mem.tool.run(
+          { target: 'workspace', action: 'replace', old_text: seedText, content: '做梦轮改写后的边界种子' },
+          dreamScope,
+        ),
+      )
+      assert.ok(inside.includes('已更新'), `快照内条目应可改，实际「${inside.slice(0, 120)}」`)
+      const afterInside = entriesOf()
+      evidence.inside = inside.split('\n')[0]
+      evidence.afterInside = afterInside.length
+      assert.ok(afterInside.some((entry) => entry.includes('做梦轮改写后的边界种子')), '快照内条目应被真的改写')
+      assert.equal(afterInside.some((entry) => entry.includes(seedText)), false, '被改写掉的种子原文不该还在')
+
+      // 边界在审批之前：做梦轮三次写入都不弹卡，只有 15b 那次普通会话写入签了 1 次。
+      assert.equal(
+        mem.approval.calls,
+        1,
+        `做梦轮的三次写入都不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次（其中 1 次应是普通会话写入）`,
+      )
+    } finally {
+      mem.service.endDream()
+    }
+    evidence.afterAdd = afterAdd.length
+    return [
+      `add→「做梦轮不新增条目」，条目 ${String(baselineCount)}→${String(evidence.afterAdd)} 条`,
+      `快照外 replace→「${evidence.outside}」，条目 ${String(evidence.afterOutside)} 条、原文未动`,
+      `快照内 replace→「${evidence.inside}」，条目 ${String(evidence.afterInside)} 条、种子被改写`,
+      'approval.decide 仅普通会话 1 次',
+    ].join('；')
+  } finally {
+    await handle.cleanup()
     await mem.cleanup()
   }
 })
