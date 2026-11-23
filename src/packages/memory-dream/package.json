@@ -28,7 +28,8 @@
     "order": 285,
     "resolution": "overridable",
     "title": "做梦器",
-    "description": "空闲时在后台给长期记忆做一轮维护：回顾、纠正、抽象、补料"
+    "description": "空闲时在后台给长期记忆做一轮维护：回顾、纠正、抽象、补料",
+    "toggleable": true
   },
   "engines": {
     "pneuma": ">=1.0.0 <2.0.0"

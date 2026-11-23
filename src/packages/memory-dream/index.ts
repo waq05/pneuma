@@ -12,7 +12,7 @@
  * @module dsc/plugins/memory-dream
  */
 import type { Plugin } from '@deepseek-ai/cordis'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DreamRecord } from '@pneuma/runtime/contract.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
@@ -105,13 +105,27 @@ function readLedger(): DreamLedger {
   return { version: 1, budget, records }
 }
 
-/** 写账本：写不进去也不抛——下一轮再试，不做梦本身不依赖这次写盘。 */
+/** 写账本：先写临时文件再 rename 覆盖，写不进去也不抛。 */
 function writeLedger(ledger: DreamLedger): void {
+  const target = dreamsFile()
+  let tmp: string | null = null
   try {
-    mkdirSync(dirname(dreamsFile()), { recursive: true })
-    writeFileSync(dreamsFile(), `${JSON.stringify(ledger, null, 2)}\n`, 'utf8')
+    mkdirSync(dirname(target), { recursive: true })
+    // 为什么不直接 writeFileSync 到目标：写到一半被进程杀掉会留半截 JSON，读侧按空账
+    // 处理 → 预算清零、当天轮数从头算。同目录 rename 是原子的，要么旧的要么新的。
+    tmp = `${target}.tmp-${String(process.pid)}-${String(Date.now())}`
+    writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8')
+    renameSync(tmp, target)
+    tmp = null
   } catch {
     // 磁盘满 / 目录被占：吞掉，别把一轮已经做完的梦变成失败
+    if (tmp !== null) {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        // 临时文件删不掉就留给下一轮覆盖
+      }
+    }
   }
 }
 
@@ -137,12 +151,16 @@ export const memoryDreamPlugin: Plugin.Object = {
   inject: ['session', 'llm', 'tools', 'memory', 'commands'],
   apply(ctx, passed) {
     let config = readConfig(passed)
-    /** 有会话在跑（`dsc/agent-status` 维护）：非空即忙。 */
+    /** 有会话在跑：`dsc/agent-status`、`dsc/turn-start/end` 一起维护，非空即忙。 */
     const working = new Set<string>()
     /** 在跑的那一轮的 agent：用户开口时用它打断。 */
     let activeAgent: MiniAgent | null = null
+    /** 在跑的那一轮的 dream 会话 id：别把它记进 `working`，也别让它被当成用户活动。 */
+    let activeSessionId: string | null = null
     /** 进程内布尔锁：同一个进程不并发两轮做梦。 */
     let running = false
+    /** 插件已卸载：还在飞的那一轮回来时不再写账本、不再往对话里发话。 */
+    let disposed = false
 
     const isBusy = (): boolean => working.size > 0
 
@@ -173,8 +191,9 @@ export const memoryDreamPlugin: Plugin.Object = {
      *                 结果与拒绝理由都直接回给用户（后台自动跑的那轮不打扰人，除非失败）。
      */
     const startDream = (manual: boolean): void => {
+      if (disposed) return
       if (!config.enabled) {
-        if (manual) ctx.emit('dsc/notice', '做梦器现在是关着的（plugins.json 里 memory-dream 的 dreamEnabled = false）')
+        if (manual) ctx.emit('dsc/notice', '做梦器现在是关着的（插件中心 → 做梦器 里可以打开）')
         return
       }
       if (running) {
@@ -195,9 +214,20 @@ export const memoryDreamPlugin: Plugin.Object = {
         maxMs: config.dreamSeconds * 1000,
         onAgent: (agent) => {
           activeAgent = agent
+          // 上一轮收工（agent 为 null）时，把它那条 dream 会话从忙集合里摘掉：正常路径
+          // 它根本不会进来（runner 不发总线事件），但审批等其它路径可能记过一笔，留着
+          // 就会让 `isBusy()` 永远为真、之后每一轮都被拒（M1 复审的泄漏）。
+          if (agent === null) {
+            if (activeSessionId !== null) working.delete(activeSessionId)
+            activeSessionId = null
+            return
+          }
+          activeSessionId = agent.sessionId
         },
       })
         .then((record) => {
+          // 插件已经卸载：这一轮不做梦的账了，也不再往对话流里发话。
+          if (disposed) return
           recordDream(record)
           // 预算记账在账本写完之后：`settle` 的写回会先读旧账（含刚写的记录）再改预算。
           scheduler.settle(record.outcome)
@@ -210,33 +240,41 @@ export const memoryDreamPlugin: Plugin.Object = {
         })
         .catch((error: unknown) => {
           // runDream 自己兜住了所有异常；走到这里说明记账/收尾这一步炸了，别把锁留在原处。
+          if (disposed) return
           ctx.emit('dsc/notice', `做梦收尾时出错：${error instanceof Error ? error.message : String(error)}`)
         })
         .finally(() => {
           running = false
           activeAgent = null
+          activeSessionId = null
         })
     }
 
-    // ── 节拍：用户活动重置空闲计时 ────────────────────────────────────────────
-    // 只认「一轮对话结束」当作一次活动：回合进行中 busy 集合非空，本来也跑不了。
-    ctx.on('dsc/turn-end', () => {
-      if (!config.enabled) return
-      scheduler.touch()
-    })
-    // 跨会话运行状态：有会话在跑就不做梦（包含用户正在看的那条与后台 agent）。
-    ctx.on('dsc/agent-status', (payload: AgentStatusPayload) => {
-      if (payload.state === 'idle') working.delete(payload.sessionId)
-      else working.add(payload.sessionId)
-    })
-    // 用户回来了（开始新一轮对话）：正在跑的那一轮立刻停，半截日志留着，下一轮新文件重来。
-    ctx.on('dsc/turn-start', () => {
+    // ── 节拍：用户活动重置空闲计时，回合起止维护忙集合 ────────────────────────
+    // turn-start 记忙：后台队友不发 `dsc/agent-status`（它由 agent/审批/ask 发），只发
+    // turn-start/end——不在这里记，做梦会和正在干活的队友并发烧模型（M1 复审）。
+    ctx.on('dsc/turn-start', (payload) => {
+      // 载荷缺省（老式直接 emit / 探针）时按「只是用户活动」处理，别拿 undefined 去取字段。
+      if (payload !== undefined) working.add(payload.sessionId)
+      // 用户回来了（开始新一轮对话）：正在跑的那一轮立刻停，半截日志留着，下一轮新文件重来。
       try {
         activeAgent?.cancel()
       } catch {
         // 已经收工
       }
       if (config.enabled) scheduler.touch()
+    })
+    ctx.on('dsc/turn-end', (_reason, signal) => {
+      if (signal !== undefined) working.delete(signal.sessionId)
+      if (!config.enabled) return
+      scheduler.touch()
+    })
+    // 跨会话运行状态：审批卡等路径也会发；dream 会话自己那一条直接忽略——它没有对应的
+    // 收尾事件，记进来就永远删不掉，`isBusy()` 恒真、之后每一轮做梦都被拒。
+    ctx.on('dsc/agent-status', (payload: AgentStatusPayload) => {
+      if (activeSessionId !== null && payload.sessionId === activeSessionId) return
+      if (payload.state === 'idle') working.delete(payload.sessionId)
+      else working.add(payload.sessionId)
     })
 
     // ── /dream ───────────────────────────────────────────────────────────────
@@ -269,6 +307,9 @@ export const memoryDreamPlugin: Plugin.Object = {
     if (config.enabled) scheduler.start()
     ctx.effect(
       () => () => {
+        // 卸载之后还在飞的那一轮回来时不再写账本、不再往对话流里发话（见 startDream 的
+        // `.then`）：否则插件的行都摘了，对话里还会冒出一条做梦结果。
+        disposed = true
         scheduler.stop()
         try {
           activeAgent?.cancel()

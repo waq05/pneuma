@@ -9,8 +9,13 @@
  * 也不进 `session_search` 的索引（索引只扫 `sessions/` 与几个归档目录）。
  *
  * 收尾的硬要求（写在这里，改的人别漏）：不管成功、跳过、被打断还是出错，都要
- * `session.close()` + `memory.endDream()`。`endDream` 漏了，「做梦进行中」标记会一直挂着，
- * 之后所有记忆写入都被当成做梦写入（用户再也收不到过期提醒）。
+ * `session.close()` + `memory.endDream()`。`endDream` 漏了，状态会一直停在「上一轮正在
+ * 做梦」；用户会话不会因此被误当成做梦写入（`isDreaming` 按会话 id 精确匹配），但 M2 的
+ * 候选键集跟着驻留，而且下一轮 `beginDream` 之前没人确认上一轮真的收工了。
+ *
+ * 一轮什么时候算结束：`turn/end` 只记原因，不在这里结算——它发出时循环的 `finally`
+ * （git 聚合等）还没跑完，那时就关会话有竞态。正常收工等 `onIdle`（循环彻底闲下来才调）；
+ * 墙钟到点与宽限超时是兜底，防「工具/流不吃 abort」时一轮永远挂着。
  *
  * @module dsc/plugins/memory-dream/runner
  */
@@ -31,8 +36,16 @@ import { dreamPrompt, dreamSystemPrompt } from './prompt.js'
 /** dream 会话文件留最近多少条：更老的删掉，不做无上限的历史。 */
 export const DREAM_SESSION_FILES_KEEP = 30
 
-/** 做梦轮允许模型用的工具名。 */
-const DREAM_TOOL_ALLOW = new Set(['memory', 'wiki', 'session_search', 'read', 'grep'])
+/** 会话文件旁的锁锚点后缀（`src/core/os-lock.ts` 的 `LOCK_SUFFIX`，这里不 import 它）。 */
+const LOCK_SUFFIX = '.lock'
+
+/**
+ * 做梦轮允许模型用的工具名。
+ *
+ * 不含 `wiki`：知识库工具到 M5 才有，现在写进来只是让工具目录与守卫名单对不上。
+ * M5 加工具时和提示词一起补。
+ */
+const DREAM_TOOL_ALLOW = new Set(['memory', 'session_search', 'read', 'grep'])
 
 /**
  * 做梦守卫：只放行白名单，其余当场拒。
@@ -75,7 +88,7 @@ export interface DreamRunDeps {
   dreamsDir?(): string
 }
 
-/** 一个能从外面 resolve 的 Promise（等 `turn/end`）。 */
+/** 一个能从外面 resolve 的 Promise（这一轮到底算收了没有，见模块头的三条结算路径）。 */
 function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((settle) => {
@@ -103,16 +116,22 @@ function workspaceSlug(cwd: string): string {
   return flat === '' ? 'root' : flat.slice(0, 48)
 }
 
-/** 只留最近 keep 条 dream 会话文件；删不掉的不影响这一轮。 */
+/**
+ * 只留最近 keep 条 dream 会话文件，顺带清掉它们的锁锚点与孤儿锁；删不掉的不影响这一轮。
+ *
+ * 为什么必须连着 `.lock` 一起删：会话文件旁的锁锚点由 `core/os-lock.ts` 刻意不 unlink
+ *（POSIX flock 语义要求文件一直在），只截 `.jsonl` 的话每做一轮梦就永久多一个 lock
+ * 文件——日志停在 30 条，锁却一直涨。
+ */
 function trimDreamFiles(dir: string, keep: number): void {
   let names: string[]
   try {
-    names = readdirSync(dir).filter((name) => name.endsWith('.jsonl'))
+    names = readdirSync(dir)
   } catch {
     return
   }
-  if (names.length <= keep) return
   const rows = names
+    .filter((name) => name.endsWith('.jsonl'))
     .map((name) => {
       try {
         return { name, at: statSync(join(dir, name)).mtimeMs }
@@ -121,11 +140,24 @@ function trimDreamFiles(dir: string, keep: number): void {
       }
     })
     .sort((a, b) => b.at - a.at)
+  const kept = new Set(rows.slice(0, keep).map((row) => row.name))
   for (const row of rows.slice(keep)) {
+    for (const name of [row.name, `${row.name}${LOCK_SUFFIX}`]) {
+      try {
+        rmSync(join(dir, name), { force: true })
+      } catch {
+        // 删不掉就留着：多一份旧日志不碍事
+      }
+    }
+  }
+  // 孤儿锁：对应 `.jsonl` 已经不在了（老版本只删 jsonl 留下的那些），一并清掉。
+  for (const name of names) {
+    if (!name.endsWith(LOCK_SUFFIX)) continue
+    if (kept.has(name.slice(0, -LOCK_SUFFIX.length))) continue
     try {
-      rmSync(join(dir, row.name), { force: true })
+      rmSync(join(dir, name), { force: true })
     } catch {
-      // 删不掉就留着：多一份旧日志不碍事
+      // 同上
     }
   }
 }
@@ -154,6 +186,7 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
   let session: Session | null = null
   let agent: MiniAgent | null = null
   let wallTimer: ReturnType<typeof setTimeout> | null = null
+  let graceTimer: ReturnType<typeof setTimeout> | null = null
   /** 「做梦进行中」标记置上了没有：只有置上了才需要清。 */
   let dreaming = false
 
@@ -172,6 +205,13 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     }
 
     const finished = deferred<'completed' | 'aborted' | 'error'>()
+    /**
+     * `turn/end` 报上来的收尾原因：这里只记不结算。
+     *
+     * 为什么不拿它当结算点：`turn/end` 发出时循环的 `finally`（收件箱出账、git 聚合）还没
+     * 跑完，那一刻 `session.close()` 会和还在跑的收尾动作抢状态。真正的结算点是 `onIdle`。
+     */
+    let endReason: 'completed' | 'aborted' | 'error' | null = null
     const tools = (): ToolEntry[] => deps.services.tools.list().filter((tool) => DREAM_TOOL_ALLOW.has(tool.name))
     // 每来一次 usage 自增请求数；到预算就打断。打断后循环走 `aborted` 收尾，
     // 这一轮按「被打断」记账（不计失败）。
@@ -218,18 +258,37 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
             return
           }
           // 其余事件（message / delta / tool/result …）做梦不需要：不转发、不落界面。
-          if (event.type === 'turn/end') finished.resolve(event.reason)
+          if (event.type === 'turn/end') endReason = event.reason
+        },
+        // 循环彻底闲下来才调（runTurn 的 finally 跑完之后，见 loop.ts 的 enqueueTurn）：
+        // 正常收工以此结算，会话这时才关，不会和 git 聚合抢。
+        onIdle: () => {
+          finished.resolve(endReason ?? 'completed')
         },
         // 与主 agent 同一条缝：端点声明什么协议由 llm 服务派发。
         stream: (api, request, handlers) => deps.services.llm.stream(api, request, handlers),
       },
       dreamSession,
     )
-    deps.onAgent?.(agent)
+    try {
+      deps.onAgent?.(agent)
+    } catch {
+      // 插件侧的登记失败不该让这一轮起不来
+    }
     // 单轮墙钟上限：模型卡死时不能让「有 dream 在跑」的布尔锁一直挂着。
-    const timer = setTimeout(cancel, Math.max(1000, deps.maxMs))
-    timer.unref?.()
-    wallTimer = timer
+    // 到点先 cancel，再直接结算——工具/流不吃 abort 时 turn/end 与 onIdle 都可能永远不来。
+    const wall = setTimeout(() => {
+      cancel()
+      finished.resolve('aborted')
+    }, Math.max(1000, deps.maxMs))
+    wall.unref?.()
+    wallTimer = wall
+    // 宽限兜底：cancel 之后正常几秒内就会收尾；15 秒还没消息说明有东西挂住了，不再等。
+    const grace = setTimeout(() => {
+      finished.resolve(endReason ?? 'aborted')
+    }, Math.max(1000, deps.maxMs) + 15_000)
+    grace.unref?.()
+    graceTimer = grace
     agent.followup(dreamPrompt(), undefined, 'notice')
     const reason = await finished.promise
     record.outcome = reason === 'completed' ? 'done' : reason === 'aborted' ? 'aborted' : 'failed'
@@ -239,14 +298,19 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     record.error = errText(error)
   } finally {
     // 顺序：先停 agent、再清标记、再关会话、最后清旧文件——任何一步抛错都不能挡住
-    // 后面的步骤（尤其是 endDream，漏了会污染之后每一轮记忆写入）。
+    // 后面的步骤（尤其是 endDream：标记不清，M2 的候选键集会跟着驻留到下一轮）。
     try {
       agent?.cancel()
     } catch {
       // 已经收摊
     }
     if (wallTimer !== null) clearTimeout(wallTimer)
-    deps.onAgent?.(null)
+    if (graceTimer !== null) clearTimeout(graceTimer)
+    try {
+      deps.onAgent?.(null)
+    } catch {
+      // 插件侧登记失败不影响收尾
+    }
     if (dreaming) {
       try {
         deps.services.memory.endDream()
