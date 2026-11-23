@@ -13,7 +13,7 @@
  * 的回归面。
  *
  * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充，16～20 钉 M2 的
- * 主回合降频与待沉淀队列语义，21～29 钉 M3 的核对候选、判定与出处台账）：
+ * 主回合降频与待沉淀队列语义，21～31 钉 M3 的核对候选、判定与出处台账）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
@@ -82,6 +82,11 @@
  *  29. 复审 R2 回归：global 与 workspace 各一条**完全同正文**时，`verdicts` 不带 `target`
  *      被拒并列出涉及的格子；带 `target: 'workspace'` 只判 workspace 那条，global 那条
  *      仍在、`.verify.json` 只记 workspace 的 key。
+ *  30. 复审建议：corrected 的 `newKey` 回归——`content` 自带类型前缀（落盘后是双前缀）时，
+ *      `.verify.json` 的 entries 记的是**落盘后正文**的指纹，而不是把 `content` 再剥一层
+ *      前缀算出来的错位 key（`index.ts` 的 `newKeyOf` 从落盘结果里按正文全等取）。
+ *  31. 复审建议：`verdicts` 的 `target` 别名——`project` 映射到 `global` 能判定成功；
+ *      非法值（如 `wiki`）被拒且回执写明可选值（`aliasOf`，`index.ts` 的 `runVerdicts`）。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -98,6 +103,7 @@
  * @module dsc/scripts/memory-dream-test
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -353,6 +359,17 @@ function keyOf(target, text) {
   const entry = entries.find((item) => memoryLib.entryText(item) === text)
   assert.ok(entry !== undefined, `磁盘 ${target} 格里找不到正文「${text}」的条目`)
   return memoryLib.entryUsageKey(target, entry)
+}
+
+/**
+ * 用 node:crypto **独立**算条目指纹（`entryUsageKey` 的口径：`sha1('<target>\u0000<正文>')`
+ * 前 16 位）。第 22/30 条的 newKey 回归专用：要钉的是「实现记下来的指纹是不是这把尺子」，
+ * 借被测函数来算等于自己证明自己。
+ *
+ * 注意传进来的必须是**落盘后条目的正文**（`entryText` 剥掉一层类型前缀之后的那份）。
+ */
+function sha1Key(target, text) {
+  return createHash('sha1').update(`${target}\u0000${text}`).digest('hex').slice(0, 16)
 }
 
 /** dream 会话文件写完了没有：能读到、末行完整、每行都是合法 JSON。 */
@@ -1684,7 +1701,7 @@ await assertion(20, '复盘默认关：配置读出 false、满轮数不起复�
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 八、M3 核对候选、判定与出处台账（第 21～29 条）
+ * 八、M3 核对候选、判定与出处台账（第 21～31 条）
  *
  * 这一节全部走「真 memory 插件 + 真 beginDream/endDream/memory 工具 + 假模型」：
  * 候选是插件按真盘算的，判定经真工具的 `verdicts` 分支落盘，台账由真 endDream 写。
@@ -1803,7 +1820,7 @@ await assertion(21, 'M3 候选：stale / dead-weight / fresh 各归一类、最�
 })
 
 // 22. 合法 quote 的 corrected 走到底：正文改写、.verify.json、出处台账、账本 verdicts、/dream list
-await assertion(22, '合法 quote 的 corrected：磁盘正文换成新正文、.verify.json 记 corrected、出处记 dream、账本 verdicts 与 /dream list 都能看到', async () => {
+await assertion(22, '合法 quote 的 corrected：磁盘正文换成新正文、.verify.json 记 corrected 与新正文指纹、出处记 dream、账本 verdicts 与 /dream list 都能看到', async () => {
   clock.now += 3_600_000
   resetHome()
   const mem = await mountMemory({ config: { feedbackOnly: false } })
@@ -1854,6 +1871,20 @@ await assertion(22, '合法 quote 的 corrected：磁盘正文换成新正文、
     assert.ok(history !== undefined, '.verify.json 的 history 应有 corrected 流水')
     assert.equal(history.text, newText, 'history 的 text 应是纠正后的新正文')
     assert.equal(history.quote, quote, 'history 应记下这次用的引文')
+    // ②b newKey 回归（复审建议，保护 R3 那处修复）：corrected 的 `entries` 必须记**新正文的
+    // 指纹**（brief §6.1：冷却期对改后的新正文也生效），而且这把指纹要与「按正文全等落盘」
+    // 同一把尺子。这里用 node:crypto 独立算，不借被测的 `entryUsageKey`。
+    // 注意：**原条目 key 不进 entries**——条目已被改写，原 key 再也算不到候选，记它只是死数据；
+    // brief §6.1 与开发单测（verify.spec.ts:249-269，corrected 只记 newKey）都是这个口径。
+    const originalKey = sha1Key('workspace', oldText)
+    const correctedKey = sha1Key('workspace', newText)
+    assert.notEqual(correctedKey, originalKey, '纠正后正文变了，新旧指纹必须不同')
+    assert.equal(
+      verify.entries[correctedKey]?.verdict,
+      'corrected',
+      `entries 应记新正文指纹 ${correctedKey} 为 corrected，实际 keys=${JSON.stringify(Object.keys(verify.entries))}`,
+    )
+    assert.equal(verify.entries[correctedKey]?.target, 'workspace', '新正文指纹的 target 应是 workspace')
     // ③ 出处台账：改写后的新条目记成做梦轮写的。
     const origins = readOrigins()
     const origin = Object.values(origins).find((item) => item.text === newText)
@@ -1873,7 +1904,7 @@ await assertion(22, '合法 quote 的 corrected：磁盘正文换成新正文、
       listText.includes('核对：确认 0 · 纠正 1 · 删除 0'),
       `/dream list 应显示这一轮的核对计数，实际「${listText.slice(0, 200)}」`,
     )
-    return `正文改为「${newText}」；.verify.json 记 corrected（history 带 quote）；.origin.json 记 dream 来源；账本 verdicts=纠正 1；/dream list 显示「核对：确认 0 · 纠正 1 · 删除 0」`
+    return `正文改为「${newText}」；.verify.json 记 corrected（history 带 quote）且 entries 有独立算出的新正文指纹；.origin.json 记 dream 来源；账本 verdicts=纠正 1；/dream list 显示「核对：确认 0 · 纠正 1 · 删除 0」`
   } finally {
     await handle.cleanup()
     await mem.cleanup()
@@ -2258,6 +2289,140 @@ await assertion(29, 'R2 回归：global 与 workspace 同一条正文时，verdi
     assert.equal(history.length, 1, 'history 只应有一条判定流水')
     assert.equal(history[0]?.target, 'workspace', `history 的 target 应是 workspace，实际 ${String(history[0]?.target)}`)
     return `两格同正文都在候选；不带 target→「请带 target 指明哪一格」（列出全局、本工作区）；带 target=workspace→确认 1 条，global 仍在、.verify.json 只有 workspace 的 key`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 八·三、M3 复审建议补测（第 30～31 条）
+ *
+ * 复审「必须改 0 条」后给的两条建议：newKey 落盘口径的回归保护、`target` 别名的可用性。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 30. 复审建议：corrected 的 newKey 回归（content 自带类型前缀时不能算错位）
+await assertion(30, 'corrected 的 newKey 回归：content 自带类型前缀时，entries 记的是落盘后正文的指纹，不是把 content 再剥一层前缀算出的错位 key', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const seedText = '构建一律用 pnpm（newKey 种子）'
+  const seeded = mem.service.write([{ target: 'workspace', action: 'add', type: 'feedback', content: seedText }], workspace)
+  assert.equal(seeded.ok, true, `feedback 种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  // content 自己带 `[feedback] ` 前缀：落盘后是 `[feedback] [feedback] …`，entryText 只剥一层，
+  // 于是「落盘后正文」= content；旧实现 `entryUsageKey(target, content)` 会把 content 再剥一层，
+  // 算出另一把 key（就是这条断言要钉的错位）。
+  const content = '[feedback] 构建一律用 pnpm，Node 24 也支持'
+  const quote = '构建一律用 pnpm'
+  const buggyText = content.replace(/^\[(?:fact|feedback|reference)\]\s*/iu, '')
+  const expectedNewKey = sha1Key('workspace', content)
+  const buggyKey = sha1Key('workspace', buggyText)
+  assert.notEqual(expectedNewKey, buggyKey, '这个场景里「落盘后正文」与「content 剥前缀」必须是两把不同的 key，否则测不到错位')
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-newkey-prefix', { verdicts: [{ old_text: seedText, verdict: 'corrected', content, quote }] }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const brief = captured.captured.brief
+    assert.ok(
+      brief?.candidates.some((candidate) => candidate.text === seedText),
+      'feedback 种子应进这一轮的候选（否则 corrected 没有合法目标）',
+    )
+    const toolText = String(toolRowOf(rows, 'call-newkey-prefix').text)
+    assert.match(toolText, /核对完成：确认 0 条、纠正 1 条、删除 0 条/u, `判定回执应报纠正 1 条，实际「${toolText.slice(0, 140)}」`)
+    const verify = readVerifyLedger()
+    assert.ok(verify !== null, '.verify.json 应已落盘')
+    assert.equal(
+      verify.entries[expectedNewKey]?.verdict,
+      'corrected',
+      `entries 应记落盘后正文的指纹 ${expectedNewKey} 为 corrected，实际 keys=${JSON.stringify(Object.keys(verify.entries))}`,
+    )
+    assert.equal(
+      verify.entries[buggyKey],
+      undefined,
+      `不该记「content 再剥一层前缀」算出的错位 key ${buggyKey}，实际 keys=${JSON.stringify(Object.keys(verify.entries))}`,
+    )
+    assert.deepEqual(
+      Object.keys(verify.entries),
+      [expectedNewKey],
+      'corrected 只该记新正文这一条（brief §6.1；原条目 key 不进 entries）',
+    )
+    const history = verify.history.filter((item) => item.verdict === 'corrected')
+    assert.equal(history.length, 1, 'corrected 应只有一条流水（旧实现错位时新 key 取不到，可能连这条都没有）')
+    assert.equal(history[0]?.text, content, 'history 的 text 应是 corrected 的 content 原文')
+    // 盘上确实落成了 `[feedback] [feedback] …`：剥一层前缀后的正文等于 content。
+    const landed = mem.service.cells(workspace).flatMap((cell) => cell.entries)
+    assert.ok(
+      landed.some((entry) => memoryLib.entryText(entry) === content),
+      `磁盘上应有「剥一层前缀后正文等于 content」的新条目，实际 ${JSON.stringify(landed)}`,
+    )
+    return `content 自带 [feedback] 前缀：entries 记落盘正文指纹 ${expectedNewKey}（corrected），没有记错位 key ${buggyKey}；history 一条、盘上正文全等`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 31. 复审建议：verdicts 的 target 别名与非法值
+await assertion(31, 'verdicts 的 target 别名：target=project 映射到 global 能判定成功；非法 target=wiki 被拒且回执写明可选值', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const globalText = '全局事实：提交信息用中文写'
+  const seeded = mem.service.write([{ target: 'global', action: 'add', content: globalText }], workspace)
+  assert.equal(seeded.ok, true, `global 种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-alias-project', { verdicts: [{ old_text: globalText, target: 'project', verdict: 'confirmed' }] }),
+      memoryStep('call-alias-invalid', { verdicts: [{ old_text: globalText, target: 'wiki', verdict: 'confirmed' }] }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const brief = captured.captured.brief
+    assert.ok(
+      brief?.candidates.some((candidate) => candidate.target === 'global' && candidate.text === globalText),
+      'global 种子应进这一轮的候选',
+    )
+    const aliasText = String(toolRowOf(rows, 'call-alias-project').text)
+    assert.match(
+      aliasText,
+      /核对完成：确认 1 条、纠正 0 条、删除 0 条/u,
+      `target=project 应映射到 global 并判定成功，实际「${aliasText.slice(0, 160)}」`,
+    )
+    const invalidText = String(toolRowOf(rows, 'call-alias-invalid').text)
+    assert.match(
+      invalidText,
+      /target 取 memory \| user \| workspace/u,
+      `非法 target 应被拒并写明可选值（memory | user | workspace），实际「${invalidText.slice(0, 160)}」`,
+    )
+    const verify = readVerifyLedger()
+    assert.ok(verify !== null, '.verify.json 应已落盘')
+    const keys = Object.keys(verify.entries)
+    const globalKey = sha1Key('global', globalText)
+    assert.deepEqual(keys, [globalKey], `.verify.json 应只记归一后 global 那条（别名字段不改变 key），实际 ${JSON.stringify(keys)}`)
+    assert.equal(verify.entries[globalKey]?.verdict, 'confirmed', '别名判定成功后应记 confirmed')
+    assert.equal(verify.entries[globalKey]?.target, 'global', '别名 project 应归一成 global 落台账')
+    const history = verify.history.filter((item) => item.text === globalText)
+    assert.equal(history.length, 1, '只有被接受的那一条应进 history，非法 target 那次不该落')
+    assert.equal(history[0]?.target, 'global', `history 的 target 应是 global，实际 ${String(history[0]?.target)}`)
+    return `target=project→映射 global，判定「确认 1 条」并在 .verify.json 记 global 的 key；target=wiki→拒收「target 取 memory | user | workspace」；两格条目都没被动`
   } finally {
     await handle.cleanup()
     await mem.cleanup()
