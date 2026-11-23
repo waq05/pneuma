@@ -170,6 +170,8 @@ function readConfig(): MemoryConfig {
     pruneEnabled: flag(raw.pruneEnabled, DEFAULT_MEMORY_CONFIG.pruneEnabled),
     // 0 = 只要没被引用过就移；上限 3650 天（十年）等于关掉陈旧判定
     pruneAfterDays: clamp(raw.pruneAfterDays, 0, 3650, DEFAULT_MEMORY_CONFIG.pruneAfterDays),
+    // 一格用到这个百分比才允许降级成指针；0 = 关掉降级（指针对换的 replace 一律拒）
+    demoteAtPercent: clamp(raw.demoteAtPercent, 0, 100, DEFAULT_MEMORY_CONFIG.demoteAtPercent),
     maxIndexLines: clamp(raw.maxIndexLines, 20, 2000, DEFAULT_MEMORY_CONFIG.maxIndexLines),
     maxIndexChars: clamp(raw.maxIndexChars, 2000, 200_000, DEFAULT_MEMORY_CONFIG.maxIndexChars),
   }

@@ -5,6 +5,7 @@
  *   global/MEMORY.md            跨项目都成立的事实（2200 字上限）
  *   global/USER.md              用户本人的偏好与习惯（1375 字上限）
  *   workspaces/<键>/MEMORY.md   只属于这个仓库的事实（2200 字上限）
+ *   notes/<slug>.md             指针降级搬进来的旧正文（不进注入，模型用 `read` 按需取）
  *
  * 一格就是一个文件，里面用单独一行的 `§` 隔开条目。为什么不用 JSON：用户会直接用
  * 编辑器改这些文件，纯文本改起来没有心智负担，模型也读得懂。
@@ -23,6 +24,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileS
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
+import { DEFAULT_DEMOTE_AT_PERCENT, DEMOTE_MIN_CHARS, notesFileOf, parsePointer, POINTER_VERB, writeNotesBody } from './memory-demote.js'
 import type {
   MemoryCell,
   MemoryConfig,
@@ -111,6 +113,8 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   reviewEnabled: false,
   pruneEnabled: true,
   pruneAfterDays: 60,
+  // 一格用到 90% 才允许把长条目降级成指针（0 = 关；见 `memory-demote.ts`）。
+  demoteAtPercent: DEFAULT_DEMOTE_AT_PERCENT,
   maxIndexLines: 200,
   maxIndexChars: 25_000,
 }
@@ -339,16 +343,32 @@ function limitsOf(limits: Partial<Record<MemoryTarget, number>> | undefined): Re
   return merged
 }
 
+/** 一条被降级成指针的条目：旧正文要搬到哪里、搬什么。 */
+export interface DemotedEntry {
+  /** 这一条在哪一格。 */
+  target: MemoryTarget
+  /** `notes/<slug>.md` 的文件名主干。 */
+  slug: string
+  /** 搬进 notes 的正文（原条目的正文，已去掉类型前缀）。 */
+  body: string
+  /** notes 文件的绝对路径。 */
+  file: string
+}
+
 /** 把一批操作套在现有条目上得到最终状态；不对就带原因回来。 */
 function planOperations(
   operations: readonly MemoryOperation[],
   cells: ReadonlyMap<MemoryTarget, MemoryCell>,
   limits: Record<MemoryTarget, number>,
   options: WriteOptions,
-): { ok: true; notes: string[]; next: Map<MemoryTarget, string[]> } | { ok: false; error: string } {
+): { ok: true; notes: string[]; next: Map<MemoryTarget, string[]>; demoted: DemotedEntry[] } | { ok: false; error: string } {
   const next = new Map<MemoryTarget, string[]>()
   for (const [target, cell] of cells) next.set(target, [...cell.entries])
   const notes: string[] = []
+  /** 这一批要搬进 notes 的旧正文：写盘前先全部校验通过，任何一条不对整批不写。 */
+  const demoted: DemotedEntry[] = []
+  /** 这一批已经点名的 slug：两处指同一个 notes 文件就拒（一次只能降一条）。 */
+  const demotedSlugs = new Set<string>()
 
   for (const op of operations) {
     const cell = cells.get(op.target)
@@ -404,8 +424,46 @@ function planOperations(
     if (content === '') return { ok: false, error: '替换记忆得给出新内容' }
     const reason = scanThreat(content)
     if (reason !== '') return { ok: false, error: `这条记忆没通过安检：${reason}` }
+    // M4 指针降级：替换的新正文写成一行指针时，旧正文搬进 `notes/`，格子里只留指针行。
+    // 每条不满足都整批拒——applyMemoryOperations 的口径是「要么全成、要么全败」。
+    const pointer = parsePointer(content)
+    if (pointer !== null) {
+      if (pointer.kind === 'wiki') {
+        return { ok: false, error: `知识库页面到 M5 才有，别指 wiki/；用「${POINTER_VERB} notes/<文件名>.md —— <摘要>」` }
+      }
+      const percent = Number.isFinite(options.demoteAtPercent)
+        ? Math.min(Math.max(Math.round(options.demoteAtPercent as number), 0), 100)
+        : DEFAULT_DEMOTE_AT_PERCENT
+      if (percent === 0) return { ok: false, error: '指针降级在设置里关着（demoteAtPercent = 0）' }
+      // 额度按读取这一格时的现状算：降级是给紧额度用的，没到线就别动。
+      const usedPercent = cell.limit > 0 ? (cell.used / cell.limit) * 100 : 0
+      if (usedPercent < percent) {
+        return {
+          ok: false,
+          error: `「${TARGET_LABELS[op.target]}」只用了 ${String(Math.round(usedPercent))}%，还没到降级线 ${String(percent)}%；先别降级`,
+        }
+      }
+      const oldBody = entryText(list[index] as string)
+      if (parsePointer(oldBody) !== null) return { ok: false, error: '这条已经是指针了，不用再降级' }
+      if (oldBody.length < DEMOTE_MIN_CHARS) {
+        return { ok: false, error: `这条只有 ${String(oldBody.length)} 字，降级省不下额度，别降` }
+      }
+      if (!oldBody.includes(pointer.summary)) {
+        return { ok: false, error: `指针的摘要要原样取自这条正文：「${pointer.summary}」在原文里找不到` }
+      }
+      if (demotedSlugs.has(pointer.slug)) {
+        return { ok: false, error: `这一批里有两处都指向 notes/${pointer.slug}.md，一次只能降一条` }
+      }
+      demotedSlugs.add(pointer.slug)
+      list[index] = formatEntry(op.type ?? entryType(list[index] as string), content)
+      demoted.push({ target: op.target, slug: pointer.slug, body: oldBody, file: notesFileOf(pointer.slug) })
+      notes.push(`已降级成指针（正文在 notes/${pointer.slug}.md）`)
+      continue
+    }
     // 不填类型时沿用原条目的类型：改写正文不该顺手把「反馈」降级成「事实」。
-    list[index] = formatEntry(op.type ?? entryType(hits[0] as string), content)
+    // 用 `list[index]`（真正被选中的那条）而不是 `hits[0]`：嵌套条目按全等选中另一条时，
+    // `hits[0]` 可能是前面那条更长的条目，类型就会取错（M3 遗留 bug，M4 修正）。
+    list[index] = formatEntry(op.type ?? entryType(list[index] as string), content)
     notes.push('已改写')
   }
 
@@ -423,7 +481,7 @@ function planOperations(
       }
     }
   }
-  return { ok: true, notes, next }
+  return { ok: true, notes, next, demoted }
 }
 
 /**
@@ -459,6 +517,15 @@ export function applyMemoryOperations(
 
   const planned = planOperations(operations, cells, limits, options)
   if (!planned.ok) return { ok: false, error: planned.error, notes: [], cells: [...cells.values()] }
+
+  // M4：先把要降级的旧正文落进 `notes/`，全部写成功才写格子。
+  // 反过来先写格子的话，notes 写失败就会留下「指针在、正文没了」——那才是真丢内容。
+  for (const item of planned.demoted) {
+    const written = writeNotesBody(item.slug, item.body)
+    if (!written.ok) {
+      return { ok: false, error: `没能降级成指针：${written.error ?? '写 notes 文件失败'}`, notes: [], cells: [...cells.values()] }
+    }
+  }
 
   try {
     for (const [target, list] of planned.next) {

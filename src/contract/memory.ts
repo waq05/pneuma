@@ -80,6 +80,11 @@ export interface MemoryConfig {
   pruneEnabled: boolean
   /** 多久没被引用（也没被用过）算陈旧，整理时移进归档区。0 = 只要没被引用就移。 */
   pruneAfterDays: number
+  /**
+   * 一格用到百分之多少开始允许「指针降级」：把长条目改写成一行动指针，正文搬进 `notes/`。
+   * 默认 90；填 0 等于关掉降级。
+   */
+  demoteAtPercent: number
   /** 注入时记忆栏的行数上限（超了截断并说明，不动磁盘）。 */
   maxIndexLines: number
   /** 注入时记忆栏的字符数上限。 */
@@ -127,6 +132,8 @@ export interface WriteOptions {
    * （台账由调用方在落盘成功后记，见 `memory/index.ts`）。
    */
   origin?: WriteOrigin
+  /** 降级线（百分比）。不传按默认 90；0 = 关掉降级（指针形式的 replace 一律拒）。 */
+  demoteAtPercent?: number
 }
 
 /**
