@@ -12,11 +12,12 @@
  * §8（要断言的 10 条），以及 M1 复审后三个修复提交（`bbc764be` / `ccb0d60d` / `36a81978`）
  * 的回归面。
  *
- * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充）：
+ * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充，16～20 钉 M2 的
+ * 主回合降频与待沉淀队列语义）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
- *   4. 发给模型的工具名集合恰好等于白名单（`runner.ts:48` 的常量：memory /
+ *   4. 发给模型的工具名集合恰好等于白名单（`runner.ts:216` 的常量：memory /
  *      session_search / read / grep，共 4 个；M1 还没有 wiki）；
  *   5. 白名单外的工具调用被拒、理由写进工具结果（部分断言：正常接线下令牌表已经先过滤，
  *      实测走「未知工具」分支；另用 `gateAs` 桥接把真名递到守卫，钉住 `deny` 理由）；
@@ -25,16 +26,33 @@
  *   8. `$DSC_HOME/memory/dreams/` 超过 30 个文件时最旧的被删，正在写的这条还在；
  *   9. `dsc/agent-status` 报 working 时到点不触发；
  *  10. 当天 `count` 到 `dreamMaxPerDay` 后不再触发；
- *  11. 做梦写入不弹审批卡（`memory/index.ts:503` 按 `isDreaming` 放行）；做梦会话自己的
+ *  11. 做梦写入不弹审批卡（`memory/index.ts:635` 按 `isDreaming` 放行）；做梦会话自己的
  *      `dsc/agent-status{state:'awaiting-approval'}` 不进忙集合（`memory-dream/index.ts:274-278`），
- *      下一轮还能起；
+ *      下一轮还能起；反向对照用 `feedback` 直写（M2 起普通 `fact` 会被策略闸入队），
+ *      证明审批计数器真的接上了；
  *  12. 失败路径也一定调 `endDream`（`runner.ts:265-291` 的三条结算路径），且进程内
  *      `running` 锁已释放、下一轮 `/dream now` 不被拒；
  *  13. 日志截断时 `.lock` 锚点随 `.jsonl` 一起回收，老版本留下的孤儿锁被清（`runner.ts:126-163`）；
- *  14. 做梦会话连续写失败不污染普通会话的连续失败计数（`memory/index.ts:315`、`:447`、`:482-493`）；
- *  15. M1 硬边界（`memory/index.ts:388-403` 的 `dreamBoundaryOf`）：做梦轮禁 `add`、只准
- *      `replace`/`remove` 开工快照（`beginDream` 时的 `cells[].text`）里唯一命中的条目；
- *      快照外条目拒改、快照内条目可改，且边界判断在审批之前。
+ *  14. 做梦会话连续写失败不污染普通会话的连续失败计数（`memory/index.ts:381`、`:653`、`:744-748`）；
+ *      这条与降频策略无关，显式关掉 `feedbackOnly` 以免写入被排队；
+ *  15. 做梦边界（`memory/index.ts:459-504` 的 `dreamBoundaryOf`）：M2 起做梦轮禁「队列外」
+ *      `add`（队列内的 `add` 见第 19 条），`replace`/`remove` 只准动开工快照
+ *      （`beginDream` 时的 `cells[].text`）里唯一命中的条目；快照外条目拒改、快照内条目
+ *      可改、被拒的 `add` 没有进队列，且边界判断在审批之前；
+ *  16. 主回合 `add` 一条 `fact` 进待沉淀队列：回话含「待沉淀队列」、正文进 `.pending.json`、
+ *      记忆条目数不变（没落盘）；连撞 3 条之后第 4 条照样入队，且回话不出现失败熔断话术
+ *      （策略入队不碰 `failedWrites`，`memory/index.ts:602-629`）；
+ *  17. 三条直写通道还在：`feedback`、`remove`、用户明确说「记住」的 `explicit` 轮次都直接
+ *      落盘、队列不增（`memory/index.ts:610-629`；`explicit` 靠假 ctx 的
+ *      `agent.sessionById` 交回会话消息）；
+ *  18. 队列三条硬约束经真插件暴露：上限 200 且淘汰最老的、同正文去重留最新、超过 30 天剔除
+ *      （`memory-pending.ts:89-103` 的 `normalizePending`）；
+ *  19. 做梦端到端消化队列：`beginDream` 把队列发给模型，`add` 命中后真落盘并从队列删掉，
+ *      没命中的留着；系统提示含【待沉淀队列】段与两条正文，不含内部 id
+ *      （`memory-dream/prompt.ts:55-60`、`memory/index.ts:665-667`）；
+ *  20. 自动复盘默认关（`memory.ts:110-111` 的 `reviewEnabled: false`）：配置读出 false，
+ *      用户发言满 `reviewEveryTurns` 轮也不起复盘；显式开 true 后节拍器能触发
+ *      （`memory/index.ts:1272-1281`）。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -199,6 +217,50 @@ function readUsageRows() {
   } catch {
     return []
   }
+}
+
+/**
+ * `$DSC_HOME/memory/workspaces/` 下唯一的工作区目录。
+ *
+ * 队列文件落在「按 cwd 折出来的键」目录里（`memory-pending.ts:43-45`），探针不重复实现
+ * `workspaceKey` 的折名规则（那等于把被测代码抄一份），改从真实产物反查：每场都先
+ * `resetHome()`，所以这里最多只有一个目录；有写入之后它一定存在。
+ */
+function workspaceMemoryDir() {
+  const base = homePath('memory', 'workspaces')
+  if (!existsSync(base)) return null
+  const dirs = readdirSync(base).filter((name) => existsSync(join(base, name)))
+  assert.ok(dirs.length <= 1, `workspaces 下应只有一个工作区目录，实际 ${dirs.join(', ')}`)
+  return dirs.length === 0 ? null : join(base, dirs[0])
+}
+
+/** 队列条目（`.pending.json` 的 `items`）；文件不存在/坏掉/还没建目录都返回 null。 */
+function readPendingItems() {
+  const dir = workspaceMemoryDir()
+  if (dir === null) return null
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, '.pending.json'), 'utf8'))
+    return Array.isArray(raw?.items) ? raw.items : null
+  } catch {
+    return null
+  }
+}
+
+/** 队列条目数：没文件等于 0 条（与 `memory-pending.ts` 的「读不到当空队列」同口径）。 */
+function pendingCount() {
+  return readPendingItems()?.length ?? 0
+}
+
+/** 直接覆盖写整份队列，造第 18 条要预置的 205 条 / 同正文 / 31 天前条目。 */
+function writePendingItems(items) {
+  const dir = workspaceMemoryDir()
+  assert.ok(dir !== null, '工作区目录还没建出来，没法预置队列（先用真插件入队一条或写一条记忆）')
+  writeFileSync(join(dir, '.pending.json'), `${JSON.stringify({ version: 1, items }, null, 2)}\n`, 'utf8')
+}
+
+/** 手造一条队列项：形状对齐 `memory-pending.ts:48-63` 的 `isPendingItem` 校验口径。 */
+function pendingItemOf(id, content, at, target = 'workspace', type = 'fact') {
+  return { id, at, target, type, content, sessionId: 'probe-user-session', reason: 'write-policy' }
 }
 
 /** dream 会话文件写完了没有：能读到、末行完整、每行都是合法 JSON。 */
@@ -455,11 +517,20 @@ function writePluginsFile(entries) {
 }
 
 /**
- * 挂真 `memory` 插件：第 11、14 条要真 `memory` 工具与真 `beginDream/endDream`。
+ * 挂真 `memory` 插件：第 11、14 条要真 `memory` 工具与真 `beginDream/endDream`，
+ * 第 16～20 条要真策略闸、真队列与真复盘节拍器。
  *
  * 只把它碰到的服务面用 seed 递进去：`approval.decide` 装个计数器（第 11 条断言做梦写入
- * 根本不问它），`session.current()` 指向探针工作区，`prompt.registerProjection` 给空实现
- * （探针不跑投影链），`on`/`emit` 接到自己的小总线上。
+ * 根本不问它），`session.current()` 指向探针工作区（`messages` 给复盘/隐式反馈用），
+ * `agent.followup` 计数（第 20 条据此断言复盘起没起），`agent.sessionById` 交回
+ * 第 17 条造的会话（`explicit` 判定靠它读「用户最后一句说没说记住」），
+ * `prompt.registerProjection` 给空实现（探针不跑投影链），`on`/`emit` 接到自己的小总线上。
+ *
+ * @param {object} [options]
+ * @param {object} [options.config] 写进临时 `plugins.json` 的 memory 配置。
+ * @param {string} [options.sessionId] `session.current()` 报的会话 id。
+ * @param {Array<object>} [options.messages] `session.current()` 交回的会话消息（复盘节拍要看）。
+ * @param {Record<string, object>} [options.sessions] `agent.sessionById` 能查到的会话表。
  */
 async function mountMemory(options = {}) {
   writePluginsFile([{ file: 'memory', config: options.config ?? {} }])
@@ -471,19 +542,30 @@ async function mountMemory(options = {}) {
       return 'approve'
     },
   }
+  /** 复盘那一轮 `ctx.agent.followup(prompt, …)` 的每次调用参数（第 20 条取它断言）。 */
+  const followups = []
+  const sessions = options.sessions ?? {}
+  const messages = options.messages ?? []
   const seed = {
-    session: { current: () => ({ meta: { id: options.sessionId ?? 'probe-user-session', cwd: workspace } }) },
+    session: { current: () => ({ meta: { id: options.sessionId ?? 'probe-user-session', cwd: workspace }, messages }) },
     on: (name, handler) => bus.on(name, handler),
     emit: (name, payload) => bus.emit(name, payload),
     approval,
-    // 自动复盘那一轮会调 followup；探针不触发复盘，留个空实现免得接线一响就崩。
-    agent: { followup() {} },
+    agent: {
+      followup(...args) {
+        followups.push(args)
+      },
+      sessionById(id) {
+        return sessions[id]
+      },
+    },
     prompt: { register: () => () => {}, registerProjection: () => () => {} },
   }
   const mounted = await mountPlugin('memory', { seed })
   return {
     bus,
     approval,
+    followups,
     service: mounted.captured.services.memory,
     tool: mounted.captured.tools.get('memory'),
     async cleanup() {
@@ -491,6 +573,11 @@ async function mountMemory(options = {}) {
       await realDelay(10)
     },
   }
+}
+
+/** 以普通用户会话身份调一次真 `memory` 工具（第 16～19 条走这条路径）。 */
+async function runUserMemory(mem, args, sessionId = 'probe-user-session') {
+  return String(await mem.tool.run(args, { sessionId, cwd: workspace }))
 }
 
 /** 跑一次 `/dream now`（走真命令注册面），返回这次全部提示行。 */
@@ -563,7 +650,7 @@ process.on('exit', () => {
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 六、15 条断言
+ * 六、20 条断言
  * ──────────────────────────────────────────────────────────────────────────── */
 
 let passed = 0
@@ -893,9 +980,12 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
     assert.equal(endDreamCalls.value, 1, '这一轮收尾应调一次 endDream')
     // 反向对照：同一个 writeApproval=true 的配置，普通会话写入必须问一次审批——证明计数
     // 真接上了，上面那个 0 是 `isDreaming` 放的，不是审批面根本没通。
+    // 用 `type: 'feedback'`：M2 起普通会话的 fact 会被策略闸排进待沉淀队列（见第 16 条），
+    // 根本走不到审批与落盘；feedback 仍在直写通道里（`memory/index.ts:610-629`），
+    // 验的仍是「审批计数器真接上了」，与降频策略无关。
     const control = String(
       await mem.tool.run(
-        { target: 'workspace', action: 'add', content: '普通会话写入：应当弹审批' },
+        { target: 'workspace', action: 'add', type: 'feedback', content: '普通会话写入：应当弹审批' },
         { sessionId: 'probe-user-session', cwd: workspace },
       ),
     )
@@ -1004,13 +1094,15 @@ await assertion(13, '锁锚点随日志一起回收，孤儿 .lock 被清掉', a
 await assertion(14, '做梦会话连续写失败不污染普通会话的失败计数', async () => {
   clock.now += 3_600_000
   resetHome()
-  const mem = await mountMemory({})
+  // 这条验的是「失败计数按会话隔离」，与 M2 降频策略无关：显式关掉 `feedbackOnly`，
+  // 让后面的合格写入走直写通道，否则普通会话的 fact add 会被排进待沉淀队列（见第 16 条）。
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
   assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
   try {
     const dreamScope = { sessionId: 'probe-dream-session', cwd: workspace }
     let lastFailure = ''
     for (let round = 0; round < 3; round += 1) {
-      // replace 定位不到旧条目 → 真写入失败，走 `memory/index.ts:482-483` 的失败计数。
+      // replace 定位不到旧条目 → 真写入失败，走 `memory/index.ts:652-654` 的失败计数。
       const out = String(
         await mem.tool.run({ target: 'memory', action: 'replace', old_text: '不存在的旧条目', content: '替换内容' }, dreamScope),
       )
@@ -1041,16 +1133,21 @@ await assertion(14, '做梦会话连续写失败不污染普通会话的失败�
   }
 })
 
-// 15. 做梦轮禁新增，且只能动开工快照里的条目（M1 硬边界，memory/index.ts:388-403）
-await assertion(15, '做梦轮禁新增，且只能动开工快照里的条目', async () => {
+// 15. 做梦轮禁「队列外」新增，且只能动开工快照里的条目（M2 边界，memory/index.ts:459-504）
+await assertion(15, '做梦轮禁队列外新增，且只能动开工快照里的条目', async () => {
   clock.now += 3_600_000
   resetHome()
-  const mem = await mountMemory({ config: { writeApproval: true } })
+  // 这条验的是做梦边界，不是降频：显式关掉 `feedbackOnly`，免得下面「开工后普通会话写入」
+  // 被策略闸排进队列（那条要走直写通道才能证明「快照里没有开工后才写的条目」）。
+  const mem = await mountMemory({ config: { writeApproval: true, feedbackOnly: false } })
   assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
   /** 开工前就存在的种子：既让这一轮真跑起来，也做「快照内放行」的改写对象。 */
   const seedText = '探针边界种子：提交前先跑 node scripts/check-core.mjs'
   const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: seedText }], workspace)
   assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  // 预置一条队列事实：15a 要反向验证「被边界拒掉的 add 没有混进队列」。
+  const queuedText = '队列里的另一条事实：与这一轮的 add 无关'
+  writePendingItems([pendingItemOf('pend-15-base', queuedText, clock.now - 1000)])
   /** 工作区这一格现在的条目正文（断言「条目没变」用）。 */
   const entriesOf = () => mem.service.cells(workspace).flatMap((cell) => cell.entries)
   const baselineCount = entriesOf().length
@@ -1082,10 +1179,23 @@ await assertion(15, '做梦轮禁新增，且只能动开工快照里的条目',
     // 等这一轮的 finally 把端上的做梦状态收干净，再手动置下一次（否则会被迟到的 endDream 清掉）。
     await realDelay(30)
     assert.equal(record.outcome, 'done', `被边界拒一次后应能收尾，实际 ${String(record.outcome)}`)
-    assert.match(addOutput, /做梦轮不新增条目/u, `做梦轮 add 应被硬边界拒掉，实际「${addOutput.slice(0, 120)}」`)
+    // M2 的边界话术以 `dreamBoundaryOf` 的实际回话为准（`memory/index.ts:475-480`）。
+    assert.match(addOutput, /做梦轮只新增队列里的事实/u, `做梦轮队列外的 add 应被边界拒掉，实际「${addOutput.slice(0, 120)}」`)
     const afterAdd = entriesOf()
     assert.equal(afterAdd.length, baselineCount, `被拒的新增不该落盘：条目数 ${String(baselineCount)} → ${String(afterAdd.length)}`)
     assert.equal(afterAdd.some((entry) => entry.includes('做梦轮想偷偷新增的条目')), false, '被拒的新增内容不该出现在记忆里')
+    // 反向断言：这条被拒的 add 正文也不该进待沉淀队列（队列里仍只有开工前那条）。
+    const refusedQueue = readPendingItems()
+    assert.equal(
+      (refusedQueue ?? []).some((item) => item.content.includes('做梦轮想偷偷新增的条目')),
+      false,
+      `被边界拒掉的 add 不该进队列，实际 ${JSON.stringify((refusedQueue ?? []).map((item) => item.content))}`,
+    )
+    assert.equal(
+      refusedQueue?.length ?? 0,
+      1,
+      `队列应仍是开工前那一条，实际 ${String(refusedQueue?.length ?? 0)} 条`,
+    )
 
     // 15b/15c：直接置上做梦状态（beginDream），好在「开工之后」插一条普通会话写入。
     const dreamScope = { sessionId: 'probe-dream-boundary', cwd: workspace }
@@ -1128,18 +1238,18 @@ await assertion(15, '做梦轮禁新增，且只能动开工快照里的条目',
       assert.ok(afterInside.some((entry) => entry.includes('做梦轮改写后的边界种子')), '快照内条目应被真的改写')
       assert.equal(afterInside.some((entry) => entry.includes(seedText)), false, '被改写掉的种子原文不该还在')
 
-      // 边界在审批之前：做梦轮三次写入都不弹卡，只有 15b 那次普通会话写入签了 1 次。
+      // 边界在审批之前：做梦轮那几次写入都不弹卡，只有 15b 那次普通会话写入签了 1 次。
       assert.equal(
         mem.approval.calls,
         1,
-        `做梦轮的三次写入都不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次（其中 1 次应是普通会话写入）`,
+        `做梦轮的写入都不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次（其中 1 次应是普通会话写入）`,
       )
     } finally {
       mem.service.endDream()
     }
     evidence.afterAdd = afterAdd.length
     return [
-      `add→「做梦轮不新增条目」，条目 ${String(baselineCount)}→${String(evidence.afterAdd)} 条`,
+      `队列外 add→「做梦轮只新增队列里的事实」，条目 ${String(baselineCount)}→${String(evidence.afterAdd)} 条、队列仍 1 条`,
       `快照外 replace→「${evidence.outside}」，条目 ${String(evidence.afterOutside)} 条、原文未动`,
       `快照内 replace→「${evidence.inside}」，条目 ${String(evidence.afterInside)} 条、种子被改写`,
       'approval.decide 仅普通会话 1 次',
@@ -1151,7 +1261,270 @@ await assertion(15, '做梦轮禁新增，且只能动开工快照里的条目',
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 七、收口
+ * 七、M2 降频与待沉淀队列（第 16～20 条）
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 16. 主回合 fact 入队：回话、磁盘、条目数、以及「策略入队不碰失败熔断」
+await assertion(16, '主回合 fact 入队：回话含「待沉淀队列」、正文进 .pending.json、不落盘、连撞 3 条不触发熔断', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({})
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  try {
+    const entriesOf = () => mem.service.cells(workspace).flatMap((cell) => cell.entries)
+    const baseline = entriesOf().length
+    const texts = ['待沉淀甲：发布前先跑全量门禁', '待沉淀乙：数据库迁移只从 dev 分支走', '待沉淀丙：提交信息用中文写']
+    for (const [index, text] of texts.entries()) {
+      const out = await runUserMemory(mem, { target: 'workspace', action: 'add', content: text })
+      assert.ok(out.includes('待沉淀队列'), `第 ${String(index + 1)} 条 fact 应入队，实际「${out.slice(0, 80)}」`)
+      assert.equal(out.includes('这一轮已经连着几次写不进记忆了'), false, `策略入队不是写失败，不该出现熔断话术：「${out.slice(0, 80)}」`)
+      assert.equal(out.includes('没写进去'), false, `策略入队不该报写失败：「${out.slice(0, 80)}」`)
+    }
+    // 第 4 条：连撞 3 条之后照样能入队——证明策略路径没有把次数记进 `failedWrites`
+    //（记进去的话第 4 次会在工具入口被「这一轮已经连着几次写不进」直接拦住）。
+    const fourth = '待沉淀丁：做梦轮只消化队列里的事实'
+    const out4 = await runUserMemory(mem, { target: 'workspace', action: 'add', content: fourth })
+    assert.ok(out4.includes('待沉淀队列'), `第 4 条 fact 应仍能入队，实际「${out4.slice(0, 80)}」`)
+    assert.ok(out4.includes('队列现在 4 条'), `回话应报队列共 4 条，实际「${out4.slice(0, 80)}」`)
+    assert.equal(out4.includes('这一轮已经连着几次写不进记忆了'), false, '第 4 条也不该被熔断话术挡住')
+    const items = readPendingItems() ?? []
+    assert.equal(items.length, 4, `队列应有 4 条，实际 ${String(items.length)} 条`)
+    for (const text of [...texts, fourth]) assert.ok(items.some((item) => item.content === text), `队列里应有「${text}」`)
+    const afterCount = entriesOf().length
+    assert.equal(afterCount, baseline, `入队不该落盘：条目数 ${String(baseline)} → ${String(afterCount)}`)
+    return `4 条 fact 全部入队（队列 4 条），记忆条目 ${String(baseline)}→${String(afterCount)} 条，回话无熔断话术`
+  } finally {
+    await mem.cleanup()
+  }
+})
+
+// 17. feedback / remove / explicit 三条直写通道
+await assertion(17, 'feedback / remove / explicit 三条直写通道：落盘成功、队列不增', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({})
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  let evidence = ''
+  try {
+    const entriesOf = () => mem.service.cells(workspace).flatMap((cell) => cell.entries)
+    // 先入队一条 fact：给「队列不增」一个真实基数（也把 `.pending.json` 建出来）。
+    const queued = await runUserMemory(mem, { target: 'workspace', action: 'add', content: '队列基数：这条 fact 应当留在队列里' })
+    assert.ok(queued.includes('待沉淀队列'), `基数 fact 应入队，实际「${queued.slice(0, 80)}」`)
+    const baselineQueue = pendingCount()
+    assert.equal(baselineQueue, 1, `基数队列应为 1 条，实际 ${String(baselineQueue)} 条`)
+
+    // 17a：feedback 直写。
+    const feedbackText = '用户纠正过：所有回话都用中文'
+    const fb = await runUserMemory(mem, { target: 'user', action: 'add', type: 'feedback', content: feedbackText })
+    assert.ok(fb.includes('已更新'), `feedback 应直写成功，实际「${fb.slice(0, 80)}」`)
+    assert.ok(entriesOf().some((entry) => entry.includes(feedbackText)), 'feedback 应真的落盘')
+    assert.equal(pendingCount(), baselineQueue, `feedback 直写不该进队列，实际 ${String(pendingCount())} 条`)
+
+    // 17b：remove 直写。种两条再删一条：`memory.ts:389-391` 不许一批把整格清空，
+    // 所以留一条垫着才能真正走到「删除了」这条路径。
+    const removable = '待删除的种子事实：用完就删'
+    const keeper = '留下的种子事实：这条不动'
+    const seeded = mem.service.write(
+      [
+        { target: 'workspace', action: 'add', content: removable },
+        { target: 'workspace', action: 'add', content: keeper },
+      ],
+      workspace,
+    )
+    assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+    assert.ok(entriesOf().some((entry) => entry.includes(removable)), '待删的种子条目应先落在盘上')
+    const removed = await runUserMemory(mem, { target: 'workspace', action: 'remove', old_text: removable })
+    assert.ok(removed.includes('已更新'), `remove 应直写成功，实际「${removed.slice(0, 80)}」`)
+    assert.equal(entriesOf().some((entry) => entry.includes(removable)), false, 'remove 应真的删掉条目')
+    assert.ok(entriesOf().some((entry) => entry.includes(keeper)), '另一条不该被连带删掉')
+    assert.equal(pendingCount(), baselineQueue, `remove 直写不该进队列，实际 ${String(pendingCount())} 条`)
+    evidence = `feedback 落盘且队列 ${String(baselineQueue)} 条不变；remove 删掉条目且队列 ${String(baselineQueue)} 条不变`
+  } finally {
+    await mem.cleanup()
+  }
+
+  // 17c：explicit 直写。用户最后一句说了「记住」，这条 fact 必须直接落盘、不排队。
+  resetHome()
+  const explicitSessionId = 'probe-explicit-session'
+  const explicitMessages = [{ role: 'user', content: '记住：发布前必须先跑 node scripts/check-core.mjs' }]
+  const explicitText = '发布前必须先跑 node scripts/check-core.mjs'
+  const explicit = await mountMemory({
+    sessionId: explicitSessionId,
+    messages: explicitMessages,
+    sessions: { [explicitSessionId]: { meta: { id: explicitSessionId, cwd: workspace }, messages: explicitMessages } },
+  })
+  try {
+    const out = await runUserMemory(explicit, { target: 'workspace', action: 'add', content: explicitText }, explicitSessionId)
+    assert.ok(out.includes('已更新'), `explicit 轮的 fact 应直写成功，实际「${out.slice(0, 80)}」`)
+    const landed = explicit.service.cells(workspace).flatMap((cell) => cell.entries)
+    assert.ok(landed.some((entry) => entry.includes(explicitText)), 'explicit 直写应真的落盘')
+    assert.equal(pendingCount(), 0, `explicit 直写不该进队列，实际 ${String(pendingCount())} 条`)
+    return `${evidence}；explicit 落盘且队列 0 条`
+  } finally {
+    await explicit.cleanup()
+  }
+})
+
+// 18. 队列三条硬约束（上限 200 / 同正文去重 / 30 天过期，memory-pending.ts:89-103）
+await assertion(18, '队列三条硬约束：上限 200 淘汰最老、同正文去重留新、30 天过期剔除', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({})
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  try {
+    const now = clock.now
+    /** 走真工具入队一条，顺带把工作区目录与 `.pending.json` 建出来。 */
+    const queueOne = async (text) => {
+      const out = await runUserMemory(mem, { target: 'workspace', action: 'add', content: text })
+      assert.ok(out.includes('待沉淀队列'), `这条 fact 应入队，实际「${out.slice(0, 80)}」`)
+      return out
+    }
+
+    // 18a 上限 200：预置 205 条（p000 最老），再真入队一条 → 截到 200、淘汰最老 6 条。
+    await queueOne('上限前置：先把队列文件建出来')
+    const presets = []
+    for (let index = 0; index < 205; index += 1) {
+      presets.push(pendingItemOf(`p${String(index).padStart(3, '0')}`, `上限预置事实 ${String(index)}`, now - (205 - index) * 1000))
+    }
+    writePendingItems(presets)
+    const capOut = await queueOne('上限之后新入队的一条')
+    assert.ok(capOut.includes('队列现在 200 条'), `入队后回话应报 200 条，实际「${capOut.slice(0, 80)}」`)
+    let items = readPendingItems() ?? []
+    assert.equal(items.length, 200, `队列上限应为 200 条，实际 ${String(items.length)} 条`)
+    assert.ok(items.some((item) => item.content === '上限之后新入队的一条'), '新入队的那条应在队列里')
+    for (const id of ['p000', 'p001', 'p002', 'p003', 'p004', 'p005']) {
+      assert.equal(items.some((item) => item.id === id), false, `最老的 ${id} 应被淘汰`)
+    }
+    assert.ok(items.some((item) => item.id === 'p006'), '保留边界上的 p006 应在')
+    assert.ok(items.some((item) => item.id === 'p204'), '最新预置的 p204 应在')
+
+    // 18b 同正文去重：预置两条正文相同、`at` 不同的条目，读回只剩较新那条。
+    resetHome()
+    await queueOne('去重前置：先把队列文件建出来')
+    const dupNewerAt = now - 3_600_000
+    writePendingItems([
+      pendingItemOf('dup-old', '同一条正文：构建先跑 build', now - 7_200_000),
+      pendingItemOf('dup-new', '同一条正文：构建先跑 build', dupNewerAt),
+      pendingItemOf('keep-1', '另一条不相干的事实', now - 1000),
+    ])
+    await queueOne('去重检查之后再入队一条')
+    items = readPendingItems() ?? []
+    const dup = items.filter((item) => item.content === '同一条正文：构建先跑 build')
+    assert.equal(dup.length, 1, `同正文去重后应剩 1 条，实际 ${String(dup.length)} 条`)
+    assert.equal(dup[0].id, 'dup-new', `留下的应是较新的那条，实际 ${String(dup[0].id)}`)
+    assert.equal(dup[0].at, dupNewerAt, `留下的条目 at 应是较新的时刻，实际 ${String(dup[0].at)}`)
+
+    // 18c 30 天过期：预置一条 31 天前的，读回不含它。
+    resetHome()
+    await queueOne('过期前置：先把队列文件建出来')
+    writePendingItems([
+      pendingItemOf('stale-1', '31 天前的老事实：早该淘汰', now - 31 * 24 * 60 * 60 * 1000),
+      pendingItemOf('fresh-1', '还在 30 天窗口内的事实', now - 86_400_000),
+    ])
+    const expiryOut = await queueOne('过期检查之后再入队一条')
+    assert.ok(expiryOut.includes('队列现在 2 条'), `31 天前那条该被剔除后只剩 2 条，实际回话「${expiryOut.slice(0, 80)}」`)
+    items = readPendingItems() ?? []
+    assert.equal(items.some((item) => item.id === 'stale-1'), false, '31 天前的条目应被剔除')
+    assert.equal(items.length, 2, `有效条目应只剩 2 条，实际 ${String(items.length)} 条`)
+    return '上限 205+1→200（淘汰 p000..p005）；同正文 2→1 且留较新（dup-new）；31 天前条目读回已剔除'
+  } finally {
+    await mem.cleanup()
+  }
+})
+
+// 19. 做梦端到端消化队列：命中条目落盘 + 出队，另一条留着，提示词含队列段且不泄露内部 id
+await assertion(19, '做梦端到端消化队列：命中条目落盘并出队、另一条留着、提示词含队列段且不带内部 id', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({})
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  try {
+    // 种子条目：runner.ts:201-206 在「一条记忆都没有、队列也空」时直接 skipped，
+    // 给一条真记忆让这一轮真的跑起来。
+    const seedText = '做梦种子：构建先跑 pnpm run build'
+    const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: seedText }], workspace)
+    assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+    // 用真主回合入队两条，拿到真 id 与真正文（比手写条目更贴近线上形状）。
+    const first = '队列条目一：发布前先跑全量门禁'
+    const second = '队列条目二：迁移脚本只从 dev 分支执行'
+    await runUserMemory(mem, { target: 'workspace', action: 'add', content: first })
+    await runUserMemory(mem, { target: 'workspace', action: 'add', content: second })
+    const queued = readPendingItems() ?? []
+    assert.equal(queued.length, 2, `预置队列应有 2 条，实际 ${String(queued.length)} 条`)
+    const firstItem = queued.find((item) => item.content === first)
+    const secondItem = queued.find((item) => item.content === second)
+    assert.ok(firstItem !== undefined && secondItem !== undefined, '两条队列条目都应能按正文找到')
+
+    // 起一轮真做梦：模型调 memory 的 add，`content` 用队列里第一条的正文原文、target 一致。
+    const handle = await mountDream({
+      behavior: toolThenFinal('call-consume', 'memory', JSON.stringify({ target: 'workspace', action: 'add', content: first })),
+      tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+      memoryService: mem.service,
+    })
+    try {
+      await triggerIdle(handle)
+      const record = await waitDreamRecord()
+      await waitDreamFile(record)
+      assert.equal(record.outcome, 'done', `这一轮应记 done，实际 ${String(record.outcome)}`)
+      // ① 命中的那条真落盘进记忆。
+      const entries = mem.service.cells(workspace).flatMap((cell) => cell.entries)
+      assert.ok(entries.some((entry) => entry.includes(first)), `队列条目一应真的落盘，实际 ${JSON.stringify(entries)}`)
+      // ② 队列里它被删掉、另一条仍在。
+      const after = readPendingItems() ?? []
+      assert.equal(after.length, 1, `消化一条后队列应剩 1 条，实际 ${String(after.length)} 条`)
+      assert.equal(after[0]?.content, second, `剩下的应是队列条目二，实际「${String(after[0]?.content)}」`)
+      assert.equal(after.some((item) => item.id === firstItem.id), false, '被消化的条目 id 不该还在队列里')
+      // ③ 系统提示里有【待沉淀队列】段与两条正文，且不出现内部 id。
+      const system = handle.llm.calls[0]?.request?.messages?.[0]
+      assert.ok(system !== undefined, '模型侧一次请求都没收到')
+      const prompt = typeof system.content === 'string' ? system.content : JSON.stringify(system.content)
+      assert.ok(prompt.includes('【待沉淀队列】'), '系统提示应带【待沉淀队列】段')
+      assert.ok(prompt.includes(first), '系统提示应带队列条目一的正文')
+      assert.ok(prompt.includes(second), '系统提示应带队列条目二的正文')
+      assert.equal(prompt.includes(firstItem.id), false, `系统提示不该带队列内部 id ${firstItem.id}`)
+      assert.equal(prompt.includes(secondItem.id), false, `系统提示不该带队列内部 id ${secondItem.id}`)
+      return `「${first}」落盘并从队列删掉（剩 1 条「${second}」）；提示词含【待沉淀队列】+两条正文、不含 id ${firstItem.id}/${secondItem.id}`
+    } finally {
+      await handle.cleanup()
+    }
+  } finally {
+    await mem.cleanup()
+  }
+})
+
+// 20. 自动复盘默认关（memory.ts:110-111），显式开 true 后节拍器能触发
+await assertion(20, '复盘默认关：配置读出 false、满轮数不起复盘；显式开 true 后能触发', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const reviewMessages = [{ role: 'user', content: '这个仓库的构建命令是什么，帮我确认一下' }]
+  // 默认配置（不写 reviewEnabled）：配置读出来是 false，且轮数满了也不起复盘。
+  const off = await mountMemory({ config: { reviewEveryTurns: 1 }, messages: reviewMessages })
+  try {
+    const configOf = off.service.config()
+    assert.equal(configOf.reviewEnabled, false, `默认配置的 reviewEnabled 应为 false，实际 ${String(configOf.reviewEnabled)}`)
+    for (let turn = 0; turn < 3; turn += 1) off.bus.emit('dsc/turn-end', 'completed')
+    assert.equal(off.followups.length, 0, `复盘默认关时满轮数也不该起复盘轮，实际起了 ${String(off.followups.length)} 次`)
+  } finally {
+    await off.cleanup()
+  }
+
+  // 显式开 true：同一个节拍器能把复盘轮叫起来（证明上一条 0 是配置关的，不是接线断了）。
+  resetHome()
+  const on = await mountMemory({ config: { reviewEnabled: true, reviewEveryTurns: 1 }, messages: reviewMessages })
+  try {
+    assert.equal(on.service.config().reviewEnabled, true, '显式开 true 后配置应读回 true')
+    on.bus.emit('dsc/turn-end', 'completed')
+    assert.equal(on.followups.length, 1, `显式开 true 后满一轮应起 1 次复盘，实际 ${String(on.followups.length)} 次`)
+    const reviewPrompt = String(on.followups[0]?.[0] ?? '')
+    assert.ok(reviewPrompt.includes('【记忆复盘】'), `复盘提示应以【记忆复盘】开头，实际「${reviewPrompt.slice(0, 60)}」`)
+    return '默认 reviewEnabled=false 且 3 轮 0 次复盘；显式 true + reviewEveryTurns=1 时 1 轮起 1 次「【记忆复盘】」'
+  } finally {
+    await on.cleanup()
+  }
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 八、收口
  * ──────────────────────────────────────────────────────────────────────────── */
 
 const total = passed + failures.length
