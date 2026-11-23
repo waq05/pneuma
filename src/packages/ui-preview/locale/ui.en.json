@@ -22,6 +22,8 @@
   "preview.tooLarge": "File too large ({size}); only files under 10MB can be previewed.",
   "preview.binary": "Binary file ({size}); preview is not supported.",
   "preview.unknownType": "Files like this ({mime}, {size}) cannot be previewed here; use \"Open externally\" to view them.",
+  "preview.video.unsupported": "The browser cannot play this video container ({mime}, {size}). Use \"Open externally\" for a local player, or download it.",
+  "preview.video.download": "Download",
   "preview.unknownMime": "unknown type",
   "preview.wrap": "Wrap",
   "preview.wrapTip.on": "Long lines stay on one line and scroll sideways; click to wrap them to the panel width.",

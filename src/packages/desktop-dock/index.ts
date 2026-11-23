@@ -3,7 +3,8 @@
  * （renderer 经 DscRuntime.dock(op, payload) 透传调用）。
  *
  * 安全边界：路径限定在**当前会话的工作目录**内（fs-read 文本 ≤512KB、图片 ≤5MB、
- * PDF/XLSX 整读 ≤10MB、二进制扩展名不读内容）；git 全部 execFile 固定子命令 +
+ * PDF/XLSX 整读 ≤10MB、二进制扩展名不读内容、视频 ≤200MB 且落附件仓库只回同源地址）；
+ * git 全部 execFile 固定子命令 +
  * safeArg 参数净化（拒绝选项注入），无 shell。
  *
  * 三档（2026-10-10，见 `core/dock-ops.ts` 的对照表）：读类直接放行；**写类先过审批**
@@ -13,10 +14,13 @@
  * @module dsc/plugins/desktop-dock
  */
 import { spawn } from 'node:child_process'
-import { readFileSync, readdirSync, statSync, type Stats } from 'node:fs'
+import { closeSync, openSync, readFileSync, readdirSync, readSync, statSync, type Stats } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Plugin } from '@deepseek-ai/cordis'
 import type { ChildProcess } from 'node:child_process'
+// 视频预览共用附件仓库：fs-read 只把字节存进去、回同源地址，不让几十 MB 的 base64
+// 穿过 fs-read 的回包（与 media-gen 的生成物同一条路，见 core/attachments.ts）。
+import { MAX_MEDIA_BYTES, attachmentStore, sniffMedia } from '@pneuma/runtime/core/attachments.js'
 import { DOCK_WRITE_LABEL, isDockWriteOp, type DockWriteOp } from '@pneuma/runtime/core/dock-ops.js'
 import {
   allowedWorkspaceRoots,
@@ -38,6 +42,31 @@ function safeArg(value: unknown, allowNewline = false): string {
   if (!allowNewline && text.includes('\n')) throw new Error('非法参数：含换行')
   if (text.startsWith('-')) throw new Error('非法参数：以 - 开头')
   return text
+}
+
+/**
+ * 判视频魔数要读的文件头字节数。
+ *
+ * 与 `core/attachments.ts` 的 `HEAD_BYTES` 同值（那个没导出）：mp4 的 `ftyp` 在偏移 4、
+ * RIFF 的容器名在偏移 8，64 字节足够，再往上加只是白读。
+ */
+const MEDIA_HEAD_BYTES = 64
+
+/**
+ * 只读文件头一段字节。
+ *
+ * 为什么不用 `readFileSync`：fs-read 必须**先 stat 判大小再决定读不读**，一个 500MB 的
+ * 视频不能为了看 8 字节魔数就整份进内存。`openSync` + `readSync` 只取前 N 字节就关。
+ */
+function readHeadBytes(file: string, length: number): Buffer {
+  const buffer = Buffer.alloc(length)
+  const fd = openSync(file, 'r')
+  try {
+    const read = readSync(fd, buffer, 0, length, 0)
+    return buffer.subarray(0, read)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 /**
@@ -480,6 +509,25 @@ export const desktopDockPlugin: Plugin.Object = {
             // PDF / XLSX 整读成 base64，renderer 侧再解析渲染（≤10MB，超限不读）
             if (stat.size > 10 * 1024 * 1024) return { path: file, kind: 'bytes', tooLarge: true, mime: bytesMime, base64: '', size: stat.size }
             return { path: file, kind: 'bytes', tooLarge: false, mime: bytesMime, base64: readFileSync(file).toString('base64'), size: stat.size }
+          }
+          // 视频：**不信扩展名**，读文件头按魔数认（mp4/mov/m4v、webm/mkv、avi）。
+          // 判成视频就落进附件仓库，回同源地址给 renderer 的 <video>——视频动辄几十 MB，
+          // 走 base64 塞进 fs-read 的回包既顶内存也顶界面通道的请求体上限。
+          // 顺序：先 stat 判大小、再读头；超 200MiB 连头都不读，直接回「过大」占位。
+          // 只对普通文件做：目录/不存在的路径维持原来的报错路径（stat/读盘自己抛）。
+          if (stat.isFile()) {
+            let sniffed: ReturnType<typeof sniffMedia> | null = null
+            try {
+              sniffed = sniffMedia(readHeadBytes(file, MEDIA_HEAD_BYTES))
+            } catch {
+              // 头都读不到（权限/被占用）就当认不出：交给下面原有分支，报错口径与以前一致。
+              sniffed = null
+            }
+            if (sniffed?.kind === 'video') {
+              if (stat.size > MAX_MEDIA_BYTES) return { path: file, kind: 'tooLarge', tooLarge: true, bytes: stat.size }
+              const meta = attachmentStore().save(basename(file), readFileSync(file))
+              return { path: file, kind: 'video', mime: meta.mime, bytes: meta.bytes, url: meta.url }
+            }
           }
           if (BINARY_EXTS.has(ext)) {
             return { path: file, kind: 'binary', tooLarge: false, size: stat.size }

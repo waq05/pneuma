@@ -289,7 +289,8 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
   const searchCall = useMemo(() => searchCallOf(call.name, call.argsText), [call.name, call.argsText])
   const todoCall = useMemo(() => todoCallOf(call.name, call.argsText), [call.name, call.argsText])
   /**
-   * 后两张卡（2026-11-12，差距清单 S4 第三批）：`web`（web_search / webfetch）与 `read_image`。
+   * 后两张卡（2026-11-12，差距清单 S4 第三批）：`web`（web_search / webfetch）与图片卡
+   * （`read_image` / `read`，见 `read-image-model.ts` 的文件头）。
    *
    * 判据与前面四张**逐字同一套**，但两张卡各有一处必须说清的地方：
    *
@@ -297,14 +298,21 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
    *   （`presentation.result`，见 `web-model.ts`），那种调用名字通常不叫 `web_search`。
    *   所以「名字 + 参数」与「卡片数据」任一条成立就算这张卡——两条都走同一个模型，
    *   渲染体不关心数据是解析出来的还是插件给的；
-   * - `read_image` 的头行路径靠 `fileTargetOf` 的白名单（下面加了这个名字），卡片自己
-   *   只画「格式 + 体积」那枚读数与展开体里那张图。
+   * - 图片卡的头行路径靠 `fileTargetOf` 的白名单（`read` 与 `read_image` 都在里面），卡片自己
+   *   只画「格式 + 体积」那枚读数与展开体里那张图。`read` 要带着结果原文一起判（它既能读文本
+   *   也能读图），所以这个 memo 比其它几张多一个 `resultText` 依赖。
    *
    * 与前面四张一样，两条判据都带 `variant === 'chat'`：轨迹页要看原样参数与结果原文。
    */
-  const readImageCall = useMemo(() => readImageCallOf(call.name, call.argsText), [call.name, call.argsText])
+  const readImageCall = useMemo(
+    () => readImageCallOf(call.name, call.argsText, call.resultText),
+    [call.name, call.argsText, call.resultText],
+  )
   const webCall = useMemo(() => webCallOf(call.name, call.argsText), [call.name, call.argsText])
-  const readCard = readCall !== null && variant === 'chat'
+  // read 读图时两张卡会同时认领（`readCallOf` 只看名字 + path，不看读的是文本还是图）：
+  // 图片卡优先，普通 read 卡让位——否则头行会同时出现「第 1 行起」与「PNG · 12 KB」两枚读数，
+  // 展开体也会按分支顺序先画成文本预览。
+  const readCard = readCall !== null && variant === 'chat' && readImageCall === null
   const searchCard = searchCall !== null && variant === 'chat'
   const todoCard = todoCall !== null && variant === 'chat'
   const readImageCard = readImageCall !== null && variant === 'chat'
@@ -599,9 +607,10 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
                没有卡片数据的旧会话才回头解析结果文本（见 `web-model.ts`）。 */
             <WebBody call={call} kind={webKind} result={webResult} />
           ) : readImageCard && readImageCall !== null ? (
-            /* 图片（对话页）：头行说格式与体积，展开体按路径**现读**这一次的图。
-               字节不进会话快照的理由写在 `read-image-view.tsx` 的文件头（一张图 8MB 的
-               base64 会随每次快照重发一遍），所以这里只可能读到「现在盘上那张」。 */
+            /* 图片（对话页）：头行说格式与体积，展开体按路径**现读**这一次的图。两个入口共用
+               这一支——极简档的 `read_image`，以及标准档读到图片的 `read`（`readCard` 已让位，
+               见它上面那行注释）。字节不进会话快照的理由写在 `read-image-view.tsx` 的文件头
+               （一张图 8MB 的 base64 会随每次快照重发一遍），所以这里只可能读到「现在盘上那张」。 */
             <ReadImageBody call={call} image={readImageCall} cwd={cwd} />
           ) : mediaCard ? (
             /* 媒体（对话页）：头行说生成了几张什么格式，展开体按每件生成物的 MIME 分画法

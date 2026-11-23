@@ -32,7 +32,6 @@ import type { ToolCallView } from '@dsc/ui'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import type { ToolEntry } from '../shared.js'
 import { IntendedPreview, ToolCardView } from './factory.js'
-import type { ReadImageCall } from './read-image-model.js'
 
 // ── 渲染的桩与环境 ─────────────────────────────────────────────────────────────
 
@@ -232,10 +231,27 @@ test('工具名是空串（宿主把 null 修成空串）→ 通用卡照画，�
   expect(card.container.querySelector('.tool-body')).not.toBeNull()
 })
 
-test('图片卡的名字判据只认 read_image（名字不匹配不走这张卡）', () => {
-  const wrong = renderCard(entryOf({
+// ── read 读到图片时也走图片卡（标准档读图；两个入口共用同一张卡） ─────────────
+
+test('read + 图片回执 → 图片卡：头行有格式读数、普通 read 卡的区间读数让位', () => {
+  const shot = entryOf({
     name: 'read',
-    argsText: JSON.stringify({ path: 'shot.png' } satisfies ReadImageCall),
-  }))
-  expect(wrong.container.querySelector('.tc-shot-badge')).toBeNull()
+    argsText: JSON.stringify({ path: 'shot.png' }),
+    resultText: '已加载图片 D:\\work\\shot.png（image/png，12288 字节），图在附件里。',
+  })
+  const card = renderCard(shot)
+  expect(card.container.querySelector('.tc-shot-badge')?.textContent).toContain('PNG')
+  // 两张卡不叠画：区间读数与普通 read 卡体都不该出现。
+  expect(card.container.querySelector('.tc-range')).toBeNull()
+  expand(card)
+  expect(card.container.querySelector('.tc-shot')).not.toBeNull()
+  expect(card.container.querySelector('.tc-read')).toBeNull()
+})
+
+test('read + 文本结果 → 仍是普通 read 卡（图片卡不认领文本读取）', () => {
+  const card = renderCard(readEntry)
+  expect(card.container.querySelector('.tc-shot-badge')).toBeNull()
+  expand(card)
+  expect(card.container.querySelector('.tc-read-lines')).not.toBeNull()
+  expect(card.container.querySelector('.tc-shot')).toBeNull()
 })

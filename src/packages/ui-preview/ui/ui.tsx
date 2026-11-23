@@ -14,6 +14,8 @@
  *   - xlsx/xlsm（kind:'bytes' 其余 mime）→ `XlsxView`（SheetJS，多 sheet 页签）；
  *   - csv/tsv → `CsvView`（papaparse，首行当表头，500 行 × 100 列截断）；
  *   - 代码/文本 → `CodeView`（shiki 按扩展名高亮，装不上语法回落纯文本）；
+ *   - 视频（kind:'video'，宿主按魔数认出来的）→ `<video controls>` 直吃同源附件地址；
+ *     浏览器不认的容器（mov/avi）只给一句说明 + 下载入口，不画空播放器；
  *   - 图片 → `<img>`；二进制 / 超限 → 占位。
  *
  * markdown / shiki / pdf / 表格四件来自 `@dsc/ui` 的壳内置平台层（重依赖只有壳
@@ -56,11 +58,18 @@ const t = createT({ zh, en })
 /** `fs-read` 回来的形状（宿主 `desktop-dock` 插件的契约）。 */
 interface ReadResult {
   path: string
-  kind: 'text' | 'image' | 'bytes' | 'binary'
+  kind: 'text' | 'image' | 'bytes' | 'binary' | 'video' | 'tooLarge'
   mime?: string
   base64?: string
   text?: string
   size?: number
+  /**
+   * 视频的字节数。视频与「视频过大」两种回包用 `bytes` 而不是 `size`（与附件仓库的
+   * `AttachmentMeta.bytes` 同名），text/image/bytes 那些老分支仍然给 `size`。
+   */
+  bytes?: number
+  /** 视频的同源读取地址（`/api/attachments/<sha>?name=…`），直接塞进 `<video src>`。 */
+  url?: string
   tooLarge: boolean
 }
 
@@ -335,13 +344,69 @@ function renderBody(
 ): ReactNode {
   if (read.tooLarge) {
     return (
-      <div className="file-preview-empty">{t('preview.tooLarge', { size: formatBytes(read.size ?? 0) })}</div>
+      <div className="file-preview-empty">
+        {/* 视频的「过大」回包带的是 bytes（与附件仓库同名字段），老分支带 size，两处都得认。 */}
+        {t('preview.tooLarge', { size: formatBytes(read.size ?? read.bytes ?? 0) })}
+      </div>
     )
   }
   if (read.kind === 'image') {
     return (
       <div className="file-preview-img">
         <img src={`data:${read.mime ?? 'image/png'};base64,${read.base64 ?? ''}`} alt={read.path} />
+      </div>
+    )
+  }
+  if (read.kind === 'video') {
+    const src = read.url ?? ''
+    // 浏览器认的容器直接 `<video>`；mov/avi 这些不认的换一句说明 + 下载入口，不画空播放器。
+    if (isPlayableVideoMime(read.mime)) {
+      return (
+        <div
+          className="file-preview-video"
+          // 样式就地写：本包没有自己的样式文件，壳的 views.css 由 ui-renderer 管（不归这里改），
+          // 三项要求都落在行内：容器宽 100%、视频 max-height 100%、黑底衬托画面。
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: '100%',
+            overflow: 'auto',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 10,
+            background: '#000',
+          }}
+        >
+          <video
+            className="file-preview-video-el"
+            src={src}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={read.path}
+            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+          />
+        </div>
+      )
+    }
+    // 附件路由的 Content-Disposition 是 inline，所以「下载」要靠 download 属性把它变成落地文件。
+    return (
+      <div
+        className="file-preview-empty file-preview-video-unsupported"
+        style={{ flexDirection: 'column', gap: 8 }}
+      >
+        <span>
+          {t('preview.video.unsupported', {
+            mime: read.mime ?? t('preview.unknownMime'),
+            size: formatBytes(read.bytes ?? read.size ?? 0),
+          })}
+        </span>
+        {src === '' ? null : (
+          <a className="file-preview-download" href={src} download>
+            {t('preview.video.download')}
+          </a>
+        )}
       </div>
     )
   }
@@ -369,6 +434,14 @@ function renderBody(
     return <CsvView text={read.text ?? ''} path={read.path} />
   }
   return <CodeView text={read.text ?? ''} path={read.path} wrap={wrap} />
+}
+
+/**
+ * 浏览器能直接播的容器。判据就地写一行，不跨包 import：宿主按魔数给的视频 mime 里，
+ * 只有 mp4 / webm / ogg 是 Chromium 认的容器；mov、avi、m4v 会落成黑框。
+ */
+function isPlayableVideoMime(mime: string | undefined): boolean {
+  return mime === 'video/mp4' || mime === 'video/webm' || mime === 'video/ogg'
 }
 
 /** csv/tsv 分流（旧界面 previewKindFor 同款）。 */
