@@ -89,6 +89,30 @@ export interface MemoryConfig {
   maxIndexLines: number
   /** 注入时记忆栏的字符数上限。 */
   maxIndexChars: number
+
+  // ── 知识库（M5）────────────────────────────────────────────────────────────
+  //
+  // 这六个字段写成**可选**是因为默认值只在 `DEFAULT_MEMORY_CONFIG` 里定义一次（不在这里
+  // 复制一份默认值）；读侧按 `config.wikiEnabled ?? false` 之类的口径取值即可，写侧改过
+  // 类型的形状不必再动。
+
+  /**
+   * 知识库总开关（M5，默认 false）。
+   *
+   * 关着时 `wiki` 工具的 write / archive 拒收、索引不注入；read / list / stat 照常可用
+   * （页面已经在盘上，读了有用）。
+   */
+  wikiEnabled?: boolean
+  /** 知识库页数上限（默认 200，`readConfig` 夹 10..2000）。 */
+  wikiMaxPages?: number
+  /** 知识库总字节上限（默认 524288 = 512 KB，`readConfig` 夹 65536..16777216）。 */
+  wikiTotalBytes?: number
+  /** 单页 UTF-8 字节上限（默认 8192 = 8 KB，`readConfig` 夹 1024..65536，且不超过总上限）。 */
+  wikiMaxPageBytes?: number
+  /** 索引注入行数上限（默认 30，含省略行；`readConfig` 夹 5..200）。 */
+  wikiInjectLines?: number
+  /** 每轮做梦最多写几页（默认 2；`readConfig` 夹 0..10，0 = 只读不建）。 */
+  wikiPagesPerDream?: number
 }
 
 /** 一批操作的结果。 */
@@ -134,6 +158,13 @@ export interface WriteOptions {
   origin?: WriteOrigin
   /** 降级线（百分比）。不传按默认 90；0 = 关掉降级（指针形式的 replace 一律拒）。 */
   demoteAtPercent?: number
+  /**
+   * 这个工作区里某个 slug 的知识库页存不存在（M5 的 wiki 指针降级用）。
+   *
+   * `planOperations` 是纯函数、没有 cwd，所以由 `applyMemoryOperations` 用
+   * `existsSync(wikiFileOf(cwd, slug))` 造一个闭包传进去；单测可以直接传假函数。
+   */
+  wikiPageExists?: (slug: string) => boolean
 }
 
 /**
@@ -245,6 +276,10 @@ export interface DreamBrief {
   pending?: DreamPendingView[]
   /** 这一轮要核对的候选（最多 5 条，已按 demote > stale > dead-weight > fresh 排序）；没有时省略。 */
   candidates?: DreamCandidateView[]
+  /**
+   * 知识库现状（M5）：只在 `wikiEnabled === true` 时给，关着时字段缺席，旧调用方零改动。
+   */
+  wiki?: DreamWikiView
 }
 
 /**
@@ -281,3 +316,83 @@ export interface DreamRecord {
   /** 失败原因（`outcome === 'failed'` 时有）。 */
   error?: string
 }
+
+// ── 知识库（M5）──────────────────────────────────────────────────────────────
+//
+// 知识库是「跨来源整理」的一层：一页 Markdown 由 ≥2 个文件来源拼出结论，页与页之间用
+// slug 互链。存储层（`packages/memory/memory-wiki.ts`）负责落盘与解析，这里只放跨包
+// 复用的形状——工具入参、列表视图、`stat` 读数、做梦时的索引视图。
+
+/**
+ * 知识库页面：做梦轮用 `wiki` 工具的 write 动作交进来的原始输入。
+ *
+ * 正文不写 front matter（那几个头部字段由存储层按本结构渲染）；`updated` 也是写入时刻
+ * 生成的，调用方不用给。
+ */
+export interface WikiPageInput {
+  /** 页面文件名（不含 `.md`），字符集与 M4 指针一致：字母 / 数字 / 中文 / 下划线 / 短横线。 */
+  slug: string
+  /** 页标题（一行，进索引）。 */
+  title: string
+  /** 一句话摘要（一行，进索引；正文首行不稳，所以显式要求）。 */
+  summary: string
+  /** 至少 2 个**不同**来源；`path` 或 `path:行号`。 */
+  sources: string[]
+  /** 页间链接（目标页的 slug），每个目标必须已存在。 */
+  links?: string[]
+  /** 正文（Markdown），不许以 `---` 开头。 */
+  body: string
+}
+
+/**
+ * 一页的元数据（索引、列表、`stat` 用）。
+ *
+ * 正文不在这里：要正文走 `read`。`bytes` 是整页（front matter + 正文）的 UTF-8 字节数，
+ * 与三道刹车里的单页上限同一把尺子。
+ */
+export interface WikiPageView {
+  slug: string
+  title: string
+  summary: string
+  sources: string[]
+  links: string[]
+  /** 最后一次写入的日期 `YYYY-MM-DD`；手抄进来的页没有这个字段时是空串。 */
+  updated: string
+  /** 整页 UTF-8 字节数。 */
+  bytes: number
+  /** 被 `read` 过几次（来自台账 `.wiki.json`）。 */
+  reads: number
+}
+
+/** `/memory wiki stat` 的读数（工具侧 `stat` 动作同口径）。 */
+export interface WikiStat {
+  /** 知识库当前是开还是关（由配置决定；关着时其余读数照样给，便于人工判断盘上有什么）。 */
+  enabled: boolean
+  /** 好页数（坏页不计，坏页单独报）。 */
+  pages: number
+  /** 好页总字节数。 */
+  bytes: number
+  /** `index.md` 现有的行数。 */
+  indexLines: number
+  /** `index.md` 的 UTF-8 字节数。 */
+  indexBytes: number
+  /** 读不出来或缺字段、连来源都不够 2 个的页数（列表与索引都会跳过它们）。 */
+  brokenPages: number
+  /** `.archive/` 里的页数（只移不删，删不掉的证据都在这里）。 */
+  archived: number
+}
+
+/**
+ * 做梦开工时给知识库的索引视图。
+ *
+ * 只给「已排序的索引行」，不给整页正文：做梦轮要的是「盘上已经有什么」，避免建同义页；
+ * 真要看某一页细节，用 `wiki` 工具的 read 动作。
+ */
+export interface DreamWikiView {
+  enabled: boolean
+  /** 好页数。 */
+  pages: number
+  /** 已按读次数排序、最多 60 行，未渲染成文本。 */
+  index: string[]
+}
+
