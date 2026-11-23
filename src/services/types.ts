@@ -17,7 +17,7 @@ import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from '../cont
 import type { AuditRecord } from '../core/audit.js'
 import type { HookJudgement, HooksDoc, HookTrust } from '@pneuma/session-core/hooks.js'
 import type { HostBrowserLink } from '../core/host-browser-link.js'
-import type { MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
+import type { DreamBrief, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
 import type { ProviderConfig } from '../core/config.js'
 import type { Session, InboxOrigin, SessionNotice, SessionTranscriptMark } from '../core/session.js'
 import type { UserFileAttachment } from '../core/attachments.js'
@@ -303,6 +303,28 @@ export interface MemoryService {
    * 不传 target 就整理全部启用的格子。返回给用户看的一句话（没有可整理的也要说清）。
    */
   prune(target?: MemoryTarget): string
+  /**
+   * 做梦轮开工：把当前三格的条目快照交出去（{@link DreamBrief}），供做梦器喂给模型。
+   *
+   * 为什么由记忆服务给料、而不是让做梦器自己读文件：额度、启用开关、条目类型前缀这些
+   * 口径只在这里有一份；做梦器只负责驱动模型，永远不直接碰磁盘上的记忆文件。
+   * 同时把这一轮标记成「做梦进行中」：写入方据此做静默重算、不挂过期提醒。
+   */
+  beginDream(input: { sessionId: string; cwd: string }): DreamBrief
+  /**
+   * 做梦轮收工：清掉「做梦进行中」标记。
+   *
+   * 不管成功、跳过、被打断还是出错都要调——标记泄漏会让之后每一轮写入都被当成做梦写入，
+   * 用户就再也收不到「记忆副本已过期」这条本该出现的提醒。
+   */
+  endDream(): void
+  /**
+   * 做梦历史（`/dream list` 与界面读）。
+   *
+   * 为什么放在记忆服务而不是做梦器：账本 `~/.dsc/memory/.dreams.json` 属于记忆目录，
+   * 做梦器只是写账的人；读账留一个入口就够了。最近的在前。
+   */
+  dreams(): DreamRecord[]
 }
 
 // ── mode（协作模式）────────────────────────────────────────────────────────────

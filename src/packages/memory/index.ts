@@ -26,6 +26,7 @@ import {
   DEFAULT_MEMORY_CONFIG,
   entryLabel,
   entryText,
+  entryType,
   entryUsageKey,
   MEMORY_TARGETS,
   MEMORY_TYPES,
@@ -41,7 +42,8 @@ import {
   usedChars,
   writeEval,
 } from './memory.js'
-import type { MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCellView, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
+import { readDreams } from './dreams.js'
 import { evaluateMemory, formatMemoryReport, readingsOf } from './memory-eval.js'
 import type { MemoryEvalEntry, MemoryEvalInput, MemoryEvalReadings, MemoryEvalReport } from './memory-eval.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
@@ -234,16 +236,34 @@ export const memoryPlugin: Plugin.Object = {
      * 为什么不在第一次组装时消费掉：投影链对同一个请求会被跑两遍（真请求 + 请求发出前的
      * `checkRequestInvariant` 重建），两遍必须给出逐字相同的消息数组，否则 invariant 会误报。
      * 一次性消费会让第二遍少一段文本 —— 所以改成「回合内保留、回合边界清掉」，天然幂等。
+     *
+     * 为什么按会话记（2026-11 M1）：尾部投影对所有会话生效，而写入方可能是后台会话
+     * （做梦器、队友）。原来只有一个插件级字符串，做梦在后台写记忆会让**用户下一次请求**
+     * 收到「你前面加载的副本已过期」——他根本没触发过写入。键 = 发起写入那条会话的 id，
+     * 投影只取当前会话自己那一条，`dsc/turn-end` 也只清那一条（后台会话的回合收尾不会
+     * 冒名清掉前台的提醒）。
      */
-    let staleNote = ''
-    /** 拼给尾部投影的那一段：快照 + （有的话）过期提醒。注入计数也挂在这。 */
-    const tailText = (): string => {
+    const staleNotes = new Map<string, string>()
+    /** 拼给尾部投影的那一段：快照 + （这一条会话有的话）过期提醒。注入计数也挂在这。 */
+    const tailText = (owner: string): string => {
       countInjected()
+      const staleNote = staleNotes.get(owner) ?? ''
       if (staleNote === '') return snapshot
       return snapshot === '' ? staleNote : `${snapshot}\n\n${staleNote}`
     }
     const STALE_NOTE =
       '（提醒：你前面加载的记忆副本已过期——本会话刚落盘过记忆写入/整理，以上是重算后的最新一份。）'
+
+    /**
+     * 做梦轮的状态（M1 只有「有没有在做梦」这一位）。
+     *
+     * 为什么放在插件闭包里而不是服务里：服务方法要读写它（beginDream 置、endDream 清），
+     * 工具入口也要读它（做梦写入静默重算、不挂过期提醒）；放在一处免得两边各存一份。
+     * 形状留成对象是为了 M2 往里加候选键集（`keys`）时不用改已有调用点。
+     */
+    let dreaming: { sessionId: string; cwd: string; startedAt: number } | null = null
+    /** 这次写入是不是做梦轮发起的：做梦写入不打扰用户（见 0.1 坑一）。 */
+    const isDreaming = (sessionId: string): boolean => dreaming !== null && dreaming.sessionId === sessionId
 
     /** 上报台账：同一份正文只记一张注入卡（与 env-facts / team-board 同一套理由）。 */
     const tailReported = new InjectionReportLedger()
@@ -257,9 +277,10 @@ export const memoryPlugin: Plugin.Object = {
     const offMemoryTail = ctx.prompt.registerProjection(
       MEMORY_INDEX_KIND,
       (messages: ChatMessage[], session?: Session, report?: ContextInjectionReporter): ChatMessage[] => {
-        const body = tailText()
-        if (body === '') return messages
         const owner = session ?? ctx.session.current()
+        // 只取这一条会话自己的过期提醒：后台（做梦/队友）写入不该串到用户正看着的会话上。
+        const body = tailText(owner.meta.id)
+        if (body === '') return messages
         const text = `${body}\n\n${TAIL_NOTE}`
         // 注入不落会话历史：按 `session-core/loop.ts` 的留底规矩，注入方自己把「模型当时
         // 多看了什么」写进会话状态。判据是**正文哈希**（与 env-facts 的 noteEnvFacts 同一套）：
@@ -348,9 +369,13 @@ export const memoryPlugin: Plugin.Object = {
 
     /**
      * 保守整理一格或三格：只把「从没被引用过、且已经陈旧」的条目移进同目录归档文件。
-     * 移完重算快照并挂一次性过期提醒；返回给用户看的一句话。
+     * 移完重算快照；返回给用户看的一句话。
+     *
+     * @param annotate - 要不要给当前会话挂「副本已过期」提醒。用户手动整理（命令、设置页）
+     *                   挂；会话打开时的自动整理不挂——那条会话还没加载过任何副本，提醒只会
+     *                   让模型的第一次请求莫名其妙。
      */
-    function pruneAndReport(target?: MemoryTarget): string {
+    function pruneAndReport(target?: MemoryTarget, annotate = true): string {
       const enabled = enabledCells()
       const picked: Record<MemoryTarget, boolean> =
         target === undefined
@@ -360,7 +385,7 @@ export const memoryPlugin: Plugin.Object = {
       const touched = MEMORY_TARGETS.filter((item) => result.moved[item].length > 0)
       rebuild()
       if (touched.length === 0) return t('action.nothingToPrune')
-      staleNote = STALE_NOTE
+      if (annotate) staleNotes.set(ctx.session.current().meta.id, STALE_NOTE)
       const detail = touched
         .map((item) => t('action.pruneItem', { cell: cellLabels()[item], count: result.moved[item].length, path: result.archivePaths[item] }))
         .join(t('action.pruneSeparator'))
@@ -451,10 +476,11 @@ export const memoryPlugin: Plugin.Object = {
         }
         failedWrites = 0
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
-        // 同时置一次性过期提醒，下一次请求里告诉模型它手上那份副本旧了。
+        // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
+        // 不该在下次请求里被告知副本过期（0.1 坑一）。
         wroteThisTurn = true
         rebuild()
-        if (parsed.ops.length > 0) staleNote = STALE_NOTE
+        if (parsed.ops.length > 0 && !isDreaming(scope.sessionId)) staleNotes.set(scope.sessionId, STALE_NOTE)
         const touched = [...new Set(parsed.ops.map((op) => op.target))]
         return touched
           .map((target) => {
@@ -487,6 +513,27 @@ export const memoryPlugin: Plugin.Object = {
       snapshot: () => snapshot,
       refresh: () => rebuild(),
       prune: (target?: MemoryTarget) => pruneAndReport(target),
+      beginDream: (input: { sessionId: string; cwd: string }): DreamBrief => {
+        const startedAt = Date.now()
+        // 先置标记再给料：给料读盘期间如果被别人的写入插进来（Node 单线程，实际不会），
+        // 也应该是「这一轮已经在做梦」的口径。
+        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt }
+        const cells: DreamCellView[] = []
+        for (const cell of readAllCells(input.cwd, config.limits, enabledCells())) {
+          for (const entry of cell.entries) {
+            const text = entryText(entry)
+            cells.push({ target: cell.target, type: entryType(entry), text, chars: text.length })
+          }
+        }
+        return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells }
+      },
+      endDream: (): void => {
+        // 做梦会话收工顺手清掉它自己的过期提醒：哪怕将来有人在做梦轮里写了一条，
+        // 也不能留到重建后变成一个没人收的键。
+        if (dreaming !== null) staleNotes.delete(dreaming.sessionId)
+        dreaming = null
+      },
+      dreams: (): DreamRecord[] => readDreams(),
     }
     ctx.provide('memory', service)
 
@@ -951,11 +998,13 @@ export const memoryPlugin: Plugin.Object = {
       reviewing = false
       wroteThisTurn = false
       evalTurns = 0
-      // 过期提醒只在「写入/整理之后的那一个回合」有效，跨会话重开不该再带。
-      staleNote = ''
+      // 过期提醒只在「写入/整理之后的那一个回合」有效：新打开一条会话，先把它自己
+      // 名下的旧提醒清掉（别的会话各有一条，等它们自己的回合收尾再清）。
+      staleNotes.delete(ctx.session.current().meta.id)
       injectedThisTurn.clear()
       if (config.enabled && config.pruneEnabled) {
-        const message = pruneAndReport()
+        // 自动整理不给新会话挂提醒：它还没加载过任何副本，提醒只会让第一次请求莫名其妙。
+        const message = pruneAndReport(undefined, false)
         if (message !== t('action.nothingToPrune')) ctx.emit('dsc/notice', `长期记忆${message}`)
       } else {
         rebuild()
@@ -966,6 +1015,10 @@ export const memoryPlugin: Plugin.Object = {
       rebuild()
     })
     ctx.on('dsc/turn-end', (reason, signal) => {
+      // 过期提醒按会话清：后台会话（做梦、队友）的回合收尾也要清它自己那一条，
+      // 否则它下一次请求会一直带着一段与本回合无关的「副本已过期」。
+      if (signal !== undefined) staleNotes.delete(signal.sessionId)
+      else staleNotes.delete(ctx.session.current().meta.id)
       // 0.6.48：只认当前查看会话的回合——记忆快照跟着查看会话走，后台 agent 的
       // 回合结束不该推进这里的复盘计数、更不该偷跑一轮复盘。
       // 载荷缺省（老式直接 emit）按当前会话算。
@@ -973,8 +1026,6 @@ export const memoryPlugin: Plugin.Object = {
       failedWrites = 0
       // 回合边界：注入去重复位；这一回合算进评估的轮数（评估下一回合才有「轮数」可看）。
       injectedThisTurn.clear()
-      // 「副本已过期」提醒只在本回合内有效（幂等要求见 staleNote 的注释），回合收尾清掉。
-      staleNote = ''
       if (config.enabled) evalTurns += 1
       const wrote = wroteThisTurn
       wroteThisTurn = false

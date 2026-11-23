@@ -98,3 +98,71 @@ export interface WriteOptions {
   /** 外部改动检测，默认开。关掉就等于允许盖掉别人的编辑。 */
   guardDrift?: boolean
 }
+
+/**
+ * 一条能看到的记忆条目（做梦轮开工时给的料）。
+ *
+ * 与 {@link MemoryCell} 的区别：Cell 是「一格 + 文件路径 + 额度」的现状，这里只挑
+ * 做梦真正要看的三个事实（哪格、什么类型、正文）。M2/M3 加候选集时也复用这个形状。
+ */
+export interface DreamCellView {
+  /** 条目在哪一格。 */
+  target: MemoryTarget
+  /** 条目类型；不填按 `fact` 理解（与磁盘上「没有前缀 = 事实」一致）。 */
+  type?: MemoryType
+  /** 条目正文（已去掉 `[类型]` 前缀）。 */
+  text: string
+  /** 正文长度（字符数，不含前缀与分隔符）：做梦器据此判断还剩多少额度。 */
+  chars: number
+}
+
+/**
+ * 一次做梦的输入：做梦轮开工时由记忆服务交出去的那一份现场快照。
+ *
+ * M1 只有「工作区 + 会话 + 开工时刻 + 条目快照」四样。M2/M3 会往后加 `pending`
+ * （待沉淀队列）与 `candidates`（核对候选集），调用方把它们当可选字段处理即可，
+ * 这个形状不用改。
+ */
+export interface DreamBrief {
+  /** 这一轮针对的工作区（`workspace` 那一格与 dream 会话都按它取）。 */
+  cwd: string
+  /** 这一轮做梦用的会话 id：记忆工具按它认「这是做梦轮」。 */
+  sessionId: string
+  /** 开工时刻（毫秒）。 */
+  startedAt: number
+  /** 开工那一刻三格里的条目快照，一条一格。 */
+  cells: DreamCellView[]
+}
+
+/**
+ * 一轮做梦的账：落在 `~/.dsc/memory/.dreams.json` 的 `records` 里。
+ *
+ * 为什么账本全局一份、记录里带 `cwd`：预算按全局算（多个工作区不叠加放大每日轮数），
+ * 同时每轮归属哪个工作区还得看得见。
+ */
+export interface DreamRecord {
+  /** 这一轮的 id（与 dream 会话文件同名：事后想翻日志，拿它就能找到文件）。 */
+  id: string
+  /** 做梦会话 id（工具写入的归属）。 */
+  sessionId: string
+  /** 这一轮针对的工作区。 */
+  cwd: string
+  /** 开工时刻（毫秒）。 */
+  startedAt: number
+  /** 收工时刻；还在跑、或进程被杀时没有。 */
+  endedAt?: number
+  /** 收尾判定：做完 / 没料可做跳过 / 被用户打断 / 出错。 */
+  outcome: 'done' | 'skipped' | 'aborted' | 'failed'
+  /** 这一轮里工具调用的次数（工具名 → 调用次数）。 */
+  ops: Record<string, number>
+  /** 发了几次模型请求。 */
+  requests: number
+  /** 这一轮花的输入 token（端点没上报时没有）。 */
+  inputTokens?: number
+  /** 这一轮花的输出 token（端点没上报时没有）。 */
+  outputTokens?: number
+  /** dream 会话文件路径；一轮都没说话（文件没落盘）时没有。 */
+  file?: string
+  /** 失败原因（`outcome === 'failed'` 时有）。 */
+  error?: string
+}
