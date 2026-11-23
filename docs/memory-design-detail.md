@@ -881,8 +881,8 @@ updated: 2026-11-23
 
 改动面：6 个代码 / 测试提交 + 2 个文档提交（首轮 4+1、复审 2+1）。新增 2 个文件（`memory-demote.ts`、
 `src/packages/memory/tests/demote.spec.ts`），改 8 个既有文件（契约、`memory.ts`、`memory-verify.ts`、
-`index.ts`、两份 locale、`memory-dream/prompt.ts`、既有的 `verify.spec.ts` 夹具）；复审又改了新增的
-`memory.ts`（近失守卫）与 `demote.spec.ts`（+3 条、头注对齐）。
+`index.ts`、两份 locale、`memory-dream/prompt.ts`、既有的 `verify.spec.ts` 夹具）；复审又改了**既有**的
+`memory.ts`（近失守卫）与**新增**的 `demote.spec.ts`（+3 条、头注对齐）。
 
 ### 14.2 实际行为（以此为准）
 
@@ -998,7 +998,9 @@ updated: 2026-11-23
 11. **近失指针被拒收**（复审 R1）：模型把格式写歪（单破折号、大写 `Notes/`、摘要超 120、整行超 160）
     时不再静默退化成普通 replace，而是整批拒并给正确格式——原文安全，但这一条改写要多试一次。
     可见的副作用：正文**以「详见」开头且提到 notes/ 或 wiki/** 的正常改写也会被这道守卫拦下。
-    `notes/` 孤儿文件回收与跨进程锁按复审 R3 留给 M5，不在本轮做。
+    仍有三种残余逃逸面不在守卫口径内（复审建议 4，M5 再收）：`[feedback] 详见 …` 这样带类型前缀开头的
+    正文、全角分隔符 `notes／x.md`、以及 `notes-x.md` 这种不构成目录引用的写法——它们会被当成普通正文写入，
+    不会被静默降级。`notes/` 孤儿文件回收与跨进程锁按复审 R3 留给 M5，不在本轮做。
 
 ### 14.5 M5 接入点
 
@@ -1022,7 +1024,9 @@ updated: 2026-11-23
 | `npx vitest run --project unit src/packages/memory/tests` | exit 0；10 文件 / **151 条全过**（`demote.spec.ts` 31 条，`verify.spec.ts` 夹具补字段、断言未改） |
 | `pnpm run build:ui` | exit 0 |
 | `pnpm run check:plugin` | exit 0（换包 e2e 17 PASS / 0 FAIL） |
-| `node scripts/memory-dream-test.mjs` | exit 0；**36 PASS / 0 FAIL**（既有 1–31 未改；32–36 是测试代理的 M4 探针，`95def4f4`） |
+| `node scripts/memory-dream-test.mjs` | exit 0；**37 PASS / 0 FAIL**（既有 1–31 未改；32–36 是测试代理的 M4 探针 `95def4f4`；37 是复审 R1 的近失指针探针 `8cb7d5c0`） |
+
+> 注：`pnpm run docs-check` 仍 exit 1（5 条违规全是基线存量的旧路径，M4 新增 0 条）；它不在本轮验收门禁里。
 
 降级单测覆盖的回归面（brief §9 清单 + 复审 R1）：指针解析 6 条、`writeNotesBody` 5 条、降级闸门 8 条、
 近失指针与正向误伤 3 条、成功路径与类型 3 条、M3 bug 2 条、`demote` 候选 4 条；其中三条专门抓
@@ -1040,6 +1044,7 @@ updated: 2026-11-23
 | 建议改 1 / lead 拍板必须修：近失指针静默退化成普通 replace，可能丢原文 | **已改（R1）** | `planOperations` 指针分支后加窄守卫：`parsePointer === null` 且正文以「详见」开头且命中 `/(notes|wiki)[\\/]/iu` → 整批拒 + 正确格式；正则带 `i` 让大写 `Notes/` 也算近失（brief 示例正则没带 `i`，验收要求大写拒收，按验收实现） | `demote.spec.ts` 新增「单破折号近失拒 / 大写 Notes/ 近失拒（磁盘与 notes 不变）」「正文里正常的详见 docs/xxx 不误拒（行首 + 句中）」3 条 |
 | 建议改 2：`pointerText` 与 `parsePointer` 被写成无条件往返 | **已改** | §14.2 指针格式表改成「**在长度上限内**往返一致（超长时 `parsePointer` 返回 null，按普通正文处理并由近失守卫拒收）」 | 由既有「整行超 160 / 超长摘要不算指针」单测覆盖 |
 | 建议改 3：「六道闸门」与实际 7 条对不上 | **已改** | 概要设计 v7 行、D3 状态行与 §14.1 统一成「七道闸门」 | 无需测试（纯文案） |
+| 建议改 4：`notes/…绝不覆盖` 的回执不提示换文件名 | **保留现状** | 回执已说明「绝不覆盖」，换 slug 属于模型该自己想到的一步；不额外加文案以免把单个失败回执撑长 | — |
 | 建议改 5：跨工作区 slug 冲突未列已知限制 | **已改** | §14.4 新增第 10 条 | — |
 | 建议改 6：`dreamPrompt()` 还是三步做法 | **已改** | 步骤串同步成「回顾 → 核对判定 → 消化队列 → 额度紧时降级」（`prompt.ts:144`），README 同步 | `dream.test.mjs` 既有断言全过；`memory-dream-test.mjs` 1–31 全绿 |
 | 建议改 7：`demote.spec.ts` 头注写「24 条」，实际 28 | **已改** | 头注改成 31 条并与实际对齐（新增 3 条后） | 实测 31 条通过 |
