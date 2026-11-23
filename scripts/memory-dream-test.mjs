@@ -13,8 +13,8 @@
  * 的回归面。
  *
  * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充，16～20 钉 M2 的
- * 主回合降频与待沉淀队列语义，21～31 钉 M3 的核对候选、判定与出处台账，32～36 钉
- * M4 的指针降级——候选、落地、拒收矩阵、不覆盖/幂等、回归）：
+ * 主回合降频与待沉淀队列语义，21～31 钉 M3 的核对候选、判定与出处台账，32～37 钉
+ * M4 的指针降级——候选、落地、拒收矩阵、不覆盖/幂等、回归、近失指针）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
@@ -102,6 +102,10 @@
  *  35. M4 不覆盖与幂等：同 slug 已有**不同**内容 → 拒收（绝不覆盖），memory 与 notes 都
  *      不变；同 slug 同内容 → 幂等成功（notes 不被改写，格子换成指针行）；
  *  36. 回归：M4 改动后既有 1～31 条断言仍全绿（含 M1/M2/M3 的候选边界、verdicts、台账）。
+ *  37. M4 近失指针拒收与正向不误伤（复审 R1）：对 demote 候选经 `verdicts` 的 `corrected`
+ *      写近失指针（单破折号 `—`、大写 `Notes/`）都回「格式没对上」+ 正确格式提示，
+ *      记忆文件字节不变、notes/ 下不建文件；反向对照：普通条目正文以「详见 docs/xxx.md」
+ *      开头（不是 notes/wiki）照常改写成功，证明近失守卫没有过宽（`memory.ts:464-475`）。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -2829,6 +2833,93 @@ await assertion(36, '回归：M4 改动后既有 1～31 条断言仍全绿（含
   const m3Missing = missing.filter((index) => index >= 21)
   assert.deepEqual(m3Missing, [], `M3 的 21～31 条有没过的：${m3Missing.join(', ')}`)
   return '1～31 全 PASS（其中 21～31 是 M3 候选分类 / verdicts / .verify.json 台账）'
+})
+
+// 37. M4 近失指针拒收 + 正向不误伤（复审 R1）
+await assertion(37, 'M4 近失指针拒收：单破折号 / 大写 Notes/ 经 verdicts corrected 都回「格式没对上」+ 正确格式提示且不写盘、不建 notes；反向「详见 docs/xxx.md」开头的正常正文照常改写', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const scene = await mountDemoteScene()
+  const { mem, plan } = scene
+  let detail = ''
+  try {
+    // 正向对照的「普通条目」放 user 格：不挤 workspace 额度，也没进这一轮候选，
+    // 改写只能靠主回合的 replace 通道——正是「守卫只认 notes/wiki」要保护的那条。
+    const normalOld = '普通条目：发布口径见文档'
+    const normalWritten = mem.service.write([{ target: 'user', action: 'add', content: normalOld }], workspace)
+    assert.equal(normalWritten.ok, true, `普通条目应写入成功，实际 ${JSON.stringify(normalWritten)}`)
+    const before = {
+      workspace: memoryFileText('workspace'),
+      notes: notesSnapshot(),
+    }
+    const nearMissDash = `详见 notes/m4-nearmiss.md — ${plan.summary}`
+    const nearMissUpper = `详见 Notes/m4-nearmiss.md —— ${plan.summary}`
+    assert.equal(demoteLib.parsePointer(nearMissDash), null, '单破折号不该被认成合法指针（parsePointer 应为 null）')
+    assert.equal(demoteLib.parsePointer(nearMissUpper), null, '大写 Notes/ 不该被认成合法指针（parsePointer 应为 null）')
+
+    const captured = captureBrief(mem)
+    const handle = await mountDream({
+      behavior: stepsThenFinal([
+        memoryStep('call-m4-near-dash', {
+          verdicts: [{ old_text: plan.longBody, target: 'workspace', verdict: 'corrected', content: nearMissDash, quote: plan.summary }],
+        }),
+        memoryStep('call-m4-near-upper', {
+          verdicts: [{ old_text: plan.longBody, target: 'workspace', verdict: 'corrected', content: nearMissUpper, quote: plan.summary }],
+        }),
+      ]),
+      memoryService: captured.service,
+      tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+    })
+    try {
+      await triggerIdle(handle)
+      const record = await waitDreamRecord()
+      const rows = await waitDreamFile(record)
+      await realDelay(30)
+      assert.equal(
+        captured.captured.brief?.candidates.some((item) => item.text === plan.longBody && item.reason === 'demote'),
+        true,
+        '近失指针的目标应是这一轮的 demote 候选（否则拒收原因就不是近失守卫了）',
+      )
+      for (const [callId, label] of [
+        ['call-m4-near-dash', '单破折号'],
+        ['call-m4-near-upper', '大写 Notes/'],
+      ]) {
+        const text = String(toolRowOf(rows, callId).text)
+        assert.equal(text.includes('核对完成'), false, `${label}：近失指针不该被当成正常纠正判成功，实际「${text.slice(0, 140)}」`)
+        assert.match(text, /格式没对上/u, `${label}：回执应说「格式没对上」，实际「${text.slice(0, 180)}」`)
+        assert.ok(text.includes('正确写法'), `${label}：回执应给正确格式提示，实际「${text.slice(0, 180)}」`)
+        assert.ok(
+          text.includes('详见 notes/<文件名>.md —— <摘要>'),
+          `${label}：正确格式提示应点名 \`详见 notes/<文件名>.md —— <摘要>\`，实际「${text.slice(0, 200)}」`,
+        )
+      }
+      assert.equal(memoryFileText('workspace'), before.workspace, '两次近失被拒后工作区记忆文件应一个字节都不变')
+      assert.deepEqual(notesSnapshot(), before.notes, '两次近失被拒后 notes 目录不该有变化')
+      assert.equal(existsSync(demoteLib.notesFileOf('m4-nearmiss')), false, '近失指针不该在 notes/ 下建出文件')
+      detail = '单破折号 / 大写 Notes/ 都拒「格式没对上」+ 正确格式提示；MEMORY.md 字节不变、notes/ 无新文件'
+    } finally {
+      await handle.cleanup()
+    }
+
+    // 反向对照：正文以「详见」开头但指向 docs/（不是 notes/wiki）是普通正文，必须照常改写。
+    const positive = '详见 docs/release.md 的发布口径说明'
+    const replaced = await runUserMemory(
+      mem,
+      { target: 'user', action: 'replace', old_text: normalOld, content: positive },
+      'probe-m4-near-positive',
+    )
+    assert.ok(replaced.includes('已更新'), `「详见 docs/…」开头的正常正文应照常改写，实际「${replaced.slice(0, 140)}」`)
+    assert.equal(replaced.includes('格式没对上'), false, `正向改写不该被近失守卫误伤，实际「${replaced.slice(0, 160)}」`)
+    const userEntries = memoryLib.splitEntries(memoryFileText('user') ?? '')
+    assert.deepEqual(
+      userEntries,
+      [memoryLib.formatEntry('fact', positive)],
+      `user 格应换成新正文，实际 ${JSON.stringify(userEntries)}`,
+    )
+    return `${detail}；正向「${positive}」照常改写成功（守卫没误伤 docs/ 正文）`
+  } finally {
+    await mem.cleanup()
+  }
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
