@@ -223,7 +223,7 @@
       "enabled": true,
       "toggleable": true,
       "source": "builtin",
-      "settingsSection": null,
+      "settingsSection": "media-view",
       "bundle": null
     },
     {
@@ -814,6 +814,12 @@
       "id": "log",
       "title": "运行日志",
       "order": 880,
+      "builtin": true
+    },
+    {
+      "id": "media-view",
+      "title": "媒体显示",
+      "order": 14,
       "builtin": true
     },
     {

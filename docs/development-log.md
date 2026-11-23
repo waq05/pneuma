@@ -17625,3 +17625,31 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 - 预览页签的视频只在桌面端；手机遥控页没有 dock 页签，视频仍走会话区媒体卡。
 - bmp / svg 等附件仓库认成「文件」的格式不显示（`<img>` 能画的只有 PNG / JPEG / WebP / GIF）。
 - 大视频首次预览整读一次算 sha（≤200MiB）；`display_media` 的 http(s) 下载整段进内存，没做流式。
+
+## 2026-11-23（同日第二批）：模型看视频画面 / 手机端 / 图片格式 / 流式（0.9.3）
+
+**为什么做**：上一批交付时列了四条边界，用户逐条点名要：① 模型要能看视频画面 ② 手机端补上 ③ bmp / svg 等附件适配 ④ 大视频流式。四条各自都有「以前为什么没做」的原因，这一批逐个拆掉。
+
+**决定了什么**
+
+- **抽帧只能用 ffmpeg**：工具结果带图这条通道本来就通（`ToolOutput.images` → 多模态 content），缺的是「把视频变成图」。浏览器端那套 canvas 抽帧跑在界面里，而宿主没有反向问界面要东西的通道（dock 全是界面→宿主），借不到。所以宿主侧起 ffmpeg：查找顺序 = 设置里的路径 → 环境变量 `DSC_FFMPEG` → PATH，都没有就报一句可操作的错，不假装成功。新工具 `view_video`（`risk: 'read'`）：10%–90% 等距取点或按模型给的 `at` 秒数，帧落附件仓库后以 data URL 给模型，同时拼一张关键帧卡让用户核对「模型到底看到了哪几帧」。设置分区 `media-view`（order 14）：ffmpeg 路径 / 抽帧数量 1–12 / 帧宽 320–1280，写 `plugins.json` 的 `config`，保存后下一次调用生效。
+- **手机端先纠正一个判断**：手机默认跑的是**插件壳**（不是 `remote-web`）。媒体卡只吃同源附件地址，在手机上本来就能画；真正坏的是两处依赖 `dock` 的地方（`dock` 不在手机方法白名单）：读图卡取不到像素、预览页签整块不可用。修法：`read` 读到图片时额外带一份 `card: 'media'` 的 presentation，工具卡装配按宿主能力二选一——有原生桥（桌面）→ 读图卡优先；没有（手机 / 浏览器）→ 媒体卡优先。窄屏加两档（≤640px / ≤480px）：网格钉两列、长文件名省略、视频高度不超 `min(420px, 40vh)`、灯箱 `100dvh`。经典档 `remote-web`（回落档）也补上媒体卡与全屏浮层。
+- **图片八种，但只有四种能喂模型**：`sniffMedia` 新增 BMP / ICO / SVG / AVIF，其中 **AVIF 也是 ftyp 容器，必须排在 mp4 兜底之前**，否则会被整族判成视频（钉了回归）。魔数收紧：BMP 除 `BM` 外要看偏移 14 的 DIB 头长度、ICO 要看图像数量 > 0、SVG 要看文档开头且 `<svg` 在 `<html` 之前——只看前两字节会把「BMW 报告.txt」和带内联 `<svg>` 的 HTML 都认成图。「能显示」与「能喂视觉端点」拆成两个判据（`isImageMime` / `isVisionImageMime`）：端点只吃 PNG / JPEG / WebP / GIF，塞别的进去整条请求被拒；所以 BMP 用纯 JS 转成 PNG（`core/image-codec.ts`：BITMAPINFOHEADER + BI_RGB + 24/32bpp，zlib deflate 编 PNG），SVG / ICO / AVIF 只显示不喂模型。SVG 走附件路由时加 `content-security-policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`：`<img>` 里安全，但用户直接打开附件地址时那是同源文档。
+- **流式三处**：`AttachmentStore.saveFile(path, name)`（`createReadStream` 边读边算 sha、`copyFile` 进临时文件再原子改名，源文件不搬走）；`downloadToFile(url)`（`Readable.fromWeb` → 写临时文件，content-length 先判、流中超限立刻中止并清理、中断同样清理）；三处调用点全换（dock `fs-read` 视频分支、`display_media` 本地与远端、`view_video` 的远端源）。
+- **过程分组多一类 `watch`**：`view_video` 既不是生成也不是显示，组头说「已看视频画面」（`media` 会说「已生成」、`display` 会说「已显示」，都对不上）。
+
+**怎么验的（真实读数）**
+
+- 单测：`media-view` 两个 spec 共 **56 条**（`display_media` 28 + `view_video` 28，抽帧全部用注入的假 ffmpeg，不依赖本机装没装）；新增 `core/image-codec.spec.ts`（BMP 转 PNG 逐像素回读）与 `core/attachments-stream.spec.ts`（11 条：sha 与 `save()` 一致、去重、0 字节 / 超限、8MiB 走通且证明没调 `readFileSync`、三条魔数负向）；`w12-attachments-extra`（八图 / 五视频 / AVIF 回归 / SVG BOM 与大小写 / 1024 窗口）、`w14-fs-tools`（`read` 三档文案 + 媒体卡）、`w13-ui-server-extra`（SVG CSP）、`factory.spec.tsx`（桌面 / 手机两态选卡）、`remote-web/selfcheck` **157/157**、`ui-transcript` 的 `w12-process-groups` 新增 `view_video → watch` 一条。
+- **真机读数（`view_video`）**：对即梦 CLI 生成的 5.02 秒 1248×704 视频抽 6 帧 → 0.5 / 1.3 / 2.1 / 2.9 / 3.7 / 4.5 秒，640 宽、单帧 38–42KB、合计 **245,109 B**、整次 **1.5 秒**，6 个对象全在附件仓库里，`presentation.result.kind = 'image'`、items 6 件、url 全是同源附件地址。回执原文：「从 jimeng-cat.mp4（5.0 秒）里抽了 6 帧给你看：…。原画面 1248×704，帧缩到最宽 640 像素。你看不到帧与帧之间的运动，只能从这些静帧推断。」
+- **真机探针**：`_verify-media-display.mjs`（回归）**25/25 全过**；新增 `_verify-media-mobile.mjs` **21/21 全过**——390×844 视口 `innerWidth=390`、`scrollWidth=390`（无横向溢出）、图片卡宽 271、点缩略图开出 **390×844** 铺满灯箱且 Esc 能关、视频卡宽 256 / 高 145、`readyState=4`、`videoWidth=1248`、时长 5 秒。截图 `_media-mobile.png`（图片卡 + 视频卡同框）与 `_media-mobile-lightbox.png`。
+- 清单：83 个插件不变、设置分区 **27 → 28**（新增 `media-view`）、界面单元 22 不变。
+- 门禁：`build`（84 功能包 / 84 行）、`typecheck`、`typecheck:spec`、`check:plugin`（五条断言全过、换包 e2e 17 PASS / 0 FAIL）、`check:core`（17/17）、`check:remote`（105/105）、`check:style`（2189 个文件）、`law`（0 违规）、`docs-check`（1127 处 0 违规）、`probe-inventory` 全绿；`check:ui` **48/49**、`pnpm test` **8417 passed / 4 failed**——剩下的红全是已知基线（TUI 面板 title 列、`usage-layout` 日期相关）与并发抖动（3 条 lsp 单跑 **57/57** 全过）。
+
+**诚实边界**
+
+- 模型看到的是**静帧**，运动过程看不到；帧与帧之间发生了什么只能从前后画面推断。
+- ffmpeg 是外部依赖：没装就没有 `view_video`（工具报一句可操作的错），但 `display_media` 与手机显示不受影响。
+- SVG / ICO / AVIF 的像素模型看不到（回执明说「你看不到像素」）；AVIF 浏览器能显示，但 Node 里没有解码器。
+- 手机端的「读图卡脱钩」由「非桌面分支」的单测覆盖；390×844 的视觉证据来自 CDP 设备模拟（同一份壳产物、断点只看视口宽），**不是真机**。
+- `at` 超过 12 个时保留最早的 12 个（不做均匀重采样）。
