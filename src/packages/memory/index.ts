@@ -21,6 +21,7 @@ import { errText } from '@pneuma/runtime/adapter/transcript.js'
 import { lastAssistantText as lastAssistantMessageText, lastUserText as lastUserMessageText } from '@pneuma/runtime/core/transcript-text.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import {
+  appendArchive,
   applyMemoryOperations,
   clearCell,
   DEFAULT_MEMORY_CONFIG,
@@ -34,6 +35,7 @@ import {
   memoryFileOf,
   pruneCells,
   readAllCells,
+  readEntriesQuiet,
   bumpInjected,
   bumpUsage,
   readEval,
@@ -44,9 +46,12 @@ import {
   usedChars,
   writeEval,
 } from './memory.js'
-import type { DreamBrief, DreamCellView, DreamPendingView, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, DreamRecord, DreamVerdictTally, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem, VerifyVerdict, WriteOrigin } from '@pneuma/runtime/contract.js'
 import { readDreams } from './dreams.js'
 import { appendPending, readPending, removePending } from './memory-pending.js'
+import { dropOrigins, readOrigins, recordOrigins } from './memory-origin.js'
+import type { VerifyHistoryRecord } from './memory-verify.js'
+import { readVerify, recordVerdicts, VERIFY_COOLDOWN_MS, verifyCandidates } from './memory-verify.js'
 import { evaluateMemory, formatMemoryReport, readingsOf } from './memory-eval.js'
 import type { MemoryEvalEntry, MemoryEvalInput, MemoryEvalReadings, MemoryEvalReport } from './memory-eval.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
@@ -271,21 +276,31 @@ export const memoryPlugin: Plugin.Object = {
       '（提醒：你前面加载的记忆副本已过期——本会话刚落盘过记忆写入/整理，以上是重算后的最新一份。）'
 
     /**
-     * 做梦轮的状态：是哪条会话 + 开工那一刻的条目正文快照 + 这一轮发下去的待沉淀队列。
+     * 做梦轮的状态：是哪条会话 + 开工那一刻的条目快照 + 这一轮的待沉淀队列 + 核对候选。
      *
      * 为什么放在插件闭包里而不是服务里：服务方法要读写它（beginDream 置、endDream 清），
-     * 工具入口也要读它（做梦写入静默重算、不挂过期提醒、做梦边界）；放在一处免得两边各存一份。
+     * 工具入口也要读它（做梦写入静默重算、不挂过期提醒、做梦边界、核对判定）；放在一处
+     * 免得两边各存一份。
      *
-     * `texts` 是 `beginDream` 读到的 `cells[].text`，做梦轮的写入边界拿它做唯一命中判定
-     *（见 {@link dreamBoundaryOf}）。`pending` 是这一轮从 `.pending.json` 取出来发给模型的
-     * 那批事实：`add` 只准新增它里面的条目，落盘成功后按 `id` 从队列里删掉。
+     * `snapshot` 是 `beginDream` 读到的三格条目（原样条目 + 去前缀正文 + 指纹），做梦轮的
+     * 写入边界拿它做唯一命中判定（见 {@link dreamBoundaryOf}）；M3 起 `replace` / `remove`
+     * 还要求命中条目的 `key` 在 `candidates` 里——「只准核对这一轮给的那几条」。
+     *
+     * `pending` 是这一轮从 `.pending.json` 取出来发给模型的那批事实：`add` 只准新增它里面
+     * 的条目，落盘成功后按 `id` 从队列里删掉。
+     *
+     * `verdicts` 是这一轮被接受的核对判定，`endDream` 时一次写进 `.verify.json`。
      */
     let dreaming: {
       sessionId: string
       cwd: string
       startedAt: number
-      texts: string[]
+      /** 开工快照：带 target 与 key，replace/remove 的唯一命中与候选边界都用它。 */
+      snapshot: Array<{ target: MemoryTarget; entry: string; text: string; key: string }>
       pending: DreamPendingView[]
+      candidates: DreamCandidateView[]
+      /** 这一轮被接受的判定，endDream 时写进 `.verify.json`。 */
+      verdicts: Array<VerifyHistoryRecord & { newKey?: string }>
     } | null = null
     /** 这次写入是不是做梦轮发起的：做梦写入不打扰用户（见 0.1 坑一）。 */
     const isDreaming = (sessionId: string): boolean => dreaming !== null && dreaming.sessionId === sessionId
@@ -464,16 +479,16 @@ export const memoryPlugin: Plugin.Object = {
     }
 
     /**
-     * 做梦轮的最小硬边界：`add` 只准新增这一轮发下去的待沉淀队列里的事实；
-     * `replace` / `remove` 只准动开工快照里能**唯一命中**的条目。
+     * 做梦轮的硬边界（M3）：`add` 只准新增这一轮发下去的待沉淀队列里的事实；
+     * `replace` / `remove` 只准动这一轮【核对候选】里的条目，并沿用「开工快照唯一定位」。
      *
-     * 为什么要有（2026-11 M1 复审）：做梦轮不再弹审批卡之后，光靠提示词说「只准动这些
-     * 条目」等于给了它静默改写/删除任意记忆条目的通道。M2 起 `add` 从「一律拒」放宽成
-     * 「只准消化队列」：主回合排队的事实必须有个落盘的口，而队列是主回合自己按同一套
-     * 策略筛出来的，梦境照单写入不引入新的写入面。
+     * 为什么 M3 要再收一层（2026-11）：M1/M2 只要求命中开工快照，等于做梦轮仍能静默改写或
+     * 删除任意记忆条目；光靠提示词说「只准动这些条目」不是边界。M3 把「这一轮该核对哪几条」
+     * 算成候选集（最多 5 条、按陈旧/死重/新写入排序、核对过的 7 天内不再给），做梦轮只准
+     * 对这几条下结论。候选之外的条目下一轮可能轮到，不需要这一轮一次改完。
      *
-     * 「正文匹配」的判据（M2 第一版 → 2026-11 审查 C2 收紧成三级）：两边先去首尾空白、
-     * 把连续空白折成一个空格；`target` 与 `type` 都必须相同。
+     * `add` 的匹配口径（M2 审查 C2 收紧成三级）：两边先去首尾空白、把连续空白折成一个空格；
+     * `target` 与 `type` 都必须相同。
      *   1. **全等** → 放行并消化；
      *   2. 模型写的**包含**队列整条正文（模型补全了上下文）→ 放行并消化；
      *   3. 队列正文**包含**模型写的（模型写的是片段）→ **拒绝**，把队列原文贴回去，
@@ -481,21 +496,26 @@ export const memoryPlugin: Plugin.Object = {
      *   4. 多组命中（模型一条正文同时包含队列里多条）→ 拒绝，让它挑一条照原文写，
      *      避免「写了 A 却删了 B」这种配错；
      *   5. 类型对不上 → 拒绝并说明队列里这条是什么类型。
-     * 第一版把「互相包含」当同一个放行条件，片段会把整条吃掉（审查 C2 举的
-     * 「先 pnpm run build」命中「构建要先跑 pnpm run build 再 check-core」）；现在
-     * 包含方向是单向的，反方向只作为拒绝理由。
      *
      * 批量 `operations` 里有一条不合法就整批拒——与「要么全成要么全败」的既有口径一致，
      * 不留下「前几条改了、后几条被拒」的半批状态。
      *
      * @returns `block` 空串 = 放行；否则是回给模型的话。`consumed` 是这批 `add` 匹配到的
-     *          队列条目 id：调用方在**落盘成功后**拿它删队列，失败时队列原样留着。
+     *          队列条目 id（落盘成功后按它删队列）；`touched` 是 `replace` / `remove`
+     *          命中的原条目（做梦轮删除成功后据此归档）。
      */
-    function dreamBoundaryOf(ops: readonly MemoryOperation[]): { block: string; consumed: string[] } {
-      const texts = dreaming?.texts ?? []
+    function dreamBoundaryOf(ops: readonly MemoryOperation[]): {
+      block: string
+      consumed: string[]
+      touched: Array<{ target: MemoryTarget; entry: string }>
+    } {
       const pending = dreaming?.pending ?? []
+      const snapshot = dreaming?.snapshot ?? []
+      const candidates = dreaming?.candidates ?? []
+      const candidateKeys = new Set(candidates.map((candidate) => candidate.key))
       const taken = new Set<string>()
       const consumed: string[] = []
+      const touched: Array<{ target: MemoryTarget; entry: string }> = []
       /** 队列正文与模型 add 正文的比对口径（同一套归一化）。 */
       const normalizeText = (value: string): string => value.trim().replace(/\s+/gu, ' ')
       for (const op of ops) {
@@ -503,7 +523,7 @@ export const memoryPlugin: Plugin.Object = {
           const content = normalizeText(op.content ?? '')
           const type = op.type ?? 'fact'
           if (content === '') {
-            return { block: '做梦轮新增必须给出内容：写的是上面【待沉淀队列】里的哪一条。', consumed: [] }
+            return { block: '做梦轮新增必须给出内容：写的是上面【待沉淀队列】里的哪一条。', consumed: [], touched: [] }
           }
           // 只在「没被这一批前面的 add 占用、格子相同」的条目里找。
           const available = pending.filter((item) => !taken.has(item.id) && item.target === op.target)
@@ -529,6 +549,7 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `这条正文同时包含队列里的多条事实（${listed}），别合并着写：一次 add 只写其中一条的原文。`,
               consumed: [],
+              touched: [],
             }
           }
           // 3. 类型对不上：正文能对上（全等/更全/片段），但 type 不同。
@@ -541,6 +562,7 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `这条在队列里的类型是「${MEMORY_TYPE_LABELS[wrongType.type]}」，add 要带同样的 type（${wrongType.type}）再写；确认一下是不是记错格子或类型了。`,
               consumed: [],
+              touched: [],
             }
           }
           // 4. 片段：模型只写了队列那条的一部分 → 拒绝，把原文贴回去让它照抄。
@@ -549,11 +571,13 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `你写的是这条的片段，请照队列里的原文写全：${fragment.content}`,
               consumed: [],
+              touched: [],
             }
           }
           return {
             block: '做梦轮只新增队列里的事实，这条不在队列里（或格子不对）——队列之外的条目这一轮不写，留着下次再说。',
             consumed: [],
+            touched: [],
           }
         }
         const oldText = (op.oldText ?? '').trim()
@@ -561,20 +585,238 @@ export const memoryPlugin: Plugin.Object = {
           return {
             block: '做梦轮要改条目必须用 old_text 指明动哪一句：这一轮没有「按位置/按整格」改的口径。',
             consumed: [],
+            touched: [],
           }
         }
-        const hits = texts.filter((text) => text.includes(oldText)).length
-        if (hits === 0) {
-          return { block: `你要改的这句不在这一轮的候选里（命中 0 条）：「${oldText}」`, consumed: [] }
+        const hits = snapshot.filter((item) => item.text.includes(oldText))
+        if (hits.length === 0) {
+          return { block: `你要改的这句不在这一轮的候选里（命中 0 条）：「${oldText}」`, consumed: [], touched: [] }
         }
-        if (hits > 1) {
+        if (hits.length > 1) {
           return {
-            block: `「${oldText}」命中 ${String(hits)} 条以上，给一段更长的原文，让它只落一条。`,
+            block: `「${oldText}」命中 ${String(hits.length)} 条以上，给一段更长的原文，让它只落一条。`,
             consumed: [],
+            touched: [],
           }
         }
+        const hit = hits[0] as { target: MemoryTarget; entry: string; text: string; key: string }
+        // 格子对不上：先告诉它在哪一格，比笼统说「不在候选里」更好改。
+        if (hit.target !== op.target) {
+          return {
+            block: `「${oldText}」在「${TARGET_LABELS[hit.target]}」那一格，不是在「${TARGET_LABELS[op.target]}」：改它请把 target 写成 ${hit.target}。`,
+            consumed: [],
+            touched: [],
+          }
+        }
+        if (!candidateKeys.has(hit.key)) {
+          const listed = candidates.map((candidate) => `- ${candidate.text}`).join('\n')
+          return {
+            block: [
+              `「${oldText}」不在这一轮的核对候选里：这一轮只准核对下面这些条目（其它条目下一轮可能轮到）：`,
+              listed === '' ? '（这一轮没有核对候选。）' : listed,
+            ].join('\n'),
+            consumed: [],
+            touched: [],
+          }
+        }
+        touched.push({ target: hit.target, entry: hit.entry })
       }
-      return { block: '', consumed }
+      return { block: '', consumed, touched }
+    }
+
+    /** 判定回执里的中文名。 */
+    const VERDICT_LABELS: Record<VerifyVerdict, string> = { confirmed: '确认', corrected: '纠正', dropped: '删除' }
+
+    /** 拍一份开工前的条目快照：出处记账做差集用（三格小文件，成本可忽略）。 */
+    function entriesSnapshot(): Array<{ target: MemoryTarget; entry: string }> {
+      // 必须用「静默读」：`readCell` 会做外部改动检测并刷新 lastKnown，先读一遍就等于替
+      // 用户确认了外部编辑，紧接着的写入就不再被漂移闸门拦住（M3 回归用例踩过）。
+      const enabled = enabledCells()
+      const out: Array<{ target: MemoryTarget; entry: string }> = []
+      for (const target of MEMORY_TARGETS) {
+        if (!enabled[target]) continue
+        for (const entry of readEntriesQuiet(target, cwd())) out.push({ target, entry })
+      }
+      return out
+    }
+
+    /**
+     * 落盘成功后的出处差集记账（M3）。
+     *
+     * 为什么按「条目差集」而不是按 operations 反推：`replace` 会换正文、`remove` 会消失、
+     * 重复 add 是幂等空操作，只有比前/后两份三格现状才拿得准到底哪些条目是新上盘的。
+     *   - 新增条目 → `recordOrigins`（键复用 `entryUsageKey`，与 `.usage.json` 同一把尺子）；
+     *   - 消失条目 → `dropOrigins`（条目已经不在盘上了，台账跟着删，防无限长）。
+     *
+     * 台账写失败不影响任何回执：出处是审计面，不能反过来卡住记忆。
+     *
+     * @param pre - 落盘前拍的三格条目快照（{@link entriesSnapshot}）。
+     * @param origin - 这次写入的出处（谁、哪条会话、什么时候）。
+     */
+    function recordOriginDiff(pre: ReadonlyArray<{ target: MemoryTarget; entry: string }>, origin: WriteOrigin): void {
+      const post = new Map<MemoryTarget, string[]>()
+      for (const cell of cells()) post.set(cell.target, cell.entries)
+      for (const target of MEMORY_TARGETS) {
+        const before = pre.filter((item) => item.target === target).map((item) => item.entry)
+        const after = post.get(target) ?? []
+        const added = after.filter((entry) => !before.includes(entry))
+        const removed = before.filter((entry) => !after.includes(entry))
+        if (added.length > 0) {
+          recordOrigins(
+            added.map((entry) => ({ key: entryUsageKey(target, entry), target, text: entryText(entry) })),
+            origin,
+          )
+        }
+        if (removed.length > 0) dropOrigins(removed.map((entry) => entryUsageKey(target, entry)))
+      }
+    }
+
+    /**
+     * 做梦轮的判定入口（M3）：对【核对候选】逐条给 `confirmed` / `corrected` / `dropped`。
+     *
+     * 为什么判定不走 `operations`：`operations` 的 `replace` / `remove` 只表达「改哪条」，
+     * 判定还要带上「这是核对结论」以及 `corrected` 的引文校验；而且判定整批要么全接受、
+     * 要么全拒（与 operations 的「全成或全败」同一口径），不能出现「前三条记了、后两条拒了」
+     * 的半批状态。
+     *
+     * 校验全部在落盘之前：
+     *   1. 只在做梦轮里可用；
+     *   2. 非空数组、每项形状对；
+     *   3. 每条 `old_text` 在本轮候选里唯一命中（0 条 / 多条 / 同一条重复出现都拒）；
+     *   4. `corrected` 的 `content` 与 `quote` 非空且 `content.includes(quote)`；
+     *   5. 有写操作才落盘（`confirmed` 不碰盘）；失败按现有写失败口径计数回话。
+     *
+     * 成功后：`dropped` 的原条目追加进 `.archive.md`；三种判定都进 `dreaming.verdicts`，
+     * 由 `endDream` 一次写进 `.verify.json`（`corrected` 的新正文指纹同时进 entries，
+     * 冷却期对改后的新正文也生效）；出处台账走同一段差集记账。
+     *
+     * @returns 回给模型的话（成功时是「核对完成：确认 X 条、纠正 Y 条、删除 Z 条」+ 逐条明细）。
+     */
+    function runVerdicts(
+      raw: unknown,
+      scope: { cwd: string; sessionId: string; sessionPath: string },
+    ): string {
+      if (!isDreaming(scope.sessionId)) return '核对判定只在做梦轮里用；要改记忆就用 operations。'
+      const dream = dreaming as NonNullable<typeof dreaming>
+      if (!Array.isArray(raw) || raw.length === 0) {
+        return 'verdicts 要给一个非空数组，每项是 {old_text, verdict, content?, quote?}，verdict 取 confirmed | corrected | dropped。'
+      }
+      const candidates = dream.candidates
+      const used = new Set<number>()
+      const plans: Array<{ index: number; verdict: VerifyVerdict; content?: string; quote?: string }> = []
+      for (const item of raw) {
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          return 'verdicts 里每一项都得是 {old_text, verdict, content?, quote?}，verdict 取 confirmed | corrected | dropped。'
+        }
+        const row = item as Record<string, unknown>
+        const oldText = typeof row.old_text === 'string' ? row.old_text.trim() : ''
+        const verdict = row.verdict
+        if (oldText === '' || (verdict !== 'confirmed' && verdict !== 'corrected' && verdict !== 'dropped')) {
+          return 'verdicts 里每一项都得是 {old_text, verdict, content?, quote?}：old_text 必填，verdict 取 confirmed | corrected | dropped。'
+        }
+        const hits = candidates.map((candidate, index) => (candidate.text.includes(oldText) ? index : -1)).filter((index) => index >= 0)
+        if (hits.length === 0) {
+          const listed = candidates.map((candidate) => `- ${candidate.text}`).join('\n')
+          return [
+            `「${oldText}」不在这一轮的核对候选里：这一轮只准核对下面这些条目：`,
+            listed === '' ? '（这一轮没有核对候选。）' : listed,
+          ].join('\n')
+        }
+        if (hits.length > 1) {
+          return `「${oldText}」同时命中 ${String(hits.length)} 条候选，给一段更长的原文，让它只落一条。`
+        }
+        const index = hits[0] as number
+        if (used.has(index)) {
+          return `同一条候选在批里出现了两次（「${(candidates[index] as DreamCandidateView).text.slice(0, 40)}」），一条候选只给一个结论。`
+        }
+        used.add(index)
+        if (verdict === 'corrected') {
+          const content = typeof row.content === 'string' ? row.content.trim() : ''
+          const quote = typeof row.quote === 'string' ? row.quote.trim() : ''
+          if (content === '' || quote === '' || !content.includes(quote)) {
+            return '引文必须出现在新正文里：corrected 要给 content（新正文）与 quote（原文里的一段，且必须是 content 的一部分）。'
+          }
+          plans.push({ index, verdict, content, quote })
+          continue
+        }
+        plans.push({ index, verdict })
+      }
+      const blocked = plans.filter((plan) => !enabledCells()[(candidates[plan.index] as DreamCandidateView).target])
+      if (blocked.length > 0) {
+        const labels = [...new Set(blocked.map((plan) => TARGET_LABELS[(candidates[plan.index] as DreamCandidateView).target]))]
+        return `这些记忆分区在设置里是关着的：${labels.join('、')}`
+      }
+      // 只有 corrected / dropped 才真的动盘；confirmed 只是「看过、还成立」，不产生写操作。
+      // `oldText` 用开工快照里的**原样条目**（带类型前缀的那份）：候选正文是去前缀的正文，
+      // 拿它当定位片段时，若另一条正文恰好包含它就会撞「命中多条」；原样条目是唯一整条，稳。
+      const entriesByKey = new Map(dream.snapshot.map((item) => [item.key, item.entry]))
+      const ops: MemoryOperation[] = []
+      for (const plan of plans) {
+        const candidate = candidates[plan.index] as DreamCandidateView
+        const oldText = entriesByKey.get(candidate.key) ?? candidate.text
+        if (plan.verdict === 'corrected') {
+          ops.push({ action: 'replace', target: candidate.target, oldText, content: plan.content as string, type: candidate.type })
+          continue
+        }
+        if (plan.verdict === 'dropped') ops.push({ action: 'remove', target: candidate.target, oldText })
+      }
+      const pre = ops.length > 0 ? entriesSnapshot() : []
+      if (ops.length > 0) {
+        const result = applyMemoryOperations(ops, scope.cwd, { limits: config.limits })
+        if (!result.ok) {
+          const count = (failedWrites.get(scope.sessionId) ?? 0) + 1
+          failedWrites.set(scope.sessionId, count)
+          const extra =
+            count >= FAILED_WRITES_PER_TURN
+              ? '\n这是这一轮第三次没写进去：停下来，把没写成的判定直接说清楚，由用户决定要不要清理记忆。'
+              : ''
+          const current = result.cells
+            .map((cell) => `${TARGET_LABELS[cell.target]}（${String(cell.used)}/${String(cell.limit)} 字）：\n${cell.entries.map((entry, index) => entryLabel(entry, index)).join('\n') || '（空）'}`)
+            .join('\n')
+          return `没写进去：${result.error}${extra}\n${current}`
+        }
+        failedWrites.delete(scope.sessionId)
+        // 判错删掉的条目先留档再算完：记忆文件里已经找不回来，归档是唯一退路（失败不影响回执）。
+        for (const plan of plans) {
+          if (plan.verdict !== 'dropped') continue
+          const candidate = candidates[plan.index] as DreamCandidateView
+          appendArchive(candidate.target, scope.cwd, [candidate.text])
+        }
+        recordOriginDiff(pre, {
+          sessionId: scope.sessionId,
+          file: scope.sessionPath,
+          at: Date.now(),
+          source: 'dream',
+        })
+        rebuild()
+      }
+      const now = Date.now()
+      const tally: DreamVerdictTally = { confirmed: 0, corrected: 0, dropped: 0 }
+      for (const plan of plans) {
+        const candidate = candidates[plan.index] as DreamCandidateView
+        tally[plan.verdict] += 1
+        dream.verdicts.push(
+          plan.verdict === 'corrected'
+            ? {
+                at: now,
+                verdict: 'corrected',
+                sessionId: scope.sessionId,
+                target: candidate.target,
+                text: plan.content as string,
+                quote: plan.quote as string,
+                newKey: entryUsageKey(candidate.target, plan.content as string),
+              }
+            : { at: now, verdict: plan.verdict, sessionId: scope.sessionId, target: candidate.target, text: candidate.text },
+        )
+      }
+      const details = plans.map((plan) => {
+        const candidate = candidates[plan.index] as DreamCandidateView
+        return `- ${VERDICT_LABELS[plan.verdict]}：${candidate.text.replace(/\s+/gu, ' ').slice(0, 40)}`
+      })
+      return [
+        `核对完成：确认 ${String(tally.confirmed)} 条、纠正 ${String(tally.corrected)} 条、删除 ${String(tally.dropped)} 条`,
+        ...details,
+      ].join('\n')
     }
 
     /** 写完回给模型的话：额度现状 + 这一格现在的条目。 */
@@ -621,6 +863,7 @@ export const memoryPlugin: Plugin.Object = {
         '什么别记：本轮任务本身、代码或 git log 里读得到的东西、密钥与口令、还没验证的猜测、用户一时的情绪。',
         '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
         '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
+        '做梦轮核对：用 verdicts 参数对【核对候选】逐条给 confirmed / corrected / dropped（与 operations 二选一）；主回合不用它。',
         '每格有字数上限（含分隔符）。写满会被整次拒绝并把现状回吐给你，这时先把同类条目合并成一条，别硬塞。',
         '这里的内容下次会作为事实重新注入，所以不要写会让下一次的你做错事的话。',
       ].join(''),
@@ -647,6 +890,20 @@ export const memoryPlugin: Plugin.Object = {
               required: ['target', 'action'],
             },
           },
+          verdicts: {
+            type: 'array',
+            description: '做梦轮核对候选：每条候选给一个结论（confirmed / corrected / dropped）。与 operations 二选一。',
+            items: {
+              type: 'object',
+              properties: {
+                old_text: { type: 'string', description: '候选条目的原文片段（唯一命中一条候选）' },
+                verdict: { type: 'string', description: 'confirmed | corrected | dropped' },
+                content: { type: 'string', description: 'corrected 的新正文（必须包含 quote 原文）' },
+                quote: { type: 'string', description: 'corrected 用的原文引文（必须是 content 里的一段）' },
+              },
+              required: ['old_text', 'verdict'],
+            },
+          },
         },
       },
       risk: 'write',
@@ -655,6 +912,12 @@ export const memoryPlugin: Plugin.Object = {
         const failures = failedWrites.get(scope.sessionId) ?? 0
         if (failures >= FAILED_WRITES_PER_TURN) {
           return '这一轮已经连着几次写不进记忆了，先别再试：把你想记的东西直接写在回话里告诉用户，让他决定要不要腾额度。'
+        }
+        // M3：判定分支排在 operations 之前，且两者互斥。一次只接受一种语义——既难校验
+        // 「一半判定、一半普通操作」哪个先落，也没必要为它留半批状态。
+        if (args.verdicts !== undefined) {
+          if (args.operations !== undefined || args.action !== undefined) return '一次只做一种：要么 operations，要么 verdicts。'
+          return runVerdicts(args.verdicts, scope)
         }
         const parsed = operationsOf(args)
         if (parsed.error !== '') return parsed.error
@@ -668,10 +931,12 @@ export const memoryPlugin: Plugin.Object = {
         // 做梦轮的硬边界放在审批之前：边界不靠人签，先自己挡住（见 dreamBoundaryOf）。
         // 不做梦的会话不命中这里，行为一条不变。
         let dreamConsumed: string[] = []
+        let dreamTouched: Array<{ target: MemoryTarget; entry: string }> = []
         if (isDreaming(scope.sessionId)) {
           const boundary = dreamBoundaryOf(parsed.ops)
           if (boundary.block !== '') return boundary.block
           dreamConsumed = boundary.consumed
+          dreamTouched = boundary.touched
         }
         // M2 主回合写记忆降频：非做梦轮只直写「删除」「feedback」「用户明确要求记的」，
         // 其余 add / replace 原文进待沉淀队列，等做梦时落盘（见 `docs/memory-design.md` M2 表）。
@@ -752,6 +1017,9 @@ export const memoryPlugin: Plugin.Object = {
           )
           if (decision === 'reject') return '用户没有批这次记忆写入。'
         }
+        // M3 出处记账：落盘前拍一份三格条目快照，成功后按差集记「谁写的、什么时刻」。
+        // 放在审批之后：被用户拒掉的写入不该在台账里留任何痕迹。
+        const preEntries = entriesSnapshot()
         const result = applyMemoryOperations(parsed.ops, scope.cwd, {
           limits: config.limits,
           addOnly: reviewingSession === scope.sessionId,
@@ -773,6 +1041,21 @@ export const memoryPlugin: Plugin.Object = {
         // 下一轮，模型这轮写不下不算丢（见 `endDream` 的注释）。删不掉只影响下一轮可能
         // 重复写一次（applyMemoryOperations 对同一条是幂等的），不值得把成功回话改成失败。
         if (dreamConsumed.length > 0) removePending(scope.cwd, dreamConsumed)
+        // M3 出处记账：落盘成功后按 pre/post 条目差集记台账（新增记出处、消失删出处）。
+        // 台账失败不影响回执：它是审计面，不能反过来卡住记忆本身。
+        // 服务侧（设置页/脚本）走 `service.write`，不记台账——「服务侧不传 = 人工来源」。
+        recordOriginDiff(preEntries, {
+          sessionId: scope.sessionId,
+          file: scope.sessionPath,
+          at: Date.now(),
+          source: isDreaming(scope.sessionId) ? 'dream' : 'agent',
+        })
+        // 做梦轮批量 remove 掉的条目先归档（只移不删的同一份口径）：记忆文件里已经找不回来，
+        // 归档是唯一退路。replace 的原文不归档——它还在盘上，只是正文被改写了。
+        const removeOldTexts = parsed.ops.filter((op) => op.action === 'remove').map((op) => (op.oldText ?? '').trim())
+        for (const hit of dreamTouched) {
+          if (removeOldTexts.some((old) => old !== '' && hit.entry.includes(old))) appendArchive(hit.target, scope.cwd, [hit.entry])
+        }
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
         // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
         // 不该在下次请求里被告知副本过期（0.1 坑一）。
@@ -826,11 +1109,14 @@ export const memoryPlugin: Plugin.Object = {
         // 先给料、后置标记（2026-11 M1 复审）：给料要读盘，读盘抛错时标记不能已经挂上——
         // 否则 runner 那边根本没走到「置上了」的分支，它的 finally 不会调 endDream，
         // 标记就永久驻留到进程结束。读完再置，抛错时状态与调用前一致。
+        const cellList = readAllCells(input.cwd, config.limits, enabledCells())
         const cells: DreamCellView[] = []
-        for (const cell of readAllCells(input.cwd, config.limits, enabledCells())) {
+        const snapshot: Array<{ target: MemoryTarget; entry: string; text: string; key: string }> = []
+        for (const cell of cellList) {
           for (const entry of cell.entries) {
             const text = entryText(entry)
             cells.push({ target: cell.target, type: entryType(entry), text, chars: text.length })
+            snapshot.push({ target: cell.target, entry, text, key: entryUsageKey(cell.target, entry) })
           }
         }
         // 待沉淀队列一次最多给 20 条（新的在前）：给多了这一轮写不完，模型还容易挑着跳着写。
@@ -841,22 +1127,31 @@ export const memoryPlugin: Plugin.Object = {
           type: item.type,
           content: item.content,
         }))
-        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, texts: cells.map((cell) => cell.text), pending }
-        return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells, pending }
+        // M3 核对候选：纯函数算「这一轮该核对哪几条」（最多 5 条，核对过 7 天内不再给）。
+        const candidates = verifyCandidates({
+          cells: cellList,
+          usage: readUsage(),
+          origins: readOrigins(),
+          verified: readVerify(),
+          pruneAfterDays: config.pruneAfterDays,
+          now: startedAt,
+        })
+        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, snapshot, pending, candidates, verdicts: [] }
+        return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells, pending, candidates }
       },
-      endDream: (): void => {
-        // 做梦会话收工：清掉它自己的过期提醒键与本轮计数。提醒键留着也没人读
-        //（尾部投影按会话取，做梦会话不再发请求），但留着就是没人收的垃圾；
-        // 计数不清的话，同一时刻恰好有第二条做梦会话时会被上一轮失败数误伤。
-        //
-        // 没被消化的待沉淀条目**不在这里删**：模型这一轮没写下的，下一轮还会拿到；
-        // 删除只发生在「这条 add 真的落盘」之后（见工具入口的成功路径）。
+      endDream: (): DreamVerdictTally => {
+        // 做梦会话收工：先把这一轮被接受的判定落进核对台账，再清它自己的过期提醒键与本轮计数。
+        // 台账写失败不影响收工（`.verify.json` 是审计面，坏掉只是下一轮没冷却记忆）。
+        let tally: DreamVerdictTally = { confirmed: 0, corrected: 0, dropped: 0 }
         if (dreaming !== null) {
+          for (const record of dreaming.verdicts) tally[record.verdict] += 1
+          if (dreaming.verdicts.length > 0) recordVerdicts(dreaming.verdicts)
           staleNotes.delete(dreaming.sessionId)
           failedWrites.delete(dreaming.sessionId)
           wroteThisTurn.delete(dreaming.sessionId)
         }
         dreaming = null
+        return tally
       },
       dreams: (): DreamRecord[] => readDreams(),
     }
@@ -864,10 +1159,68 @@ export const memoryPlugin: Plugin.Object = {
 
     // ── /memory ────────────────────────────────────────────────────────────
 
+    /** 待沉淀队列一行：`1. [本工作区/事实] 正文（N 天前入队）`。 */
+    function pendingLine(item: PendingItem, index: number): string {
+      const days = Math.max(0, Math.floor((Date.now() - item.at) / 86_400_000))
+      const when = days === 0 ? '今天入队' : `${String(days)} 天前入队`
+      return `${String(index + 1)}. [${TARGET_LABELS[item.target]}/${MEMORY_TYPE_LABELS[item.type]}] ${item.content}（${when}）`
+    }
+
     ctx.effect(() => ctx.commands.register(
-      { name: 'memory', args: '[show | eval | refresh | prune [global|user|workspace] | clear <global|user|workspace>]', description: '看长期记忆：额度、条目、文件位置、使用评估' },
+      { name: 'memory', args: '[show | eval | refresh | prune [global|user|workspace] | pending [drop <序号> | drop all] | clear <global|user|workspace>]', description: '看长期记忆：额度、条目、文件位置、使用评估、待沉淀队列' },
       ({ args, ui }) => {
         const sub = (args[0] ?? 'show').toLowerCase()
+        if (sub === 'pending') {
+          // 队列的可见性（M3 补 §12.5 第 5 条）：主回合排队的事实平时看不见，用户会以为
+          // 已经写进记忆了；做梦器关掉/卸载时队列不会被消化，这里也是唯一的清理入口。
+          const all = readPending(cwd())
+          const action = (args[1] ?? '').toLowerCase()
+          if (action === '') {
+            if (all.length === 0) {
+              ui.notice('待沉淀队列是空的：主回合没有排队等做梦落盘的事实。')
+              return
+            }
+            ui.notice(
+              `待沉淀队列 ${String(all.length)} 条（做梦时落盘）：\n${all.map(pendingLine).join('\n')}\n丢弃某条：/memory pending drop <序号>；清空：/memory pending drop all`,
+            )
+            return
+          }
+          if (action !== 'drop') {
+            ui.notice('用法：/memory pending 看待落盘队列；/memory pending drop <序号> 丢弃一条；/memory pending drop all 清空')
+            return
+          }
+          const which = args[2]
+          if (which === undefined || which === '') {
+            ui.notice('要说明丢哪一条：/memory pending drop <序号>（从 1 起）或 /memory pending drop all')
+            return
+          }
+          if (which.toLowerCase() === 'all') {
+            if (all.length === 0) {
+              ui.notice('待沉淀队列本来就是空的。')
+              return
+            }
+            const removed = removePending(cwd(), all.map((item) => item.id))
+            ui.notice(
+              removed.ok
+                ? `已清空待沉淀队列（丢掉 ${String(all.length)} 条）。`
+                : `队列写盘失败，这 ${String(all.length)} 条没删掉；稍后再试。`,
+            )
+            return
+          }
+          const index = Number(which)
+          if (!Number.isInteger(index) || index < 1 || index > all.length) {
+            ui.notice(`序号不对：队列现在 ${String(all.length)} 条，序号从 1 起。用法：/memory pending drop <序号> 或 /memory pending drop all`)
+            return
+          }
+          const target = all[index - 1] as PendingItem
+          const removed = removePending(cwd(), [target.id])
+          ui.notice(
+            removed.ok
+              ? `已丢弃第 ${String(index)} 条（${target.content.slice(0, 40)}）。队列还剩 ${String(removed.total)} 条。`
+              : `队列写盘失败，第 ${String(index)} 条没删掉；稍后再试。`,
+          )
+          return
+        }
         if (sub === 'eval') {
           // 先取上次读数再评（评会写本次读数；顺序反了就会拿本次跟本次比，增量全 0）。
           const previous = previousEval()
@@ -916,7 +1269,17 @@ export const memoryPlugin: Plugin.Object = {
         // 待沉淀队列的可见性（2026-11 审查 C3）：主回合排队的事实平时看不见，用户会以为
         // 已经写进记忆了。做梦器关掉/卸载时队列不会被消化，这一行是唯一的提示面。
         const queuedCount = readPending(cwd()).length
-        ui.notice(`长期记忆（注入给模型的栏位 ${String(snapshot.length)} 字；写入后本会话下一次请求就用最新的）：\n${lines.join('\n')}\n待沉淀队列：${String(queuedCount)} 条（做梦时落盘）`)
+        // 核对台账的可见性（M3）：N = 当前条目里核对过的条数；M = 判错总数（纠正 + 删除）；
+        // C = 台账里还在 7 天冷却期的条数。entries 可能含已经删掉的条目，所以 N 要跟当前条目取交集。
+        const verified = readVerify()
+        const currentKeys = new Set(cells().flatMap((cell) => cell.entries.map((entry) => entryUsageKey(cell.target, entry))))
+        const checkedCount = Object.keys(verified.entries).filter((key) => currentKeys.has(key)).length
+        const correctedCount = verified.history.filter((record) => record.verdict === 'corrected').length
+        const droppedCount = verified.history.filter((record) => record.verdict === 'dropped').length
+        const coolingCount = Object.values(verified.entries).filter((record) => Date.now() - record.at < VERIFY_COOLDOWN_MS).length
+        ui.notice(
+          `长期记忆（注入给模型的栏位 ${String(snapshot.length)} 字；写入后本会话下一次请求就用最新的）：\n${lines.join('\n')}\n待沉淀队列：${String(queuedCount)} 条（做梦时落盘）\n核对台账：已核对 ${String(checkedCount)} 条 · 判错 ${String(correctedCount + droppedCount)} 条（其中纠正 ${String(correctedCount)}、删除 ${String(droppedCount)}；冷却中 ${String(coolingCount)} 条）`,
+        )
       },
     ), 'memory: commands.register')
 
@@ -1183,10 +1546,13 @@ export const memoryPlugin: Plugin.Object = {
           case 'entryDelete': {
             const index = form.entry === '' ? Number.NaN : Number(form.entry)
             if (!Number.isFinite(index)) return t('action.noEntrySelected')
+            // 设置页删除也是落盘路径：出处台账跟着删（source = user，服务侧人工来源）。
+            const preEntries = entriesSnapshot()
             const result = applyMemoryOperations([{ target: form.cell, action: 'remove', oldText: selectedCell().entries[index] }], cwd(), {
               limits: config.limits,
             })
             if (!result.ok) return result.error
+            recordOriginDiff(preEntries, { sessionId: '', file: '', at: Date.now(), source: 'user' })
             form.entry = ''
             rebuild()
             ctx.emit('dsc/changed')
@@ -1288,6 +1654,10 @@ export const memoryPlugin: Plugin.Object = {
     /** 本次评估的完整输入（额度按各格之和算）。 */
     function evalInput(): MemoryEvalInput {
       const cellList = cells()
+      // M3 核对读数：当前条目是否被核对过（评估里按当前条目过滤）+ 三种判定的累计次数。
+      const ledger = readVerify()
+      const verdictCounts = { confirmed: 0, corrected: 0, dropped: 0 }
+      for (const record of ledger.history) verdictCounts[record.verdict] += 1
       return {
         entries: evalEntries(),
         turns: evalTurns,
@@ -1295,6 +1665,7 @@ export const memoryPlugin: Plugin.Object = {
         limitChars: cellList.reduce((sum, cell) => sum + cell.limit, 0),
         pruneAfterDays: config.pruneAfterDays,
         now: Date.now(),
+        verify: { keys: Object.keys(ledger.entries), ...verdictCounts },
       }
     }
 

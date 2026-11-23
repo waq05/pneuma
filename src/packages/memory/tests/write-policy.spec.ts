@@ -54,7 +54,7 @@ interface DreamServiceLike {
     cells: unknown[]
     pending?: Array<{ id: string; target: string; type: string; content: string }>
   }
-  endDream: () => void
+  endDream: () => { confirmed: number; corrected: number; dropped: number }
 }
 
 interface Harness {
@@ -137,7 +137,7 @@ function mount(): Harness {
     cells: () => [],
     write: () => ({ ok: true }),
     beginDream: () => ({ cells: [] }),
-    endDream: () => {},
+    endDream: () => ({ confirmed: 0, corrected: 0, dropped: 0 }),
   }
   const ctx = {
     tools: {

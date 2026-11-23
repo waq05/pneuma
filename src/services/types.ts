@@ -17,7 +17,7 @@ import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from '../cont
 import type { AuditRecord } from '../core/audit.js'
 import type { HookJudgement, HooksDoc, HookTrust } from '@pneuma/session-core/hooks.js'
 import type { HostBrowserLink } from '../core/host-browser-link.js'
-import type { DreamBrief, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
+import type { DreamBrief, DreamRecord, DreamVerdictTally, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
 import type { ProviderConfig } from '../core/config.js'
 import type { Session, InboxOrigin, SessionNotice, SessionTranscriptMark } from '../core/session.js'
 import type { UserFileAttachment } from '../core/attachments.js'
@@ -312,14 +312,17 @@ export interface MemoryService {
    */
   beginDream(input: { sessionId: string; cwd: string }): DreamBrief
   /**
-   * 做梦轮收工：清掉「做梦进行中」标记。
+   * 做梦轮收工：清掉「做梦进行中」标记，并返回这一轮被接受的核对判定计数。
    *
    * 不管成功、跳过、被打断还是出错都要调。`isDreaming` 按会话 id 精确匹配，用户会话
    * 不会被误当成做梦写入，所以标记驻留不会直接改用户的写入行为；真实后果是状态一直停在
    * 「上一轮还没收工」（M2 的候选键集跟着驻留），下一次 `beginDream` 之前也没人确认上一轮
    * 真结束了。记成「不进这个状态」比事后猜更省事。
+   *
+   * 返回的计数由做梦器写进账本（`DreamRecord.verdicts`）：这一轮确认 / 纠正 / 删除各几条。
+   * 没有做梦在跑时返回全 0。
    */
-  endDream(): void
+  endDream(): DreamVerdictTally
   /**
    * 做梦历史（`/dream list` 与界面读）。
    *
