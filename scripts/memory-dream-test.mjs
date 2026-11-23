@@ -1,5 +1,5 @@
 /**
- * 记忆做梦器（memory-dream）的集成探针（M1～M3，2026-11-23）。
+ * 记忆做梦器（memory-dream）的集成探针（M1～M4，2026-11-23）。
  *
  * **为什么要有它**：`src/packages/memory-dream/tests/dream.test.mjs` 只钉纯逻辑
  * （节拍器闸门、提示词文本），起不了真会话、发不了真请求、写不了 `~/.dsc`。而这个功能的
@@ -13,7 +13,8 @@
  * 的回归面。
  *
  * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充，16～20 钉 M2 的
- * 主回合降频与待沉淀队列语义，21～31 钉 M3 的核对候选、判定与出处台账）：
+ * 主回合降频与待沉淀队列语义，21～31 钉 M3 的核对候选、判定与出处台账，32～36 钉
+ * M4 的指针降级——候选、落地、拒收矩阵、不覆盖/幂等、回归）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
@@ -87,6 +88,20 @@
  *      前缀算出来的错位 key（`index.ts` 的 `newKeyOf` 从落盘结果里按正文全等取）。
  *  31. 复审建议：`verdicts` 的 `target` 别名——`project` 映射到 `global` 能判定成功；
  *      非法值（如 `wiki`）被拒且回执写明可选值（`aliasOf`，`index.ts` 的 `runVerdicts`）。
+ *  32. M4 降级候选：一格用到 ≥90% 且里面有一条 ≥200 字长条目时，下一轮真 `beginDream`
+ *      的 `candidates` 出现 `reason=demote` 并排在最前；做梦系统提示带「可降级成指针」
+ *      与降级做法（指针格式、`quote` 同摘要、正文搬进 notes/），且不泄漏候选内部 key
+ *      （`memory-verify.ts:270-296`、`memory-dream/prompt.ts:35-40`、`:119-121`）；
+ *  33. M4 降级落地：对 demote 候选走 `verdicts` 的 `corrected`，`content` 写成
+ *      `详见 notes/<slug>.md —— 摘要`、`quote` 同摘要 → 成功；记忆格子里原来的长正文
+ *      只剩一行带类型前缀的指针、`~/.dsc/memory/notes/<slug>.md` 逐字等于旧正文、
+ *      假模型在同一轮里用 `read` 能取回原文；`.verify.json` 的 corrected 记在指针正文的
+ *      指纹上（`memory.ts:427-461`、`:521-528`、`index.ts:822-888`）；
+ *  34. M4 拒收矩阵：摘要不是原文子串 / 旧正文 <200 字 / 未到降级线 / `demoteAtPercent=0` /
+ *      `详见 wiki/x.md` 各拒一条，回执说出原因，且记忆文件与 notes 目录一个字节都没变；
+ *  35. M4 不覆盖与幂等：同 slug 已有**不同**内容 → 拒收（绝不覆盖），memory 与 notes 都
+ *      不变；同 slug 同内容 → 幂等成功（notes 不被改写，格子换成指针行）；
+ *  36. 回归：M4 改动后既有 1～31 条断言仍全绿（含 M1/M2/M3 的候选边界、verdicts、台账）。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -129,6 +144,8 @@ const homePath = (...parts) => join(dscHome, ...parts)
 // 在模块加载时把主目录读进常量，静态 import（会被提升到文件最前面）会把路径指到真实 `~/.dsc`。
 const memoryLib = await import('../lib/packages/memory/memory.js')
 const originLib = await import('../lib/packages/memory/memory-origin.js')
+// M4 的指针口径（notes 目录、指针拼装）也直接从被测产物取，不在探针里另抄一份。
+const demoteLib = await import('../lib/packages/memory/memory-demote.js')
 
 // 假时钟：从 2026-11-23 上午 10 点起，跨场景手动推进。它只影响「做梦器看到的现在」，
 // 探针自己的超时判定一律用替换前保存的 `realNow()`。
@@ -372,6 +389,88 @@ function sha1Key(target, text) {
   return createHash('sha1').update(`${target}\u0000${text}`).digest('hex').slice(0, 16)
 }
 
+/* ── M4 指针降级：notes 目录直读与降级现场（第 32～35 条用） ───────────────── */
+
+/** `~/.dsc/memory/notes/` 的现状：文件名 → 原文；目录不存在时返回 null。 */
+function notesSnapshot() {
+  const dir = demoteLib.notesDir()
+  if (!existsSync(dir)) return null
+  const out = {}
+  for (const name of readdirSync(dir).sort()) out[name] = readFileOrNull(join(dir, name))
+  return out
+}
+
+/** 第 32～35 条共用的降级 slug（中文 + 短横线，合法形状本身也顺带用上了）。 */
+const DEMOTE_SLUG = 'm4-pnpm-构建口径'
+
+/**
+ * 第 32～35 条共用的降级现场参数：一条 ≥200 字的长条目（feedback）+ 一条短的垫额度条目，
+ * 两条加起来正好把 workspace 这一格顶到降级线之上。
+ *
+ * 上限不是写死的：按两条落盘后的 `usedChars` 反算，保证 `used / limit` 落在 [90%, 100%)；
+ * 这样改探针文案时不会因为字数变化而莫名其妙掉到线下（掉到线下时 {@link mountDemoteScene}
+ * 会直接抛，不会让断言「静默通过」）。
+ */
+function demotePlan() {
+  const summary = '本仓库构建必须先跑 build 再跑 check'
+  let longBody = `${summary}（长条目细节）：`
+  while (longBody.length < 240) {
+    longBody +=
+      '本仓库必须先跑 pnpm run build 再跑 pnpm run check，桌面端补 pnpm --dir desktop typecheck，发布前跑 node scripts/check-core.mjs，任何一条门禁红了都不许提交。'
+  }
+  const filler = '垫额度短条目：提交前先跑门禁'
+  const longType = 'feedback'
+  const stored = [memoryLib.formatEntry(longType, longBody), memoryLib.formatEntry('fact', filler)]
+  const used = memoryLib.usedChars(stored)
+  return {
+    summary,
+    longBody,
+    filler,
+    longType,
+    stored,
+    used,
+    limit: Math.floor(used / 0.92),
+    slug: DEMOTE_SLUG,
+    pointer: demoteLib.pointerText(DEMOTE_SLUG, summary),
+  }
+}
+
+/**
+ * 按 {@link demotePlan} 的现场挂真 memory 插件，并把长条目与垫额度条目写进去。
+ *
+ * 返回 `{ mem, plan, cell, percent }`：`percent` 是写完之后的额度占用百分比，直接进断言
+ * 的结论行，好让报告自己就能说明「现场确实在线上」。
+ */
+async function mountDemoteScene(options = {}) {
+  const plan = demotePlan()
+  const memoryConfig = { feedbackOnly: false, workspaceLimit: plan.limit, ...(options.memoryConfig ?? {}) }
+  const mem = await mountMemory({ config: memoryConfig })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const seeded = mem.service.write(
+    [
+      { target: 'workspace', action: 'add', type: plan.longType, content: plan.longBody },
+      { target: 'workspace', action: 'add', type: 'fact', content: plan.filler },
+    ],
+    workspace,
+  )
+  assert.equal(seeded.ok, true, `探针：降级现场的两条种子应写入成功，实际 ${JSON.stringify(seeded)}`)
+  const cells = mem.service.cells(workspace)
+  const cell = cells.find((row) => row.target === 'workspace')
+  assert.equal(cell?.limit, plan.limit, `探针：workspaceLimit=${String(plan.limit)} 应生效，实际 ${String(cell?.limit)}`)
+  const percent = ((cell?.used ?? 0) / (cell?.limit ?? 1)) * 100
+  assert.ok(
+    percent >= 90 && percent < 100,
+    `探针：降级现场应落在 [90%, 100%)，实际 ${percent.toFixed(1)}%（used=${String(cell?.used)} / limit=${String(cell?.limit)}）`,
+  )
+  // 同一份参数也要与长条目字数对齐，否则「长条目够不够 200 字」这条前提就假了。
+  assert.ok(
+    plan.longBody.length >= demoteLib.DEMOTE_MIN_CHARS,
+    `探针：长条目应 ≥ ${String(demoteLib.DEMOTE_MIN_CHARS)} 字，实际 ${String(plan.longBody.length)} 字`,
+  )
+  assert.ok(plan.longBody.includes(plan.summary), '探针：指针摘要必须是长条目的子串')
+  return { mem, plan, cell, percent }
+}
+
 /** dream 会话文件写完了没有：能读到、末行完整、每行都是合法 JSON。 */
 function dreamFileReady(file) {
   if (typeof file !== 'string' || file === '' || !existsSync(file)) return false
@@ -484,6 +583,47 @@ function memoryStep(id, args) {
     toolCalls: [{ id, name: 'memory', arguments: JSON.stringify(args) }],
     usage: { inputTokens: 50, outputTokens: 5 },
     finishReason: 'tool_calls',
+  }
+}
+
+/**
+ * 一步 `read` 工具调用：第 33 条要证明「降级后正文在 notes 文件里，用 read 能取回」，
+ * 所以让假模型在**同一轮做梦**里真的打开那个文件。
+ */
+function readStep(id, path) {
+  return {
+    text: '',
+    reasoning: '',
+    toolCalls: [{ id, name: 'read', arguments: JSON.stringify({ path }) }],
+    usage: { inputTokens: 50, outputTokens: 5 },
+    finishReason: 'tool_calls',
+  }
+}
+
+/**
+ * 真读文件的 `read` 工具（做梦轮白名单里本来就有 `read`，见 `runner.ts:48`）。
+ *
+ * 探针自带的 `createTools()` 里 `read` 是个只会回「read ok」的桩；第 33 条要验的是
+ * 「模型按指针路径打开 notes 文件能不能拿回旧正文」，所以这条断言换这个真读文件的实现。
+ */
+function createReadTool() {
+  return {
+    name: 'read',
+    description: '读文件',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: '文件绝对路径' } },
+      required: ['path'],
+    },
+    risk: 'read',
+    async run(args) {
+      const target = typeof args?.path === 'string' ? args.path : ''
+      try {
+        return readFileSync(target, 'utf8')
+      } catch (error) {
+        return `读不到 ${target}：${error instanceof Error ? error.message : String(error)}`
+      }
+    },
   }
 }
 
@@ -831,6 +971,8 @@ process.on('exit', () => {
  * ──────────────────────────────────────────────────────────────────────────── */
 
 let passed = 0
+/** 已通过的断言编号：第 36 条用它回归「既有 1～31 条仍全绿」。 */
+const passedIndexes = new Set()
 const failures = []
 
 /** 跑一条断言：挂了自己接住，打印 ok/FAIL，不拖死后面的。 */
@@ -838,6 +980,7 @@ async function assertion(index, title, body) {
   try {
     const detail = await body()
     passed += 1
+    passedIndexes.add(index)
     console.log(`ok  ${String(index)}) ${title}`)
     if (typeof detail === 'string' && detail !== '') console.log(`      ${detail}`)
   } catch (error) {
@@ -2427,6 +2570,265 @@ await assertion(31, 'verdicts 的 target 别名：target=project 映射到 globa
     await handle.cleanup()
     await mem.cleanup()
   }
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 八·四、M4 指针降级（第 32～35 条）与回归（第 36 条）
+ *
+ * 全部走「真 memory 插件 + 真 beginDream / verdicts / memory 工具 + 假模型」：
+ * 候选是插件按真盘算的，降级经真 `verdicts` 的 `corrected` 落盘，指针行与 notes 文件都由
+ * 真实现写；假模型只负责「第几步喊哪个工具、参数长什么样」。第 33 条里的 `read` 换成
+ * 真读文件的实现，好让「模型按指针路径能取回旧正文」这一面真的走一遍工具通道。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 32. M4 降级候选
+await assertion(32, 'M4 降级候选：一格用到 ≥90% 且有 ≥200 字长条目时，下一轮候选出现 reason=demote 并排最前；系统提示带「可降级成指针」与降级做法且不泄漏候选 key', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const scene = await mountDemoteScene()
+  const { mem, plan } = scene
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: () => FINAL_RESULT,
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    await waitDreamFile(record)
+    const brief = captured.captured.brief
+    assert.ok(brief !== undefined, '这一轮没拿到 beginDream 的开工快照')
+    const candidate = brief.candidates.find((item) => item.text === plan.longBody)
+    assert.ok(
+      candidate !== undefined,
+      `用到 ${scene.percent.toFixed(1)}% 的格子里那条 ${String(plan.longBody.length)} 字长条目应进候选，实际 ${JSON.stringify(brief.candidates.map((item) => ({ reason: item.reason, chars: item.text.length })))}`,
+    )
+    assert.equal(candidate.reason, 'demote', `长条目的候选原因应是 demote，实际「${String(candidate.reason)}」`)
+    assert.equal(candidate.target, 'workspace', '长条目在 workspace 格，候选 target 应是 workspace')
+    assert.equal(candidate.type, plan.longType, `候选 type 应是 ${plan.longType}，实际「${String(candidate.type)}」`)
+    assert.equal(brief.candidates[0]?.text, plan.longBody, '降级候选应排在最前（额度紧张时先降最长的）')
+
+    const system = handle.llm.calls[0]?.request?.messages?.[0]
+    assert.ok(system !== undefined, '模型侧第 1 次请求没收到')
+    const prompt = typeof system.content === 'string' ? system.content : JSON.stringify(system.content)
+    assert.ok(prompt.includes('可降级成指针'), '系统提示的候选段应标出「可降级成指针」')
+    assert.ok(prompt.includes('详见 notes/'), '系统提示的降级做法应给出指针格式 `详见 notes/<文件名>.md —— 摘要`')
+    assert.ok(prompt.includes('quote 填同一句摘要'), '系统提示应说明 quote 与摘要同源')
+    assert.ok(prompt.includes('旧正文会自动搬进 notes/'), '系统提示应说明旧正文会搬进 notes/、随时能用 read 打开')
+    assert.equal(prompt.includes(candidate.key), false, `系统提示不该出现候选内部 key ${candidate.key}`)
+    return `格子用到 ${scene.percent.toFixed(1)}%；候选 ${String(brief.candidates.length)} 条、首条 reason=demote（长条目 ${String(plan.longBody.length)} 字）；提示词有「可降级成指针」+ 指针格式/quote/notes 做法，无候选 key`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 33. M4 降级落地
+await assertion(33, 'M4 降级落地：demote 候选经 verdicts corrected 改成指针 → 格子只剩带类型前缀的指针行、notes 文件逐字等于旧正文、read 能取回原文、.verify.json 记指针指纹', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const scene = await mountDemoteScene()
+  const { mem, plan } = scene
+  const notesPath = demoteLib.notesFileOf(plan.slug)
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-m4-demote', {
+        verdicts: [{ old_text: plan.longBody, target: 'workspace', verdict: 'corrected', content: plan.pointer, quote: plan.summary }],
+      }),
+      readStep('call-m4-read-notes', notesPath),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, createReadTool(), ...createTools().filter((tool) => tool.name !== 'memory' && tool.name !== 'read')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const candidate = captured.captured.brief?.candidates.find((item) => item.text === plan.longBody)
+    assert.equal(candidate?.reason, 'demote', '降级目标应是这一轮的 demote 候选')
+    const verdictRow = String(toolRowOf(rows, 'call-m4-demote').text)
+    assert.match(verdictRow, /核对完成：确认 0 条、纠正 1 条、删除 0 条/u, `判定回执应报纠正 1 条，实际「${verdictRow.slice(0, 140)}」`)
+
+    // ① 格子：原来的长正文被换成一行指针（保留类型前缀），垫额度的短条目没被连带动。
+    const beforeEntries = plan.stored
+    const entries = memoryLib.splitEntries(memoryFileText('workspace') ?? '')
+    assert.equal(entries.some((entry) => memoryLib.entryText(entry) === plan.longBody), false, '被降级的长正文不该还留在记忆文件里')
+    const pointerEntry = entries.find((entry) => memoryLib.entryText(entry) === plan.pointer)
+    assert.ok(pointerEntry !== undefined, `记忆文件里应有指针行「${plan.pointer}」，实际 ${JSON.stringify(entries)}`)
+    assert.equal(pointerEntry, `[${plan.longType}] ${plan.pointer}`, '指针行要保留原条目的类型前缀')
+    assert.equal(memoryLib.entryType(pointerEntry), plan.longType, `指针行的类型应仍是 ${plan.longType}`)
+    assert.deepEqual(
+      entries,
+      [`[${plan.longType}] ${plan.pointer}`, memoryLib.formatEntry('fact', plan.filler)],
+      '降级后这一格应只剩指针行与垫额度短条目',
+    )
+    assert.equal(beforeEntries.some((entry) => entry.includes(plan.longBody)), true, '探针：降级前长正文确实在盘上')
+
+    // ② notes 文件逐字等于旧正文（实现落盘带一个结尾换行，正文一个字都不能丢）。
+    const raw = readFileOrNull(notesPath)
+    assert.equal(raw, `${plan.longBody}\n`, 'notes 文件内容应逐字等于旧正文（落盘带一个结尾换行）')
+
+    // ③ 同一轮里假模型用 read 打开 notes 文件，工具结果取回旧正文。
+    const readRow = toolRowOf(rows, 'call-m4-read-notes')
+    assert.equal(String(readRow.text).trim(), plan.longBody, 'read 工具应能从 notes 文件取回旧正文')
+
+    // ④ M3 台账：corrected 的新正文指纹 = 指针正文的指纹（冷却期对改后的条目生效）。
+    const verify = readVerifyLedger()
+    assert.ok(verify !== null, '.verify.json 应已落盘')
+    assert.equal(
+      verify.entries[sha1Key('workspace', plan.pointer)]?.verdict,
+      'corrected',
+      `entries 应记指针正文指纹 ${sha1Key('workspace', plan.pointer)} 为 corrected，实际 keys=${JSON.stringify(Object.keys(verify.entries))}`,
+    )
+    const history = verify.history.find((item) => item.text === plan.pointer)
+    assert.equal(history?.quote, plan.summary, 'history 的 quote 应是那句摘要')
+    return `格子里旧正文消失、只剩「[${plan.longType}] ${plan.pointer}」+ 垫额度短条目；notes/${plan.slug}.md 逐字=旧正文（${String(plan.longBody.length)} 字）；read 取回全文；.verify.json 记指针指纹`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 34. M4 拒收矩阵
+await assertion(34, 'M4 拒收矩阵：摘要不是原文子串 / 正文 <200 字 / 未到降级线 / demoteAtPercent=0 / 详见 wiki/x.md 各拒一条，回执说出原因且记忆文件与 notes 目录都没变', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const scene = await mountDemoteScene()
+  const { mem, plan } = scene
+  let evidence = []
+  try {
+    // 「还没到降级线」要用另一格：同一格里那两条已经把额度顶到线上了。
+    const globalText = '全局短条目：提交前先跑门禁'
+    const globalWritten = mem.service.write([{ target: 'global', action: 'add', content: globalText }], workspace)
+    assert.equal(globalWritten.ok, true, `全局短条目应写入成功，实际 ${JSON.stringify(globalWritten)}`)
+    const before = {
+      workspace: memoryFileText('workspace'),
+      global: memoryFileText('global'),
+      notes: notesSnapshot(),
+    }
+    assert.equal(before.notes, null, '降级之前 notes 目录应还没建出来')
+    const cases = [
+      {
+        name: '摘要不是原文子串',
+        sessionId: 'probe-m4-reject-substring',
+        args: { target: 'workspace', action: 'replace', old_text: plan.longBody, content: demoteLib.pointerText(plan.slug, '这条摘要根本不在原文里') },
+        expect: /在原文里找不到/u,
+      },
+      {
+        name: '正文不足 200 字',
+        sessionId: 'probe-m4-reject-short',
+        args: { target: 'workspace', action: 'replace', old_text: plan.filler, content: demoteLib.pointerText(plan.slug, plan.filler) },
+        expect: /降级省不下额度/u,
+      },
+      {
+        name: '还没到降级线',
+        sessionId: 'probe-m4-reject-below',
+        args: { target: 'global', action: 'replace', old_text: globalText, content: demoteLib.pointerText(plan.slug, globalText) },
+        expect: /还没到降级线/u,
+      },
+      {
+        name: '详见 wiki/x.md',
+        sessionId: 'probe-m4-reject-wiki',
+        args: { target: 'workspace', action: 'replace', old_text: plan.longBody, content: `详见 wiki/x.md —— ${plan.summary}` },
+        expect: /知识库页面到 M5 才有/u,
+      },
+    ]
+    for (const item of cases) {
+      // 每条用独立会话 id：工具的「连着三次写不进」熔断按会话计数，共用 id 会让第 4 条
+      // 撞上熔断话术、根本走不到降级校验（验的就不是 M4 了）。
+      const out = await runUserMemory(mem, item.args, item.sessionId)
+      assert.equal(out.includes('已更新'), false, `${item.name}：应被拒，实际「${out.slice(0, 120)}」`)
+      assert.match(out, item.expect, `${item.name}：回执应说明原因（${String(item.expect)}），实际「${out.slice(0, 160)}」`)
+      assert.equal(memoryFileText('workspace'), before.workspace, `${item.name}：被拒后工作区记忆文件不该变`)
+      assert.equal(memoryFileText('global'), before.global, `${item.name}：被拒后全局记忆文件不该变`)
+      assert.deepEqual(notesSnapshot(), before.notes, `${item.name}：被拒后 notes 目录不该出现文件`)
+      evidence.push(`${item.name}→「${out.split('\n')[0].slice(0, 80)}」`)
+    }
+
+    // `demoteAtPercent=0` 只能另起一场：配置从临时 `plugins.json` 现读。
+    resetHome()
+    const off = await mountDemoteScene({ memoryConfig: { demoteAtPercent: 0 } })
+    try {
+      const offPlan = off.plan
+      const offBefore = { workspace: memoryFileText('workspace'), notes: notesSnapshot() }
+      assert.equal(offBefore.notes, null, '关掉降级的那一场，notes 目录也应还没建出来')
+      const out = await runUserMemory(
+        off.mem,
+        { target: 'workspace', action: 'replace', old_text: offPlan.longBody, content: offPlan.pointer },
+        'probe-m4-reject-off',
+      )
+      assert.equal(out.includes('已更新'), false, `demoteAtPercent=0：应被拒，实际「${out.slice(0, 120)}」`)
+      assert.match(out, /指针降级在设置里关着（demoteAtPercent = 0）/u, `demoteAtPercent=0：回执应说明降级关着，实际「${out.slice(0, 160)}」`)
+      assert.equal(memoryFileText('workspace'), offBefore.workspace, 'demoteAtPercent=0：被拒后记忆文件不该变')
+      assert.deepEqual(notesSnapshot(), offBefore.notes, 'demoteAtPercent=0：被拒后 notes 目录不该出现文件')
+      evidence.push('demoteAtPercent=0→「指针降级在设置里关着」')
+    } finally {
+      await off.mem.cleanup()
+    }
+  } finally {
+    await mem.cleanup()
+  }
+  return `${evidence.join('；')}；5 条拒收前后 MEMORY 文件与 notes 目录都没变`
+})
+
+// 35. M4 不覆盖与幂等
+await assertion(35, 'M4 不覆盖与幂等：同 slug 已有不同内容时拒收且原文件不变；同 slug 同内容时幂等成功、不再改写 notes', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const scene = await mountDemoteScene()
+  const { mem, plan } = scene
+  try {
+    const notesPath = demoteLib.notesFileOf(plan.slug)
+    mkdirSync(demoteLib.notesDir(), { recursive: true })
+    // 预置一个同名但内容不同的 notes 文件：模拟「用户手改过」——降级绝不许覆盖它。
+    const foreign = '用户手改过的另一份正文：这条绝不能被指针降级覆盖\n'
+    writeFileSync(notesPath, foreign, 'utf8')
+    const before = { workspace: memoryFileText('workspace'), notes: readFileOrNull(notesPath) }
+    assert.equal(before.notes, foreign, '探针：预置的 notes 文件应写好')
+    const refused = await runUserMemory(
+      mem,
+      { target: 'workspace', action: 'replace', old_text: plan.longBody, content: plan.pointer },
+      'probe-m4-nocover',
+    )
+    assert.equal(refused.includes('已更新'), false, `同 slug 已有不同内容时应拒收，实际「${refused.slice(0, 140)}」`)
+    assert.match(refused, /绝不覆盖/u, `拒收理由应说明绝不覆盖，实际「${refused.slice(0, 160)}」`)
+    assert.equal(memoryFileText('workspace'), before.workspace, '被拒的降级不该改记忆文件')
+    assert.equal(readFileOrNull(notesPath), before.notes, '被拒的降级不该改写已有的 notes 文件')
+
+    // 同 slug 同内容：notes 里已经是这条旧正文（模拟「上一次已经降过一次，这次重试」）。
+    const same = `${plan.longBody}\n`
+    writeFileSync(notesPath, same, 'utf8')
+    const again = await runUserMemory(
+      mem,
+      { target: 'workspace', action: 'replace', old_text: plan.longBody, content: plan.pointer },
+      'probe-m4-idempotent',
+    )
+    assert.ok(again.includes('已更新'), `同内容重复降级应幂等成功，实际「${again.slice(0, 140)}」`)
+    assert.ok(again.includes('已降级成指针'), `回执应明说降级，实际「${again.slice(0, 160)}」`)
+    const entries = memoryLib.splitEntries(memoryFileText('workspace') ?? '')
+    assert.deepEqual(
+      entries,
+      [`[${plan.longType}] ${plan.pointer}`, memoryLib.formatEntry('fact', plan.filler)],
+      '幂等降级后这一格应只剩指针行与垫额度短条目',
+    )
+    assert.equal(readFileOrNull(notesPath), same, '同内容重复降级不该改写 notes 文件（不该追加或重复正文）')
+    return `不同内容→「${refused.split('\n')[0].slice(0, 70)}」，memory 与 notes 都没变；同内容→幂等成功（回执含「已降级成指针」），notes 未被改写、格子只剩指针行`
+  } finally {
+    await mem.cleanup()
+  }
+})
+
+// 36. 回归：既有断言
+await assertion(36, '回归：M4 改动后既有 1～31 条断言仍全绿（含 M1/M2/M3 的候选边界、verdicts、台账）', async () => {
+  const missing = []
+  for (let index = 1; index <= 31; index += 1) if (!passedIndexes.has(index)) missing.push(index)
+  assert.deepEqual(missing, [], `既有断言没全过：${missing.join(', ')}`)
+  const m3Missing = missing.filter((index) => index >= 21)
+  assert.deepEqual(m3Missing, [], `M3 的 21～31 条有没过的：${m3Missing.join(', ')}`)
+  return '1～31 全 PASS（其中 21～31 是 M3 候选分类 / verdicts / .verify.json 台账）'
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
