@@ -705,7 +705,9 @@ updated: 2026-11-23
 | `341ae3cf` | `test(memory)`（测试代理）：`scripts/memory-dream-test.mjs` 补 M3 集成断言 21～26 |
 | `9b95980e` | `fix(memory)`：收第一轮审查意见——R1 候选分类、R2 嵌套/跨格匹配、R3 台账细节（见 §13.6） |
 | `02ff7778` | `test(memory)`：R1/R2/R3 的回归单测（`verify.spec.ts` 12 条、`write-policy.spec.ts` 29 条） |
-| 本条提交 | `docs(memory)`：回写 §13 与概要设计 v6 / §11 状态表，两个包 README 随 `9b95980e` 改完 |
+| `4b483b15` | `test(memory)`（测试代理）：探针 27～29 —— R1 真实 usage 形状、R2 嵌套正文、跨格同正文 |
+| `b825143f` | `test(memory)`（测试代理）：探针 30～31 —— corrected 的 newKey 回归、`target` 别名 |
+| 本条提交 | `docs(memory)`：回写 §13 与概要设计 v6 / §11 状态表，两个包 README 随 `9b95980e` 改完；§13.6 复审记录与探针条数（31） |
 
 改动面：14 个代码 / 测试 / README 文件（3 个新增：`memory-origin.ts`、`memory-verify.ts`、
 `src/packages/memory/tests/verify.spec.ts`），外加 2 份设计文档。复审修订在 `9b95980e` /
@@ -792,7 +794,7 @@ updated: 2026-11-23
 | §5.3 `.verify.json` 只有 `entries`（`quote` 在 entry 里，没有顶层 `lastAt` 之外的流水） | 加 `history` 流水（200 条）；`entries` 只存 `{at,verdict,sessionId,target}`，`quote` / `text` 只在 `history`；设计稿的顶层 `lastAt` 没有实现 | `/memory show` 要数「判错总次数」，每个 key 只留最近一次判定数不出来 |
 | §3.2 判定落盘没有传输方式定义 | 判定走 `memory` 工具新增的 `verdicts` 参数（不是塞进 `operations` 的特殊 action），与 `operations` 互斥 | brief §8.3：判定要带「这是核对结论」的语义与引文校验，塞进 operations 会让「改记忆」和「核对」两种意图混在一起 |
 | §3.2 写「`add` 不受候选限制」 | `add` 仍只准消化待沉淀队列（M2 边界），候选只约束 `replace` / `remove` | brief §8.2 保留了 M2 的队列边界；两件事分开管：队列管「补料」，候选管「核对」 |
-| §3.5 候选输入只有 `max?` / `cooldownMs?`（`origin` 叫 `origin`） | 补 `pruneAfterDays`（与 prune 同口径）；`origin` 改名 `origins`、加 `pruneAfterDays` 为必填 | brief §6.2：陈旧判定必须与 prune 同一口径，否则会出现「prune 移走了、候选还在给」；`origins` 改名是 brief 的接口名 |
+| §3.5 候选输入只有 `max?` / `cooldownMs?`（输入字段名 `origin`） | 补 `pruneAfterDays`（与 prune 同口径）；`origin` 改名 `origins`、加 `pruneAfterDays` 为必填 | brief §6.2：陈旧判定必须与 prune 同一口径，否则会出现「prune 移走了、候选还在给」；`origins` 改名是 brief 的接口名 |
 | §5.2 `.origin.json` 条目有 `line` 字段、没有 `text` | 条目改成 `{target,text,source,sessionId,file,at}`：去掉 `line`（会话日志追加式，行号看着稳，实际对「谁写的」没有增量信息），加 `text` 便于人看；候选的 `origin` 也从 `{file,line?}` 变成 `{file,sessionId,at}` | brief §5 的口径 + 模型侧不渲染出处路径（只用来判断「新写入待核对」） |
 | §3.6 `wrongRate` 分母是「已核对条目」 | 按 brief §9 用判定流水总条数 `confirmed+corrected+dropped`（`wrongRate = (corrected+dropped)/total`） | brief 为准；流水可重复计数且只留 200 条，与「当前条目中被核对过的条数」是两个口径，报告里分别有 `verifiedEntries` / `wrongRate` |
 | M3 段说「任何 remove 原样进 `.archive.md`」 | 首版归档的是去前缀正文；复审 R3 起改为从开工快照按 key 取**原样条目**（带 `[类型] ` 前缀） | 归档是删除后唯一的退路，丢类型前缀会让 `[feedback]` 这类语义找不回来；修正后与设计稿一致（差异只存在于首版） |
@@ -821,9 +823,9 @@ updated: 2026-11-23
    写文件，第二格写失败或发现外部漂移时第一格已经写入，函数返回 `ok:false`；`runVerdicts` 此时
    回执「没写进去」，但半批已生效、这一批判定不会进 `.verify.json`、出处也不记。触发条件是
    「两格之间有人改盘或 IO 失败」，概率低；要彻底解决得把漂移指纹预检提到写任何一格之前。
-9. **探针条数**：复审时自跑 `scripts/memory-dream-test.mjs` 为 **26 PASS / 0 FAIL（exit 0）**
-   （含既有 1–20 的 M1/M2 回归与 21–26 的 M3 断言）；M3 的 R1/R2 新增集成断言由测试代理继续
-   补到 29，本记录不写未跑过的数字。
+9. **探针条数**：最终自跑 `scripts/memory-dream-test.mjs` 为 **31 PASS / 0 FAIL（exit 0）**
+   （既有 1–20 的 M1/M2 回归 + 21–26 的 M3 断言 + 27–29 的 R1/R2 复审回归 + 30–31 的 newKey / target 别名）。
+   单测 `npx vitest run --project unit src/packages/memory/tests` 为 9 文件 / 120 条全过。
 
 ### 13.5 M4 接入点
 
@@ -851,10 +853,10 @@ updated: 2026-11-23
 | 建议改 5：出处差集用 `cwd()` 而不是 `scope.cwd` | **已改** | `entriesSnapshot(atCwd)` / `recordOriginDiff(pre, atCwd, origin)` 显式收目录，工具路径传 `scope.cwd`、设置页传 `cwd()` | 由探针 22（出处记 dream）覆盖 |
 | 建议改 10：批内重复 `add` 的回执误导成「不在队列里」 | **已改** | `dreamBoundaryOf` 先查本批已占用的队列项，回「这条队列项本批已经写过了，不用重复写」 | `write-policy.spec`「R3 同一条队列项批内重复 add…」 |
 | 建议改 1：`quote` 文案承诺了做不到的「来自候选原文」 | **已改** | 提示词、工具 schema、拒绝回执统一改成「你查到的原文片段（transcript / 代码 / 工单），必须出现在 content 里」 | 无独立测试（纯文案） |
-| 建议改 6/7/8/9：文档与 README 事实性 | **已改** | §13.1 用例数、§13.3 第 4 条与三条漏报、§13.2 origin `source` 补 `user`；两个包 README 的 `index.ts:行号` 全部换成函数/常量名 | `docs-check` 本文件新增 0 违规（仓库里 6 条旧路径违规与本次无关，见 §13.4 说明） |
+| 建议改 6/7/8/9：文档与 README 事实性 | **已改** | §13.1 用例数、§13.3 第 4 条与三条漏报、§13.2 origin `source` 补 `user`；两个包 README 的 `index.ts:行号` 全部换成函数/常量名 | `docs-check` 本文件新增 0 违规（仓库里 6 条旧路径违规是 M4/M5 未实现文件的旧账，与 M3 无关，不在本次范围） |
 | 建议改 3/4：prune/clear 不清出处、跨格半批落盘 | **不做** | 按 brief §17 R5 写进 §13.4 第 6 / 8 条已知限制 | — |
 | 疑问 1：跨格同正文怎么消歧 | **采纳「加可选 target」** | `verdicts` 项加可选 `target`（复用 `MemoryTarget` + `aliasOf`），工具 schema、提示词、回执同步 | `write-policy.spec` 跨格用例（不带拒 / 带过 / 非法拒） |
 
 新增单测：`verify.spec.ts` 10 → **12 条**（+R1 真实形状 1 条、+R2 `planOperations` 嵌套 1 条）；
 `write-policy.spec.ts` 25 → **29 条**（+嵌套 verdicts、+跨格 target、+dropped 原样归档、
-+批内重复 add）。集成探针自跑 **26 PASS / 0 FAIL**（`341ae3cf`，测试代理随后补到 29）。
++批内重复 add）。集成探针最终 **31 PASS / 0 FAIL**（`341ae3cf` 21–26、`4b483b15` 27–29、`b825143f` 30–31）。
