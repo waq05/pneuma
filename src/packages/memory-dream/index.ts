@@ -143,9 +143,14 @@ function describeRecord(record: DreamRecord): string {
   const ops = Object.entries(record.ops)
     .map(([name, count]) => `${name}×${String(count)}`)
     .join('、')
+  // M3：有核对判定时多一行「确认 / 纠正 / 删除」，没有核对的轮不显示（账本里也没有字段）。
+  const verdicts =
+    record.verdicts === undefined
+      ? ''
+      : `\n    核对：确认 ${String(record.verdicts.confirmed)} · 纠正 ${String(record.verdicts.corrected)} · 删除 ${String(record.verdicts.dropped)}`
   return [
     `${when} · ${record.cwd} · ${outcome} · 请求 ${String(record.requests)} 次 · ${seconds}`,
-    `    动过：${ops === '' ? '没动任何东西' : ops}${record.error === undefined ? '' : `\n    错误：${record.error}`}${record.file === undefined ? '' : `\n    会话：${record.file}`}`,
+    `    动过：${ops === '' ? '没动任何东西' : ops}${verdicts}${record.error === undefined ? '' : `\n    错误：${record.error}`}${record.file === undefined ? '' : `\n    会话：${record.file}`}`,
   ].join('\n')
 }
 

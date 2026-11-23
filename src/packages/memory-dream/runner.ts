@@ -21,7 +21,7 @@
  */
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DreamBrief, DreamRecord } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamRecord, DreamVerdictTally } from '@pneuma/runtime/contract.js'
 import type { CoreEvent } from '@pneuma/runtime/core/events.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
 import type { ToolGuardChain } from '@pneuma/runtime/core/tool-guards.js'
@@ -189,6 +189,11 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
   let graceTimer: ReturnType<typeof setTimeout> | null = null
   /** 「做梦进行中」标记置上了没有：只有置上了才需要清。 */
   let dreaming = false
+  /**
+   * 这一轮被接受的核对判定计数（M3）：`endDream` 返回来，收尾时写进 `record.verdicts`。
+   * 三项全 0 时不写这个字段（没有核对的轮不该在账本里多一行「核对 0」）。
+   */
+  let tally: DreamVerdictTally = { confirmed: 0, corrected: 0, dropped: 0 }
 
   try {
     // dream 会话文件不在会话根目录：目录得自己建。Session.create 内部马上要拿写租约
@@ -319,7 +324,9 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     }
     if (dreaming) {
       try {
-        deps.services.memory.endDream()
+        // 旧版假服务（集成探针里的 JS 假实现）可能还返回 undefined：`??` 兜底成全 0。
+        // 一个过时的假实现不该把一整轮已经做完的梦变成失败（测试代理之后会补真返回值）。
+        tally = (deps.services.memory.endDream() as DreamVerdictTally | undefined) ?? { confirmed: 0, corrected: 0, dropped: 0 }
       } catch {
         // 清标记失败也只能算了：下一轮 beginDream 会重新置
       }
@@ -331,6 +338,8 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     }
     record.endedAt = now()
     if (session?.persisted === true) record.file = file
+    // M3：这一轮真的核对过才写计数，三项全 0 时账本里不留字段。
+    if (tally.confirmed + tally.corrected + tally.dropped > 0) record.verdicts = tally
     trimDreamFiles(dir, DREAM_SESSION_FILES_KEEP)
   }
   return record

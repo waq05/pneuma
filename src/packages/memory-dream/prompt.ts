@@ -2,17 +2,20 @@
  * 做梦指令：一轮做梦时模型看到的全部话术。
  *
  * 只写两个函数，产物都是纯字符串（不读磁盘、不看配置）：
- *   - {@link dreamSystemPrompt}：身份、边界、四步做法、这一轮能看到的条目快照；
+ *   - {@link dreamSystemPrompt}：身份、边界、这一轮能看到的条目快照 / 核对候选 /
+ *     待沉淀队列、规矩与做法；
  *   - {@link dreamPrompt}：`followup` 那一句开工口令。
  *
  * 为什么条目快照放进系统提示：做梦每轮新建一条会话，前缀缓存本来也命中不了；
- * 放系统提示里与「四步做法」挨着读，模型不容易把快照当成用户安排的任务。
+ * 放系统提示里与「做法」挨着读，模型不容易把快照当成用户安排的任务。
  *
  * 内容刻意短：做梦是后台轮，模型读得越少越不容易自作主张；细节都靠工具现场去查。
+ * 提示词里**不出现**内部键（候选的 `key`、队列的 `id`、出处里的会话文件路径）——
+ * 模型看到就会开始抄，抄错还会把工具入口的匹配带偏。
  *
  * @module dsc/plugins/memory-dream/prompt
  */
-import type { DreamBrief, DreamCellView, DreamPendingView, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
 
 /** 各格在提示词里的叫法（工具参数仍用 global / user / workspace 原名）。 */
 const TARGET_LABELS: Record<MemoryTarget, string> = {
@@ -26,6 +29,13 @@ const TYPE_LABELS: Record<MemoryType, string> = {
   fact: '事实',
   feedback: '反馈',
   reference: '参考',
+}
+
+/** 候选原因的说明（模型据此知道为什么值得核对）。 */
+const REASON_LABELS: Record<DreamCandidateView['reason'], string> = {
+  stale: '久未使用',
+  'dead-weight': '注入多轮零引用',
+  fresh: '新写入待核对',
 }
 
 /** 条目最多列这么多行：再多就只列前一段，剩下的说明条数。 */
@@ -43,6 +53,22 @@ function renderCells(cells: readonly DreamCellView[]): string {
   const lines = cells.slice(0, MAX_CELL_LINES).map(cellLine)
   if (cells.length > MAX_CELL_LINES) lines.push(`- ……还有 ${String(cells.length - MAX_CELL_LINES)} 条没列。`)
   return lines.join('\n')
+}
+
+/**
+ * 核对候选：一条一行，只给格子、类型、正文与原因（`key` 与出处文件不渲染）。
+ *
+ * 这些是这一轮**唯一**可以 `replace` / `remove` 的条目——工具入口会按候选集硬拦，
+ * 所以提示词里要把这个边界说清楚，不能只说「只准动给出的条目」。
+ */
+function renderCandidates(candidates: readonly DreamCandidateView[]): string {
+  if (candidates.length === 0) return '（这一轮没有要核对的条目。）'
+  return candidates
+    .map(
+      (candidate) =>
+        `- [${TARGET_LABELS[candidate.target]}/${TYPE_LABELS[candidate.type]}] ${candidate.text}（原因：${REASON_LABELS[candidate.reason]}）`,
+    )
+    .join('\n')
 }
 
 /**
@@ -74,24 +100,29 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
     '【你现在能看到的记忆条目】',
     renderCells(brief.cells),
     '',
+    '【核对候选】',
+    '这几条是程序挑出来「该核对」的（最多 5 条）：每条用 memory 的 verdicts 给一个结论。',
+    renderCandidates(brief.candidates ?? []),
+    '',
     '【待沉淀队列】',
     '这些是主回合排队、等你在做梦时落盘的事实：用 memory 的 add 一条一条写进对应格子；',
     '写不下就留着，下一轮还会给你（队列里没写的不会丢，也不会因为额度满就跳过）。',
     renderPending(brief.pending ?? []),
     '',
-    '【只准动这些条目】',
+    '【规矩】',
     '1. 工具只用 memory、session_search、read、grep（别的调用会被拒）。',
-    '2. 要改条目只准用 memory 工具的 replace / remove，并用 old_text 精确命中上面某一条；',
-    '   新增只准新增上面【待沉淀队列】里的事实（一条 add 对应一条，格子要对）；整段重写某一格、',
-    '   清空、新增队列之外的条目都不准。',
-    '3. 额度写满会被整次拒绝：先把同类条目合并成一条再写，别硬塞，也别删条目腾地方。',
-    '4. 没有真正该改的就立刻收工：这一轮的目标是维护记忆，不是凑数。',
+    '2. 核对：对【核对候选】里每一条用 memory 的 verdicts 给一个结论——confirmed（原样成立）、',
+    '   corrected（给新正文 content 与原文引文 quote，quote 必须出现在 content 里）、',
+    '   dropped（不成立，删掉进归档）。',
+    '3. 落盘队列：add 只准新增上面【待沉淀队列】里的事实（一条 add 对一条，格子和类型要对）。',
+    '4. 别的 replace / remove 只准动【核对候选】里的条目，越界会被拒。',
+    '5. 额度写满整批拒；没有该做的事立刻收工。',
     '',
-    '【四步做完就收工】',
-    '- 回顾：先用 session_search / read 查支持某条记忆的原始依据，确认它还成立。',
-    '- 纠正：不成立、说法过时、与代码现状冲突的，改写或删掉（replace / remove）。',
-    '- 抽象：几条同一件事的零碎事实，合并成一条更结实的事实（先 replace 一条再 remove 其余）。',
-    '- 补料：某条缺关键前提或出处、补上才站得住的，用 replace 把它补全。',
+    '【这一轮的活：回顾 → 核对判定 → 消化队列】',
+    '- 回顾：先用 session_search / read / grep 查支持某条候选的原始依据，确认它还成立。',
+    '- 核对判定：每条候选给一个结论；confirmed 不改盘，纠正（改正文）与删除都算判错后的处理。',
+    '- 消化队列：把【待沉淀队列】里的事实一条 add 对一条写进对应格子。',
+    '- 抽象与补料并进核对：几条同一件事的零碎事实合并成一条，缺关键前提或出处的用 corrected 补全。',
     '',
     '收工时用一句话说明：动了哪几条、为什么；一条都没动就直说「这一轮没东西可做」。',
   ].join('\n')
@@ -104,5 +135,5 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
  * 只管「你是谁、有什么」，两者分开以后换做法不用动消息流。
  */
 export function dreamPrompt(): string {
-  return '现在开始这一轮做梦。按系统提示里的四步做：回顾、纠正、抽象、补料；没有真正该改的就直接说「这一轮没东西可做」收工，别硬改。'
+  return '现在开始这一轮做梦。按系统提示里的顺序做：回顾 → 核对判定 → 消化队列；没有真正该做的就直接说「这一轮没东西可做」收工，别硬改。'
 }
