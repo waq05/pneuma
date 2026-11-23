@@ -29,7 +29,7 @@
 - 实时百分比进度条：只有里程碑提示；真进度面要另加 `ctx.surfaces` + 界面组件，成本翻倍。
 - 内容审核：由服务商负责，本机不做过滤。
 - 云 OCR 首版只接一家，另两家留接口。
-- 手机远控页 `remote-web` 的媒体卡。
+- 手机远控页的媒体卡：已随手机壳落地（本仓 2026-11-23 批次），不再是待做项。
 - 展示动画、转场等细节。
 
 ## 2 现状（只列这次要依赖的）
@@ -215,7 +215,7 @@ Pneuma 的工具没有进度通道（`tool/result` 只在结束时发一次，`s
 
 ### 4.6 明确不动
 
-`src/core/**`、`src/contract/**`、`src/adapter/**`、`src/services/types.ts`、`src/packages/session-core/loop.ts`、`src/packages/tui/**`、`desktop/**`（除截图脚本）、`remote-web/**`。
+`src/core/**`、`src/contract/**`、`src/adapter/**`、`src/services/types.ts`、`src/packages/session-core/loop.ts`、`src/packages/tui/**`、`desktop/**`（除截图脚本）、`remote-web/**`。<!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史批次的文件白名单 -->
 
 ## 5 配置流程（用户视角）
 
@@ -542,7 +542,7 @@ mediaUrlPath: 'data.video_url'
 
 - 包内单测：`media-view` 两个 spec 共 **56 条**（`display_media` 28 + `view_video` 28；抽帧全部用注入的假 ffmpeg，不依赖本机装没装）。
 - 内核单测：新增 `image-codec.spec.ts`（BMP 转 PNG 逐像素回读、不支持的 BMP 抛错）与 `attachments-stream.spec.ts`（11 条：sha 与 `save()` 一致、去重、0 字节 / 超限、8MiB 走通且证明没调 `readFileSync`、三条魔数负向）；`w12-attachments-extra`（八图 / 五视频 / AVIF 不被认成 mp4 / SVG BOM 与大小写 / 1024 窗口）、`w14-fs-tools`（`read` 三档文案 + 媒体卡）、`w13-ui-server-extra`（SVG CSP）。
-- 界面单测：`factory.spec.tsx`（桌面 / 手机两态选卡）、`w12-process-groups`（`view_video → watch`）、`remote-web/selfcheck.mjs` **157/157**。
+- 界面单测：`factory.spec.tsx`（桌面 / 手机两态选卡）、`w12-process-groups`（`view_video → watch`）、`remote-web/selfcheck.mjs` **157/157**。<!-- docs-check:ignore: remote-web 已于 2026-11-23 删除，这里是历史验收记录 -->
 - 真机读数（`view_video`）：即梦 5.02 秒 1248×704 视频 → 6 帧（0.5 / 1.3 / 2.1 / 2.9 / 3.7 / 4.5 秒）、640 宽、单帧 38–42KB、合计 **245,109 B**、整次 **1.5 秒**；6 个对象全在附件仓库，`presentation.result.kind = 'image'`、items 6 件、url 全是同源附件地址。
 - 真机探针：`_verify-media-display.mjs`（回归）**25/25**；新增 `_verify-media-mobile.mjs` **21/21**——390×844 视口无横向溢出（`scrollWidth = 390`）、图片卡宽 271、灯箱 **390×844** 铺满且 Esc 可关、视频 `readyState = 4` / `videoWidth = 1248` / 时长 5 秒。截图 `_media-mobile.png` 与 `_media-mobile-lightbox.png`。
 - 清单：83 插件不变、设置分区 **27 → 28**、界面单元 22 不变。

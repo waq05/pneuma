@@ -8,7 +8,7 @@ import { defineConfig } from 'vite'
  * 界面壳（应用本体）的构建配置。
  *
  * 产物落点：宿主 webserver 插件固定从 `lib/ui/assets` 伺服，所以 outDir 由本文件按自身
- * 位置算出来，从任何 cwd 执行构建都落在同一处（与 remote-web 同一套做法）。
+ * 位置算出来，从任何 cwd 执行构建都落在同一处（不依赖执行构建时的当前目录）。
  *
  * 注意 emptyOutDir 只清 `lib/ui/assets`——插件 bundle 在隔壁的 `lib/ui/plugins`，
  * 由 build-plugins.mjs 单独产出，两个构建互不踩。
