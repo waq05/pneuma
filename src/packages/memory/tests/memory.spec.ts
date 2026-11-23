@@ -205,7 +205,11 @@ test('非法操作整批拒绝且不落盘', async () => {
 })
 
 // 第 7 条：真写入——条目落进 MEMORY.md，服务立刻能读到（写入后重算快照）。
+// 这里显式关掉 M2 的主回合降频（`feedbackOnly: false`）：本用例验的是落盘链路本身，
+// 默认策略（fact 先排队）由 write-policy.spec.ts 覆盖。
 test('写入：条目落进 MEMORY.md，服务读得到', async () => {
+  mkdirSync(home, { recursive: true })
+  writeConfig({ feedbackOnly: false })
   const harness = runApply()
   const tool = memoryTool(harness)
   const result = await tool.run({ target: 'global', action: 'add', content: '本仓库用 pnpm' }, scope)

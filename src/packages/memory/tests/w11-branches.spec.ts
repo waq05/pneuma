@@ -59,7 +59,9 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  writeJson(join(HOME, 'plugins.json'), { version: 1, entries: [] })
+  // 本文件验设置面与生命周期分支；用工具写 fact 的用例要真落盘，所以显式关掉 M2 的
+  // 主回合降频（默认策略由 write-policy.spec.ts 覆盖）。
+  writeConfig({ feedbackOnly: false })
 })
 
 afterEach(() => {

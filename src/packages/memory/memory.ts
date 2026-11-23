@@ -105,8 +105,10 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   workspace: true,
   limits: { ...MEMORY_LIMIT_DEFAULTS },
   writeApproval: false,
+  feedbackOnly: true,
   reviewEveryTurns: 10,
-  reviewEnabled: true,
+  // 默认关（D5 决策）：回合末复盘交给后台做梦，只有「不想开做梦」的人才需要手动打开。
+  reviewEnabled: false,
   pruneEnabled: true,
   pruneAfterDays: 60,
   maxIndexLines: 200,

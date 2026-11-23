@@ -132,7 +132,9 @@ afterAll(() => {
 })
 
 beforeEach(() => {
-  writeJson(join(HOME, 'plugins.json'), { version: 1, entries: [] })
+  // 本文件验的是装配面与落盘链路，默认关掉 M2 的主回合降频（`feedbackOnly: false`）：
+  // 各用例「用工具写 fact」的断言要的是真落盘；降频本身由 write-policy.spec.ts 覆盖。
+  writeConfig({ feedbackOnly: false })
 })
 
 function writeJson(file: string, value: unknown): void {
@@ -502,7 +504,7 @@ describe('工具写入与读回', () => {
   })
 
   test('额度：单条超限与总量超限都整次拒绝，连续三次给停机话术', async () => {
-    writeConfig({ workspaceLimit: 60 })
+    writeConfig({ feedbackOnly: false, workspaceLimit: 60 })
     const harness = fakeCtx()
     const tooLong = 'A'.repeat(70)
     const first = await runTool(harness, { target: 'workspace', action: 'add', content: tooLong })
@@ -539,7 +541,7 @@ describe('工具写入与读回', () => {
   })
 
   test('写入审批：拒绝时不落盘，批准时照常写', async () => {
-    writeConfig({ writeApproval: true })
+    writeConfig({ feedbackOnly: false, writeApproval: true })
     const harness = fakeCtx({ decision: 'reject' })
     const content = `审批测试${String(Date.now())}`
     expect(await runTool(harness, { target: 'global', action: 'add', content })).toContain('用户没有批这次记忆写入')
@@ -612,7 +614,8 @@ describe('提示词、注入计数与自动复盘', () => {
   })
 
   test('自动复盘：到点叫醒一轮，且那一轮只准 add', async () => {
-    writeConfig({ reviewEveryTurns: 1 })
+    // reviewEnabled 默认已改成 false（D5：回合末复盘默认关），这里显式打开。
+    writeConfig({ reviewEnabled: true, reviewEveryTurns: 1 })
     const harness = fakeCtx()
     harness.setMessages([{ role: 'user', content: '请把这个仓库的构建方式记住' }])
     harness.handlers.get('dsc/turn-end')?.('completed')
@@ -630,7 +633,7 @@ describe('提示词、注入计数与自动复盘', () => {
 
 describe('/memory 命令', () => {
   test('show / refresh / eval / prune 各有输出与校验', async () => {
-    writeConfig({ pruneAfterDays: 0 })
+    writeConfig({ feedbackOnly: false, pruneAfterDays: 0 })
     const harness = fakeCtx()
     const tag = `整理${String(Date.now())}`
     await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}陈旧条目` })
@@ -704,7 +707,7 @@ describe('设置分区操作', () => {
 
 describe('生命周期与服务', () => {
   test('session-open：开了自动整理就整理并通知，关掉就只重算', async () => {
-    writeConfig({ pruneAfterDays: 0 })
+    writeConfig({ feedbackOnly: false, pruneAfterDays: 0 })
     const harness = fakeCtx()
     const tag = `开场${String(Date.now())}`
     await runTool(harness, { target: 'global', action: 'add', content: `${tag}陈旧条目` })

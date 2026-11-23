@@ -42,8 +42,9 @@ import {
   usedChars,
   writeEval,
 } from './memory.js'
-import type { DreamBrief, DreamCellView, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCellView, DreamRecord, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem } from '@pneuma/runtime/contract.js'
 import { readDreams } from './dreams.js'
+import { appendPending } from './memory-pending.js'
 import { evaluateMemory, formatMemoryReport, readingsOf } from './memory-eval.js'
 import type { MemoryEvalEntry, MemoryEvalInput, MemoryEvalReadings, MemoryEvalReport } from './memory-eval.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
@@ -143,6 +144,7 @@ function readConfig(): MemoryConfig {
       workspace: clamp(raw.workspaceLimit, 60, 20000, limits.workspace),
     },
     writeApproval: flag(raw.writeApproval, DEFAULT_MEMORY_CONFIG.writeApproval),
+    feedbackOnly: flag(raw.feedbackOnly, DEFAULT_MEMORY_CONFIG.feedbackOnly),
     // 0 = 关掉自动复盘；小于 3 轮会一直在复盘，比 200 轮还少等于没有
     reviewEveryTurns: clamp(raw.reviewEveryTurns, 0, 200, DEFAULT_MEMORY_CONFIG.reviewEveryTurns),
     reviewEnabled: flag(raw.reviewEnabled, DEFAULT_MEMORY_CONFIG.reviewEnabled),
@@ -267,6 +269,58 @@ export const memoryPlugin: Plugin.Object = {
     let dreaming: { sessionId: string; cwd: string; startedAt: number; texts: string[] } | null = null
     /** 这次写入是不是做梦轮发起的：做梦写入不打扰用户（见 0.1 坑一）。 */
     const isDreaming = (sessionId: string): boolean => dreaming !== null && dreaming.sessionId === sessionId
+
+    /**
+     * 用户这条消息里有没有明确说「记住」：`explicit` 判定（概要设计 M2 表最后一行）。
+     *
+     * 为什么按会话 id 去 `ctx.agent.sessionById` 取消息，而不是用 `ctx.session.current()`：
+     * 后台会话（队友、做梦器）调工具时，`current()` 是用户正看着的那条会话，取到的会是
+     * 别人的最后一句用户消息，`explicit` 就判错人了（详细设计 §3.2 第 2 条）。
+     *
+     * 取不到会话 / 取消息抛错一律按**非** explicit 处理：宁可把一条该直写的排队，
+     * 也不要因为认错会话而绕过降频。
+     */
+    const EXPLICIT_ASK = /(记住|记下|记一下|帮我记|别忘了|remember)/i
+    function explicitTurnOf(sessionId: string): boolean {
+      try {
+        const lookup = (ctx.agent as { sessionById?: (id: string) => Session | undefined }).sessionById
+        const session = typeof lookup === 'function' ? lookup.call(ctx.agent, sessionId) : undefined
+        if (session === undefined) return false
+        return EXPLICIT_ASK.test(lastUserMessageText(session.messages))
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * 入队回话：模型看的那句。
+     *
+     * 必须写明「这一轮不用再试」——否则模型会以为只是暂时失败，接着换参数重试，
+     * 一条事实在队列里排上四五遍，还把这一轮的工具预算烧掉。
+     *
+     * @param total - 入队后队列总条数。
+     * @param count - 本批入队几条（用于说清排在第几位）。
+     */
+    function pendingReply(total: number, count: number): string {
+      const position =
+        count <= 1
+          ? `这一条是第 ${String(total)} 位`
+          : `这一批排在第 ${String(Math.max(1, total - count + 1))}-${String(total)} 位`
+      return `已记入待沉淀队列（队列现在 ${String(total)} 条，${position}），做梦时会落盘。主回合只直接记用户纠正过或明确要求记的事，这一轮不用再试。`
+    }
+
+    /** 把工具入参里的操作折成一条队列项：正文按入参原样存，时间与 id 现在生成。 */
+    function pendingItemOf(op: MemoryOperation, sessionId: string): PendingItem {
+      return {
+        id: `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        at: Date.now(),
+        target: op.target,
+        type: op.type ?? 'fact',
+        content: op.content ?? '',
+        sessionId,
+        reason: 'write-policy',
+      }
+    }
 
     /** 上报台账：同一份正文只记一张注入卡（与 env-facts / team-board 同一套理由）。 */
     const tailReported = new InjectionReportLedger()
@@ -442,6 +496,7 @@ export const memoryPlugin: Plugin.Object = {
         'action：add 新增、replace 改写（用 old_text 定位那条）、remove 删除（同样靠 old_text）。要一次改多条就传 operations。',
         'type（可选）：fact 客观事实（默认）；feedback = 用户纠正/确认过的做法，正文写清 Why 与 How to apply；reference = 外部资料 / 出处指针。不填按 fact。',
         '什么该记：不看代码也想不起来、以后每次都用得上的稳定事实（构建命令、发布口径、用户定的命名与取舍）。',
+        '写多少：主回合只**直接**记两样——用户纠正/确认过的做法（type=feedback）与删除（remove）；用户明确说「记住」时随便记。其余 add / replace 会自动排进待沉淀队列，后台做梦时落盘，别换个写法反复试。',
         '什么别记：本轮任务本身、代码或 git log 里读得到的东西、密钥与口令、还没验证的猜测、用户一时的情绪。',
         '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
         '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
@@ -495,6 +550,34 @@ export const memoryPlugin: Plugin.Object = {
           const outOfDreamScope = dreamBoundaryOf(parsed.ops)
           if (outOfDreamScope !== '') return outOfDreamScope
         }
+        // M2 主回合写记忆降频：非做梦轮只直写「删除」「feedback」「用户明确要求记的」，
+        // 其余 add / replace 原文进待沉淀队列，等做梦时落盘（见 `docs/memory-design.md` M2 表）。
+        // 两处有意例外写在这里：
+        //   - `reviewing`（回合末自动复盘那一轮）整轮绕过：它本来就只准 add、频次很低，
+        //     再拦一道会让复盘永远写不进任何东西；
+        //   - 做梦轮不走这里（上面的 dreamBoundaryOf 已经把 add 的范围限死在队列内）。
+        // 策略入队**不碰** `failedWrites`：这是正常路径，不是写失败——记进去三次就会把
+        // 本回合所有写入（包括删除和 feedback）一起锁死（详细设计 §0.1 坑二）。
+        let queued: MemoryOperation[] = []
+        if (!isDreaming(scope.sessionId) && !reviewing && config.feedbackOnly && !explicitTurnOf(scope.sessionId)) {
+          const direct: MemoryOperation[] = []
+          for (const op of parsed.ops) {
+            // 内容空着的 add / replace 不排队：留给 applyMemoryOperations 按原口径拒掉，
+            // 否则队列里会躺一条永远写不进去的空事实。
+            const blank = op.action !== 'remove' && (op.content ?? '').trim() === ''
+            if (blank || op.action === 'remove' || (op.type ?? 'fact') === 'feedback') direct.push(op)
+            else queued.push(op)
+          }
+          if (direct.length === 0) {
+            const total = appendPending(
+              scope.cwd,
+              queued.map((op) => pendingItemOf(op, scope.sessionId)),
+            )
+            return pendingReply(total, queued.length)
+          }
+          // 放行堆照原路走（审批 → 原子落盘）；入队堆等落盘成功后再进队列。
+          parsed.ops = direct
+        }
         // 做梦轮不弹审批卡：这张卡挂在 dream 会话上（`~/.dsc/memory/dreams/`），
         // 用户界面的待办列表只渲染当前查看的会话，他根本看不见，必然等满 180 秒超时；
         // 等卡期间梦境还把这条会话占成「等审批」，做梦节拍跟着停摆。做梦写入的边界由
@@ -537,12 +620,20 @@ export const memoryPlugin: Plugin.Object = {
         rebuild()
         if (parsed.ops.length > 0 && !isDreaming(scope.sessionId)) staleNotes.set(scope.sessionId, STALE_NOTE)
         const touched = [...new Set(parsed.ops.map((op) => op.target))]
-        return touched
+        const written = touched
           .map((target) => {
             const cell = result.cells.find((item) => item.target === target)
             return cell === undefined ? `${TARGET_LABELS[target]}：已写入` : reportOf(target, cell, result.notes)
           })
           .join('\n')
+        // 混合批次：直写的部分已经落盘，排队的部分再进队列，两段分开说清（哪些写了、
+        // 哪些排到第几位）。入队放在落盘成功之后，避免「写没写成、队列却多了一批」。
+        if (queued.length === 0) return written
+        const total = appendPending(
+          scope.cwd,
+          queued.map((op) => pendingItemOf(op, scope.sessionId)),
+        )
+        return `${written}\n\n${pendingReply(total, queued.length)}`
       },
     }
 
@@ -734,6 +825,12 @@ export const memoryPlugin: Plugin.Object = {
         },
         {
           type: 'switch',
+          key: 'feedbackOnly',
+          label: t('field.feedbackOnly.label'),
+          help: t('field.feedbackOnly.help'),
+        },
+        {
+          type: 'switch',
           key: 'reviewEnabled',
           label: t('field.reviewEnabled.label'),
           help: t('field.reviewEnabled.help'),
@@ -822,6 +919,7 @@ export const memoryPlugin: Plugin.Object = {
           userLimit: config.limits.user,
           workspaceLimit: config.limits.workspace,
           writeApproval: config.writeApproval,
+          feedbackOnly: config.feedbackOnly,
           reviewEnabled: config.reviewEnabled,
           reviewEveryTurns: config.reviewEveryTurns,
           pruneEnabled: config.pruneEnabled,
@@ -848,6 +946,9 @@ export const memoryPlugin: Plugin.Object = {
             return
           case 'writeApproval':
             applyConfig({ writeApproval: value === true })
+            return
+          case 'feedbackOnly':
+            applyConfig({ feedbackOnly: value === true })
             return
           case 'reviewEnabled':
             applyConfig({ reviewEnabled: value === true })

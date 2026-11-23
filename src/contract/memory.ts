@@ -64,9 +64,17 @@ export interface MemoryConfig {
   limits: Record<MemoryTarget, number>
   /** 每次写入都要用户点头（默认关：点头点到模型懒得记，记忆就废了）。 */
   writeApproval: boolean
+  /**
+   * 主回合写记忆降频：只直写 `feedback` / `remove` / 用户明确要求记的事，其余排队等做梦。
+   *
+   * 为什么用布尔而不是 `'off' | 'feedback-only' | 'auto'` 字符串枚举：设置页只有一个
+   * switch，枚举会在「开关 ↔ 字符串」之间多一层映射，而多出来的那几档现在没有产品含义。
+   * 将来真要加中间档，再把这个字段升级成枚举（读侧按 `true` / 字符串都兼容即可）。
+   */
+  feedbackOnly: boolean
   /** 每隔多少轮用户发言做一次无人值守复盘。0 = 不做。 */
   reviewEveryTurns: number
-  /** 复盘开关。 */
+  /** 复盘开关（默认关：回合末复盘交给后台做梦，只有不想开做梦的人才需要它）。 */
   reviewEnabled: boolean
   /** 会话打开时自动做一次保守整理（只移不删）。 */
   pruneEnabled: boolean
@@ -117,11 +125,50 @@ export interface DreamCellView {
 }
 
 /**
+ * 待沉淀队列里的一条：主回合按降频策略没直写、排到做梦时落盘的事实。
+ *
+ * 为什么放在契约层：写它的是记忆包（工具入口），读它的是做梦包（开工时给料）
+ * 与记忆包自己（边界匹配、落盘后删除）。三个位置跨两个功能包，形状只能有一份。
+ */
+export interface PendingItem {
+  /** 队列内唯一 id（只在本机队列里用，给模型看的提示词里不出现）。 */
+  id: string
+  /** 入队时刻（毫秒）：判过期、淘汰最老的都按它。 */
+  at: number
+  /** 要写进哪一格。 */
+  target: MemoryTarget
+  /** 条目类型。 */
+  type: MemoryType
+  /** 条目正文。 */
+  content: string
+  /** 入队时那条会话的 id（追溯用；会话可能早关了，不保证还能打开）。 */
+  sessionId?: string
+  /** 为什么进队：现在只有写记忆降频这一种，留成字面量便于以后加别的来源。 */
+  reason: 'write-policy'
+}
+
+/**
+ * 做梦轮看到的一条待沉淀事实：提示词里只给这三样，不给内部 `id` 与入队时间。
+ *
+ * 与 {@link PendingItem} 分开是因为两者受众不同：模型看到的是「要写什么」，
+ * 工具入口删队列条目要的是 `id`。做梦器不碰队列文件，它只拿到这份视图。
+ */
+export interface DreamPendingView {
+  /** 队列内唯一 id：做梦轮落盘后按它从队列里删。 */
+  id: string
+  /** 写进哪一格。 */
+  target: MemoryTarget
+  /** 条目类型。 */
+  type: MemoryType
+  /** 条目正文。 */
+  content: string
+}
+
+/**
  * 一次做梦的输入：做梦轮开工时由记忆服务交出去的那一份现场快照。
  *
- * M1 只有「工作区 + 会话 + 开工时刻 + 条目快照」四样。M2/M3 会往后加 `pending`
- * （待沉淀队列）与 `candidates`（核对候选集），调用方把它们当可选字段处理即可，
- * 这个形状不用改。
+ * M1 是「工作区 + 会话 + 开工时刻 + 条目快照」四样；M2 加 `pending`（待沉淀队列）。
+ * 新字段是**可选**的：M1 的调用点与包级测试不用改形状，做梦器按 `?? []` 处理即可。
  */
 export interface DreamBrief {
   /** 这一轮针对的工作区（`workspace` 那一格与 dream 会话都按它取）。 */
@@ -132,6 +179,8 @@ export interface DreamBrief {
   startedAt: number
   /** 开工那一刻三格里的条目快照，一条一格。 */
   cells: DreamCellView[]
+  /** 主回合排队等落盘的事实（最多 20 条）；没有队列时是空数组或省略。 */
+  pending?: DreamPendingView[]
 }
 
 /**

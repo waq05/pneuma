@@ -53,7 +53,13 @@ afterAll(() => {
 
 beforeEach(() => {
   rmSync(join(HOME, '.dsc', 'memory'), { recursive: true, force: true })
-  writeFileSync(join(process.env.DSC_HOME!, 'plugins.json'), JSON.stringify({ version: 1, entries: [] }), 'utf8')
+  // 显式关掉 M2 的主回合降频：本文件验的是提示词 / 投影 / 注入计数，
+  // 写进去的 fact 必须真落盘；默认策略（fact 排队）由 write-policy.spec.ts 覆盖。
+  writeFileSync(
+    join(process.env.DSC_HOME!, 'plugins.json'),
+    JSON.stringify({ version: 1, entries: [{ file: 'memory', disabled: false, config: { feedbackOnly: false } }] }),
+    'utf8',
+  )
 })
 
 // ── 假 ctx：apply 真正用到的面 ───────────────────────────────────────────────
@@ -309,7 +315,8 @@ describe('尾部投影', () => {
           {
             file: 'memory',
             disabled: false,
-            config: { globalLimit: 20_000, userLimit: 20_000, workspaceLimit: 20_000, maxIndexChars: 25_000 },
+            // 这条用例要真的把三格写满：显式关掉 M2 的主回合降频（默认 fact 会排队）。
+            config: { feedbackOnly: false, globalLimit: 20_000, userLimit: 20_000, workspaceLimit: 20_000, maxIndexChars: 25_000 },
           },
         ],
       }),
