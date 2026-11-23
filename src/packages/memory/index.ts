@@ -48,6 +48,7 @@ import {
 } from './memory.js'
 import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, DreamRecord, DreamVerdictTally, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem, VerifyVerdict, WriteOrigin } from '@pneuma/runtime/contract.js'
 import { readDreams } from './dreams.js'
+import { notesDir } from './memory-demote.js'
 import { appendPending, readPending, removePending } from './memory-pending.js'
 import { dropOrigins, readOrigins, recordOrigins } from './memory-origin.js'
 import type { VerifyHistoryRecord } from './memory-verify.js'
@@ -122,11 +123,20 @@ const PROMPT_HEADER = [
  * （{@link MEMORY_INDEX_KIND}，order 610）附在请求末尾。以前整份索引并进
  * `# agentsMd` 块，写一条记忆就改动了前缀缓存断点（约 6K 字符处）之后的全部内容。
  * 代价：模型要知道「索引不在系统提示里、在消息末尾」——所以这里必须写清位置。
+ *
+ * 为什么渲染时拼而不做成常量（M4）：指针降级的正文在 `~/.dsc/memory/notes/` 下，
+ * 要把绝对路径告诉模型它才能用 `read` 打开。`DSC_HOME` 每次进程启动就定死、渲染多少次
+ * 都是同一个串，所以这不影响前缀缓存。
  */
-const MEMORY_SECTION_TEXT =
-  '【长期记忆】长期记忆索引（三格条目清单）由程序在每次请求时附在消息末尾，不在系统提示里；' +
-  '写入/整理后本会话下一次请求就带最新一份，不必等新会话。读写记忆用 memory 工具；' +
-  '刚写入或整理过，末尾会多一条「你加载的副本已过期」的提醒。'
+function memorySectionText(): string {
+  return (
+    '【长期记忆】长期记忆索引（三格条目清单）由程序在每次请求时附在消息末尾，不在系统提示里；' +
+    '写入/整理后本会话下一次请求就带最新一份，不必等新会话。读写记忆用 memory 工具；' +
+    '刚写入或整理过，末尾会多一条「你加载的副本已过期」的提醒。' +
+    '格子用到 demoteAtPercent（默认 90%）后，长条目可能被降级成一行 `详见 notes/<文件名>.md —— 摘要`；' +
+    `正文在 ${notesDir()} 下，要细节用 read 打开那个文件。`
+  )
+}
 
 /** 尾部投影的名字、注入卡类别与留底 note 的 id（三处同一个字面量，方便对账）。 */
 const MEMORY_INDEX_KIND = 'memory-index'
@@ -819,7 +829,7 @@ export const memoryPlugin: Plugin.Object = {
       /** 落盘后的三格现状：`corrected` 的冷却键从这里取（R3），不用 content 现算。 */
       let writtenCells: MemoryCell[] = []
       if (ops.length > 0) {
-        const result = applyMemoryOperations(ops, scope.cwd, { limits: config.limits })
+        const result = applyMemoryOperations(ops, scope.cwd, { limits: config.limits, demoteAtPercent: config.demoteAtPercent })
         if (!result.ok) {
           const count = (failedWrites.get(scope.sessionId) ?? 0) + 1
           failedWrites.set(scope.sessionId, count)
@@ -927,6 +937,7 @@ export const memoryPlugin: Plugin.Object = {
         '把跨会话还要用的事实写进长期记忆。写入之后本会话的下一步就能看到最新的一份，不必等新会话。',
         'target：memory = 这个项目与工具链的事实；user = 用户本人的偏好与习惯；workspace = 只在这个仓库成立的事实。',
         'action：add 新增、replace 改写（用 old_text 定位那条）、remove 删除（同样靠 old_text）。要一次改多条就传 operations。',
+        '指针降级（M4）：replace 的新正文如果写成 `详见 notes/<文件名>.md —— 摘要`，旧正文会自动搬进 notes/（摘要必须原样取自这条正文；只有这一格用到 demoteAtPercent 才允许）。改完用 read 打开 notes 文件还能看回原文。',
         'type（可选）：fact 客观事实（默认）；feedback = 用户纠正/确认过的做法，正文写清 Why 与 How to apply；reference = 外部资料 / 出处指针。不填按 fact。',
         '什么该记：不看代码也想不起来、以后每次都用得上的稳定事实（构建命令、发布口径、用户定的命名与取舍）。',
         '写多少：主回合只**直接**记三样——feedback（用户纠正/确认过的做法）、remove、replace（它自带 old_text 定位，属于纠正）；其余 add 会排进待沉淀队列，后台做梦时落盘。用户明确说「记住」时随便写。别换个写法反复试。',
@@ -1093,6 +1104,7 @@ export const memoryPlugin: Plugin.Object = {
         const preEntries = entriesSnapshot(scope.cwd)
         const result = applyMemoryOperations(parsed.ops, scope.cwd, {
           limits: config.limits,
+          demoteAtPercent: config.demoteAtPercent,
           addOnly: reviewingSession === scope.sessionId,
         })
         if (!result.ok) {
@@ -1157,7 +1169,7 @@ export const memoryPlugin: Plugin.Object = {
     ctx.effect(() => offTool, 'memory: tools.register')
     // 系统提示只留静态说明（2026-11 P0）：索引正文走尾部投影（见 offMemoryTail），
     // 写记忆不再改动前缀缓存断点之后的任何字节。关掉长期记忆时这段整体缺席。
-    const offPrompt = ctx.prompt.register('memory', () => (config.enabled ? MEMORY_SECTION_TEXT : ''), { order: 60 })
+    const offPrompt = ctx.prompt.register('memory', () => (config.enabled ? memorySectionText() : ''), { order: 60 })
     ctx.effect(() => offPrompt, 'memory: prompt.register')
     ctx.effect(() => offMemoryTail, 'memory: prompt.registerProjection')
 
@@ -1167,7 +1179,7 @@ export const memoryPlugin: Plugin.Object = {
       cells: (at?: string) => readAllCells(at ?? cwd(), config.limits, enabledCells()),
       config: () => config,
       write: (ops, at?, options?) => {
-        const result = applyMemoryOperations(ops, at ?? cwd(), { limits: config.limits, ...options })
+        const result = applyMemoryOperations(ops, at ?? cwd(), { limits: config.limits, demoteAtPercent: config.demoteAtPercent, ...options })
         // 落盘成功就重算：走服务写的（设置页/脚本）也不会读到旧快照。
         if (result.ok) rebuild()
         return result
@@ -1205,6 +1217,7 @@ export const memoryPlugin: Plugin.Object = {
           origins: readOrigins(),
           verified: readVerify(),
           pruneAfterDays: config.pruneAfterDays,
+          demoteAtPercent: config.demoteAtPercent,
           now: startedAt,
         })
         dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, snapshot, pending, candidates, verdicts: [] }
@@ -1469,6 +1482,15 @@ export const memoryPlugin: Plugin.Object = {
           step: 1,
           help: t('field.pruneAfterDays.help'),
         },
+        {
+          type: 'number',
+          key: 'demoteAtPercent',
+          label: t('field.demoteAtPercent.label'),
+          min: 0,
+          max: 100,
+          step: 5,
+          help: t('field.demoteAtPercent.help'),
+        },
         { type: 'button', action: 'pruneNow', label: t('field.pruneNow.label'), style: 'ghost' },
         {
           type: 'info',
@@ -1534,6 +1556,7 @@ export const memoryPlugin: Plugin.Object = {
           reviewEveryTurns: config.reviewEveryTurns,
           pruneEnabled: config.pruneEnabled,
           pruneAfterDays: config.pruneAfterDays,
+          demoteAtPercent: config.demoteAtPercent,
           cell: form.cell,
           entry: form.entry,
           search: form.search,
@@ -1588,6 +1611,12 @@ export const memoryPlugin: Plugin.Object = {
             const num = Number(value)
             if (!Number.isFinite(num)) return t('save.notIntegerDays')
             applyConfig({ pruneAfterDays: num })
+            return
+          }
+          case 'demoteAtPercent': {
+            const num = Number(value)
+            if (!Number.isFinite(num)) return t('save.notPercent')
+            applyConfig({ demoteAtPercent: num })
             return
           }
           case 'cell': {

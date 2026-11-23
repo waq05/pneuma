@@ -32,6 +32,7 @@ import { dirname, join } from 'node:path'
 import type { DreamCandidateView, MemoryCell, MemoryTarget, VerifyVerdict } from '@pneuma/runtime/contract.js'
 import { entryText, entryType, entryUsageKey, memoryRoot } from './memory.js'
 import type { MemoryUsage } from './memory.js'
+import { DEMOTE_MIN_CHARS, parsePointer } from './memory-demote.js'
 import type { OriginLedger } from './memory-origin.js'
 
 /** 核对过的条目多久内不再进候选：7 天。太短会反复核对同一条，太长会漏掉新变化。 */
@@ -213,7 +214,7 @@ export function recordVerdicts(records: readonly (VerifyHistoryRecord & { newKey
 /** 一条候选的内部排序键：先分组，再组内口径，最后按指纹定序。 */
 interface CandidateRanking {
   candidate: DreamCandidateView
-  /** 分组：`stale` 0 < `dead-weight` 1 < `fresh` 2。 */
+  /** 分组：`demote` 0 < `stale` 1 < `dead-weight` 2 < `fresh` 3。 */
   group: number
   /** 组内排序值（越小越靠前，已按各组的升降序折成正向）。 */
   order: number
@@ -222,7 +223,9 @@ interface CandidateRanking {
 /**
  * 算这一轮的核对候选（纯函数，不碰盘）。
  *
- * 分类（每个条目只归一类，判定顺序即优先级；2026-11 复审 R1 修正）：
+ * 分类（每个条目只归一类，判定顺序即优先级；2026-11 复审 R1 修正 + M4 加降级档）：
+ *   - `demote`（M4，最优先）：这一格 `used / limit × 100 >= demoteAtPercent`（且降级没关）、
+ *     正文不少于 {@link DEMOTE_MIN_CHARS} 字、这条本身还不是指针。额度紧张时先降最长的。
  *   - `dead-weight`：注入满 {@link VERIFY_DEAD_WEIGHT_MIN_TURNS} 轮、一次没被引用过
  *     （`count === 0`）。必须排在 stale 前：真实 `.usage.json` 里只要被注入过一条，
  *     就是 `{count:0,last:0,injected:N}`——`last=0` 不代表「刚写过」。
@@ -233,9 +236,12 @@ interface CandidateRanking {
  *     「新写进来待核对」与有没有被引用过无关。
  *
  * 排除：台账里冷却期（默认 {@link VERIFY_COOLDOWN_MS}，7 天）内核对过的条目。
- * 排序：组间 `stale` → `dead-weight` → `fresh`（设计稿口径；注意它与判定优先级不同）：
- * `stale` 按 `lastRef` 升序 → `dead-weight` 按注入轮数降序 → `fresh` 按写入时刻降序，
- * 同值按 key 升序；取前 `max`（默认 {@link VERIFY_CANDIDATES_MAX}）条。
+ * 排序：组间 `demote` → `stale` → `dead-weight` → `fresh`（输出顺序：降级最优先，
+ * 其余维持 M3 口径）：`demote` 按正文字符数降序 → `stale` 按 `lastRef` 升序 →
+ * `dead-weight` 按注入轮数降序 → `fresh` 按写入时刻降序，同值按 key 升序；
+ * 取前 `max`（默认 {@link VERIFY_CANDIDATES_MAX}）条。
+ *
+ * 降级同样吃冷却期：同一格额度一直紧，不拦的话模型会每轮对着同一条反复试。
  */
 export function verifyCandidates(input: {
   /** 当前三格现状。 */
@@ -248,6 +254,8 @@ export function verifyCandidates(input: {
   verified: VerifyLedger
   /** 与 prune 同一口径：多久没被引用算陈旧（天）。 */
   pruneAfterDays: number
+  /** 降级线（百分比）：一格用到这么多才给 `demote` 候选；0 = 关掉降级。 */
+  demoteAtPercent: number
   /** 现在时刻（毫秒）。 */
   now: number
   /** 冷却期（毫秒），缺省 7 天。 */
@@ -259,9 +267,11 @@ export function verifyCandidates(input: {
   const max = Math.max(0, Math.floor(input.max ?? VERIFY_CANDIDATES_MAX))
   if (max === 0) return []
   const staleBefore = Math.max(0, input.pruneAfterDays) * DAY_MS
+  const demoteAtPercent = Number.isFinite(input.demoteAtPercent) ? Math.max(0, input.demoteAtPercent) : 0
 
   const ranking: CandidateRanking[] = []
   for (const cell of input.cells) {
+    const fullEnough = demoteAtPercent > 0 && cell.limit > 0 && (cell.used / cell.limit) * 100 >= demoteAtPercent
     for (const entry of cell.entries) {
       const key = entryUsageKey(cell.target, entry)
       const usage = input.usage[key]
@@ -270,28 +280,35 @@ export function verifyCandidates(input: {
       const injected = usage?.injected ?? 0
       // 没被引用过时 `usage.last` 恒为 0（`bumpInjected` 的形状），「最后动过」只能用写入时刻。
       const lastRef = count > 0 ? (usage?.last ?? 0) : (origin?.at ?? 0)
+      const body = entryText(entry)
 
       let reason: DreamCandidateView['reason'] | null = null
       let group = 0
       let order = 0
-      // R1：dead-weight 必须先判。否则 count=0 ⇒ last=0 ⇒ 现在减 0 恒大于任何陈旧阈值，
-      // 所有没被引用过的条目都会先命中 stale，死重永远出不来。
-      if (injected >= VERIFY_DEAD_WEIGHT_MIN_TURNS && count === 0) {
+      if (fullEnough && body.length >= DEMOTE_MIN_CHARS && parsePointer(body) === null) {
+        // M4：额度紧时先降最长的（正文越长，降级省下的额度越多）。
+        reason = 'demote'
+        group = 0
+        order = -body.length
+      } else if (injected >= VERIFY_DEAD_WEIGHT_MIN_TURNS && count === 0) {
+        // R1：dead-weight 必须先判。否则 count=0 ⇒ last=0 ⇒ 现在减 0 恒大于任何陈旧阈值，
+        // 所有没被引用过的条目都会先命中 stale，死重永远出不来。
         reason = 'dead-weight'
-        group = 1
+        group = 2
         order = -injected
       } else if (count === 0 && input.now - lastRef >= staleBefore) {
         reason = 'stale'
-        group = 0
+        group = 1
         order = lastRef
       } else if (origin !== undefined && input.now - origin.at < VERIFY_FRESH_MS) {
         reason = 'fresh'
-        group = 2
+        group = 3
         order = -origin.at
       }
       if (reason === null) continue
 
       // 冷却期内核对过的，这一轮不再给：反复核对同一条既烧模型也可能把稳定的条目改坏。
+      // 降级也一样——同一格额度一直紧，模型会每轮对着同一条反复试。
       const verified = input.verified.entries[key]
       if (verified !== undefined && input.now - verified.at < cooldownMs) continue
 
@@ -302,7 +319,7 @@ export function verifyCandidates(input: {
           key,
           target: cell.target,
           type: entryType(entry),
-          text: entryText(entry),
+          text: body,
           reason,
           ...(origin === undefined ? {} : { origin: { file: origin.file, sessionId: origin.sessionId, at: origin.at } }),
         },

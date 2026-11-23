@@ -212,8 +212,8 @@ export interface DreamCandidateView {
   type: MemoryType
   /** 条目正文（去前缀）。 */
   text: string
-  /** 为什么进候选。 */
-  reason: 'stale' | 'dead-weight' | 'fresh'
+  /** 为什么进候选。`demote` = 这一格额度紧张、这条偏长，可以改写成指针（正文搬进 notes/）。 */
+  reason: 'demote' | 'stale' | 'dead-weight' | 'fresh'
   /** 这条条目是谁在什么时候写的（没有台账就没有这个字段）。 */
   origin?: { file: string; sessionId: string; at: number }
 }
@@ -243,7 +243,7 @@ export interface DreamBrief {
   cells: DreamCellView[]
   /** 主回合排队等落盘的事实（最多 20 条）；没有队列时是空数组或省略。 */
   pending?: DreamPendingView[]
-  /** 这一轮要核对的候选（最多 5 条，已按 stale > dead-weight > fresh 排序）；没有时省略。 */
+  /** 这一轮要核对的候选（最多 5 条，已按 demote > stale > dead-weight > fresh 排序）；没有时省略。 */
   candidates?: DreamCandidateView[]
 }
 

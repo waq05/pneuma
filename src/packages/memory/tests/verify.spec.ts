@@ -96,6 +96,7 @@ test('三类候选：stale / dead-weight / fresh 各至少一条', () => {
     origins: { [memory.entryUsageKey('workspace', freshText)]: originRow(freshText, NOW - HOUR_MS) },
     verified: emptyVerify(),
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
   })
   expect(rows).toHaveLength(3)
@@ -126,6 +127,7 @@ test('优先级与排序：stale 全部在 dead-weight 前、dead-weight 在 fre
     },
     verified: emptyVerify(),
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
     // 排序用例比默认 5 条多一条，显式放行到 6，别让截断掩盖排序断言。
     max: 6,
@@ -154,6 +156,7 @@ test('R1 真实 .usage.json 形状：注入过、last=0 的条目不会误判 st
     },
     verified: emptyVerify(),
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
   })
   expect(byText(rows, deadText)?.reason, '注入满 3 轮零引用 → dead-weight，优先级高于 stale/fresh').toBe('dead-weight')
@@ -178,6 +181,7 @@ test('冷却期：7 天内核对过的不进候选，8 天前的进', () => {
       history: [],
     },
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
   })
   expect(rows.map((row) => row.text)).toEqual([old])
@@ -194,6 +198,7 @@ test('冷却期：7 天内核对过的不进候选，8 天前的进', () => {
       history: [],
     },
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
     cooldownMs: 2 * DAY_MS,
   })
@@ -209,6 +214,7 @@ test('max 截断：默认 5 条，自定义小值也生效', () => {
     origins: {},
     verified: emptyVerify(),
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
   }
   expect(verify.verifyCandidates(input)).toHaveLength(verify.VERIFY_CANDIDATES_MAX)
@@ -226,6 +232,7 @@ test('没有 usage/origin 的老条目算 stale（last = 0）', () => {
     origins: {},
     verified: emptyVerify(),
     pruneAfterDays: 60,
+    demoteAtPercent: 0,
     now: NOW,
   })
   expect(rows).toHaveLength(1)
@@ -239,6 +246,7 @@ test('没有 usage/origin 的老条目算 stale（last = 0）', () => {
       origins: {},
       verified: emptyVerify(),
       pruneAfterDays: 0,
+      demoteAtPercent: 0,
       now: NOW,
     }),
   ).toHaveLength(1)
