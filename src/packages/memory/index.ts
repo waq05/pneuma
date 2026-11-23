@@ -304,16 +304,26 @@ export const memoryPlugin: Plugin.Object = {
 
     // ── 记忆工具 ────────────────────────────────────────────────────────────
 
-    /** 本轮内连续写失败几次之后，就先把模型拦住（到下一轮用户发言解开）。 */
-    let failedWrites = 0
+    /**
+     * 各会话本轮内连续写失败几次（键 = 发起写入的会话 id）：到阈值就先拦住那个会话的
+     * 模型，到下一轮用户发言解开。
+     *
+     * 为什么按会话记（2026-11 M1 复审）：原来是插件级整数，后台会话（做梦器、队友）写失败
+     * 也累加进同一个数，用户下一回合第一次写记忆就会被「这一轮已经连着几次写不进」直接拒。
+     * 反过来做梦会话的计数也不该被用户会话的回合收尾清掉。
+     */
+    const failedWrites = new Map<string, number>()
     /** 用户发言的轮数（自动复盘的节拍器，工具调用引起的小轮次不算）。 */
     let userTurns = 0
     /** 本会话已经走完的回合数（评估报表的「轮数」口径，`dsc/session-open` 复位）。 */
     let evalTurns = 0
     /** 自动复盘那一轮：只准新增。 */
     let reviewing = false
-    /** 本段（本轮用户发言之后）已经直写过记忆：复盘跳过，免得同一个事实写两遍。 */
-    let wroteThisTurn = false
+    /**
+     * 哪些会话在这段（本轮用户发言之后）已经直写过记忆：复盘跳过，免得同一个事实写两遍。
+     * 同样按会话记：做梦轮在后台写成功，不该让用户下一回合的自动复盘被跳过。
+     */
+    const wroteThisTurn = new Set<string>()
 
     /** 把工具入参折成一批操作。 */
     function operationsOf(args: Record<string, unknown>): { ops: MemoryOperation[]; error: string } {
@@ -434,7 +444,8 @@ export const memoryPlugin: Plugin.Object = {
       risk: 'write',
       async run(args, scope) {
         if (!config.enabled) return '长期记忆现在是关着的（插件中心 → 长期记忆 里可以打开）。'
-        if (failedWrites >= FAILED_WRITES_PER_TURN) {
+        const failures = failedWrites.get(scope.sessionId) ?? 0
+        if (failures >= FAILED_WRITES_PER_TURN) {
           return '这一轮已经连着几次写不进记忆了，先别再试：把你想记的东西直接写在回话里告诉用户，让他决定要不要腾额度。'
         }
         const parsed = operationsOf(args)
@@ -446,7 +457,11 @@ export const memoryPlugin: Plugin.Object = {
         if (reviewing && parsed.ops.some((op) => op.action !== 'add')) {
           return '现在是自动复盘那一轮，只准 add。要改写或删除，等用户下一次开口时再做。'
         }
-        if (config.writeApproval) {
+        // 做梦轮不弹审批卡：这张卡挂在 dream 会话上（`~/.dsc/memory/dreams/`），
+        // 用户界面的待办列表只渲染当前查看的会话，他根本看不见，必然等满 180 秒超时；
+        // 等卡期间梦境还把这条会话占成「等审批」，做梦节拍跟着停摆。做梦写入的边界由
+        // 候选集（M2）与额度硬拒兜底，不靠一张没人签的卡——这也正是「授权只给看得见的人」。
+        if (config.writeApproval && !isDreaming(scope.sessionId)) {
           const decision = await ctx.approval.decide(
             {
               toolName: 'memory',
@@ -464,9 +479,10 @@ export const memoryPlugin: Plugin.Object = {
         }
         const result = applyMemoryOperations(parsed.ops, scope.cwd, { limits: config.limits, addOnly: reviewing })
         if (!result.ok) {
-          failedWrites += 1
+          const count = (failedWrites.get(scope.sessionId) ?? 0) + 1
+          failedWrites.set(scope.sessionId, count)
           const extra =
-            failedWrites >= FAILED_WRITES_PER_TURN
+            count >= FAILED_WRITES_PER_TURN
               ? '\n这是这一轮第三次没写进去：停下来，把这些事实写在回话里告诉用户，由他决定要不要清理记忆。'
               : ''
           const current = result.cells
@@ -474,11 +490,11 @@ export const memoryPlugin: Plugin.Object = {
             .join('\n')
           return `没写进去：${result.error}${extra}\n${current}`
         }
-        failedWrites = 0
+        failedWrites.delete(scope.sessionId)
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
         // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
         // 不该在下次请求里被告知副本过期（0.1 坑一）。
-        wroteThisTurn = true
+        wroteThisTurn.add(scope.sessionId)
         rebuild()
         if (parsed.ops.length > 0 && !isDreaming(scope.sessionId)) staleNotes.set(scope.sessionId, STALE_NOTE)
         const touched = [...new Set(parsed.ops.map((op) => op.target))]
@@ -515,9 +531,9 @@ export const memoryPlugin: Plugin.Object = {
       prune: (target?: MemoryTarget) => pruneAndReport(target),
       beginDream: (input: { sessionId: string; cwd: string }): DreamBrief => {
         const startedAt = Date.now()
-        // 先置标记再给料：给料读盘期间如果被别人的写入插进来（Node 单线程，实际不会），
-        // 也应该是「这一轮已经在做梦」的口径。
-        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt }
+        // 先给料、后置标记（2026-11 M1 复审）：给料要读盘，读盘抛错时标记不能已经挂上——
+        // 否则 runner 那边根本没走到「置上了」的分支，它的 finally 不会调 endDream，
+        // 标记就永久驻留到进程结束。读完再置，抛错时状态与调用前一致。
         const cells: DreamCellView[] = []
         for (const cell of readAllCells(input.cwd, config.limits, enabledCells())) {
           for (const entry of cell.entries) {
@@ -525,12 +541,18 @@ export const memoryPlugin: Plugin.Object = {
             cells.push({ target: cell.target, type: entryType(entry), text, chars: text.length })
           }
         }
+        dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt }
         return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells }
       },
       endDream: (): void => {
-        // 做梦会话收工顺手清掉它自己的过期提醒：哪怕将来有人在做梦轮里写了一条，
-        // 也不能留到重建后变成一个没人收的键。
-        if (dreaming !== null) staleNotes.delete(dreaming.sessionId)
+        // 做梦会话收工：清掉它自己的过期提醒键与本轮计数。提醒键留着也没人读
+        //（尾部投影按会话取，做梦会话不再发请求），但留着就是没人收的垃圾；
+        // 计数不清的话，同一时刻恰好有第二条做梦会话时会被上一轮失败数误伤。
+        if (dreaming !== null) {
+          staleNotes.delete(dreaming.sessionId)
+          failedWrites.delete(dreaming.sessionId)
+          wroteThisTurn.delete(dreaming.sessionId)
+        }
         dreaming = null
       },
       dreams: (): DreamRecord[] => readDreams(),
@@ -994,13 +1016,16 @@ export const memoryPlugin: Plugin.Object = {
 
     // 新会话：重算快照；开了自动整理就先做一次保守整理（只移不删）。
     ctx.on('dsc/session-open', () => {
-      failedWrites = 0
+      const owner = ctx.session.current().meta.id
+      // 本轮计数按会话存：新打开一条会话，清它自己名下的旧数（别的会话各一份，
+      // 等它们自己的回合收尾再清）。原来这里是全局归零，会把后台做梦会话的计数一起抹掉。
+      failedWrites.delete(owner)
+      wroteThisTurn.delete(owner)
       reviewing = false
-      wroteThisTurn = false
       evalTurns = 0
       // 过期提醒只在「写入/整理之后的那一个回合」有效：新打开一条会话，先把它自己
       // 名下的旧提醒清掉（别的会话各有一条，等它们自己的回合收尾再清）。
-      staleNotes.delete(ctx.session.current().meta.id)
+      staleNotes.delete(owner)
       injectedThisTurn.clear()
       if (config.enabled && config.pruneEnabled) {
         // 自动整理不给新会话挂提醒：它还没加载过任何副本，提醒只会让第一次请求莫名其妙。
@@ -1015,20 +1040,26 @@ export const memoryPlugin: Plugin.Object = {
       rebuild()
     })
     ctx.on('dsc/turn-end', (reason, signal) => {
+      const owner = signal?.sessionId ?? ctx.session.current().meta.id
       // 过期提醒按会话清：后台会话（做梦、队友）的回合收尾也要清它自己那一条，
       // 否则它下一次请求会一直带着一段与本回合无关的「副本已过期」。
-      if (signal !== undefined) staleNotes.delete(signal.sessionId)
-      else staleNotes.delete(ctx.session.current().meta.id)
+      staleNotes.delete(owner)
       // 0.6.48：只认当前查看会话的回合——记忆快照跟着查看会话走，后台 agent 的
       // 回合结束不该推进这里的复盘计数、更不该偷跑一轮复盘。
       // 载荷缺省（老式直接 emit）按当前会话算。
-      if (signal !== undefined && signal.sessionId !== ctx.session.current().meta.id) return
-      failedWrites = 0
+      if (signal !== undefined && signal.sessionId !== ctx.session.current().meta.id) {
+        // 后台会话的回合收尾只清它自己的本轮计数，不碰前台的复盘节拍（2026-11 M1 复审：
+        // 两个计数原来都是全局量，做梦写失败会锁住用户，写成功会跳过用户的自动复盘）。
+        failedWrites.delete(owner)
+        wroteThisTurn.delete(owner)
+        return
+      }
+      failedWrites.delete(owner)
       // 回合边界：注入去重复位；这一回合算进评估的轮数（评估下一回合才有「轮数」可看）。
       injectedThisTurn.clear()
       if (config.enabled) evalTurns += 1
-      const wrote = wroteThisTurn
-      wroteThisTurn = false
+      const wrote = wroteThisTurn.has(owner)
+      wroteThisTurn.delete(owner)
       if (reviewing) {
         reviewing = false
         return
