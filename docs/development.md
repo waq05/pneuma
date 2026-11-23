@@ -699,6 +699,8 @@ node desktop/shots/_verify-core-loop-packaged.mjs  # 发一句话 → 假端点�
 node desktop/shots/_verify-features-packaged.mjs   # 思考 Markdown / 紧凑命令卡 / 设置页
 node desktop/shots/_verify-pages-packaged.mjs      # 设置、插件、技能三页，每页新起一个进程
 node desktop/shots/_verify-sandbox-write-packaged.mjs  # 命令真在系统级沙箱里跑：写根内成、写根外 EPERM
+node desktop/shots/_verify-media-packaged.mjs      # 媒体卡：display_media → 卡片真解码出图 + 设置「媒体显示」分区
+# 媒体这条默认打 `desktop/dist/win-unpacked`；要验装到别处的包，用 `DSC_PKG_EXE=<目录>/Pneuma.exe` 指过去。
 # 共用壳 `desktop/shots/_pkg-harness.mjs`：隔离 HOME + 本地假端点 + CDP + 截图。
 # 新场景写成它的一个 `withApp({id, fake}, ctx => …)` 函数，不要再抄一遍启动逻辑。
 # 经 withApp 起的场景，HOME 落在系统临时目录（C 盘）：受限令牌后端要给可写根设完整性标签，

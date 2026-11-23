@@ -17684,3 +17684,46 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 - 壳产物不存在时手机端不再有任何可用界面（以前能退到经典档），只剩说明页——这是删除的代价，换来的是不再维护两套界面。
 - 本机 `lib/remote` 旧产物已手动清掉（gitignored，构建不清理它）；打包产物里若还有旧 `lib/remote`，下一次完整打包会自然消失。
 - `docs/archive/**` 与历史开发记录里仍提到 remote-web——那是历史事实，不改写；`docs-check` 对这些行加了行级 ignore（`development-log.md` 本身在它的排除名单里，加 ignore 只为口径一致）。
+
+## 2026-11-23（同日第四批）：合入 dev 并重新打包
+
+**为什么做**：第二轮四条（模型看视频画面 / 手机端 / 图片格式 / 流式）与删经典档都长在 `feat/media-gen` 上，用户要求合回 `dev`、把本机装的那份包换成这一版。合之前装的是 11-22 17:20 打的那份，只有第一轮的东西（`media-gen` / `ocr` / 会话区媒体卡），抽帧、手机适配、图片格式、流式都不在里面。
+
+**合入**：`git merge --no-ff feat/media-gen` → `dev` 从 `cedc8622` 走到 **`ae0e36eb`**，带进 16 个开发提交、168 个文件、+14125 / −8276。合完 `dev` 的树（`4acb232e`）与 `feat/media-gen` 的 `85cec895` 逐字节相同——`--no-ff` 只多一个合并提交，没引入额外差异。
+
+**怎么打包**（顺序不能换）：
+
+1. `pnpm run build`：tsc → `lib/`，84 个功能包 / 84 行；
+2. `pnpm run build:ui`：22 份界面插件产物 → `lib/ui/plugins/`；
+3. `pnpm --dir desktop dist:dir`：electron-vite → `desktop/out`；`prepare-runtime.mjs` 把 `bin` / `lib` / `package.json` 与 40 个运行期依赖收进 `runtime-staging/dsc-core`；electron-builder 出 `desktop/dist/win-unpacked`；
+4. 把新的 `resources/` 换到本机实际启动的那份安装目录：旧目录整块改名备份（`resources-backup-20261123-1450`），回滚就是改回来。新 `resources` 41.7 MB / 5358 个文件，旧的 41.6 MB / 5321 个——多出的 37 个文件全是这一批新增的 `view_video`、抽帧、图像转码与界面产物，再减掉经典档。
+
+桌面壳（`resources/app.asar`）新旧**同哈希**（`73B69005…`）：本批改动全在 `dsc-core`，桌面主进程一行没动，所以只换 `resources` 就够，`Pneuma.exe` 不用换。
+
+**构建跑在哪**：跑在 `feat/media-gen` 工作树上，不是 `dev` 的检出。两者树相同（上面那个 `4acb232e`），产物与从 `dev` 检出构建等价；下次重打按上面四步在 `dev` 检出里跑一遍即可。
+
+**打包版怎么验的**：新增探针 `desktop/shots/_verify-media-packaged.mjs`（一次性 HOME + 本地假 OpenAI 端点 + CDP，10 条断言），对装好的 `Pneuma.exe` 跑 **10/10 全过、退出码 0**：
+
+| 断言 | 读数 |
+| --- | --- |
+| 首屏起得来 | `.welcome` 在 |
+| 输入框可写 | textarea 写入成功 |
+| 假端点收到两轮 | 工具调用 1 轮 + 带工具结果 1 轮 |
+| 回复渲染 | 正文出现 |
+| 媒体卡真解码 | `<img>` 指向 `/api/attachments/…?name=sample.png`，`naturalWidth > 0` |
+| 图走同源附件地址 | 是（不 base64） |
+| 卡片形态 | `.tc-media` 在 |
+| 无错误条目 | 0 条 |
+| 设置页可开 | 是 |
+| 「媒体显示」分区在 | 是（`media-view` 包在打包件里真挂上了） |
+
+截图 `desktop/shots/out/_pkg-media-chat.png`（100 KB 的 PNG 真画出来）与 `_pkg-media-settings.png`（左栏「媒体显示」）。探针默认打 `desktop/dist/win-unpacked/Pneuma.exe`，换安装位置用 `DSC_PKG_EXE=<目录>/Pneuma.exe`。
+
+**顺手记一条**：工具卡的折叠有三层（整轮过程 → 过程组「已显示媒体」→ 工具卡），默认都收着，验的时候要点三下才看得到图。这是既有策略（旧的 `_verify-media-display.mjs` 也是这么点开的），本批没动。
+
+**诚实边界**：
+
+- 打包版只验了「媒体卡能画、设置分区在」。`view_video` 的真抽帧没在打包版里跑（要本机 ffmpeg + 真视频）；dev 侧验过：5.02 秒 1248×704 的视频抽 6 帧、合计 245,109 B、耗时 1.5 秒。
+- 手机端证据仍是 390×844 的 CDP 设备模拟，不是真机。
+- 没推远端、没合 `main`、没打 tag，版本号仍是 0.9.3。
+- `docs/development.md` 第 2 节那张目录表是旧快照（写着 `src/packages/` 56 个包、`desktop/shots/` 70 个 `.mjs`，实际 84 / 117），不是这批造成的，本批没动它。
