@@ -685,3 +685,128 @@ updated: 2026-11-23
 - 出处台账：`applyMemoryOperations` 成功后由记忆工具调 `origin.record(...)`，键复用 `entryUsageKey`；写入来源 `dream` / `agent` / `user`，`dreaming !== null` 即 dream。
 - 判定落盘：`endDream` 已按会话清理状态，M3 在这里把 `confirmed/corrected/dropped` 写进 `.verify.json`。
 - 复盘粗筛：M3 的 `verifyCandidates` 就是它的替代品，届时把「复盘只做粗筛」的语义改成「复盘 = 手动触发一轮候选集核对」。
+
+---
+
+## 13 M3 实施记录（2026-11-23，已落地）
+
+> 同 §11/§12：本节记「设计稿 → 真实代码」的对照，与 §2–§5 冲突时以本节和代码为准。
+> 口径文件是 `.worktrees/m3-brief.md`（未入库）；brief 与设计稿冲突处以 brief 为准，
+> 冲突点列在 §13.3。
+
+### 13.1 提交
+
+| 提交 | 内容 |
+| --- | --- |
+| `5fa5fdbe` | `feat(memory)`：契约加 `WriteOrigin` / `VerifyVerdict` / `DreamCandidateView` / `DreamVerdictTally`；新增 `memory-origin.ts`、`memory-verify.ts`；`memory.ts` 加 `appendArchive` / `readEntriesQuiet` |
+| `8f2da28b` | `feat(memory)`：`endDream` 返回计数、dreaming 快照带 target+key、候选边界、`verdicts` 判定分支、出处差集记账、`/memory pending` 与核对统计、评估两个读数 |
+| `b76c038d` | `feat(memory-dream)`：提示词插【核对候选】段并改规矩与做法；runner 把 `endDream` 计数写进账本（`?? 全 0` 兜底旧假实现）；`/dream list` 显示判定 |
+| `2089ac79` | `test(memory)`：`verify.spec.ts` 十组用例（brief §14 的 8 组，其中台账 IO 拆成两条） |
+| 本条提交 | `docs(memory)`：回写本节与概要设计 v6 / §11 状态表；两个包 README 随前三条提交改完 |
+
+改动面：14 个代码 / 测试 / README 文件（3 个新增：`memory-origin.ts`、`memory-verify.ts`、
+`src/packages/memory/tests/verify.spec.ts`），外加 2 份设计文档。
+
+### 13.2 实际行为（以此为准）
+
+**候选选择**：`beginDream` 里调纯函数 `verifyCandidates`（`src/packages/memory/memory-verify.ts`），
+输入是当前三格、`.usage.json`、`.origin.json`、`.verify.json`、`pruneAfterDays` 与开工时刻。
+
+| 分类 | 条件 | 排序 |
+| --- | --- | --- |
+| `stale` | `usage.count === 0` 且 `now - last >= pruneAfterDays` 天；`last = usage.last ?? origins.at ?? 0`（没有台账的老条目 `last = 0`，直接算陈旧） | `last` 升序 |
+| `dead-weight` | `usage.injected >= 3` 且 `usage.count === 0`（不在 stale 里才轮到它） | `injected` 降序 |
+| `fresh` | 有 `.origin.json` 记录且 `now - at < 24 小时` | `origin.at` 降序 |
+
+- 每个条目只归一类，优先级 `stale > dead-weight > fresh`；同值按 `key` 升序。
+- 排除：`.verify.json` 的 `entries` 里 7 天内核对过的条目（冷却期）。
+- 一轮最多 5 条；输出 `type` / `text` 用 `entryType` / `entryText`（正文去类型前缀），
+  有出处时附 `origin`，提示词只渲染格子/类型/正文/原因，不渲染 `key` 与 `origin.file`。
+
+**判定**（`memory` 工具新增 `verdicts` 参数，与 `operations` 互斥）：
+
+| 输入 | 行为 |
+| --- | --- |
+| `confirmed` | 只记判定，不碰盘 |
+| `corrected` | 要求 `content` 非空、`quote` 非空且 `content.includes(quote)`，生成 `replace`（沿用候选的类型） |
+| `dropped` | 生成 `remove`；落盘成功后原条目追加进该格 `.archive.md` |
+
+- 非做梦轮调用直接拒；空数组 / 元素形状不对拒；每条 `old_text` 必须在候选正文里唯一命中
+  （0 条、多条、同一条候选在批里出现两次都拒）；一批全接受或全拒。
+- 写失败按现有口径累加 `failedWrites`（三次熔断）；成功后 `endDream` 把这一轮判定一次写进
+  `.verify.json`，并把计数返回给做梦器。
+- 回执：`核对完成：确认 X 条、纠正 Y 条、删除 Z 条`，下面每条一行（判定 + 正文前 40 字）。
+
+**边界**（`dreamBoundaryOf`，做梦会话的 `operations` 路径）：
+
+- `add`：逻辑一条不变（M2 三级匹配：全等 → 模型写得更全且唯一命中 → 片段拒绝并贴原文）。
+- `replace` / `remove`：`old_text` 为空 → 旧回执；开工快照里命中 0/多 → 旧回执；
+  唯一命中但格子不同 → 说明它在哪一格；命中条目的指纹不在本轮候选里 → 拒绝并逐条列出
+  这一轮的候选正文（最多 5 条）。放行时把原条目记进 `touched`，删除成功后归档。
+
+**台账**：
+
+| 文件 | 写入时机与口径 |
+| --- | --- |
+| `.origin.json` | 每次工具写入**落盘成功后**按「落盘前静默快照 vs 落盘后三格」的条目差集：新增条目记出处、消失条目删出处；`source` 为 `dream` / `agent`；键复用 `entryUsageKey`；上限 500 条按 `at` 留最新；写失败只返回 false，不影响记忆写入 |
+| `.verify.json` | `endDream` 一次写盘：`history` 留最新 200 条判定流水，`entries` 留最新 500 个条目的最近判定；`corrected` 的新正文指纹（`newKey`）也进 `entries`，冷却期对改后的新正文同样生效 |
+| `.dreams.json` | 一轮做了核对时记 `record.verdicts`，三项全 0 不写字段 |
+
+- 服务侧 `service.write`（设置页按钮 / 脚本）**不记**台账；设置页删除条目这条路径会删出处
+  （`source: 'user'`），但不产生新出处。
+- 静默快照用 `memory.ts` 的 `readEntriesQuiet`：不能用 `readCell`，它会做外部改动检测并刷新
+  `lastKnown`，先读一遍等于替用户确认了外部编辑，紧接着的写入就不再被漂移闸门拦住。
+
+**可见性**：
+
+- `/memory pending`：列队列（`1. [本工作区/事实] 正文（N 天前入队）`），空队列明说；
+  `/memory pending drop <n>` 按 1 起序号删，越界 / 非数字说清；`drop all` 清空。
+- `/memory show` 末尾一行：`核对台账：已核对 N 条 · 判错 M 条（其中纠正 A、删除 B；冷却中 C 条）`；
+  N 是当前条目与 `entries` 的交集，M/A/B 数 `history`，C 数 `entries` 里 7 天内的。
+- `/memory eval` 新增两行读数：`核对 X/Y 条`、`判错率 P%`；报表增量段同样追加这两项，
+  旧 `.eval.json` 缺字段按 `?? 0` 兜底。
+
+### 13.3 与设计稿的差异
+
+| 设计稿 | 实现 | 原因 |
+| --- | --- | --- |
+| §3.4 出处由记忆工具调 `origin.record(cwd, ops, result, scope)` 记 | 改成 `index.ts` 落盘前后做「条目差集」记账，`WriteOptions.origin` 只透传、`applyMemoryOperations` 不消费 | brief §5/§7 要求 `memory.ts` 不许 import `memory-origin.ts`（避免环），记账点只能放 `index.ts`；差集比按 ops 反推更准（replace 换正文、重复 add 是空操作） |
+| §3.1 `DreamBrief` 带 `usage` 与 `entry` 字段 | 沿用 M1/M2 的 `DreamBrief`：`cells` + `pending` + 新增可选 `candidates`；候选视图是 `{key,target,type,text,reason,origin?}`（正文已去前缀） | brief §3 为准；`cells` 已够模型判断额度与类型，再加 `usage` 是第二份口径 |
+| §3.2 候选 `VerifyCandidate` 用 `entry` 字段 | 用 `text`（去前缀正文），另给 `type` | brief §3 的 `DreamCandidateView` 为准；工具入口按去前缀正文匹配更自然 |
+| §3.5 候选输入没有 `pruneAfterDays` / `max` / `cooldownMs` | 加了三个输入（后两个可选） | brief §6.2：陈旧判定必须与 prune 同一口径，否则会出现「prune 移走了、候选还在给」 |
+| §5.3 `.verify.json` 只有 `entries`（`quote` 在 entry 里） | 加了 `history` 流水（200 条）；`entries` 只存 `{at,verdict,sessionId,target}`，`quote` / `text` 只在 `history` | `/memory show` 要数「判错总次数」，每个 key 只留最近一次判定数不出来 |
+| §3.2 判定落盘没有传输方式定义 | 判定走 `memory` 工具新增的 `verdicts` 参数（不是塞进 `operations` 的特殊 action），与 `operations` 互斥 | brief §8.3：判定要带「这是核对结论」的语义与引文校验，塞进 operations 会让「改记忆」和「核对」两种意图混在一起 |
+| §3.2 写「`add` 不受候选限制」 | `add` 仍只准消化待沉淀队列（M2 边界），候选只约束 `replace` / `remove` | brief §8.2 保留了 M2 的队列边界；两件事分开管：队列管「补料」，候选管「核对」 |
+| M3 段没有提「候选之外拒绝时怎么回话」 | 拒绝回执逐条列出这一轮的候选正文，并说明「其它条目下一轮可能轮到」 | 模型看不到候选之外的正文，只说「不在候选里」会反复换 old_text 试 |
+
+### 13.4 已知限制
+
+1. **候选依赖三份台账**：`.usage.json` / `.origin.json` / `.verify.json` 缺失、损坏或来自旧版本时，
+   条目会退回「没有台账 → 陈旧」一类；不会崩，但不保证给出最该核对的 5 条。
+2. **一轮不收敛**：候选最多 5 条，候选之外的条目做梦轮看得到但工具会拒；想要一轮全核完，得调大
+   `VERIFY_CANDIDATES_MAX`（现在写死在 `memory-verify.ts`，没有配置项）。
+3. **引文校验只到「在 content 里」**：`quote` 只校验是 `content` 的一段，没有再校验它来自候选
+   原文——`corrected` 允许补全原文没说的前提，所以没法用「quote ∈ 原文」来卡；判定对不对仍靠模型。
+4. **台账没有跨进程锁**：两个宿主同时写 `.origin.json` / `.verify.json` 会后写覆盖先写（单进程内
+   是整份重读 + 原子替换，不会丢）。与 §11.5 第 4 条、§12.5 第 2 条同类。
+5. **手改文件不进台账**：用户直接用编辑器增删条目不会记 / 删出处，手改出来的条目没有 origin，
+   会先落进 stale 候选等一次核对。
+6. **服务侧写不记出处**：这是 brief 明确排除的（「服务侧不传 = 人工来源」），代价是设置页清空
+   一格、`clearCell` 也不清出处；`.origin.json` 里已删条目的旧记录要等 500 条上限自然淘汰。
+7. **真模型没联调**：判定是否按提示词给 `verdicts`、模型会不会把候选当 user 指令，都没有实测；
+   验证面是假模型 + 假 ctx + 工具入口调用。
+8. **探针条数由测试代理补齐**：开发自跑的是既有 `scripts/memory-dream-test.mjs` 20 条，
+   M3 改动后 20 PASS / 0 FAIL（exit 0）；M3 新增探针（出处、候选、判定、冷却期）按分工由测试
+   代理写与登记，本记录的条数一栏不写未验过的数字。
+
+### 13.5 M4 接入点
+
+- **指针降级**：`replace` 通道已经统一（判定分支与 `operations` 分支都落进 `applyMemoryOperations`），
+  M4 只需在 `applyMemoryOperations` 落盘前判断「新正文是不是指针格式」，把旧正文搬进
+  `~/.dsc/memory/notes/`；工具 schema 不用动。
+- **单格额度触发**：`verifyCandidates` 的分类函数里加一档（如 `demote`：`cell.used / cell.limit >=
+  demoteAtPercent`），复用现有排序与 `max` 截断；提示词加一条「额度紧时把长条目改写成指针」。
+- **核对台账复用**：`.verify.json` 的 `history` 已有 `text` / `quote`，可直接判断某条指针指向的
+  内容是否被核对过；`.origin.json` 可用来判断指针原文的来源会话。
+- **M5 知识库**：候选 `reason` 加一类 `wiki-missing`（条目在知识库里没有对应页），工具白名单加
+  `wiki`；`memory-dream/prompt.ts` 的规矩段同步加一条。
