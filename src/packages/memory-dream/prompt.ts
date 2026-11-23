@@ -141,5 +141,5 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
  * 只管「你是谁、有什么」，两者分开以后换做法不用动消息流。
  */
 export function dreamPrompt(): string {
-  return '现在开始这一轮做梦。按系统提示里的顺序做：回顾 → 核对判定 → 消化队列；没有真正该做的就直接说「这一轮没东西可做」收工，别硬改。'
+  return '现在开始这一轮做梦。按系统提示里的顺序做：回顾 → 核对判定 → 消化队列 → 额度紧时降级；没有真正该做的就直接说「这一轮没东西可做」收工，别硬改。'
 }
