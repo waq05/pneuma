@@ -1,15 +1,16 @@
 /**
- * M4 指针降级的包级单测（brief §9 的清单，24 条）。
+ * M4 指针降级的包级单测（brief §9 的清单 + 复审 R1 的近失指针，31 条）。
  *
- * 钉五类：
+ * 钉六类：
  *   1. `parsePointer` / `pointerText`：合法指针、首尾空白、wiki、缺摘要、缺分隔符、
  *      超长摘要、整行超 160 字、非法 slug 都覆盖；
  *   2. `writeNotesBody`：新建内容准确、同内容幂等、异内容拒绝、非法 slug 拒绝、写盘失败
  *      返回 ok:false（用「notes/ 这个路径上放了一个同名文件」稳定造失败，不用跳过）；
  *   3. `applyMemoryOperations` 的降级闸门：未到线、0 关闭、wiki、已是指针、正文 <200、
  *      摘要不在正文、同批重复 slug 全部整批拒，且**磁盘与 notes 一个字节都不动**；
- *   4. 降级成功：格子变指针行、notes 是旧正文、回执有「已降级」、类型前缀不乱；
- *   5. M3 类型继承 bug 回归：嵌套条目按整条正文全等选中另一条时，类型取的是被选中那条；
+ *   4. 近失指针（单破折号、大写 `Notes/`）拒收不丢原文，正文里正常的「详见 docs/xxx」不被误拒；
+ *   5. 降级成功：格子变指针行、notes 是旧正文、回执有「已降级」、类型前缀不乱；
+ *   6. M3 类型继承 bug 回归：嵌套条目按整条正文全等选中另一条时，类型取的是被选中那条；
  *      外加 `verifyCandidates` 的 `demote` 档（组 0、最长优先、0 = 关、冷却期同样适用）。
  *
  * 临时主目录隔离：所有文件都落 `mkdtempSync` 出来的 HOME，不碰真实 `~/.dsc`。
@@ -307,6 +308,62 @@ test('同批两处指向同一个 slug：整批拒，一条都不降级', () => 
   expect(result.error).toContain('两处都指向')
   expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
   expect(existsSync(demote.notesFileOf('dup-notes'))).toBe(false)
+})
+
+test('近失指针（单破折号）：拒收，磁盘与 notes 都不动，原文不丢', () => {
+  const cwd = freshCwd()
+  const body = longBody('近失单破折号')
+  seedCell('workspace', cwd, [body])
+  const before = readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')
+  // 单个 U+2014：看着像指针，但不是 `——`，parsePointer 返回 null。
+  const nearMiss = `详见 notes/near-dash.md — ${body.slice(0, 10)}`
+  expect(demote.parsePointer(nearMiss)).toBeNull()
+  const result = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: body, content: nearMiss }],
+    cwd,
+  )
+  expect(result.ok).toBe(false)
+  expect(result.error).toContain('格式没对上')
+  expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
+  expect(existsSync(demote.notesFileOf('near-dash'))).toBe(false)
+})
+
+test('近失指针（大写 Notes/）：拒收，磁盘与 notes 都不动', () => {
+  const cwd = freshCwd()
+  const body = longBody('近失大写目录')
+  seedCell('workspace', cwd, [body])
+  const before = readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')
+  const nearMiss = `详见 Notes/near-upper.md —— ${body.slice(0, 10)}`
+  expect(demote.parsePointer(nearMiss)).toBeNull()
+  const result = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: body, content: nearMiss }],
+    cwd,
+  )
+  expect(result.ok).toBe(false)
+  expect(result.error).toContain('格式没对上')
+  expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
+  expect(existsSync(demote.notesFileOf('near-upper'))).toBe(false)
+})
+
+test('正向：正文里出现「详见 docs/xxx」不算近失，照常改写', () => {
+  // 以「详见」开头但指向 docs/（不是 notes/ 或 wiki/）：普通正文，不该被近失守卫误拒。
+  const cwdA = freshCwd()
+  seedCell('workspace', cwdA, ['旧发布口径'])
+  const resultA = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: '旧发布口径', content: '详见 docs/release.md 的发布口径说明' }],
+    cwdA,
+  )
+  expect(resultA.ok).toBe(true)
+  expect(entriesOf('workspace', cwdA)).toEqual(['详见 docs/release.md 的发布口径说明'])
+  // 句中出现的「详见 docs/xxx」更不该被误拒。
+  const cwdB = freshCwd()
+  seedCell('workspace', cwdB, ['旧发布口径'])
+  const resultB = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: '旧发布口径', content: '发布口径详见 docs/release.md 第 3 节' }],
+    cwdB,
+  )
+  expect(resultB.ok).toBe(true)
+  expect(entriesOf('workspace', cwdB)).toEqual(['发布口径详见 docs/release.md 第 3 节'])
 })
 
 // ── 4. 降级后的类型与 idempotency ─────────────────────────────────────────────
