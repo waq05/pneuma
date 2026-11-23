@@ -1,5 +1,5 @@
 /**
- * 记忆做梦器（memory-dream）的集成探针（M1，2026-11-23）。
+ * 记忆做梦器（memory-dream）的集成探针（M1～M3，2026-11-23）。
  *
  * **为什么要有它**：`src/packages/memory-dream/tests/dream.test.mjs` 只钉纯逻辑
  * （节拍器闸门、提示词文本），起不了真会话、发不了真请求、写不了 `~/.dsc`。而这个功能的
@@ -13,7 +13,7 @@
  * 的回归面。
  *
  * 断言清单（1～10 对应设计文档 §8，11～15 是修复回归与边界补充，16～20 钉 M2 的
- * 主回合降频与待沉淀队列语义）：
+ * 主回合降频与待沉淀队列语义，21～26 钉 M3 的核对候选、判定与出处台账）：
  *   1. `dsc/turn-end` 之后推进假时钟到 `idleMs`，真跑一轮；`.dreams.json` 的 `count` 变 1；
  *   2. dream 会话文件落在 `$DSC_HOME/memory/dreams/`，首行 `meta.cwd` 等于工作区路径；
  *   3. 模型侧收到的系统提示含做梦指令（四步做法）与候选条目原文；
@@ -53,6 +53,24 @@
  *  20. 自动复盘默认关（`memory.ts:110-111` 的 `reviewEnabled: false`）：配置读出 false，
  *      用户发言满 `reviewEveryTurns` 轮也不起复盘；显式开 true 后节拍器能触发
  *      （`memory/index.ts:1272-1281`）。
+ *  21. M3 核对候选（`memory-verify.ts:235-307` 的 `verifyCandidates`，`index.ts:1130-1140`
+ *      调它）：真 `beginDream` 返回的 `candidates` 把「陈旧 / 死重 / 新鲜」三条各归一类，
+ *      条目多时最多给 5 条；系统提示出现【核对候选】段与候选正文，且**不含**候选内部 key
+ *      （`memory-dream/prompt.ts:64-72`、`:103-105` 的渲染口径）；
+ *  22. 合法 quote 的 `corrected` 走到底：条目正文在磁盘上换成新正文、`.verify.json` 的
+ *      entries/history 都有记录、`.origin.json` 把改后的新条目记成 `dream` 写的，
+ *      这一轮 `endDream` 的计数进 `.dreams.json` 的 `verdicts`，`/dream list` 能看到
+ *      （`index.ts:733-819`、`:1142-1155`；`runner.ts:325-342`）；
+ *  23. `corrected` 的 `quote` 不在新正文里 → 回执拒绝，记忆文件 / `.usage.json` /
+ *      `.origin.json` 一个字节都不动，`.verify.json` 不创建、账本不留 `verdicts`；
+ *  24. 越界与归档：对「开工快照里有、但不是这一轮候选」的条目 `replace` / `remove` 都被
+ *      拒并列出候选正文（`index.ts:611-621`）；对候选条目 `remove` 放行，原条目进这一格的
+ *      `.archive.md`（`index.ts:1053-1058`）；
+ *  25. `confirmed` 不改盘、账本计数 +1；同一 `key` 在 7 天冷却期内不再进下一轮
+ *      `beginDream` 的候选，假钟推过 8 天又进（`memory-verify.ts:286-288` 的冷却口径）；
+ *  26. 核对判定的作用域与互斥：非做梦会话调 `verdicts` 被拒；做梦会话同时给
+ *      `operations` / `verdicts`（或 `action` / `verdicts`）被拒，单给 `verdicts` 才走到
+ *      候选校验（`index.ts:918-921`、`:695-700`）。
  *
  * 三条实现上的硬要求：
  *   - **临时 DSC_HOME**：`core/path-policy.ts:20` 在模块加载时读一次 `DSC_HOME`，
@@ -88,6 +106,12 @@ mkdirSync(workspace, { recursive: true })
 
 /** 临时 DSC_HOME 下的路径。 */
 const homePath = (...parts) => join(dscHome, ...parts)
+
+// 被测记忆包的真实产物：探针要按**同一把尺子**算条目指纹（`.usage.json` 的键）、拿三格
+// 与归档文件的路径。必须是「设完临时 DSC_HOME 之后」的动态 import——`core/path-policy.ts:20`
+// 在模块加载时把主目录读进常量，静态 import（会被提升到文件最前面）会把路径指到真实 `~/.dsc`。
+const memoryLib = await import('../lib/packages/memory/memory.js')
+const originLib = await import('../lib/packages/memory/memory-origin.js')
 
 // 假时钟：从 2026-11-23 上午 10 点起，跨场景手动推进。它只影响「做梦器看到的现在」，
 // 探针自己的超时判定一律用替换前保存的 `realNow()`。
@@ -263,6 +287,63 @@ function pendingItemOf(id, content, at, target = 'workspace', type = 'fact') {
   return { id, at, target, type, content, sessionId: 'probe-user-session', reason: 'write-policy' }
 }
 
+/* ── M3 台账与三格文件的直读小工具（第 21～26 条用） ───────────────────────── */
+
+/** 读一个文件原文；不存在 / 读不到返回 null（用于「字节一个都没变」的比对）。 */
+function readFileOrNull(path) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/** 读一份 JSON 台账；不存在 / 坏掉返回 null。 */
+function readJsonOrNull(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/** `.verify.json` 的读数（M3 核对台账；不存在时 null）。 */
+function readVerifyLedger() {
+  return readJsonOrNull(homePath('memory', '.verify.json'))
+}
+
+/** `.origin.json` 的读数（M3 出处台账；不存在时空表）。 */
+function readOrigins() {
+  return originLib.readOrigins()
+}
+
+/** 三格某一格的磁盘原文（用被测包的路径口径；不存在时 null）。 */
+function memoryFileText(target) {
+  return readFileOrNull(memoryLib.memoryFileOf(target, workspace))
+}
+
+/** 某一格的 `.archive.md` 原文（不存在时 null）。 */
+function archiveTextOf(target) {
+  return readFileOrNull(memoryLib.archiveFileOf(target, workspace))
+}
+
+/** 写 `.usage.json`（第 21 条造「死重」、第 24 条造「已引用过」的条目）。 */
+function writeUsage(usage) {
+  mkdirSync(homePath('memory'), { recursive: true })
+  writeFileSync(homePath('memory', '.usage.json'), JSON.stringify(usage), 'utf8')
+}
+
+/**
+ * 磁盘上某条正文的条目指纹：直接调被测包的 `entryUsageKey`，不在这里重抄 sha1 口径，
+ * 免得实现改了而探针还在用旧算法「自证」。
+ */
+function keyOf(target, text) {
+  const entries = memoryLib.splitEntries(memoryFileText(target) ?? '')
+  const entry = entries.find((item) => memoryLib.entryText(item) === text)
+  assert.ok(entry !== undefined, `磁盘 ${target} 格里找不到正文「${text}」的条目`)
+  return memoryLib.entryUsageKey(target, entry)
+}
+
 /** dream 会话文件写完了没有：能读到、末行完整、每行都是合法 JSON。 */
 function dreamFileReady(file) {
   if (typeof file !== 'string' || file === '' || !existsSync(file)) return false
@@ -365,6 +446,35 @@ function toolThenFinal(id, name, args = '{}') {
           finishReason: 'tool_calls',
         }
       : FINAL_RESULT
+}
+
+/** 一步 `memory` 工具调用（参数给成对象，省得每条断言自己拼 JSON）。 */
+function memoryStep(id, args) {
+  return {
+    text: '',
+    reasoning: '',
+    toolCalls: [{ id, name: 'memory', arguments: JSON.stringify(args) }],
+    usage: { inputTokens: 50, outputTokens: 5 },
+    finishReason: 'tool_calls',
+  }
+}
+
+/**
+ * 连续几步工具调用 + 一步收尾：`steps[index]` 依次当第 index 次模型响应。
+ * 第 24 条要「先被拒两次、第三次放行」，一次做梦轮里就能走完，不必起三轮。
+ */
+function stepsThenFinal(steps) {
+  return ({ index }) => (index < steps.length ? steps[index] : FINAL_RESULT)
+}
+
+/**
+ * dream 会话日志里某个工具调用的结果行（按 `callId` 找）。
+ * 找不到就抛：工具根本没被调到，断言不能静默通过。
+ */
+function toolRowOf(rows, callId) {
+  const row = rows.find((item) => item.type === 'tool' && item.callId === callId)
+  assert.ok(row !== undefined, `dream 会话日志里没有工具调用 ${callId} 的结果行`)
+  return row
 }
 
 /**
@@ -575,23 +685,62 @@ async function mountMemory(options = {}) {
   }
 }
 
-/** 以普通用户会话身份调一次真 `memory` 工具（第 16～19 条走这条路径）。 */
-async function runUserMemory(mem, args, sessionId = 'probe-user-session') {
-  return String(await mem.tool.run(args, { sessionId, cwd: workspace }))
+/**
+ * 在真 `memory` 服务外面包一层 `beginDream`：留下**这一轮真正发给模型的开工快照**
+ * （候选、条目、队列），第 21/22/24/25 条要拿它对照「提示词里看到的」与「候选边界认的」。
+ *
+ * 为什么用包装而不是事先自己调一次 `beginDream`：候选是做梦轮开工那一刻现场算的，
+ * 提前算一份再跑一轮，中间只要有一处写入就会对不上号。
+ */
+function captureBrief(mem) {
+  const captured = { brief: null }
+  const service = {
+    ...mem.service,
+    beginDream(input) {
+      const brief = mem.service.beginDream(input)
+      captured.brief = brief
+      return brief
+    },
+  }
+  return { captured, service }
 }
 
-/** 跑一次 `/dream now`（走真命令注册面），返回这次全部提示行。 */
-async function runDreamNow(handle) {
+/**
+ * 以普通用户会话身份调一次真 `memory` 工具（第 16～19 条走这条路径）。
+ *
+ * 作用域必须是**完整的 `ToolContext`**（`core/tools.ts:42-50`）：`sessionPath` 与 `signal`
+ * 都是必填。M3 的出处台账会拿 `scope.sessionPath` 记「哪条会话写的」——少给这一项，写出来的
+ * 出处记录缺 `file` 字段，读回时会被 `isOriginRecord` 整条丢掉（`memory-origin.ts:53-65`），
+ * 于是新鲜条目被当成没有台账的陈旧条目。M1/M2 的断言不读出处，这个缺口直到 M3 才暴露。
+ */
+async function runUserMemory(mem, args, sessionId = 'probe-user-session') {
+  return String(
+    await mem.tool.run(args, {
+      sessionId,
+      cwd: workspace,
+      sessionPath: join(dscHome, 'sessions', `${sessionId}.jsonl`),
+      signal: new AbortController().signal,
+    }),
+  )
+}
+
+/** 跑一次 `/dream <sub>`（走真命令注册面），返回这次全部提示行。 */
+async function runDreamCommand(handle, sub) {
   const entry = handle.captured.commands.get('dream')
   assert.ok(entry !== undefined, '/dream 命令没注册到假 ctx 上')
   handle.notices.length = 0
   const uiNotices = []
   await entry.handler({
-    args: ['now'],
+    args: [sub],
     runtime: undefined,
     ui: { notice: (text) => uiNotices.push(String(text)) },
   })
   return [...handle.notices, ...uiNotices]
+}
+
+/** 跑一次 `/dream now`。 */
+async function runDreamNow(handle) {
+  return runDreamCommand(handle, 'now')
 }
 
 /** 模拟「一轮对话结束」→ 空闲到点：先 touch 起表，再推进 idleMs。 */
@@ -1524,7 +1673,426 @@ await assertion(20, '复盘默认关：配置读出 false、满轮数不起复�
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 八、收口
+ * 八、M3 核对候选、判定与出处台账（第 21～26 条）
+ *
+ * 这一节全部走「真 memory 插件 + 真 beginDream/endDream/memory 工具 + 假模型」：
+ * 候选是插件按真盘算的，判定经真工具的 `verdicts` 分支落盘，台账由真 endDream 写。
+ * 假模型只负责「第几步喊 memory 工具、参数长什么样」。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 21. M3 候选：beginDream 的 candidates 分类正确、上限 5，系统提示有【核对候选】段且不含内部 key
+await assertion(21, 'M3 候选：stale / dead-weight / fresh 各归一类、最多 5 条；系统提示有【核对候选】段且不含候选内部 key', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const staleText = '陈旧候选：构建先跑 node scripts/check-core.mjs'
+  const deadText = '死重候选：数据库迁移只从 dev 分支走'
+  const freshText = '新鲜候选：所有回话都用中文'
+  for (const text of [staleText, deadText]) {
+    const written = mem.service.write([{ target: 'workspace', action: 'add', content: text }], workspace)
+    assert.equal(written.ok, true, `种子条目「${text}」应写入成功，实际 ${JSON.stringify(written)}`)
+  }
+  // 死重：注入 3 轮、一次没被引用；最近一天动过，好躲开 stale 的 60 天口径（`memory.ts:113`）。
+  writeUsage({
+    [keyOf('workspace', deadText)]: {
+      count: 0,
+      last: clock.now - 86_400_000,
+      injected: 3,
+      lastInjected: clock.now - 86_400_000,
+    },
+  })
+  // 新鲜：普通会话的 feedback 直写会记出处（source=agent、at=现在），按「写入不到 24 小时」进候选。
+  const freshReply = await runUserMemory(mem, { target: 'user', action: 'add', type: 'feedback', content: freshText })
+  assert.ok(freshReply.includes('已更新'), `新鲜候选的种子应直写成功，实际「${freshReply.slice(0, 80)}」`)
+
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: () => FINAL_RESULT,
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  /** 模型第 n 次请求收到的系统提示正文。 */
+  const promptOf = (callIndex) => {
+    const system = handle.llm.calls[callIndex]?.request?.messages?.[0]
+    assert.ok(system !== undefined, `模型侧第 ${String(callIndex + 1)} 次请求没收到`)
+    return typeof system.content === 'string' ? system.content : JSON.stringify(system.content)
+  }
+  /** 系统提示里【核对候选】那一段（从段名到下一段名）。 */
+  const candidateSectionOf = (prompt) => {
+    const start = prompt.indexOf('【核对候选】')
+    assert.ok(start >= 0, '系统提示缺【核对候选】段')
+    const end = prompt.indexOf('【待沉淀队列】')
+    assert.ok(end > start, '系统提示里【核对候选】后面没有【待沉淀队列】段，取不出候选段边界')
+    return prompt.slice(start, end)
+  }
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    await waitDreamFile(record)
+    const firstBrief = captured.captured.brief
+    assert.ok(firstBrief !== undefined, '这一轮没拿到 beginDream 的开工快照')
+    assert.equal(
+      firstBrief.candidates.length,
+      3,
+      `三条来源不同的条目应各归一类，实际候选 ${String(firstBrief.candidates.length)} 条`,
+    )
+    const reasonOf = (text) => firstBrief.candidates.find((candidate) => candidate.text === text)?.reason
+    assert.equal(reasonOf(staleText), 'stale', `没有台账、从没被引用过的老条目应算「久未使用」，实际「${String(reasonOf(staleText))}」`)
+    assert.equal(reasonOf(deadText), 'dead-weight', `注入 3 轮零引用应算「死重」，实际「${String(reasonOf(deadText))}」`)
+    assert.equal(reasonOf(freshText), 'fresh', `刚写入且带出处台账的条目应算「新写入待核对」，实际「${String(reasonOf(freshText))}」`)
+    const freshCandidate = firstBrief.candidates.find((candidate) => candidate.text === freshText)
+    assert.equal(freshCandidate?.target, 'user', '新鲜候选应带它所在的那一格 user')
+    assert.equal(freshCandidate?.type, 'feedback', '候选的 type 应是去掉类型前缀后的 feedback')
+
+    const firstPrompt = promptOf(0)
+    const firstSection = candidateSectionOf(firstPrompt)
+    for (const candidate of firstBrief.candidates) {
+      assert.ok(firstSection.includes(candidate.text), `【核对候选】段应列出候选正文「${candidate.text}」`)
+      assert.equal(firstPrompt.includes(candidate.key), false, `系统提示不该出现候选内部 key ${candidate.key}`)
+    }
+
+    // 上限：再加 4 条陈旧条目，凑满 5 条陈旧候选，死重 / 新鲜两类应被 max 截掉。
+    const extraTexts = ['上限候选甲：发布前先跑全量门禁', '上限候选乙：迁移只从 dev 走', '上限候选丙：提交信息用中文写', '上限候选丁：做梦只消化队列']
+    for (const text of extraTexts) {
+      const written = mem.service.write([{ target: 'workspace', action: 'add', content: text }], workspace)
+      assert.equal(written.ok, true, `上限场景的种子「${text}」应写入成功，实际 ${JSON.stringify(written)}`)
+    }
+    await realDelay(30) // 等上一轮 finally 放开 running 锁，`/dream now` 才起得来
+    const notices = await runDreamNow(handle)
+    assert.ok(
+      !notices.some((text) => text.includes('已经有一轮做梦在跑了') || text.includes('这一轮先不做梦')),
+      `/dream now 没起来：${notices.join(' / ')}`,
+    )
+    await waitFor('第二轮做梦记进账本', () => (readLedger()?.records?.length ?? 0) >= 2)
+    await realDelay(30)
+    const secondBrief = captured.captured.brief
+    assert.equal(secondBrief.cells.length, 7, `第二轮开工快照应有 7 条条目，实际 ${String(secondBrief.cells.length)} 条`)
+    assert.equal(secondBrief.candidates.length, 5, `候选上限应是 5 条，实际 ${String(secondBrief.candidates.length)} 条`)
+    assert.deepEqual(
+      [...new Set(secondBrief.candidates.map((candidate) => candidate.reason))],
+      ['stale'],
+      '5 条陈旧候选已占满名额，死重 / 新鲜两类应被上限截掉',
+    )
+    const secondPrompt = promptOf(1)
+    const secondSection = candidateSectionOf(secondPrompt)
+    for (const candidate of secondBrief.candidates) {
+      assert.ok(secondSection.includes(candidate.text), `第二轮【核对候选】段应列出候选正文「${candidate.text}」`)
+      assert.equal(secondPrompt.includes(candidate.key), false, `第二轮系统提示不该出现候选内部 key ${candidate.key}`)
+    }
+    return [
+      '3 条候选各归一类（stale / dead-weight / fresh，fresh 在 user 格、type=feedback）',
+      '补到 7 条后候选截到 5 条且全是 stale（死重 / 新鲜被上限挤掉）',
+      '两轮提示词都有【核对候选】段与候选正文、都不含候选 key',
+    ].join('；')
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 22. 合法 quote 的 corrected 走到底：正文改写、.verify.json、出处台账、账本 verdicts、/dream list
+await assertion(22, '合法 quote 的 corrected：磁盘正文换成新正文、.verify.json 记 corrected、出处记 dream、账本 verdicts 与 /dream list 都能看到', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const oldText = '待纠正条目：构建先跑 pnpm run build'
+  const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: oldText }], workspace)
+  assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  const quote = 'pnpm run build'
+  const newText = '构建口径已改：先 pnpm install，再 pnpm run build'
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-verdict-corrected', {
+        verdicts: [{ old_text: oldText, verdict: 'corrected', content: newText, quote }],
+      }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const brief = captured.captured.brief
+    assert.ok(
+      brief?.candidates.some((candidate) => candidate.text === oldText),
+      '种子条目应进这一轮的核对候选（否则 corrected 没有合法目标）',
+    )
+    const toolRow = toolRowOf(rows, 'call-verdict-corrected')
+    assert.match(
+      String(toolRow.text),
+      /核对完成：确认 0 条、纠正 1 条、删除 0 条/u,
+      `判定回执应报纠正 1 条，实际「${String(toolRow.text).slice(0, 120)}」`,
+    )
+    // ① 磁盘上的条目正文换成新正文（直接读文件，不只看服务缓存）。
+    const disk = memoryFileText('workspace')
+    assert.ok(typeof disk === 'string' && disk.includes(newText), '磁盘上的条目正文应已改成新正文')
+    assert.equal(typeof disk === 'string' && disk.includes(oldText), false, '被纠正掉的原文不该还留在磁盘上')
+    // ② .verify.json：entries 有 corrected，history 带新正文与引文。
+    const verify = readVerifyLedger()
+    assert.ok(verify !== null, '.verify.json 应已落盘')
+    const correctedEntry = Object.values(verify.entries).find((item) => item.verdict === 'corrected')
+    assert.ok(correctedEntry !== undefined, `.verify.json 的 entries 应有 corrected 记录，实际 ${JSON.stringify(verify.entries)}`)
+    assert.equal(correctedEntry.target, 'workspace', 'corrected 记录应带格子 workspace')
+    assert.equal(correctedEntry.sessionId, record.sessionId, 'corrected 记录应带这一轮 dream 会话 id')
+    const history = verify.history.find((item) => item.verdict === 'corrected')
+    assert.ok(history !== undefined, '.verify.json 的 history 应有 corrected 流水')
+    assert.equal(history.text, newText, 'history 的 text 应是纠正后的新正文')
+    assert.equal(history.quote, quote, 'history 应记下这次用的引文')
+    // ③ 出处台账：改写后的新条目记成做梦轮写的。
+    const origins = readOrigins()
+    const origin = Object.values(origins).find((item) => item.text === newText)
+    assert.ok(origin !== undefined, `.origin.json 应记下纠正后的新正文，实际 ${JSON.stringify(Object.values(origins).map((item) => item.text))}`)
+    assert.equal(origin.source, 'dream', '出处来源应是 dream')
+    assert.equal(origin.sessionId, record.sessionId, '出处的会话应是这一轮 dream 会话')
+    // ④ 账本 verdicts + /dream list。
+    const rec = readLedger()?.records?.at(-1)
+    assert.deepEqual(
+      rec?.verdicts,
+      { confirmed: 0, corrected: 1, dropped: 0 },
+      `账本 verdicts 应记纠正 1 条，实际 ${JSON.stringify(rec?.verdicts)}`,
+    )
+    const notices = await runDreamCommand(handle, 'list')
+    const listText = notices.join('\n')
+    assert.ok(
+      listText.includes('核对：确认 0 · 纠正 1 · 删除 0'),
+      `/dream list 应显示这一轮的核对计数，实际「${listText.slice(0, 200)}」`,
+    )
+    return `正文改为「${newText}」；.verify.json 记 corrected（history 带 quote）；.origin.json 记 dream 来源；账本 verdicts=纠正 1；/dream list 显示「核对：确认 0 · 纠正 1 · 删除 0」`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 23. corrected 拒收：quote 不在新正文里 → 拒绝，磁盘与两份台账一个字节不动
+await assertion(23, 'corrected 的 quote 不在新正文里：回执拒绝，记忆文件 / .usage.json / .origin.json 字节不变，不写 .verify.json', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const seedText = '用户纠正过的做法：构建一律用 pnpm'
+  const seedReply = await runUserMemory(mem, { target: 'workspace', action: 'add', type: 'feedback', content: seedText })
+  assert.ok(seedReply.includes('已更新'), `种子应直写成功，实际「${seedReply.slice(0, 80)}」`)
+  // 给种子补一条用量：这样「被拒之后 usage 也没被动」有真东西可比，不是拿「文件不存在」对「文件不存在」。
+  writeUsage({ [keyOf('workspace', seedText)]: { count: 1, last: clock.now - 60_000, injected: 0, lastInjected: 0 } })
+  const before = {
+    memory: memoryFileText('workspace'),
+    usage: readFileOrNull(homePath('memory', '.usage.json')),
+    origin: readFileOrNull(homePath('memory', '.origin.json')),
+  }
+  assert.ok(before.memory !== null && before.usage !== null && before.origin !== null, '种子落盘后三份文件都该存在')
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([
+      memoryStep('call-verdict-bad-quote', {
+        // content 里没有 quote 这段原文：判定必须被拒。
+        verdicts: [{ old_text: seedText, verdict: 'corrected', content: '构建一律改用 npm', quote: '构建一律用 pnpm' }],
+      }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const toolRow = toolRowOf(rows, 'call-verdict-bad-quote')
+    assert.match(
+      String(toolRow.text),
+      /引文必须出现在新正文里/u,
+      `引文校验应拒收，实际「${String(toolRow.text).slice(0, 140)}」`,
+    )
+    assert.equal(memoryFileText('workspace'), before.memory, '被拒的纠正不该改动记忆文件一个字节')
+    assert.equal(readFileOrNull(homePath('memory', '.usage.json')), before.usage, '被拒的纠正不该改动 .usage.json')
+    assert.equal(readFileOrNull(homePath('memory', '.origin.json')), before.origin, '被拒的纠正不该改写出处台账')
+    assert.equal(readVerifyLedger(), null, '被拒的判定不该写 .verify.json')
+    assert.equal(readLedger()?.records?.at(-1)?.verdicts, undefined, '被拒的判定不该在账本里留 verdicts 字段')
+    return '回执拒绝「引文必须出现在新正文里」；MEMORY.md / .usage.json / .origin.json 字节不变；.verify.json 未创建、账本无 verdicts'
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 24. 越界与归档：非候选条目 replace/remove 被拒；候选条目 remove 放行且进 .archive.md
+await assertion(24, '越界被拒：快照内但非候选的条目 replace/remove 都拒并列出候选正文；候选条目 remove 放行且原条目进 .archive.md', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const candidateText = '候选用条目：提交前先跑 node scripts/check-core.mjs'
+  const usedText = '已引用过的条目：发布从 dev 分支走'
+  for (const text of [candidateText, usedText]) {
+    const written = mem.service.write([{ target: 'workspace', action: 'add', content: text }], workspace)
+    assert.equal(written.ok, true, `种子条目「${text}」应写入成功，实际 ${JSON.stringify(written)}`)
+  }
+  // 让 usedText 变成「开工快照里有、但不是候选」：引用过 1 次且最近还在用（不算 stale、不算死重），
+  // 又没出处台账（不算新鲜）——正好落在候选边界之外。
+  writeUsage({ [keyOf('workspace', usedText)]: { count: 1, last: clock.now - 60_000, injected: 0, lastInjected: 0 } })
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    config: { ...DEFAULT_CONFIG, dreamMaxTurns: 8 },
+    behavior: stepsThenFinal([
+      memoryStep('call-outside-replace', { target: 'workspace', action: 'replace', old_text: usedText, content: '越界改写的内容' }),
+      memoryStep('call-outside-remove', { target: 'workspace', action: 'remove', old_text: usedText }),
+      memoryStep('call-candidate-remove', { target: 'workspace', action: 'remove', old_text: candidateText }),
+    ]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    const brief = captured.captured.brief
+    assert.ok(brief !== undefined, '这一轮没拿到 beginDream 的开工快照')
+    const candidateTexts = new Set(brief.candidates.map((candidate) => candidate.text))
+    assert.equal(candidateTexts.has(candidateText), true, '陈旧条目应进这一轮的候选')
+    assert.equal(candidateTexts.has(usedText), false, '引用过的条目不该进候选')
+    assert.ok(brief.cells.some((cell) => cell.text === usedText), 'used 条目应在开工快照里（越界拒的是候选边界，不是「条目不存在」）')
+
+    const replaceText = String(toolRowOf(rows, 'call-outside-replace').text)
+    assert.match(replaceText, /不在这一轮的核对候选里/u, `非候选条目的 replace 应被拒，实际「${replaceText.slice(0, 140)}」`)
+    assert.ok(replaceText.includes(candidateText), '拒绝回执应列出这一轮的候选正文，让模型知道能改哪几条')
+    const removeText = String(toolRowOf(rows, 'call-outside-remove').text)
+    assert.match(removeText, /不在这一轮的核对候选里/u, `非候选条目的 remove 应被拒，实际「${removeText.slice(0, 140)}」`)
+
+    const entriesAfter = mem.service.cells(workspace).flatMap((cell) => cell.entries)
+    assert.ok(entriesAfter.some((entry) => entry.includes(usedText)), '越界的 replace 不该改掉条目')
+    assert.equal(entriesAfter.some((entry) => entry.includes('越界改写的内容')), false, '越界的新正文不该落盘')
+
+    const removeOkText = String(toolRowOf(rows, 'call-candidate-remove').text)
+    assert.ok(removeOkText.includes('已更新'), `候选条目 remove 应放行，实际「${removeOkText.slice(0, 120)}」`)
+    assert.equal(entriesAfter.some((entry) => entry.includes(candidateText)), false, '候选条目 remove 后不该还在记忆里')
+    assert.ok(entriesAfter.some((entry) => entry.includes(usedText)), '另一条不该被连带删掉')
+    const archive = archiveTextOf('workspace')
+    assert.ok(typeof archive === 'string' && archive.includes(candidateText), `.archive.md 应留档被删的候选原文，实际 ${String(archive)}`)
+    assert.equal(typeof archive === 'string' && archive.includes(usedText), false, '越界被拒的条目不该进归档')
+    assert.equal(record.outcome, 'done', `被拒两次后应还能收工，实际 ${String(record.outcome)}`)
+    return `非候选条目的 replace / remove 都回「不在这一轮的核对候选里」并列出候选正文；候选条目 remove 放行，原条目进 MEMORY.archive.md，另一条没被连带删`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 25. confirmed 不写盘、计数 +1；7 天冷却期内不再进候选，假钟推过 8 天又进
+await assertion(25, 'confirmed 不写盘、账本计数 +1 且 .verify.json 记一条；同一 key 7 天内不再进候选，假钟推 8 天后又进', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  const confirmedText = '已确认条目：所有回话都用中文'
+  const written = mem.service.write([{ target: 'workspace', action: 'add', content: confirmedText }], workspace)
+  assert.equal(written.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(written)}`)
+  const before = memoryFileText('workspace')
+  const captured = captureBrief(mem)
+  const handle = await mountDream({
+    behavior: stepsThenFinal([memoryStep('call-confirmed', { verdicts: [{ old_text: confirmedText, verdict: 'confirmed' }] })]),
+    memoryService: captured.service,
+    tools: [mem.tool, ...createTools().filter((tool) => tool.name !== 'memory')],
+  })
+  try {
+    await triggerIdle(handle)
+    const record = await waitDreamRecord()
+    const rows = await waitDreamFile(record)
+    await realDelay(30)
+    const candidate = captured.captured.brief?.candidates.find((item) => item.text === confirmedText)
+    assert.ok(candidate !== undefined, '种子条目应进这一轮的候选')
+    const key = candidate.key
+    const confirmedRow = String(toolRowOf(rows, 'call-confirmed').text)
+    assert.match(confirmedRow, /核对完成：确认 1 条、纠正 0 条、删除 0 条/u, `判定回执应报确认 1 条，实际「${confirmedRow.slice(0, 120)}」`)
+    assert.equal(memoryFileText('workspace'), before, 'confirmed 不该改动记忆文件')
+    const verify = readVerifyLedger()
+    assert.ok(verify !== null, '.verify.json 应已落盘')
+    assert.equal(verify.entries[key]?.verdict, 'confirmed', `.verify.json 应记下 ${key} 的 confirmed，实际 ${JSON.stringify(verify.entries[key])}`)
+    const rec = readLedger()?.records?.at(-1)
+    assert.deepEqual(rec?.verdicts, { confirmed: 1, corrected: 0, dropped: 0 }, `账本 verdicts 应记确认 1 条，实际 ${JSON.stringify(rec?.verdicts)}`)
+
+    // 冷却期：同一 key 在 7 天内不再进下一轮候选（直接调真 beginDream 拿候选）。
+    const nextBrief = mem.service.beginDream({ sessionId: 'probe-25-cooldown', cwd: workspace })
+    try {
+      assert.equal(
+        nextBrief.candidates.some((item) => item.key === key),
+        false,
+        `冷却期内同一 key ${key} 不该再进候选，实际候选 ${JSON.stringify(nextBrief.candidates.map((item) => item.key))}`,
+      )
+    } finally {
+      mem.service.endDream()
+    }
+    // 假钟推过 8 天：冷却期过了又该进候选——排除的是时间窗，不是永久拉黑。
+    clock.now += 8 * 24 * 60 * 60 * 1000
+    const laterBrief = mem.service.beginDream({ sessionId: 'probe-25-expired', cwd: workspace })
+    try {
+      assert.equal(
+        laterBrief.candidates.some((item) => item.key === key),
+        true,
+        '过了 7 天冷却期后同一 key 应重新进候选',
+      )
+    } finally {
+      mem.service.endDream()
+    }
+    return `confirmed 后 MEMORY.md 字节不变、账本 verdicts=确认 1、.verify.json 记 ${key}；下一轮候选不含它；假钟推 8 天后又进候选`
+  } finally {
+    await handle.cleanup()
+    await mem.cleanup()
+  }
+})
+
+// 26. 核对判定的作用域与互斥：非做梦会话拒、operations+verdicts 同给拒
+await assertion(26, '非做梦会话调 verdicts 被拒；做梦会话 operations+verdicts（或 action+verdicts）同给被拒，单给 verdicts 才走到候选校验', async () => {
+  clock.now += 3_600_000
+  resetHome()
+  const mem = await mountMemory({})
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  let detail = ''
+  try {
+    // 26a：非做梦会话（普通用户会话 id）调 verdicts。
+    const outside = await runUserMemory(mem, { verdicts: [{ old_text: '随便一条', verdict: 'confirmed' }] })
+    assert.match(outside, /核对判定只在做梦轮里用/u, `非做梦会话调 verdicts 应被拒，实际「${outside.slice(0, 120)}」`)
+
+    // 26b：做梦会话里同时给两种语义。
+    mem.service.beginDream({ sessionId: 'probe-dream-26', cwd: workspace })
+    try {
+      const scope = {
+        sessionId: 'probe-dream-26',
+        cwd: workspace,
+        sessionPath: join(dscHome, 'sessions', 'probe-dream-26.jsonl'),
+        signal: new AbortController().signal,
+      }
+      const verdicts = [{ old_text: '随便一条', verdict: 'confirmed' }]
+      const bothOperations = String(
+        await mem.tool.run(
+          { verdicts, operations: [{ target: 'workspace', action: 'add', content: '不应落盘的一条' }] },
+          scope,
+        ),
+      )
+      assert.match(bothOperations, /一次只做一种：要么 operations，要么 verdicts/u, `operations 与 verdicts 同给应被拒，实际「${bothOperations.slice(0, 120)}」`)
+      const bothSingle = String(await mem.tool.run({ verdicts, action: 'add', content: '不应落盘的一条' }, scope))
+      assert.match(bothSingle, /一次只做一种：要么 operations，要么 verdicts/u, `action 与 verdicts 同给也应被拒，实际「${bothSingle.slice(0, 120)}」`)
+      // 对照：单给 verdicts 会走到候选校验（这里候选为空），证明上面拒的是「给法」不是做梦状态本身。
+      const alone = String(await mem.tool.run({ verdicts }, scope))
+      assert.match(alone, /不在这一轮的核对候选里/u, `单给 verdicts 应走到候选校验，实际「${alone.slice(0, 160)}」`)
+      const entries = mem.service.cells(workspace).flatMap((cell) => cell.entries)
+      assert.equal(entries.some((entry) => entry.includes('不应落盘的一条')), false, '互斥被拒的 operations 不该落盘')
+    } finally {
+      mem.service.endDream()
+    }
+    detail = '非做梦会话 verdicts→「核对判定只在做梦轮里用」；同给 operations/verdicts 或 action/verdicts→「一次只做一种」；单给 verdicts 才走到候选校验（空候选被拒）；被拒的 add 未落盘'
+  } finally {
+    await mem.cleanup()
+  }
+  return detail
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 九、收口
  * ──────────────────────────────────────────────────────────────────────────── */
 
 const total = passed + failures.length
