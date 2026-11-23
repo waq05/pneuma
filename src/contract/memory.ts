@@ -97,6 +97,23 @@ export interface MemoryWriteResult {
   cells: MemoryCell[]
 }
 
+/**
+ * 一条记忆的出处：谁写的、哪条会话、什么时刻。
+ *
+ * M3 起每次落盘成功后由调用方（`memory/index.ts`）记进 `~/.dsc/memory/.origin.json`，
+ * 供核对候选判断「这条是不是新写进来、还没人核对过」。
+ */
+export interface WriteOrigin {
+  /** 发起写入的会话 id；服务侧人工写入没有会话，用空串。 */
+  sessionId: string
+  /** 发起写入的会话文件路径；不知道时用空串。 */
+  file: string
+  /** 写入时刻（毫秒）。 */
+  at: number
+  /** 谁写的：做梦轮 / 普通 agent 会话 / 服务侧（设置页、脚本）。 */
+  source: 'dream' | 'agent' | 'user'
+}
+
 /** 落盘的选项。 */
 export interface WriteOptions {
   /** 各格上限。 */
@@ -105,6 +122,11 @@ export interface WriteOptions {
   addOnly?: boolean
   /** 外部改动检测，默认开。关掉就等于允许盖掉别人的编辑。 */
   guardDrift?: boolean
+  /**
+   * 这次写入的出处；只是透传字段，`applyMemoryOperations` 不消费、也不落台账
+   * （台账由调用方在落盘成功后记，见 `memory/index.ts`）。
+   */
+  origin?: WriteOrigin
 }
 
 /**
@@ -164,11 +186,44 @@ export interface DreamPendingView {
   content: string
 }
 
+/** 核对判定的三种结论。 */
+export type VerifyVerdict = 'confirmed' | 'corrected' | 'dropped'
+
+/**
+ * 做梦轮看到的一条核对候选（M3）。
+ *
+ * 候选由记忆包在开工时算好（`memory-verify.ts` 的 `verifyCandidates`），做梦轮只准对
+ * 这些条目给判定、也只准改写/删除这些条目——提示词里只渲染格子、类型、正文与原因，
+ * 内部 `key` 不给模型看。
+ */
+export interface DreamCandidateView {
+  /** 内部键（与 `.usage.json` / `.verify.json` 同一把尺子）；提示词里不许渲染它。 */
+  key: string
+  /** 条目在哪一格。 */
+  target: MemoryTarget
+  /** 条目类型（正文已去掉类型前缀）。 */
+  type: MemoryType
+  /** 条目正文（去前缀）。 */
+  text: string
+  /** 为什么进候选。 */
+  reason: 'stale' | 'dead-weight' | 'fresh'
+  /** 这条条目是谁在什么时候写的（没有台账就没有这个字段）。 */
+  origin?: { file: string; sessionId: string; at: number }
+}
+
+/** 一轮做梦核对判定的计数。 */
+export interface DreamVerdictTally {
+  confirmed: number
+  corrected: number
+  dropped: number
+}
+
 /**
  * 一次做梦的输入：做梦轮开工时由记忆服务交出去的那一份现场快照。
  *
- * M1 是「工作区 + 会话 + 开工时刻 + 条目快照」四样；M2 加 `pending`（待沉淀队列）。
- * 新字段是**可选**的：M1 的调用点与包级测试不用改形状，做梦器按 `?? []` 处理即可。
+ * M1 是「工作区 + 会话 + 开工时刻 + 条目快照」四样；M2 加 `pending`（待沉淀队列）；
+ * M3 加 `candidates`（核对候选）。新字段都是**可选**的：M1/M2 的调用点与包级测试
+ * 不用改形状，做梦器按 `?? []` 处理即可。
  */
 export interface DreamBrief {
   /** 这一轮针对的工作区（`workspace` 那一格与 dream 会话都按它取）。 */
@@ -181,6 +236,8 @@ export interface DreamBrief {
   cells: DreamCellView[]
   /** 主回合排队等落盘的事实（最多 20 条）；没有队列时是空数组或省略。 */
   pending?: DreamPendingView[]
+  /** 这一轮要核对的候选（最多 5 条，已按 stale > dead-weight > fresh 排序）；没有时省略。 */
+  candidates?: DreamCandidateView[]
 }
 
 /**
@@ -212,6 +269,8 @@ export interface DreamRecord {
   outputTokens?: number
   /** dream 会话文件路径；一轮都没说话（文件没落盘）时没有。 */
   file?: string
+  /** 这一轮被接受的核对判定计数（M3）；没有核对的轮不写这个字段。 */
+  verdicts?: DreamVerdictTally
   /** 失败原因（`outcome === 'failed'` 时有）。 */
   error?: string
 }

@@ -229,6 +229,22 @@ export function readAllCells(
 }
 
 /**
+ * 只读一格盘上的条目（M3 出处记账的 pre 快照用）。
+ *
+ * 为什么不直接调 {@link readCell}：`readCell` 带外部改动检测的副作用——发现文件被外面
+ * 改过就备份并刷新 `lastKnown`。审计快照如果先读一遍，后面的写入就读不到「被改过」了，
+ * 等于替用户把编辑确认掉（2026-11 M3 踩过：外部改动容错用例由拦下变成放行）。
+ * 这里只读取条目，不备份、不动 `lastKnown`。
+ */
+export function readEntriesQuiet(target: MemoryTarget, cwd: string): string[] {
+  try {
+    return splitEntries(readFileSync(memoryFileOf(target, cwd), 'utf8'))
+  } catch {
+    return []
+  }
+}
+
+/**
  * 把磁盘现状复制一份，返回副本文件名。
  *
  * 只复制不搬走：用户正在编辑的那个文件必须留在原地，工具没有资格替他把文件挪掉。
@@ -722,6 +738,27 @@ export function writeEval(readings: object): void {
 export function archiveFileOf(target: MemoryTarget, cwd: string): string {
   const file = memoryFileOf(target, cwd)
   return file.endsWith('.md') ? `${file.slice(0, -3)}.archive.md` : `${file}.archive`
+}
+
+/**
+ * 把一批条目原样追加进这一格的 `.archive.md`（只移不删的同一份归档）。
+ *
+ * 用途：做梦轮删条目（`remove` / 判定 `dropped`）前先留档——删掉的原条目在记忆文件里
+ * 已经找不回来，归档是唯一的退路。与 {@link pruneCells} 共用同一份归档文件与写法。
+ *
+ * @returns 成功 `true`；失败静默 `false`（归档是保险，不能反过来把一次成功的删除说成失败）。
+ */
+export function appendArchive(target: MemoryTarget, cwd: string, entries: readonly string[]): boolean {
+  if (entries.length === 0) return true
+  const archive = archiveFileOf(target, cwd)
+  try {
+    mkdirSync(dirname(archive), { recursive: true })
+    const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
+    writeFileSync(archive, joinEntries([...existing, ...entries]), 'utf8')
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** 整理结果。 */
