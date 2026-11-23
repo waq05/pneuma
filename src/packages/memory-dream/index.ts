@@ -1,0 +1,282 @@
+/**
+ * memory-dream 插件：空闲做梦器（M1 骨架）。
+ *
+ * 主会话每收一轮尾就重新起表；空闲够久、不忙、今天还有预算、也没连环失败时，在后台
+ * 起一轮「做梦」：新建一条临时会话、给模型一份记忆条目快照，让它回顾、纠正、抽象、
+ * 补料。写入一律由模型经 `memory` 工具完成——做梦器只负责**给料 + 驱动**，永远不碰
+ * 磁盘上的记忆文件（服务契约里也没给它 write / prune）。
+ *
+ * 为什么单独一个包：它不是记忆本身，而是记忆的节拍器；用户可以从插件中心单独关掉它，
+ * 关掉之后记忆的读写完全不受影响。
+ *
+ * @module dsc/plugins/memory-dream
+ */
+import type { Plugin } from '@deepseek-ai/cordis'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import type { DreamRecord } from '@pneuma/runtime/contract.js'
+import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { clampInt as clamp } from '@pneuma/runtime/core/clamp.js'
+import { dscPath } from '@pneuma/runtime/core/path-policy.js'
+import type { MiniAgent } from '@pneuma/session-core/loop.js'
+import type { AgentStatusPayload } from '@pneuma/runtime/services/types.js'
+import { DreamScheduler, type DreamBudget } from './scheduler.js'
+import { runDream } from './runner.js'
+
+/** 配置键（`~/.dsc/plugins.json` 里 `file` 等于这个名字那一项的 `config`）。 */
+const CONFIG_KEY = 'memory-dream'
+
+/** 账本留最近多少轮（与契约层的 `DreamRecord` 注释、设计文档 §5.4 同一口径）。 */
+const DREAM_RECORDS_KEEP = 20
+
+/** 插件配置（`dreamEnabled` 等键的值；区间外的值夹回来，类型不对就用默认）。 */
+interface DreamConfig {
+  /** 总开关：关掉之后既不起表也不跑手动命令。 */
+  enabled: boolean
+  /** 用户活动之后等多少分钟算空闲。 */
+  idleMinutes: number
+  /** 两轮做梦之间至少隔几小时。 */
+  dreamEveryHours: number
+  /** 一天最多跑几轮。 */
+  dreamMaxPerDay: number
+  /** 单轮最多几次模型请求。 */
+  dreamMaxTurns: number
+  /** 单轮墙钟上限（秒）。 */
+  dreamSeconds: number
+}
+
+/** 取配置：默认值见任务书（M1 不加设置项，只认 `plugins.json` 里手写的键）。 */
+function readConfig(passed?: unknown): DreamConfig {
+  const raw = resolvePluginConfig(CONFIG_KEY, passed)
+  const flag = (value: unknown, fallback: boolean): boolean =>
+    value === undefined ? fallback : value === true || value === 'true'
+  return {
+    enabled: flag(raw.dreamEnabled, true),
+    idleMinutes: clamp(raw.idleMinutes, 1, 24 * 60, 10),
+    dreamEveryHours: clamp(raw.dreamEveryHours, 1, 24 * 7, 6),
+    dreamMaxPerDay: clamp(raw.dreamMaxPerDay, 1, 50, 4),
+    dreamMaxTurns: clamp(raw.dreamMaxTurns, 1, 50, 6),
+    dreamSeconds: clamp(raw.dreamSeconds, 30, 3600, 180),
+  }
+}
+
+/**
+ * 账本（`~/.dsc/memory/.dreams.json`）：预算 + 每轮的账。
+ *
+ * 为什么预算与记录同一个文件：两者同一条生命周期（一轮跑完一起变），拆两个文件就得
+ * 保证两处一致，坏一处就出现「记了轮数但没有账」。记忆包的 `dreams()` 读同一个文件的
+ * `records`（它只读，写入只在这里）。
+ */
+interface DreamLedger {
+  version: 1
+  budget: DreamBudget
+  records: DreamRecord[]
+}
+
+/** 空账本（文件不存在、坏掉时用）。 */
+function emptyLedger(): DreamLedger {
+  return { version: 1, budget: { lastAt: 0, day: '', count: 0, failures: 0 }, records: [] }
+}
+
+/** 账本路径。 */
+function dreamsFile(): string {
+  return dscPath('memory', '.dreams.json')
+}
+
+/** 读账本：读不到 / 坏掉按空账处理（账本是审计面，它坏掉不该挡住做梦）。 */
+function readLedger(): DreamLedger {
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(dreamsFile(), 'utf8')) as unknown
+  } catch {
+    return emptyLedger()
+  }
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return emptyLedger()
+  const row = raw as Record<string, unknown>
+  const rawBudget = row['budget']
+  const budgetRow = rawBudget !== null && typeof rawBudget === 'object' && !Array.isArray(rawBudget) ? (rawBudget as Record<string, unknown>) : {}
+  const budget: DreamBudget = {
+    lastAt: typeof budgetRow['lastAt'] === 'number' && Number.isFinite(budgetRow['lastAt']) ? budgetRow['lastAt'] : 0,
+    day: typeof budgetRow['day'] === 'string' ? budgetRow['day'] : '',
+    count: typeof budgetRow['count'] === 'number' ? budgetRow['count'] : 0,
+    failures: typeof budgetRow['failures'] === 'number' ? budgetRow['failures'] : 0,
+  }
+  const records = Array.isArray(row['records']) ? (row['records'] as DreamRecord[]) : []
+  return { version: 1, budget, records }
+}
+
+/** 写账本：写不进去也不抛——下一轮再试，不做梦本身不依赖这次写盘。 */
+function writeLedger(ledger: DreamLedger): void {
+  try {
+    mkdirSync(dirname(dreamsFile()), { recursive: true })
+    writeFileSync(dreamsFile(), `${JSON.stringify(ledger, null, 2)}\n`, 'utf8')
+  } catch {
+    // 磁盘满 / 目录被占：吞掉，别把一轮已经做完的梦变成失败
+  }
+}
+
+/** 一轮的账里给人看的那几行（`/dream list`）。 */
+function describeRecord(record: DreamRecord): string {
+  const at = new Date(record.startedAt)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const when = `${String(at.getFullYear())}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
+  const outcome =
+    record.outcome === 'done' ? '做完' : record.outcome === 'skipped' ? '没料跳过' : record.outcome === 'aborted' ? '被打断' : '失败'
+  const seconds = record.endedAt === undefined ? '—' : `${String(Math.max(0, Math.round((record.endedAt - record.startedAt) / 1000)))} 秒`
+  const ops = Object.entries(record.ops)
+    .map(([name, count]) => `${name}×${String(count)}`)
+    .join('、')
+  return [
+    `${when} · ${record.cwd} · ${outcome} · 请求 ${String(record.requests)} 次 · ${seconds}`,
+    `    动过：${ops === '' ? '没动任何东西' : ops}${record.error === undefined ? '' : `\n    错误：${record.error}`}${record.file === undefined ? '' : `\n    会话：${record.file}`}`,
+  ].join('\n')
+}
+
+export const memoryDreamPlugin: Plugin.Object = {
+  name: 'memory-dream',
+  inject: ['session', 'llm', 'tools', 'memory', 'commands'],
+  apply(ctx, passed) {
+    let config = readConfig(passed)
+    /** 有会话在跑（`dsc/agent-status` 维护）：非空即忙。 */
+    const working = new Set<string>()
+    /** 在跑的那一轮的 agent：用户开口时用它打断。 */
+    let activeAgent: MiniAgent | null = null
+    /** 进程内布尔锁：同一个进程不并发两轮做梦。 */
+    let running = false
+
+    const isBusy = (): boolean => working.size > 0
+
+    const scheduler = new DreamScheduler({
+      idleMs: () => config.idleMinutes * 60_000,
+      everyMs: () => config.dreamEveryHours * 3_600_000,
+      maxPerDay: () => config.dreamMaxPerDay,
+      now: () => Date.now(),
+      read: () => readLedger().budget,
+      // 只改预算，records 原样保留：两个写入方（记账 + 预算）都读旧账再写回。
+      write: (budget) => writeLedger({ ...readLedger(), budget }),
+      isBusy,
+      onFire: () => {
+        startDream(false)
+      },
+    })
+
+    /** 把一轮的账写进账本（最新的在后面，超上限从最老的开始丢）。 */
+    const recordDream = (record: DreamRecord): void => {
+      const ledger = readLedger()
+      ledger.records = [...ledger.records, record].slice(-DREAM_RECORDS_KEEP)
+      writeLedger(ledger)
+    }
+
+    /**
+     * 起一轮做梦。
+     * @param manual - 是不是 `/dream now` 手动点的：绕过节拍，但仍受忙与失败熔断约束；
+     *                 结果与拒绝理由都直接回给用户（后台自动跑的那轮不打扰人，除非失败）。
+     */
+    const startDream = (manual: boolean): void => {
+      if (!config.enabled) {
+        if (manual) ctx.emit('dsc/notice', '做梦器现在是关着的（plugins.json 里 memory-dream 的 dreamEnabled = false）')
+        return
+      }
+      if (running) {
+        if (manual) ctx.emit('dsc/notice', '已经有一轮做梦在跑了，等它收工再说')
+        return
+      }
+      const gate = manual ? scheduler.canRunNow(isBusy()) : scheduler.canRun(isBusy())
+      if (!gate.ok) {
+        if (manual) ctx.emit('dsc/notice', `这一轮先不做梦：${gate.reason}`)
+        return
+      }
+      running = true
+      if (manual) ctx.emit('dsc/notice', '开始了一轮做梦；做完会记进 ~/.dsc/memory/.dreams.json（/dream list 可查）')
+      void runDream({
+        cwd: ctx.session.current().meta.cwd,
+        services: { llm: ctx.llm, tools: ctx.tools, memory: ctx.memory },
+        maxTurns: config.dreamMaxTurns,
+        maxMs: config.dreamSeconds * 1000,
+        onAgent: (agent) => {
+          activeAgent = agent
+        },
+      })
+        .then((record) => {
+          recordDream(record)
+          // 预算记账在账本写完之后：`settle` 的写回会先读旧账（含刚写的记录）再改预算。
+          scheduler.settle(record.outcome)
+          if (record.outcome === 'failed') {
+            ctx.emit('dsc/notice', `做梦失败：${record.error ?? '未知原因'}`)
+          } else if (manual) {
+            const what = record.outcome === 'done' ? '做完了' : record.outcome === 'skipped' ? '没东西可做，跳过了' : '被用户打断，先收工'
+            ctx.emit('dsc/notice', `这一轮做梦${what}（模型请求 ${String(record.requests)} 次）`)
+          }
+        })
+        .catch((error: unknown) => {
+          // runDream 自己兜住了所有异常；走到这里说明记账/收尾这一步炸了，别把锁留在原处。
+          ctx.emit('dsc/notice', `做梦收尾时出错：${error instanceof Error ? error.message : String(error)}`)
+        })
+        .finally(() => {
+          running = false
+          activeAgent = null
+        })
+    }
+
+    // ── 节拍：用户活动重置空闲计时 ────────────────────────────────────────────
+    // 只认「一轮对话结束」当作一次活动：回合进行中 busy 集合非空，本来也跑不了。
+    ctx.on('dsc/turn-end', () => {
+      if (!config.enabled) return
+      scheduler.touch()
+    })
+    // 跨会话运行状态：有会话在跑就不做梦（包含用户正在看的那条与后台 agent）。
+    ctx.on('dsc/agent-status', (payload: AgentStatusPayload) => {
+      if (payload.state === 'idle') working.delete(payload.sessionId)
+      else working.add(payload.sessionId)
+    })
+    // 用户回来了（开始新一轮对话）：正在跑的那一轮立刻停，半截日志留着，下一轮新文件重来。
+    ctx.on('dsc/turn-start', () => {
+      try {
+        activeAgent?.cancel()
+      } catch {
+        // 已经收工
+      }
+      if (config.enabled) scheduler.touch()
+    })
+
+    // ── /dream ───────────────────────────────────────────────────────────────
+    ctx.effect(
+      () =>
+        ctx.commands.register(
+          { name: 'dream', args: '[now | list]', description: '空闲做梦器：立刻做一轮 / 看最近几轮做了什么' },
+          ({ args, ui }) => {
+            const sub = (args[0] ?? '').toLowerCase()
+            if (sub === 'now') {
+              startDream(true)
+              return
+            }
+            if (sub === 'list') {
+              const records = ctx.memory.dreams()
+              if (records.length === 0) {
+                ui.notice('还没有做过梦。空闲一会儿会自动做，也可以 /dream now 立刻来一轮。')
+                return
+              }
+              ui.notice(`最近 ${String(records.length)} 轮做梦（新的在前）：\n${records.map(describeRecord).join('\n')}`)
+              return
+            }
+            ui.notice('用法：/dream now 立刻做一轮；/dream list 看最近几轮做了什么')
+          },
+        ),
+      'memory-dream: commands.register',
+    )
+
+    // 插件装载即起表；卸载时必须停表——计时器不取消，插件都卸了还会再触发一轮做梦。
+    if (config.enabled) scheduler.start()
+    ctx.effect(
+      () => () => {
+        scheduler.stop()
+        try {
+          activeAgent?.cancel()
+        } catch {
+          // 已经收工
+        }
+      },
+      'memory-dream: stop scheduler',
+    )
+  },
+}

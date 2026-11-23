@@ -1,0 +1,298 @@
+/**
+ * @pneuma/memory-dream 的包级测试：只钉这个包自己的东西。
+ *
+ * 钉四类：
+ *   1. 节拍器 `DreamScheduler` 的四道闸门（忙 / 间隔 / 跨天重置 / 当日上限 / 连续失败熔断），
+ *      全部用假时钟 + 假定时器推进，不真等；
+ *   2. 一轮收尾后的预算记账（done / skipped / failed / aborted 各怎么记）；
+ *   3. 做梦指令里确实带着条目原文与四步做法（模型侧看到什么，是这个包的主要产出）；
+ *   4. package.json / cordis.patch.yml 的声明（order 285、overridable、一行 insert）。
+ *
+ * 不测的（属于 `scripts/` 的集成探针，需要整套内核）：起真会话、真模型、写 `~/.dsc`、
+ * `dsc/turn-end` 联动。本文件全程不碰真实家目录，也不起内核。
+ *
+ * 前置：`pnpm run build`（本测试 import 的是 `lib/` 下的编译产物）。
+ * 单独跑：`node src/packages/memory-dream/tests/dream.test.mjs`
+ *
+ * @module @pneuma/memory-dream/tests
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { after, test } from 'node:test'
+
+const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey } = await import(
+  '../../../../lib/packages/memory-dream/scheduler.js'
+)
+const { dreamPrompt, dreamSystemPrompt } = await import('../../../../lib/packages/memory-dream/prompt.js')
+
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+
+/** 通过了几条用例、写了几条断言（用例数按仓库惯例在最后一行打印）。 */
+let passed = 0
+let asserts = 0
+
+/** 断言一条，同时把计数加上（报告里要写「几个断言」）。 */
+function ok(condition, message) {
+  assert.ok(condition, message)
+  asserts += 1
+}
+
+/** 相等的断言（同上，为了统一计数）。 */
+function eq(actual, expected, message) {
+  assert.equal(actual, expected, message)
+  asserts += 1
+}
+
+/** 本地时区的某天中午：用本地构造器，跨时区跑也不会落到别的日期。 */
+const base = new Date(2026, 10, 23, 12, 0, 0).getTime()
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+/**
+ * 假世界：假时钟、假预算、假定时器、假 busy。
+ *
+ * 定时器按 id 记账，取消过的记在 `cancelled` 里：`fire(id)` 只在还在册时真的跑回调，
+ * 这样「touch 重挂」这类用例能验出旧表确实被清掉了，而不是「又挂了一个新的」。
+ */
+function fakeWorld(options = {}) {
+  const world = {
+    now: options.now ?? base,
+    budget: options.budget ?? { lastAt: 0, day: '', count: 0, failures: 0 },
+    busy: options.busy ?? false,
+    idleMs: options.idleMs ?? 10 * MINUTE,
+    everyMs: options.everyMs ?? 6 * HOUR,
+    maxPerDay: options.maxPerDay ?? 4,
+    timers: new Map(),
+    cancelled: new Set(),
+    nextTimerId: 1,
+    fired: 0,
+  }
+  world.setTimer = (callback, ms) => {
+    const id = world.nextTimerId
+    world.nextTimerId += 1
+    world.timers.set(id, { callback, ms })
+    return id
+  }
+  world.clearTimer = (id) => {
+    world.cancelled.add(id)
+    world.timers.delete(id)
+  }
+  /** 触发一个挂着的计时器（模拟到点）。 */
+  world.fire = (id) => {
+    if (world.cancelled.has(id)) return
+    const row = world.timers.get(id)
+    if (row === undefined) return
+    world.timers.delete(id)
+    row.callback()
+  }
+  /** 当前挂着的第一个计时器 id（没有就返回 null）。 */
+  world.armed = () => (world.timers.size === 0 ? null : [...world.timers.keys()][0])
+  world.scheduler = new DreamScheduler({
+    idleMs: () => world.idleMs,
+    everyMs: () => world.everyMs,
+    maxPerDay: () => world.maxPerDay,
+    now: () => world.now,
+    read: () => ({ ...world.budget }),
+    write: (budget) => {
+      world.budget = { ...budget }
+    },
+    onFire: () => {
+      world.fired += 1
+    },
+    isBusy: () => world.busy,
+    setTimer: world.setTimer,
+    clearTimer: world.clearTimer,
+  })
+  return world
+}
+
+test('起表挂一个空闲计时器；touch 清掉旧表重挂', () => {
+  const world = fakeWorld()
+  world.scheduler.start()
+  const first = world.armed()
+  ok(first !== null, 'start() 之后应该挂上一个计时器')
+  eq(world.timers.get(first).ms, world.idleMs, '计时器时长就是 idleMs')
+  world.scheduler.touch()
+  const second = world.armed()
+  ok(second !== first, 'touch() 之后应该换成一个新的计时器')
+  ok(world.cancelled.has(first), '旧计时器必须被取消（否则会有两个表同时到点）')
+  eq(world.timers.size, 1, '任何时刻只许挂一个计时器')
+  world.fire(first)
+  eq(world.fired, 0, '被取消的旧表到点也不该真跑一轮')
+  world.fire(second)
+  eq(world.fired, 1, '新表到点、过闸之后真跑一轮')
+  passed += 1
+})
+
+test('到点跑完不重排：等下一次用户活动（touch）再起表', () => {
+  const world = fakeWorld()
+  world.scheduler.start()
+  world.fire(world.armed())
+  eq(world.fired, 1, '第一拍到点时跑了一轮')
+  eq(world.timers.size, 0, '跑完不该自己再排下一拍（否则变成每 idleMs 空转一次）')
+  world.scheduler.touch()
+  eq(world.timers.size, 1, '下一次用户活动重新起表')
+  passed += 1
+})
+
+test('stop() 停表：之后旧表到点不跑，也不再挂表', () => {
+  const world = fakeWorld()
+  world.scheduler.start()
+  const armed = world.armed()
+  world.scheduler.stop()
+  eq(world.timers.size, 0, 'stop() 要把挂着的表清掉')
+  world.fire(armed)
+  eq(world.fired, 0, '停表之后旧表到点也不该跑')
+  world.scheduler.touch()
+  eq(world.timers.size, 0, '停表之后 touch 不该重新起表（插件已卸载）')
+  passed += 1
+})
+
+test('闸门一 busy：有会话在跑就不做梦', () => {
+  const world = fakeWorld({ busy: true })
+  const gate = world.scheduler.canRun(true)
+  eq(gate.ok, false, '忙的时候闸门必须拒')
+  ok(gate.reason.includes('正在跑'), '拒绝理由要说清是「有人在跑」')
+  world.scheduler.start()
+  world.fire(world.armed())
+  eq(world.fired, 0, '忙的时候到点也不该真跑')
+  passed += 1
+})
+
+test('闸门二 间隔：距上次不到 everyMs 就跳过，过了就放行', () => {
+  const world = fakeWorld()
+  world.budget = { lastAt: world.now - HOUR, day: localDayKey(world.now), count: 1, failures: 0 }
+  const denied = world.scheduler.canRun(false)
+  eq(denied.ok, false, '刚做完一小时（间隔六小时）应该拒')
+  ok(denied.reason.includes('6 小时'), '拒绝理由要说清间隔是多少')
+  world.budget = { ...world.budget, lastAt: world.now - 7 * HOUR }
+  eq(world.scheduler.canRun(false).ok, true, '超过六小时就放行')
+  passed += 1
+})
+
+test('闸门三 跨天重置：昨天的轮数与失败数不算今天的', () => {
+  const world = fakeWorld()
+  world.budget = { lastAt: 0, day: '2020-01-01', count: 4, failures: 2 }
+  const gate = world.scheduler.canRun(false)
+  eq(gate.ok, true, '跨天之后当日上限与熔断都要清零')
+  world.scheduler.settle('done')
+  eq(world.budget.day, localDayKey(world.now), '跨天后的账要写成今天的日期')
+  eq(world.budget.count, 1, '今天第一轮记成 1')
+  eq(world.budget.failures, 0, '跨天之后连续失败清零')
+  passed += 1
+})
+
+test('闸门四 当日上限：当天跑满 maxPerDay 轮就跳过', () => {
+  const world = fakeWorld()
+  const today = localDayKey(world.now)
+  world.budget = { lastAt: 0, day: today, count: 3, failures: 0 }
+  eq(world.scheduler.canRun(false).ok, true, '只跑了 3 轮（上限 4）还该放行')
+  world.budget = { ...world.budget, count: 4 }
+  const gate = world.scheduler.canRun(false)
+  eq(gate.ok, false, '跑满 4 轮之后当天不再跑')
+  ok(gate.reason.includes('4'), '拒绝理由要带上限数字')
+  passed += 1
+})
+
+test('闸门五 连续失败熔断：失败满两轮当天不再跑，手工也不强跑', () => {
+  const world = fakeWorld()
+  const today = localDayKey(world.now)
+  world.budget = { lastAt: 0, day: today, count: 0, failures: DREAM_FUSE_FAILURES - 1 }
+  eq(world.scheduler.canRun(false).ok, true, '只失败 1 轮（阈值 2）还该放行')
+  world.budget = { ...world.budget, failures: DREAM_FUSE_FAILURES }
+  eq(world.scheduler.canRun(false).ok, false, '失败满两轮自动节拍熔断')
+  eq(world.scheduler.canRunNow(false).ok, false, '手工 /dream now 也受熔断约束')
+  passed += 1
+})
+
+test('手工 /dream now 绕过节拍：间隔与当日上限都跳过', () => {
+  const world = fakeWorld()
+  const today = localDayKey(world.now)
+  world.budget = { lastAt: world.now, day: today, count: world.maxPerDay, failures: 0 }
+  eq(world.scheduler.canRun(false).ok, false, '自动节拍：刚跑完且当天满额，应该拒')
+  eq(world.scheduler.canRunNow(false).ok, true, '手工：绕过节拍（间隔与当日上限）应该放行')
+  eq(world.scheduler.canRunNow(true).ok, false, '手工也躲不开 busy')
+  passed += 1
+})
+
+test('记账：done 加轮数清零失败，failed 叠失败，aborted 什么都不改', () => {
+  const world = fakeWorld()
+  const today = localDayKey(world.now)
+  world.budget = { lastAt: world.now - 10 * HOUR, day: today, count: 2, failures: DREAM_FUSE_FAILURES - 1 }
+  world.scheduler.settle('done')
+  eq(world.budget.count, 3, 'done：当日轮数 +1')
+  eq(world.budget.failures, 0, 'done：连续失败清零')
+  eq(world.budget.lastAt, world.now, 'done：上次跑完的时刻更新')
+
+  world.budget = { ...world.budget, lastAt: world.now - 10 * HOUR, count: 3, failures: 0 }
+  world.scheduler.settle('failed')
+  eq(world.budget.failures, 1, 'failed：连续失败 +1')
+  eq(world.budget.count, 3, 'failed：不算一轮做完')
+  world.scheduler.settle('failed')
+  eq(world.budget.failures, 2, '连续两轮失败')
+  eq(world.scheduler.canRun(false).ok, false, '两轮失败之后当天熔断')
+
+  world.budget = { lastAt: world.now - 10 * HOUR, day: today, count: 3, failures: 1 }
+  world.scheduler.settle('aborted')
+  eq(world.budget.lastAt, world.now - 10 * HOUR, 'aborted：上次跑完的时刻不动')
+  eq(world.budget.count, 3, 'aborted：不算轮次')
+  eq(world.budget.failures, 1, 'aborted：不算失败')
+  passed += 1
+})
+
+test('记账：skipped 只把间隔往后推，不占当日轮次', () => {
+  const world = fakeWorld()
+  const today = localDayKey(world.now)
+  world.budget = { lastAt: 0, day: today, count: 1, failures: 0 }
+  world.scheduler.settle('skipped')
+  eq(world.budget.lastAt, world.now, 'skipped：上次跑完的时刻要更新（否则空闲时反复重试）')
+  eq(world.budget.count, 1, 'skipped：不占当日轮次')
+  passed += 1
+})
+
+test('做梦指令里带着条目原文与四步做法', () => {
+  const brief = {
+    cwd: 'D:\\dsc',
+    sessionId: 'dream-1',
+    startedAt: base,
+    cells: [
+      { target: 'workspace', type: 'fact', text: '构建必须先 pnpm run build 再 check-core', chars: 30 },
+      { target: 'user', type: 'feedback', text: '用户要求所有回复用中文', chars: 12 },
+    ],
+  }
+  const system = dreamSystemPrompt(brief)
+  ok(system.includes('做梦器'), '系统提示要说明这一轮是做梦器在干活')
+  ok(system.includes('构建必须先 pnpm run build 再 check-core'), '系统提示要带条目原文（模型看的就是这些）')
+  ok(system.includes('用户要求所有回复用中文'), '每一条条目都要列出来')
+  ok(system.includes('D:\\dsc'), '系统提示要带工作区')
+  for (const step of ['回顾', '纠正', '抽象', '补料']) {
+    ok(system.includes(step), `四步做法要写清「${step}」`)
+  }
+  ok(system.includes('只准动'), '要明确只准动给出的条目')
+  ok(system.includes('不准新增条目'), 'M1 的做梦轮不新增条目（新增归主回合）')
+  const empty = dreamSystemPrompt({ ...brief, cells: [] })
+  ok(empty.includes('一条记忆都没有'), '没有条目时要明说，而不是留一段空白')
+  ok(dreamPrompt().includes('没东西可做'), '开工口令要给出「没东西可做就收工」的出口')
+  passed += 1
+})
+
+test('包声明：order 285、overridable、一行 insert、不带 settingsSection', () => {
+  eq(pkg.name, '@pneuma/memory-dream', '包名')
+  eq(pkg.pneuma.order, 285, 'order 取 285（memory 是 280，做梦要排在记忆之后）')
+  eq(pkg.pneuma.resolution, 'overridable', 'resolution 是 overridable')
+  eq(pkg.pneuma.title, '做梦器', '插件中心显示的中文名')
+  eq(pkg.pneuma.settingsSection, undefined, 'M1 不加设置分区')
+  eq(pkg.pneuma.bundle.patch, './cordis.patch.yml', '声明 patch 文件')
+  const rows = patch.split('\n').filter((line) => line.trim().startsWith('- id:'))
+  eq(rows.length, 1, 'cordis.patch.yml 恰好一条 insert 行')
+  ok(patch.includes("id: memory-dream"), '行 id 与目录名一致')
+  ok(patch.includes("name: '@pneuma/memory-dream'"), '行 name 等于包名')
+  passed += 1
+})
+
+after(() => {
+  console.log('断言 ' + String(asserts) + ' 条')
+  console.log('通过 ' + String(passed) + ' 项')
+})

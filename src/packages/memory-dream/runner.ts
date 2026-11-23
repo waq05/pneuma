@@ -1,0 +1,267 @@
+/**
+ * 一轮做梦的 runner：建一条临时会话 → 组装循环依赖 → 驱动模型 → 收尾。
+ *
+ * 为什么不复用主会话：`requestOnce` 每次把 `[system, ...session.messages]` 整份发给
+ * 模型，没有 `beforeRequest` 就没有压缩；复用一条会话跨轮追加，上下文会一路涨到爆窗。
+ * 所以**每轮新建一条 dream 会话**，跑完 `close()`，文件留在 `~/.dsc/memory/dreams/`。
+ *
+ * 会话文件为什么不在会话根目录：放在 `~/.dsc/memory/` 下面，天然不进会话列表、
+ * 也不进 `session_search` 的索引（索引只扫 `sessions/` 与几个归档目录）。
+ *
+ * 收尾的硬要求（写在这里，改的人别漏）：不管成功、跳过、被打断还是出错，都要
+ * `session.close()` + `memory.endDream()`。`endDream` 漏了，「做梦进行中」标记会一直挂着，
+ * 之后所有记忆写入都被当成做梦写入（用户再也收不到过期提醒）。
+ *
+ * @module dsc/plugins/memory-dream/runner
+ */
+import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import type { DreamBrief, DreamRecord } from '@pneuma/runtime/contract.js'
+import type { CoreEvent } from '@pneuma/runtime/core/events.js'
+import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
+import type { ToolGuardChain } from '@pneuma/runtime/core/tool-guards.js'
+import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
+import { dscPath } from '@pneuma/runtime/core/path-policy.js'
+import { errText } from '@pneuma/runtime/core/err-text.js'
+import { Session } from '@pneuma/runtime/core/session.js'
+import type { LlmService, MemoryService, ToolService } from '@pneuma/runtime/services/types.js'
+import { MiniAgent } from '@pneuma/session-core/loop.js'
+import { dreamPrompt, dreamSystemPrompt } from './prompt.js'
+
+/** dream 会话文件留最近多少条：更老的删掉，不做无上限的历史。 */
+export const DREAM_SESSION_FILES_KEEP = 30
+
+/** 做梦轮允许模型用的工具名。 */
+const DREAM_TOOL_ALLOW = new Set(['memory', 'wiki', 'session_search', 'read', 'grep'])
+
+/**
+ * 做梦守卫：只放行白名单，其余当场拒。
+ *
+ * 为什么在守卫里再拦一道、而 `tools()` 已经过滤过：模型可以凭空喊一个没给它的工具名
+ * （照历史习惯），不拦就会真的去执行。`observe` 原样返回——做梦结果不回显给用户，
+ * 没有遮红的需要。
+ */
+const dreamGuards: ToolGuardChain = {
+  async gate({ toolName }) {
+    if (DREAM_TOOL_ALLOW.has(toolName)) return { action: 'pass' }
+    return { action: 'deny', reason: `做梦轮只用 ${[...DREAM_TOOL_ALLOW].join('、')}，不用 ${toolName}` }
+  },
+  observe(_toolName, text) {
+    return text
+  },
+}
+
+/** 做梦器要用到的服务面：只取真用到的几个方法（不把整个 Context 塞进来）。 */
+export interface DreamRunServices {
+  llm: Pick<LlmService, 'routeForSession' | 'stream' | 'providerOf' | 'modelOf'>
+  tools: Pick<ToolService, 'list'>
+  memory: Pick<MemoryService, 'beginDream' | 'endDream'>
+}
+
+/** 跑一轮做梦要的依赖。 */
+export interface DreamRunDeps {
+  /** 这一轮针对的工作区（dream 会话的 cwd，也是记忆 workspace 那一格的口径）。 */
+  cwd: string
+  services: DreamRunServices
+  /** 单轮最多几次模型请求：到数就 `cancel()`，按打断收尾。 */
+  maxTurns: number
+  /** 单轮墙钟上限（毫秒）：到点同样 `cancel()`。 */
+  maxMs: number
+  /** 现在（毫秒）；缺省 `Date.now`，探针可换假钟。 */
+  now?(): number
+  /** 这一轮 agent 建出来 / 收掉时的回调（插件据此在用户开口时打断）。 */
+  onAgent?(agent: MiniAgent | null): void
+  /** dream 会话文件目录；缺省 `~/.dsc/memory/dreams`。 */
+  dreamsDir?(): string
+}
+
+/** 一个能从外面 resolve 的 Promise（等 `turn/end`）。 */
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
+}
+
+/** 缺省的 dream 会话目录。 */
+function defaultDreamsDir(): string {
+  return dscPath('memory', 'dreams')
+}
+
+/**
+ * 工作目录折成能当文件名的一段：`D:\dsc` → `d-dsc`。
+ *
+ * 与 memory 包的 `workspaceKey` 同一个思路但不 import 它（功能包之间不许互相依赖）；
+ * 这里只用来给会话文件起名，不需要与记忆目录的键完全一致。
+ */
+function workspaceSlug(cwd: string): string {
+  const flat = cwd
+    .replace(/[\\/:_\s]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+  return flat === '' ? 'root' : flat.slice(0, 48)
+}
+
+/** 只留最近 keep 条 dream 会话文件；删不掉的不影响这一轮。 */
+function trimDreamFiles(dir: string, keep: number): void {
+  let names: string[]
+  try {
+    names = readdirSync(dir).filter((name) => name.endsWith('.jsonl'))
+  } catch {
+    return
+  }
+  if (names.length <= keep) return
+  const rows = names
+    .map((name) => {
+      try {
+        return { name, at: statSync(join(dir, name)).mtimeMs }
+      } catch {
+        return { name, at: 0 }
+      }
+    })
+    .sort((a, b) => b.at - a.at)
+  for (const row of rows.slice(keep)) {
+    try {
+      rmSync(join(dir, row.name), { force: true })
+    } catch {
+      // 删不掉就留着：多一份旧日志不碍事
+    }
+  }
+}
+
+/**
+ * 跑一轮做梦，返回这一轮的账（调用方负责把账写进 `.dreams.json`）。
+ *
+ * 永不抛错：开工就失败（建目录、拿写租约）也折成 `outcome: 'failed'` 的账交回去。
+ * 这样调用方的预算记账（`scheduler.settle`）只有一条路径。
+ */
+export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
+  const now = deps.now ?? Date.now
+  const startedAt = now()
+  const id = `${workspaceSlug(deps.cwd)}-${String(startedAt)}`
+  const dir = (deps.dreamsDir ?? defaultDreamsDir)()
+  const file = join(dir, `${id}.jsonl`)
+  const record: DreamRecord = {
+    id,
+    sessionId: id,
+    cwd: deps.cwd,
+    startedAt,
+    outcome: 'done',
+    ops: {},
+    requests: 0,
+  }
+  let session: Session | null = null
+  let agent: MiniAgent | null = null
+  let wallTimer: ReturnType<typeof setTimeout> | null = null
+  /** 「做梦进行中」标记置上了没有：只有置上了才需要清。 */
+  let dreaming = false
+
+  try {
+    // dream 会话文件不在会话根目录：目录得自己建。Session.create 内部马上要拿写租约
+    //（锁文件就在会话文件旁边），所以这一步必须在 create 之前（照 subagent/index.ts:1440）。
+    mkdirSync(dir, { recursive: true })
+    const dreamSession = Session.create(deps.cwd, file, { id })
+    session = dreamSession
+    const brief: DreamBrief = deps.services.memory.beginDream({ sessionId: id, cwd: deps.cwd })
+    dreaming = true
+    // M1 还没有候选集：一条记忆都没有时没有可维护的对象，直接跳过（不烧模型请求）。
+    if (brief.cells.length === 0) {
+      record.outcome = 'skipped'
+      return record
+    }
+
+    const finished = deferred<'completed' | 'aborted' | 'error'>()
+    const tools = (): ToolEntry[] => deps.services.tools.list().filter((tool) => DREAM_TOOL_ALLOW.has(tool.name))
+    // 每来一次 usage 自增请求数；到预算就打断。打断后循环走 `aborted` 收尾，
+    // 这一轮按「被打断」记账（不计失败）。
+    const cancel = (): void => {
+      try {
+        agent?.cancel()
+      } catch {
+        // 已收摊的 agent 再 cancel 是空操作，别让它顶掉收尾
+      }
+    }
+
+    agent = new MiniAgent(
+      {
+        route: () => deps.services.llm.routeForSession(dreamSession),
+        // 系统提示每轮现拼（一次请求内不变）：身份 + 四步做法 + 条目快照。
+        systemPrompt: () => ({ text: dreamSystemPrompt(brief), sections: [] }),
+        // 只看白名单：`tools.list()` 是全量注册表，这里手动投影（不走 visible()）。
+        tools,
+        guards: dreamGuards,
+        emit: (event: CoreEvent) => {
+          if (event.type === 'usage') {
+            record.requests += 1
+            record.inputTokens = (record.inputTokens ?? 0) + event.inputTokens
+            record.outputTokens = (record.outputTokens ?? 0) + event.outputTokens
+            // 做梦花的 token 也进 `~/.dsc/usage/`：成本要可见（`sid` 是 dream 会话 id，
+            // 与主会话分开，按 sid 过滤就能单看做梦的账）。
+            appendUsageRecord({
+              provider: deps.services.llm.providerOf(dreamSession),
+              model: deps.services.llm.modelOf(dreamSession),
+              i: event.inputTokens,
+              o: event.outputTokens,
+              ...(event.cacheHitTokens === undefined ? {} : { ch: event.cacheHitTokens }),
+              ...(event.cacheMissTokens === undefined ? {} : { cm: event.cacheMissTokens }),
+              sid: id,
+              ...(event.llmMs === undefined ? {} : { lm: event.llmMs }),
+              ...(event.ttftMs === undefined ? {} : { ft: event.ttftMs }),
+              ...(event.decodeMs === undefined ? {} : { d: event.decodeMs }),
+            })
+            if (record.requests >= deps.maxTurns) cancel()
+            return
+          }
+          if (event.type === 'tool/call') {
+            record.ops[event.name] = (record.ops[event.name] ?? 0) + 1
+            return
+          }
+          // 其余事件（message / delta / tool/result …）做梦不需要：不转发、不落界面。
+          if (event.type === 'turn/end') finished.resolve(event.reason)
+        },
+        // 与主 agent 同一条缝：端点声明什么协议由 llm 服务派发。
+        stream: (api, request, handlers) => deps.services.llm.stream(api, request, handlers),
+      },
+      dreamSession,
+    )
+    deps.onAgent?.(agent)
+    // 单轮墙钟上限：模型卡死时不能让「有 dream 在跑」的布尔锁一直挂着。
+    const timer = setTimeout(cancel, Math.max(1000, deps.maxMs))
+    timer.unref?.()
+    wallTimer = timer
+    agent.followup(dreamPrompt(), undefined, 'notice')
+    const reason = await finished.promise
+    record.outcome = reason === 'completed' ? 'done' : reason === 'aborted' ? 'aborted' : 'failed'
+    if (record.outcome === 'failed') record.error = '模型请求失败（端点或请求出错，明细在 dream 会话日志里）'
+  } catch (error) {
+    record.outcome = 'failed'
+    record.error = errText(error)
+  } finally {
+    // 顺序：先停 agent、再清标记、再关会话、最后清旧文件——任何一步抛错都不能挡住
+    // 后面的步骤（尤其是 endDream，漏了会污染之后每一轮记忆写入）。
+    try {
+      agent?.cancel()
+    } catch {
+      // 已经收摊
+    }
+    if (wallTimer !== null) clearTimeout(wallTimer)
+    deps.onAgent?.(null)
+    if (dreaming) {
+      try {
+        deps.services.memory.endDream()
+      } catch {
+        // 清标记失败也只能算了：下一轮 beginDream 会重新置
+      }
+    }
+    try {
+      session?.close()
+    } catch {
+      // 关会话失败（文件已被删）不影响这一轮的账
+    }
+    record.endedAt = now()
+    if (session?.persisted === true) record.file = file
+    trimDreamFiles(dir, DREAM_SESSION_FILES_KEEP)
+  }
+  return record
+}
