@@ -1435,23 +1435,51 @@ export function readEval(): Record<string, unknown> | null {
 }
 
 /**
- * 落本次评估的裸读数（供下次算增量）；写失败静默，不许把宿主搞崩。
+ * `.eval.json` 的等锁上限（M6 复审 P2-5）。
+ *
+ * 原注释说「拿不到锁就跳过这次落盘」，实际用的却是默认 2000ms——评估在回合末跑，真撞上
+ * 另一个宿主写台账时会**卡住会话两秒**，和「评估是保养」的定位不符。100ms 够等一次
+ * 毫秒级的读改写；等不到就承认没写，让下一轮评估再补（读数本来就是「上一次」的快照）。
+ */
+const EVAL_LOCK_TIMEOUT_MS = 100
+
+/** {@link writeEval} 的结果：落没落盘、为什么没落。调用方可以不理返回值，但原因不许藏起来。 */
+export interface EvalWriteResult {
+  /** 这次读数有没有写进 `.eval.json`。 */
+  ok: boolean
+  /** `ok:false` 时是给人看的原因（拿不到锁 / 写盘失败）；`ok:true` 是空串。 */
+  error: string
+}
+
+/**
+ * 落本次评估的裸读数（供下次算增量）；写失败不抛、不阻塞，不许把宿主搞崩。
  *
  * 跨进程与原子性（M6）：`.eval.json` 是全局一份，两个宿主同时评估会互相覆盖；整段写盘
  * 放在台账文件的锁里（复用 `memory-lock.ts`，同步 API），文件本身走 {@link writeFileAtomic}
  * 的 tmp + rename。拿不到锁就跳过这次落盘——评估是保养，不值得为它阻塞会话或覆盖别人的读数。
  *
+ * 等锁上限见 {@link EVAL_LOCK_TIMEOUT_MS}（M6 复审 P2-5：注释说跳过、代码却等 2 秒，改短）。
+ * 没落盘时返回 `ok:false` 与原因（「另一个进程正在写…本次没落盘」），不再静默吞掉。
+ *
  * 读侧（{@link readEval}）不加锁：rename 保证读到的要么是旧全文、要么是新全文，读不到
  * 半截；加读锁只会让「读上一次读数」在这段写锁窗口里白等，代价大于收益。
  */
-export function writeEval(readings: object): void {
-  withFileLock(evalFile(), () => {
-    try {
-      writeFileAtomic(evalFile(), JSON.stringify(readings))
-    } catch {
-      // 评估是保养：读数落不下不该影响对话
-    }
-  })
+export function writeEval(readings: object): EvalWriteResult {
+  const locked = withFileLock(
+    evalFile(),
+    () => {
+      try {
+        writeFileAtomic(evalFile(), JSON.stringify(readings))
+        return { ok: true, error: '' }
+      } catch (error) {
+        // 评估是保养：读数落不下不该影响对话，但要把原因交出去（调用方可以记进日志/读数）。
+        return { ok: false, error: `评估读数没落盘：${error instanceof Error ? error.message : String(error)}` }
+      }
+    },
+    { timeoutMs: EVAL_LOCK_TIMEOUT_MS },
+  )
+  if (!locked.ok) return { ok: false, error: '另一个进程正在写这份记忆文件，本次没落盘（评估是保养，下次评估再写）' }
+  return locked.value
 }
 
 // ── 保守整理（prune：只移进归档区，不删） ────────────────────────────────────────
