@@ -310,11 +310,12 @@ export const memoryPlugin: Plugin.Object = {
     const snapshots = new Map<string, SnapshotEntry>()
 
     /**
-     * 三格记忆文件的轻量指纹：每格只 `stat` 一次（最多 3 次），不读正文。
+     * 三格记忆文件的轻量指纹：每次取快照最多 3 次 `stat`（启用格子各一次），不读正文。
      *
-     * 为什么用 `mtimeMs + size`：外部编辑器改一行，两者至少变一个；比全文哈希便宜一个量级，
-     * 也不会把「每请求只做个 3 次 stat」的预算撑破。文件不存在记 `missing`——它后来被创建
-     * 出来时指纹自然从 `missing` 变成数字，同样会触发重建。
+     * 为什么用 `mtimeMs + size`：外部编辑器改一行，两者至少变一个；比全文哈希便宜一个量级。
+     * 文件不存在记 `missing`——它后来被创建出来时指纹自然从 `missing` 变成数字，同样会触发
+     * 重建。投影链每请求会派生两次（真请求 + invariant 重建），所以一次请求最多 6 次 stat；
+     * 仍是常数、也没有任何全量读，不随记忆条数增长。
      */
     function memoryStampOf(atCwd: string): string {
       const enabled = enabledCells()
