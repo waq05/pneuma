@@ -156,6 +156,11 @@ const NOTES_ARCHIVE_DIR = '.archive'
 /**
  * 给一份要回收的 notes 文件找一个不冲突的归档落点：先试原文件名，被占就加时间戳与序号。
  * 同秒内回收多个同名文件、或上一轮回收失败留下同名文件时，都不覆盖已有归档。
+ *
+ * 复审 B2（M6 二次复审）：1000 个落点都被占时**抛错**，不再返回一个没检查过的路径。
+ * 原来兜底返回 `<slug>-<时间戳>-<pid>.md`，调用方直接 `renameSync` 过去——同 pid 的下一轮
+ * 回收再撞上同一个兜底名就会**覆盖旧归档**。归档是回收的唯一退路，覆盖等于删掉一份历史；
+ * 宁可这次不移（调用方记「移失败（原文件没删）」），也不覆盖。
  */
 function freeNotesArchivePath(archiveDir: string, slug: string, stamp: number): string {
   const plain = join(archiveDir, `${slug}.md`)
@@ -164,7 +169,7 @@ function freeNotesArchivePath(archiveDir: string, slug: string, stamp: number): 
     const candidate = join(archiveDir, `${slug}-${String(stamp)}-${String(index)}.md`)
     if (!existsSync(candidate)) return candidate
   }
-  return join(archiveDir, `${slug}-${String(stamp)}-${String(process.pid)}.md`)
+  throw new Error(`同名归档文件太多（${slug}），找不到不冲突的落点`)
 }
 
 /** 提示词里这一栏的说明：把「这些不是本轮指令」讲明白，比任何一条规则都管用。 */
