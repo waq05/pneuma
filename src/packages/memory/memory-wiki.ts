@@ -9,15 +9,19 @@
  * 链接（links），正文写「怎么做 + 为什么」，索引只有「标题 + 一句话摘要」进请求尾部，
  * 细节按需 `read`。
  *
- * 宿主布局（与三格同一把工作区尺子 `workspaceKey(cwd)`）：
+ * 宿主布局（与三格同一把工作区尺子 `workspaceKey(cwd)`；短路径键额外带哈希后缀消歧，
+ * 旧键目录存在时继续用它做兼容读，见 {@link wikiDirOf}）：
  *
  * ```
  * ~/.dsc/memory/wiki/<工作区键>/
  *   index.md              # 注入与人工查看都用它；由最近一次工具动作重算
  *   <slug>.md             # 页面：行式 front matter + 正文
- *   .archive/<slug>.md    # 归档，只移不删
+ *   .archive/<slug>.md    # 归档，只移不删（含 90 天未读自动归档）
  *   .wiki.json            # 台账：读次数、最后读时刻、内容哈希、字节
  * ```
+ *
+ * 维护动作（M6）：`missingWikiLinks` 给死链清单；`archiveStaleWikiPages` 把「从未读过且
+ * 90 天没更新」的页分批搬进 `.archive/`；坏页重建的 `.bak` 只留最近几份（不再无限累积）。
  *
  * ## 三道刹车（默认关，先证明值钱）
  *
@@ -49,7 +53,7 @@
  * @module dsc/plugins/memory/memory-wiki
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { WikiPageInput, WikiPageView, WikiStat } from '../../contract/memory.js'
 import { dscPath } from '../../core/path-policy.js'
@@ -86,6 +90,18 @@ export const WIKI_CANDIDATES_ON_FULL = 3
 
 /** 台账最多记多少页：超了按最后读时刻淘汰，不让一个 JSON 无界长。 */
 export const WIKI_LEDGER_MAX = 500
+
+/** 坏页重建留下的 `.bak` 最多留几份（同一页）：再多只是磁盘账上看不见的垃圾。 */
+export const WIKI_BAK_KEEP = 3
+
+/** 90 天没被读过就自动归档的阈值（M6-B3b）。 */
+export const WIKI_AUTO_ARCHIVE_AGE_MS = 90 * 24 * 60 * 60 * 1000
+
+/** 自动归档单次最多搬几页：一次清空太多会让注入索引突然变脸，剩下的留给下一轮。 */
+export const WIKI_AUTO_ARCHIVE_LIMIT = 3
+
+/** `wiki missing` 最多列几条死链：再多让调用方先补前几条。 */
+export const WIKI_MISSING_LIMIT = 20
 
 /** 行式 front matter 的边界行。 */
 const FRONT_MATTER = '---'
@@ -167,12 +183,16 @@ export interface WikiIndexInfo {
 // ── 路径 ─────────────────────────────────────────────────────────────────────
 
 /**
- * 把工作目录折成一个能当目录名的键。
+ * 把工作目录折成一个能当目录名的**旧键**（M4 起的历史口径）。
  *
  * **与 `memory.ts` 的 `workspaceKey` 逐字同口径**（那边是同一个工作区的 `.pending.json`
  * 与 `workspace` 那格用的尺子）。为什么复制而不是 import：M5 起 `memory.ts` 要 import 本
  * 文件拿 `wikiFileOf`，本文件再反向 import 就成环。改口径时两边一起改，`wiki.spec.ts` 里
  * 有一条用例拿 `memory.ts` 的实现对齐。
+ *
+ * 注意这只是**兼容用的旧键**：短路径（flat 长度 ≤ 48）会折叠碰撞（`D:\a_b` 与 `D:\a\b`
+ * 都得到 `d-a-b`，§15.4 第 8 条），所以实际目录用 {@link wikiDirOf} 的消歧键，旧键目录
+ * 只在兼容读时使用（见那里的注释）。
  */
 function workspaceKeyOf(cwd: string): string {
   const full = resolve(cwd)
@@ -184,14 +204,49 @@ function workspaceKeyOf(cwd: string): string {
   return `${flat.slice(0, 48)}-${createHash('sha1').update(full.toLowerCase()).digest('hex').slice(0, 8)}`
 }
 
+/**
+ * 工作区目录的消歧键（M6-B3d）：旧键 + 短哈希后缀。
+ *
+ * 为什么只给短键加后缀：长路径的旧键本身已经带了「路径 sha1 前 8 位」，碰撞概率可忽略；
+ * 短键是裸的折叠结果，`D:\a_b` / `D:\a\b` / `D:\a b` 会落到同一个目录。加 8 位哈希后
+ * 新工作区各自一个目录。旧键保持不变，`wiki.spec.ts` 那条「与 memory.ts 同口径」的用例
+ * 钉的是长路径（测试 cwd 都在临时目录里、长度 > 48），因此不会因为这条改动而漂。
+ */
+function uniqueWorkspaceKeyOf(cwd: string): string {
+  const legacy = workspaceKeyOf(cwd)
+  const full = resolve(cwd)
+  const flat = full
+    .replace(/[:\\/_\s]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+  if (flat === '') return legacy
+  const hash = createHash('sha1').update(full.toLowerCase()).digest('hex').slice(0, 8)
+  if (flat.length <= 48) return `${flat}-${hash}`
+  return legacy
+}
+
 /** 知识库根目录（`~/.dsc/memory/wiki`）。 */
 export function wikiRoot(): string {
   return join(dscPath('memory'), 'wiki')
 }
 
-/** 某个工作区的知识库目录（`wiki/<workspaceKey(cwd)>`）。 */
+/**
+ * 某个工作区的知识库目录（`wiki/<工作区键>`）。
+ *
+ * 短路径用带哈希后缀的消歧键；但**旧键目录存在时继续用它**（M6-B3d 兼容承诺）：
+ * 升级前建好的知识库必须还能读、还能接着写，不能因为换键把用户的页「读丢」。代价是
+ * 已经存在的折叠碰撞（两个旧工作区共享一个旧目录）这一轮不自动拆开——拆开等于迁移，
+ * 要动用户数据，留给以后有明确迁移脚本时再做（写进报告的风险项）。
+ *
+ * 解析顺序：消歧键目录存在 → 用它；否则旧键目录存在 → 用旧键（兼容）；都没有 → 消歧键。
+ */
 export function wikiDirOf(cwd: string): string {
-  return join(wikiRoot(), workspaceKeyOf(cwd))
+  const legacy = workspaceKeyOf(cwd)
+  const unique = uniqueWorkspaceKeyOf(cwd)
+  if (legacy === unique) return join(wikiRoot(), legacy)
+  if (existsSync(join(wikiRoot(), unique))) return join(wikiRoot(), unique)
+  if (existsSync(join(wikiRoot(), legacy))) return join(wikiRoot(), legacy)
+  return join(wikiRoot(), unique)
 }
 
 /** 某个 slug 对应的页面文件路径。调用方先用 {@link isWikiSlug} 校验，别拿它做路径拼接校验。 */
@@ -668,6 +723,47 @@ export function listWikiPages(cwd: string): WikiPageView[] {
   return scanPages(cwd).pages
 }
 
+/** 一条「被引用但页不存在」的死链。 */
+export interface WikiMissingLink {
+  /** 被 links 引用、但按 `readWikiPage` 同口径读不出来的页 slug。 */
+  slug: string
+  /** 引用它的页面（按 slug 升序、去重）。 */
+  referencedBy: string[]
+}
+
+/**
+ * 死链清单（M6-B3）：列出「被别的页 `links` 引用、但页不存在」的 slug，按引用次数降序。
+ *
+ * 为什么只读、不做修复：页可能是有意先占位的（打算以后建），自动建空页只会造坏页；
+ * 给做梦轮一张「最该补的几张」清单，让它自己决定补页还是删 links 更稳。
+ * 坏页的 links 看不到（front matter 解析失败），所以坏页不会出现在 `referencedBy` 里。
+ *
+ * @param limit - 最多返回几条（默认 {@link WIKI_MISSING_LIMIT}）。
+ */
+export function missingWikiLinks(cwd: string, limit: number = WIKI_MISSING_LIMIT): WikiMissingLink[] {
+  const pages = listWikiPages(cwd)
+  const existing = new Set(pages.map((page) => page.slug))
+  const refs = new Map<string, Set<string>>()
+  for (const page of pages) {
+    for (const link of page.links) {
+      if (existing.has(link)) continue
+      const by = refs.get(link) ?? new Set<string>()
+      by.add(page.slug)
+      refs.set(link, by)
+    }
+  }
+  const rows = [...refs.entries()].map(([slug, by]) => ({
+    slug,
+    referencedBy: [...by].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  }))
+  rows.sort(
+    (a, b) =>
+      b.referencedBy.length - a.referencedBy.length || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0),
+  )
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : WIKI_MISSING_LIMIT
+  return rows.slice(0, max)
+}
+
 // ── 索引 ─────────────────────────────────────────────────────────────────────
 
 /** 一页在索引里的那一行（工具、注入、做梦提示词共用一条口径）。 */
@@ -788,9 +884,46 @@ function backupBrokenPage(file: string, raw: string): string {
   }
   try {
     writeFileSync(target, raw, 'utf8')
-    return target
   } catch {
     return ''
+  }
+  trimBrokenBackups(file)
+  return target
+}
+
+/**
+ * 坏页 `.bak` 只留最近几份（M6-B3c）。
+ *
+ * 以前每次坏页重建都写一份 `<页>.md.bak.<毫秒>`，没有回收路径、不计入总量刹车、也不进
+ * `stat`（`scanPages` 只认 `.md` 结尾）——外部反复改坏 + 做梦反复重建会让它无限长
+ * （§15.4 第 16 条）。这里保留「毫秒命名 + 上限」方案（不改成固定单份：保留几版旧原文比
+ * 只留最后一版安全，磁盘成本又可算）。清理失败只吞掉：备份本身已经写成，回收只是维护。
+ */
+function trimBrokenBackups(file: string): void {
+  const dir = dirname(file)
+  const prefix = `${basename(file)}.bak.`
+  const stale: Array<{ name: string; at: number }> = []
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(prefix)) continue
+      try {
+        stale.push({ name, at: statSync(join(dir, name)).mtimeMs })
+      } catch {
+        // 读不到 mtime 的当不存在（不删它，也不参与排序）
+      }
+    }
+  } catch {
+    return
+  }
+  if (stale.length <= WIKI_BAK_KEEP) return
+  // 新的在前，超出上限的（最老的几份）删掉；同毫秒并列时按文件名兜底，保证结果确定。
+  stale.sort((a, b) => b.at - a.at || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
+  for (const item of stale.slice(WIKI_BAK_KEEP)) {
+    try {
+      rmSync(join(dir, item.name), { force: true })
+    } catch {
+      // 删不掉只是多留一份旧副本，不影响这次重建
+    }
   }
 }
 
@@ -1077,6 +1210,82 @@ export function archiveWikiPage(cwd: string, slug: string, now: number): WikiArc
   }
   rebuildWikiIndex(cwd)
   return { ok: true, archivePath: target }
+}
+
+// ── 90 天未读自动归档（M6-B3b）──────────────────────────────────────────────
+
+/** 一次自动归档的结果：成功了哪几页、几页失败（失败不改任何东西，只记数）。 */
+export interface WikiAutoArchiveResult {
+  /** 真的移进 `.archive/` 的页 slug（按归档顺序）。 */
+  archived: string[]
+  /** 归档失败的页数（只记不炸，下一次还会再试）。 */
+  failed: number
+}
+
+/**
+ * 一页的「有效更新时间」（自动归档的陈旧判据）。
+ *
+ * 优先用台账里的写入时刻（工具写页会记）；手抄/外部放进来的页台账里没有记录，退而用
+ * front matter 的 `updated` 日期（UTC 零点）；再读不出来才退文件 mtime。三个来源都拿不到
+ * 就当「不知道多旧」= 永远不自动归档（宁可少收，不许误收）。
+ */
+function updatedTimeOf(page: WikiPageView, row: WikiLedgerEntry | undefined, file: string): number {
+  if (row !== undefined && row.updatedAt > 0) return row.updatedAt
+  if (page.updated !== '') {
+    const stamp = Date.parse(`${page.updated}T00:00:00Z`)
+    if (Number.isFinite(stamp)) return stamp
+  }
+  try {
+    return statSync(file).mtimeMs
+  } catch {
+    return Number.NaN
+  }
+}
+
+/**
+ * 把「从未读过、且 `updated` 超过 90 天」的页自动移进 `.archive/`（M6-B3b，§16.4 第 10 条）。
+ *
+ * 为什么挑「从未读过」：读过的页至少说明有人要过它，贸然归档会把还在用的页从索引里摘掉；
+ * 从没读过的 90 天旧页更可能是建完就忘的废话。为什么有上限（默认 3 页）：一次清掉半库
+ * 会让尾部注入的索引突然变脸，分几轮收更稳。失败只记数、不抛：调用方是做梦开始与
+ * `/memory wiki stat`，维护动作不该把这两条路弄挂。
+ *
+ * 归档复用 {@link archiveWikiPage}：只移不删、台账摘掉、索引重算都是同一套口径。
+ *
+ * @param now - 判定基准时刻（毫秒；做梦/命令都可以传自己的时钟）。
+ * @param limit - 单次最多归档几页。
+ */
+export function archiveStaleWikiPages(
+  cwd: string,
+  now: number,
+  limit: number = WIKI_AUTO_ARCHIVE_LIMIT,
+): WikiAutoArchiveResult {
+  const at = Number.isFinite(now) ? now : Date.now()
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : WIKI_AUTO_ARCHIVE_LIMIT
+  const out: WikiAutoArchiveResult = { archived: [], failed: 0 }
+  if (max === 0) return out
+  const { pages } = scanPages(cwd)
+  if (pages.length === 0) return out
+  const ledger = readWikiLedger(cwd)
+  const threshold = at - WIKI_AUTO_ARCHIVE_AGE_MS
+  const stale = pages
+    .map((page) => {
+      const row = ledger.entries[page.slug]
+      const neverRead = row === undefined || (row.reads === 0 && row.lastReadAt === 0)
+      const updatedAt = updatedTimeOf(page, row, wikiFileOf(cwd, page.slug))
+      return { page, neverRead, updatedAt }
+    })
+    .filter((item) => item.neverRead && Number.isFinite(item.updatedAt) && item.updatedAt < threshold)
+    .sort(
+      (a, b) =>
+        a.updatedAt - b.updatedAt || (a.page.slug < b.page.slug ? -1 : a.page.slug > b.page.slug ? 1 : 0),
+    )
+  for (const item of stale.slice(0, max)) {
+    const result = archiveWikiPage(cwd, item.page.slug, at)
+    if (result.ok) out.archived.push(item.page.slug)
+    else out.failed += 1
+  }
+  return out
 }
 
 // ── 读数与读计数 ─────────────────────────────────────────────────────────────
