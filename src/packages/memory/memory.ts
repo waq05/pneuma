@@ -237,12 +237,19 @@ export function readCell(
   const known = lastKnown.get(filePath)
   let problem = ''
   if (known !== undefined && known !== disk) {
-    const backup = backupFile(filePath, text)
-    problem =
-      known === MISSING
-        ? `${TARGET_LABELS[target]}那格记忆文件被外面新建了${backup === '' ? '' : `，我们把它原样留了一份副本 ${backup}`}，这一轮先只读不写`
-        : `${TARGET_LABELS[target]}那格记忆文件被外面改动过${backup === '' ? '' : `，改动后的内容留了一份副本 ${backup}`}，这一轮先只读不写`
-    // 外面这份内容我们现在认了：下一轮以它为基准，不然每次读都报一遍
+    if (missing) {
+      // 文件被外面删掉了（P2-1 复审）。原来这里照样调 `backupFile(filePath, '')`：生成一份
+      // **空** .bak，回执却说「改动后的内容留了一份副本」——副本里什么都没有，是在撒谎。
+      // 删掉的文件我们已经没有内容可留，就照实说没有副本，让用户知道这次是真的丢了。
+      problem = `${TARGET_LABELS[target]}那格记忆文件被外面删掉了，原文件已不存在，没有可留的副本，这一轮先只读不写`
+    } else {
+      const backup = backupFile(filePath, text)
+      problem =
+        known === MISSING
+          ? `${TARGET_LABELS[target]}那格记忆文件被外面新建了${backup === '' ? '' : `，我们把它原样留了一份副本 ${backup}`}，这一轮先只读不写`
+          : `${TARGET_LABELS[target]}那格记忆文件被外面改动过${backup === '' ? '' : `，改动后的内容留了一份副本 ${backup}`}，这一轮先只读不写`
+    }
+    // 外面这份现状我们现在认了：下一轮以它为基准，不然每次读都报一遍
     lastKnown.set(filePath, disk)
   } else if (known === undefined) {
     lastKnown.set(filePath, disk)
@@ -294,6 +301,9 @@ function backupFile(filePath: string, text: string): string {
   try {
     mkdirSync(dirname(filePath), { recursive: true })
     const fromDisk = existsSync(filePath)
+    // P2-1（复审）：源文件已经不存在、调用方也没给出内容时别造一份空 .bak——那会被回执
+    // 说成「原样副本」，实际是个 0 字节文件。宁可不留，也不留假副本。
+    if (!fromDisk && text === '') return ''
     for (let index = 0; index < BACKUP_NAME_TRIES; index += 1) {
       const target = index === 0 ? base : `${base}-${String(index)}`
       try {
@@ -873,6 +883,18 @@ function applyLockedMemoryOperations(
       // 落盘之前再看一眼磁盘：读的时候没改，不代表写这一瞬也没改
       const now = existsSync(write.cell.filePath) ? fingerprint(readFileSync(write.cell.filePath, 'utf8')) : MISSING
       if (now !== (lastKnown.get(write.cell.filePath) ?? MISSING)) {
+        // P2-1（复审）：文件在我们读完之后被外面**删掉**了。原来这里照样
+        // `backupFile(filePath, write.text)`，把**计划中的新正文**写成 .bak、回执却说
+        // 「现状留了副本」——.bak 里是我们没敢写进去的那份，不是现状，用户照着它恢复会
+        // 恢复出一份幻影。原文件已不存在，没有现状可留，就不拿计划文本冒充。
+        if (!existsSync(write.cell.filePath)) {
+          return {
+            ok: false,
+            error: '写之前发现这份文件被外面删掉了（原文件已不存在，没有可留的副本），这次没写',
+            notes: [],
+            cells: targets.map((item) => readCell(item, cwd, limits)),
+          }
+        }
         const backup = backupFile(write.cell.filePath, write.text)
         return {
           ok: false,
