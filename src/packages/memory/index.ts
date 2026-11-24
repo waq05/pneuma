@@ -80,6 +80,7 @@ import { hostT } from '@pneuma/runtime/core/i18n.js'
 import { InjectionReportLedger } from '@pneuma/runtime/core/context-injection-report.js'
 import { contextInjectionPreview } from '@pneuma/runtime/contract.js'
 import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import type { ContextInjectionReporter } from '@pneuma/runtime/services/types.js'
@@ -284,11 +285,44 @@ export const memoryPlugin: Plugin.Object = {
       text: string
       /** 这份正文里**真的进了文本**的条目指纹（被预算挤掉的不在其中）。 */
       keys: string[]
+      /**
+       * 生成这份正文时三格记忆文件的指纹（`mtimeMs:size`，每格一项；关着的格子记 `-`）。
+       *
+       * 为什么要有它（M6-B1）：缓存只在 `rebuild()`（写入成功 / 会话切换 / 压缩 / 配置变化）
+       * 时清，用户直接用编辑器改 `MEMORY.md` 之后，下一次注入会一直用旧快照（§16.4 第 5 条）。
+       * 命中缓存时比一次指纹，变了就重建**这一个工作区**的正文；只 stat 不读正文，最多 3 次。
+       */
+      stamp: string
     }
     const snapshots = new Map<string, SnapshotEntry>()
 
-    function buildSnapshot(atCwd: string): SnapshotEntry {
-      if (!config.enabled) return { text: '', keys: [] }
+    /**
+     * 三格记忆文件的轻量指纹：每格只 `stat` 一次（最多 3 次），不读正文。
+     *
+     * 为什么用 `mtimeMs + size`：外部编辑器改一行，两者至少变一个；比全文哈希便宜一个量级，
+     * 也不会把「每请求只做个 3 次 stat」的预算撑破。文件不存在记 `missing`——它后来被创建
+     * 出来时指纹自然从 `missing` 变成数字，同样会触发重建。
+     */
+    function memoryStampOf(atCwd: string): string {
+      const enabled = enabledCells()
+      const parts: string[] = []
+      for (const target of MEMORY_TARGETS) {
+        if (!enabled[target]) {
+          parts.push('-')
+          continue
+        }
+        try {
+          const stat = statSync(memoryFileOf(target, atCwd))
+          parts.push(`${String(stat.mtimeMs)}:${String(stat.size)}`)
+        } catch {
+          parts.push('missing')
+        }
+      }
+      return parts.join('|')
+    }
+
+    function buildSnapshot(atCwd: string, stamp: string): SnapshotEntry {
+      if (!config.enabled) return { text: '', keys: [], stamp }
       // onIncluded 只对**真的进了提示词**的条目回调（被行数/字符预算挤掉的不回调），
       // 这样注入计数与最终注入文本一致。
       const included: string[] = []
@@ -297,14 +331,21 @@ export const memoryPlugin: Plugin.Object = {
         maxChars: config.maxIndexChars,
         onIncluded: (target, entry) => included.push(entryUsageKey(target, entry)),
       })
-      return { text, keys: [...new Set(included)] }
+      return { text, keys: [...new Set(included)], stamp }
     }
 
-    /** 某个工作区的注入正文：第一次现算，之后走缓存（同一请求的两次派生因此逐字一致）。 */
+    /**
+     * 某个工作区的注入正文：第一次现算，之后走缓存（同一请求的两次派生因此逐字一致）。
+     *
+     * 命中缓存前先比一次三格文件指纹：外部手改（编辑器 / 别的进程）会让快照失效，就地重建
+     * 这一个 cwd 的正文，别的 cwd 的缓存不动（B1）。写路径仍然走 `rebuild()` 全清。
+     */
     function snapshotFor(atCwd: string): SnapshotEntry {
+      if (!config.enabled) return { text: '', keys: [], stamp: '' }
+      const stamp = memoryStampOf(atCwd)
       const cached = snapshots.get(atCwd)
-      if (cached !== undefined) return cached
-      const built = buildSnapshot(atCwd)
+      if (cached !== undefined && cached.stamp === stamp) return cached
+      const built = buildSnapshot(atCwd, stamp)
       snapshots.set(atCwd, built)
       return built
     }
