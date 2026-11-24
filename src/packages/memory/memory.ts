@@ -1015,12 +1015,21 @@ function applyLockedMemoryOperations(
     // 现在把已落地的格子点名、把现状回读进 `cells`，并保留「记忆没能写进磁盘（<文件>）」这个
     // 既有短语（单测按它断言，用户也认这句）。
     const reason = error instanceof Error ? error.message : String(error)
-    const landed = writes.filter((write) => write.tmp === '').map((write) => TARGET_LABELS[write.target])
+    const landedWrites = writes.filter((write) => write.tmp === '')
+    const landed = landedWrites.map((write) => TARGET_LABELS[write.target])
     const pending = writes.filter((write) => write.tmp !== '').map((write) => TARGET_LABELS[write.target])
     const partial = landed.length === 0 ? '' : `；部分写入：${landed.join('、')} 已落地，${pending.join('、')} 失败（原因同上）`
+    // 复审 B1：归档排在写盘成功之后（见下面），半批失败时根本没走到归档那一步。已落地的格子
+    // 里删掉的条目**这次没补归档**——回执要说出来，免得用户/模型以为归档里能找到那几条。
+    // 口径不变：宁可少一份保险，也不留「没删成却被归档」的假档案。
+    const landedRemoved = landedWrites.some((write) => {
+      const nextEntries = new Set(planned.next.get(write.target) ?? [])
+      return write.cell.entries.some((entry) => !nextEntries.has(entry))
+    })
+    const archiveGap = landedRemoved ? '；已落地格子里删掉的条目这次没补归档' : ''
     return {
       ok: false,
-      error: `记忆没能写进磁盘（${basename(currentFile)}）：${reason}${partial}`,
+      error: `记忆没能写进磁盘（${basename(currentFile)}）：${reason}${partial}${archiveGap}`,
       notes: [],
       // 锁内可读：回读现状让模型当场看到哪几条已经变了（readCell 带外部改动检测，
       // 刚 rename 过的格子 lastKnown 已刷新，不会误报「被外面改过」）。
@@ -1040,7 +1049,8 @@ function applyLockedMemoryOperations(
   // 失败语义（写清楚，别假装是事务）：
   //   - 写盘整批失败（一个 rename 都没成）：完全不归档，磁盘上不会凭空多出档案；
   //   - 写盘半批失败（前面的格子已落地）：已落地格子删掉的条目这次也**不归档**——回执会
-  //     点名「部分写入：X 已落地」，用户能看出这是半批，别指望归档里找得到那几条；
+  //     点名「部分写入：X 已落地」并补一句「已落地格子里删掉的条目这次没补归档」（B1），
+  //     用户能看出这是半批，别指望归档里找得到那几条；
   //   - rename 全部成功、归档却因为锁被占/权限写不进去：条目已经删了、归档少了这几条，
   //     回执按 `archiveNoteOf` 如实说「删除已成功，但原条目没能写进归档」；
   //   - 进程崩在 rename 与归档之间会少一份归档。这几条都是「归档只是保险」口径下可接受的
