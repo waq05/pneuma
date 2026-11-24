@@ -15,7 +15,7 @@
  *      截断会让模型以为写进去了，下次读出来又是另一份，越改越乱。
  *   2. 一批 operations 要么全落盘要么全不落，额度只按最终状态算一次。
  *   3. 磁盘上的文件被外面改过（不是我们上次写的那份）时，先把现状备份成
- *      `.bak.<秒级时间戳>` 再拒绝这次写入。用户的编辑永远优先，工具不许闷头盖。
+ *      `.bak.<毫秒时间戳>` 再拒绝这次写入。用户的编辑永远优先，工具不许闷头盖。
  *   4. 跨进程（M5 审计 E2）：三格与台账的读改写都在 `memory-lock.ts` 的「mkdir 锁目录」里，
  *      锁粒度 = 单文件，多文件按 `MEMORY_TARGETS` 固定顺序取锁；拿不到锁就如实失败、
  *      不覆盖。进程内 `lastKnown` 指纹只认自己进程写的内容，跨进程靠这把锁。
@@ -23,7 +23,7 @@
  * @module dsc/core/memory
  */
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
@@ -182,6 +182,9 @@ const lastKnown = new Map<string, string>()
 /** 文件不存在时的指纹，用来跟「存在但内容为空」区分开。 */
 const MISSING = ' missing'
 
+/** 备份文件名撞名时最多顺延多少个后缀（同毫秒内几千次备份才可能撞满，够用且不会空转）。 */
+const BACKUP_NAME_TRIES = 1000
+
 function fingerprint(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
@@ -267,16 +270,32 @@ export function readEntriesQuiet(target: MemoryTarget, cwd: string): string[] {
  *
  * 只复制不搬走：用户正在编辑的那个文件必须留在原地，工具没有资格替他把文件挪掉。
  *
+ * 命名（M6，旧账 5a）：`<文件>.bak.<毫秒>`，同一毫秒再撞就追加 `-1`、`-2`……原来精确到秒，
+ * 同一秒内的第二次备份会把第一份覆盖掉，等于少留一版用户编辑。用 `COPYFILE_EXCL` /
+ * `wx` 建文件，让「判空 + 落盘」一步完成：两个进程抢同一个名字时只有一个能建出来，
+ * 另一个顺延到下一个后缀，不会互相覆盖。
+ *
  * @param filePath - 要留副本的文件。
  * @param text - 调用方已经读到的内容；文件读不出来时用它当副本内容。
  */
 function backupFile(filePath: string, text: string): string {
-  const backup = `${filePath}.bak.${String(Math.floor(Date.now() / 1000))}`
+  const base = `${filePath}.bak.${String(Date.now())}`
   try {
     mkdirSync(dirname(filePath), { recursive: true })
-    if (existsSync(filePath)) copyFileSync(filePath, backup)
-    else writeFileSync(backup, text, 'utf8')
-    return basename(backup)
+    const fromDisk = existsSync(filePath)
+    for (let index = 0; index < BACKUP_NAME_TRIES; index += 1) {
+      const target = index === 0 ? base : `${base}-${String(index)}`
+      try {
+        if (fromDisk) copyFileSync(filePath, target, constants.COPYFILE_EXCL)
+        else writeFileSync(target, text, { encoding: 'utf8', flag: 'wx' })
+        return basename(target)
+      } catch (error) {
+        // 只接「同名已经被占」这一种，别的错误（权限、源文件读不出来）走外层兜底
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+        throw error
+      }
+    }
+    return ''
   } catch {
     // 留不下副本也得继续往下走：副本是保险，不是这条规矩的全部
     return ''
