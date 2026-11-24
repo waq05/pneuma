@@ -23,7 +23,18 @@
  * @module dsc/core/memory
  */
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
@@ -226,12 +237,19 @@ export function readCell(
   const known = lastKnown.get(filePath)
   let problem = ''
   if (known !== undefined && known !== disk) {
-    const backup = backupFile(filePath, text)
-    problem =
-      known === MISSING
-        ? `${TARGET_LABELS[target]}那格记忆文件被外面新建了${backup === '' ? '' : `，我们把它原样留了一份副本 ${backup}`}，这一轮先只读不写`
-        : `${TARGET_LABELS[target]}那格记忆文件被外面改动过${backup === '' ? '' : `，改动后的内容留了一份副本 ${backup}`}，这一轮先只读不写`
-    // 外面这份内容我们现在认了：下一轮以它为基准，不然每次读都报一遍
+    if (missing) {
+      // 文件被外面删掉了（P2-1 复审）。原来这里照样调 `backupFile(filePath, '')`：生成一份
+      // **空** .bak，回执却说「改动后的内容留了一份副本」——副本里什么都没有，是在撒谎。
+      // 删掉的文件我们已经没有内容可留，就照实说没有副本，让用户知道这次是真的丢了。
+      problem = `${TARGET_LABELS[target]}那格记忆文件被外面删掉了，原文件已不存在，没有可留的副本，这一轮先只读不写`
+    } else {
+      const backup = backupFile(filePath, text)
+      problem =
+        known === MISSING
+          ? `${TARGET_LABELS[target]}那格记忆文件被外面新建了${backup === '' ? '' : `，我们把它原样留了一份副本 ${backup}`}，这一轮先只读不写`
+          : `${TARGET_LABELS[target]}那格记忆文件被外面改动过${backup === '' ? '' : `，改动后的内容留了一份副本 ${backup}`}，这一轮先只读不写`
+    }
+    // 外面这份现状我们现在认了：下一轮以它为基准，不然每次读都报一遍
     lastKnown.set(filePath, disk)
   } else if (known === undefined) {
     lastKnown.set(filePath, disk)
@@ -283,6 +301,9 @@ function backupFile(filePath: string, text: string): string {
   try {
     mkdirSync(dirname(filePath), { recursive: true })
     const fromDisk = existsSync(filePath)
+    // P2-1（复审）：源文件已经不存在、调用方也没给出内容时别造一份空 .bak——那会被回执
+    // 说成「原样副本」，实际是个 0 字节文件。宁可不留，也不留假副本。
+    if (!fromDisk && text === '') return ''
     for (let index = 0; index < BACKUP_NAME_TRIES; index += 1) {
       const target = index === 0 ? base : `${base}-${String(index)}`
       try {
@@ -299,6 +320,57 @@ function backupFile(filePath: string, text: string): string {
   } catch {
     // 留不下副本也得继续往下走：副本是保险，不是这条规矩的全部
     return ''
+  }
+}
+
+// ── 原子写盘 ───────────────────────────────────────────────────────────────────
+
+/**
+ * 目标文件已存在但不可写时抛错。
+ *
+ * 为什么要单独看一眼：`tmp + rename` 在 POSIX 上只要求**目录**可写，目标文件自己是 0444
+ * 也照样能被换掉；直接 `writeFileSync` 则会 EACCES。用户 `chmod 444` 一个记忆文件的意思
+ * 就是「别动它」，换成原子写之后得自己把这道门补回来（Windows 上 rename 到只读文件本来
+ * 就会失败，这里统一两边的口径）。
+ */
+function assertTargetWritable(filePath: string): void {
+  if (!existsSync(filePath)) return
+  accessSync(filePath, constants.W_OK)
+}
+
+/** 同目录临时文件名：带 pid + 毫秒 + 随机后缀，与目标同卷，`rename` 才是原子替换。 */
+function temporaryPathOf(filePath: string): string {
+  return `${filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * 原子写一个小文件：同目录临时文件写完再 `renameSync` 覆盖。
+ *
+ * 为什么不用直接 `writeFileSync`：写到一半被强杀会留半截 Markdown / JSON，下次读出来就是
+ * 坏的；同目录 rename 是原子的——读侧要么看到旧全文、要么看到新全文，没有中间态。
+ * 任何异常都先删临时文件再把错误抛给调用方（锁不是吞错的理由）。
+ *
+ * 用途（M6 复审 P1-1）：单文件写入全走这一条——清空一格（{@link clearCell}）、整理只留
+ * keep（{@link pruneCells} 的格子与归档两份）、追加归档（{@link appendArchive}）、评估读数
+ * （{@link writeEval}）。跨格批量写要「先全部写 tmp、再逐个 rename」，由
+ * {@link applyLockedMemoryOperations} 自己循环（临时文件名同样用 {@link temporaryPathOf}），
+ * 不用这一条是因为它一次只处理一个文件、给不了「全部就绪再替换」的两阶段。调用方都已经
+ * 持有目标文件的锁，这里**不加锁**（锁不可重入）。
+ */
+function writeFileAtomic(filePath: string, text: string): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  assertTargetWritable(filePath)
+  const tmp = temporaryPathOf(filePath)
+  try {
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, filePath)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
+    }
+    throw error
   }
 }
 
@@ -484,9 +556,42 @@ export interface DemotedEntry {
  * 为什么整批拒而不是悄悄允许：一旦同格出现两条逐字相同的条目，之后 `remove` / `replace`
  * 按正文定位时永远命中 ≥2 条，而两条没有「更具体」的写法可区分，整格只能用 clear 清空。
  * 所以要在写盘前拦住，并给一条模型/人能照做的出路。
+ *
+ * M6（复审 P2-7）：判重口径从「整行相等」改成「正文相等（{@link entryText}）」——
+ * 类型前缀不同的两条，台账键其实是同一个，见 {@link textTakenByOther}。
  */
 const DUPLICATE_REPLACE_ERROR =
   '改写后会与另一条记忆重复（同一条正文已经在了）。要么删掉重复的那条，要么把这条改成不同的说法。'
+
+/**
+ * `add` 进来的正文与同格另一条逐字相同（只是类型前缀不同也算）的拒绝话术。
+ *
+ * 为什么不能像 `add` 重复那样幂等放行：这一条的类型与被撞的那条不同，落盘后是两条
+ * 各自可见的条目，但它们共用同一份 usage / origin / verify 记账——不是「已经在了」，
+ * 而是「两条变成一笔账」。要么改说法，要么先删掉旧的。
+ */
+const DUPLICATE_ENTRY_TEXT_ERROR =
+  '这条记忆的正文与另一条逐字相同（类型前缀不同也算重复，因为使用记录、出处、核对记录都按正文记账）。要么删掉重复的那条，要么把这条改成不同的说法。'
+
+/**
+ * 一条新正文是不是已经挂在同格的另一条记忆上（不看类型前缀）。
+ *
+ * A4 扩展（M6 复审 P2-7）：`usage` / `origin` / `verify` 三份台账的键都按**正文**算
+ * （`entryUsageKey` 只拼 `entryText`，出处与核对记录同源），两条类型不同、正文逐字相同的
+ * 条目会共用同一份记账：删掉其中一条，另一条的引用次数、出处、核对记录跟着错位。
+ * 所以查重也必须按正文，而不是按「类型前缀 + 正文」整行比。
+ *
+ * 只对**这一批新进来的**正文查：盘上早就存在的同正文重复不动它，否则老数据能把整格锁死
+ * （连别的改写都做不了）。批内顺序天然覆盖：先 `add X` 再 `replace Y→X` 时 X 已在 list 里，
+ * 这里命中；反过来 `replace Y→X` 再 `add X` 由 add 的幂等分支接住（不会重复占额度）。
+ *
+ * @param list - 这一格当前的条目（含本批前面操作的结果）。
+ * @param position - 被替换那条的下标；`-1` 表示新增（没有要排除的位置）。
+ * @param text - 新正文（已 trim、已去掉类型前缀）。
+ */
+function textTakenByOther(list: readonly string[], position: number, text: string): boolean {
+  return list.some((entry, index) => index !== position && entryText(entry) === text)
+}
 
 /** 把一批操作套在现有条目上得到最终状态；不对就带原因回来。 */
 function planOperations(
@@ -530,6 +635,8 @@ function planOperations(
         notes.push('这一条已经在了，没重复记')
         continue
       }
+      // A4 扩展（M6 复审 P2-7）：正文相同、只是类型前缀不同 → 台账键会撞，整批拒。
+      if (textTakenByOther(list, -1, content)) return { ok: false, error: DUPLICATE_ENTRY_TEXT_ERROR }
       list.push(stored)
       notes.push('已记下')
       continue
@@ -601,8 +708,9 @@ function planOperations(
       }
       demotedSlugs.add(pointerKey)
       const pointerStored = formatEntry(op.type ?? entryType(list[index] as string), content)
-      // A4：指针行也是正文，跟另一条逐字相同同样会造出「无法再定位」的重复条目。
-      if (list.some((entry, position) => position !== index && entry === pointerStored)) {
+      // A4（指针行也是正文）：跟另一条正文逐字相同同样会造出「无法再定位」的重复条目。
+      // M6 起按正文（entryText）比，类型前缀不同也算——见 `textTakenByOther`。
+      if (textTakenByOther(list, index, content)) {
         return { ok: false, error: DUPLICATE_REPLACE_ERROR }
       }
       list[index] = pointerStored
@@ -631,7 +739,9 @@ function planOperations(
     // A4（M5 审计）：新正文与**另一条**逐字相同就整批拒。批内顺序天然覆盖：
     // 先 `add X` 再 `replace Y→X` 时 X 已经在 list 里，这里会命中；反过来
     // `replace Y→X` 再 `add X` 由 add 的幂等分支接住，是允许的。
-    if (list.some((entry, position) => position !== index && entry === replacement)) {
+    // M6（复审 P2-7）：按正文比而不是整行比——类型前缀不同、正文相同的两条会共用
+    // usage/origin/verify 的同一个键，删一条会连累另一条的账。
+    if (textTakenByOther(list, index, content)) {
       return { ok: false, error: DUPLICATE_REPLACE_ERROR }
     }
     list[index] = replacement
@@ -793,11 +903,11 @@ function applyLockedMemoryOperations(
 
   // M6：先把这一批「要改哪几格、各写成什么」算出来，再分三段做：
   //   1) 漂移复检全部前置——读的时候没改，不代表写这一瞬也没改，被外面改过就整批不写；
-  //   2) 归档（A2，见下方）；
-  //   3) 原子写：每格先写同目录临时文件，全部写成功后逐个 rename 覆盖。
+  //   2) 原子写：每格先写同目录临时文件，全部写成功后逐个 rename 覆盖；
+  //   3) 删除条目归档（A2）：写盘成功之后才追加进 `.archive.md`（复审 P2-2 调序，见下）。
   // 「先全部 tmp 再逐个 rename」把跨格半批的窗口压到只剩 rename 那几步——同目录 rename
   // 近似不会失败；但它仍不是事务：rename 之间进程被杀，前面几格已经落地，回不去。
-  // 这一点写在注释里，不假装是事务。
+  // 这一点写在注释里，不假装是事务；失败回执会把已落地的格子点名（见 catch）。
   const writes: PendingCellWrite[] = []
   for (const [target, list] of planned.next) {
     const cell = cells.get(target)
@@ -815,6 +925,18 @@ function applyLockedMemoryOperations(
       // 落盘之前再看一眼磁盘：读的时候没改，不代表写这一瞬也没改
       const now = existsSync(write.cell.filePath) ? fingerprint(readFileSync(write.cell.filePath, 'utf8')) : MISSING
       if (now !== (lastKnown.get(write.cell.filePath) ?? MISSING)) {
+        // P2-1（复审）：文件在我们读完之后被外面**删掉**了。原来这里照样
+        // `backupFile(filePath, write.text)`，把**计划中的新正文**写成 .bak、回执却说
+        // 「现状留了副本」——.bak 里是我们没敢写进去的那份，不是现状，用户照着它恢复会
+        // 恢复出一份幻影。原文件已不存在，没有现状可留，就不拿计划文本冒充。
+        if (!existsSync(write.cell.filePath)) {
+          return {
+            ok: false,
+            error: '写之前发现这份文件被外面删掉了（原文件已不存在，没有可留的副本），这次没写',
+            notes: [],
+            cells: targets.map((item) => readCell(item, cwd, limits)),
+          }
+        }
         const backup = backupFile(write.cell.filePath, write.text)
         return {
           ok: false,
@@ -826,15 +948,80 @@ function applyLockedMemoryOperations(
     }
   }
 
-  // A2（M6）：删除的条目在写盘之前先追加进同目录 `.archive.md`（`appendArchive` 自带归档
-  // 文件锁；此时格子锁仍持有，锁序与 `pruneCells` 一致：格子锁 → 归档锁。锁不可重入，所以
-  // 这里只调 appendArchive，不再套 apply*）。
+  // A2（M6）：删除的条目归档。**顺序在复审 P2-2 里调过：先写盘、成功后再归档**（见下面
+  // 写盘之后的注释与 `removedByTarget`）。这里只把「这一批打算删哪些条目」的概念说清：
+  // planOperations 的计划态（`planned.next`）与要写的那份文本同源，所以差集不会漏算/多算。
+
+  let currentFile = (writes[0] as PendingCellWrite).cell.filePath
+  /** 已经 rename 落地的格子。跨格半批失败时回执要按这份名单如实说「哪几格写进去了」。 */
+  const replaced: MemoryTarget[] = []
+  try {
+    for (const write of writes) {
+      currentFile = write.cell.filePath
+      mkdirSync(dirname(write.cell.filePath), { recursive: true })
+      // 临时文件与目标同目录、同卷，rename 才是原子替换（Windows 上 rename 到已存在文件
+      // 是覆盖语义）。P2-3（复审）：先把名字登记进清理列表、再写内容——写一半失败（磁盘满、
+      // 进程被杀）时清理循环才删得到它；原来的顺序是写成功后才登记，半截临时文件会永远
+      // 留在记忆目录里，既占空间又会被下次扫描当成脏数据。
+      write.tmp = temporaryPathOf(write.cell.filePath)
+      writeFileSync(write.tmp, write.text, 'utf8')
+    }
+    for (const write of writes) {
+      currentFile = write.cell.filePath
+      // 与 clearCell / pruneCells 同一道门（M6 P1-1）：tmp+rename 在 POSIX 上只看目录权限，
+      // 目标文件被用户 chmod 444 也照样能换掉；这里在替换前统一挡一次。
+      assertTargetWritable(write.cell.filePath)
+      renameSync(write.tmp, write.cell.filePath)
+      write.tmp = ''
+      replaced.push(write.target)
+      lastKnown.set(write.cell.filePath, fingerprint(write.text))
+    }
+  } catch (error) {
+    // 失败清理：还没 rename 的临时文件全部删掉；已经 rename 的格子回不去（见上面注释）。
+    for (const write of writes) {
+      if (write.tmp === '') continue
+      try {
+        rmSync(write.tmp, { force: true })
+      } catch {
+        // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
+      }
+    }
+    // 回执要诚实（复审 P1-2）：rename 是逐个做的，中途失败时**前面的格子已经换成新内容**。
+    // 原来一律回 `cells: []` 加「记忆没能写进磁盘」，模型会以为这批一个字节都没动、可以原样
+    // 重试；实际重试时盘上已是半批状态（比如某格删了条目、另一格没删），越重试越乱。
+    // 现在把已落地的格子点名、把现状回读进 `cells`，并保留「记忆没能写进磁盘（<文件>）」这个
+    // 既有短语（单测按它断言，用户也认这句）。
+    const reason = error instanceof Error ? error.message : String(error)
+    const landed = writes.filter((write) => write.tmp === '').map((write) => TARGET_LABELS[write.target])
+    const pending = writes.filter((write) => write.tmp !== '').map((write) => TARGET_LABELS[write.target])
+    const partial = landed.length === 0 ? '' : `；部分写入：${landed.join('、')} 已落地，${pending.join('、')} 失败（原因同上）`
+    return {
+      ok: false,
+      error: `记忆没能写进磁盘（${basename(currentFile)}）：${reason}${partial}`,
+      notes: [],
+      // 锁内可读：回读现状让模型当场看到哪几条已经变了（readCell 带外部改动检测，
+      // 刚 rename 过的格子 lastKnown 已刷新，不会误报「被外面改过」）。
+      cells: targets.map((target) => readCell(target, cwd, limits)),
+    }
+  }
+
+  // A2（M6，复审 P2-2 调序）：删除的条目在**三格都写盘成功之后**才追加进同目录 `.archive.md`。
   //
-  // 为什么挪进写事务：原来 index.ts 在落盘后按 pre/post 差集归档，跨了三把不同的锁——另一个
-  // 进程在「写盘 → 读差集」之间改同一格，差集就可能少算/多算。现在按 `planOperations` 的
-  // 计划态算（与要写的那份文本同源），归档结果跟着这次写一起回给调用方。
-  // 代价：归档在写盘之前，写盘失败时归档里可能多几条（归档只是保险、原文不会丢；失败会
-  // 如实返回 ok:false，不谎报「已归档」）。
+  // 为什么挪到写盘之后：原来先归档再写盘，写盘失败就会留下「没删成却被归档」的条目——
+  // 记忆文件里那条还在，归档里已经有它；用户重试一次，`.archive.md` 就多一份重复。
+  // 归档只是保险，把它排在「真正的删除」之后，失败时磁盘上不会出现凭空多出来的档案。
+  //
+  // 锁：此刻格子锁仍持有，`appendArchive` 自己拿归档文件锁，锁序固定「格子锁 → 归档锁」
+  // （与 `pruneCells` 一致），不新增锁层级；锁不可重入，所以这里只调 appendArchive。
+  //
+  // 失败语义（写清楚，别假装是事务）：
+  //   - 写盘整批失败（一个 rename 都没成）：完全不归档，磁盘上不会凭空多出档案；
+  //   - 写盘半批失败（前面的格子已落地）：已落地格子删掉的条目这次也**不归档**——回执会
+  //     点名「部分写入：X 已落地」，用户能看出这是半批，别指望归档里找得到那几条；
+  //   - rename 全部成功、归档却因为锁被占/权限写不进去：条目已经删了、归档少了这几条，
+  //     回执按 `archiveNoteOf` 如实说「删除已成功，但原条目没能写进归档」；
+  //   - 进程崩在 rename 与归档之间会少一份归档。这几条都是「归档只是保险」口径下可接受的
+  //     取舍：宁可少一份保险，也不留「没删成却被归档」的假档案。
   const removedByTarget = new Map<MemoryTarget, string[]>()
   for (const write of writes) {
     const nextEntries = new Set(planned.next.get(write.target) ?? [])
@@ -853,41 +1040,6 @@ function applyLockedMemoryOperations(
     }
   }
   const archiveNote = archiveNoteOf(archivedCount, archived, archiveFailed)
-
-  let currentFile = (writes[0] as PendingCellWrite).cell.filePath
-  try {
-    for (const write of writes) {
-      currentFile = write.cell.filePath
-      mkdirSync(dirname(write.cell.filePath), { recursive: true })
-      // 临时文件带 pid + 毫秒 + 随机后缀：与目标同目录、同卷，rename 才是原子替换
-      // （Windows 上 rename 到已存在文件是覆盖语义）。
-      const tmp = `${write.cell.filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
-      writeFileSync(tmp, write.text, 'utf8')
-      write.tmp = tmp
-    }
-    for (const write of writes) {
-      currentFile = write.cell.filePath
-      renameSync(write.tmp, write.cell.filePath)
-      write.tmp = ''
-      lastKnown.set(write.cell.filePath, fingerprint(write.text))
-    }
-  } catch (error) {
-    // 失败清理：还没 rename 的临时文件全部删掉；已经 rename 的格子回不去（见上面注释）。
-    for (const write of writes) {
-      if (write.tmp === '') continue
-      try {
-        rmSync(write.tmp, { force: true })
-      } catch {
-        // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
-      }
-    }
-    return {
-      ok: false,
-      error: `记忆没能写进磁盘（${basename(currentFile)}）：${error instanceof Error ? error.message : String(error)}`,
-      notes: [],
-      cells: [],
-    }
-  }
 
   const notes = archiveNote === '' ? planned.notes : [...planned.notes, archiveNote]
   return { ok: true, error: '', notes, cells: targets.map((target) => readCell(target, cwd, limits)) }
@@ -1101,6 +1253,10 @@ export function renderMemoryPrompt(
  * 跨进程（M5 审计 E2）：读现状、留副本、清空、更新指纹全在这一格的文件锁内；拿不到锁
  * 就回 `ok:false`，绝不把「另一个进程正在写的内容」一并清掉。
  *
+ * 原子写（M6 复审 P1-1）：清空也走 {@link writeFileAtomic}。原来这里直接 `writeFileSync('')`，
+ * 半途被强杀会留一个空文件——相当于「清空成功了、副本却可能没写完」；现在要么是旧全文、
+ * 要么是空文件，没有中间态。
+ *
  * @param target - 哪一格。
  * @param cwd - 当前会话的工作目录。
  * @param limits - 各格上限。
@@ -1120,7 +1276,7 @@ export function clearCell(
     if (cell.entries.length === 0 || cell.missing) return { ok: true, error: '', backup: '' }
     const backup = backupFile(cell.filePath, joinEntries(cell.entries))
     try {
-      writeFileSync(cell.filePath, '', 'utf8')
+      writeFileAtomic(cell.filePath, '')
       lastKnown.set(cell.filePath, fingerprint(''))
       return { ok: true, error: '', backup }
     } catch (error) {
@@ -1283,46 +1439,51 @@ export function readEval(): Record<string, unknown> | null {
 }
 
 /**
- * 原子写一个小文件：同目录临时文件写完再 `renameSync` 覆盖。
+ * `.eval.json` 的等锁上限（M6 复审 P2-5）。
  *
- * 为什么不用直接 `writeFileSync`：写到一半被强杀会留半截 JSON，下次读出来是坏的；同目录
- * rename 是原子的——读侧要么看到旧全文、要么看到新全文，没有中间态。任何异常都先删临时
- * 文件再把错误抛给调用方（锁不是吞错的理由）。
+ * 原注释说「拿不到锁就跳过这次落盘」，实际用的却是默认 2000ms——评估在回合末跑，真撞上
+ * 另一个宿主写台账时会**卡住会话两秒**，和「评估是保养」的定位不符。100ms 够等一次
+ * 毫秒级的读改写；等不到就承认没写，让下一轮评估再补（读数本来就是「上一次」的快照）。
  */
-function writeFileAtomic(filePath: string, text: string): void {
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
-  try {
-    writeFileSync(tmp, text, 'utf8')
-    renameSync(tmp, filePath)
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch {
-      // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
-    }
-    throw error
-  }
+const EVAL_LOCK_TIMEOUT_MS = 100
+
+/** {@link writeEval} 的结果：落没落盘、为什么没落。调用方可以不理返回值，但原因不许藏起来。 */
+export interface EvalWriteResult {
+  /** 这次读数有没有写进 `.eval.json`。 */
+  ok: boolean
+  /** `ok:false` 时是给人看的原因（拿不到锁 / 写盘失败）；`ok:true` 是空串。 */
+  error: string
 }
 
 /**
- * 落本次评估的裸读数（供下次算增量）；写失败静默，不许把宿主搞崩。
+ * 落本次评估的裸读数（供下次算增量）；写失败不抛、不阻塞，不许把宿主搞崩。
  *
  * 跨进程与原子性（M6）：`.eval.json` 是全局一份，两个宿主同时评估会互相覆盖；整段写盘
- * 放在台账文件的锁里（复用 `memory-lock.ts`，同步 API），文件本身 tmp + rename 原子替换。
- * 拿不到锁就跳过这次落盘——评估是保养，不值得为它阻塞会话或覆盖别人的读数。
+ * 放在台账文件的锁里（复用 `memory-lock.ts`，同步 API），文件本身走 {@link writeFileAtomic}
+ * 的 tmp + rename。拿不到锁就跳过这次落盘——评估是保养，不值得为它阻塞会话或覆盖别人的读数。
+ *
+ * 等锁上限见 {@link EVAL_LOCK_TIMEOUT_MS}（M6 复审 P2-5：注释说跳过、代码却等 2 秒，改短）。
+ * 没落盘时返回 `ok:false` 与原因（「另一个进程正在写…本次没落盘」），不再静默吞掉。
  *
  * 读侧（{@link readEval}）不加锁：rename 保证读到的要么是旧全文、要么是新全文，读不到
  * 半截；加读锁只会让「读上一次读数」在这段写锁窗口里白等，代价大于收益。
  */
-export function writeEval(readings: object): void {
-  withFileLock(evalFile(), () => {
-    try {
-      writeFileAtomic(evalFile(), JSON.stringify(readings))
-    } catch {
-      // 评估是保养：读数落不下不该影响对话
-    }
-  })
+export function writeEval(readings: object): EvalWriteResult {
+  const locked = withFileLock(
+    evalFile(),
+    () => {
+      try {
+        writeFileAtomic(evalFile(), JSON.stringify(readings))
+        return { ok: true, error: '' }
+      } catch (error) {
+        // 评估是保养：读数落不下不该影响对话，但要把原因交出去（调用方可以记进日志/读数）。
+        return { ok: false, error: `评估读数没落盘：${error instanceof Error ? error.message : String(error)}` }
+      }
+    },
+    { timeoutMs: EVAL_LOCK_TIMEOUT_MS },
+  )
+  if (!locked.ok) return { ok: false, error: '另一个进程正在写这份记忆文件，本次没落盘（评估是保养，下次评估再写）' }
+  return locked.value
 }
 
 // ── 保守整理（prune：只移进归档区，不删） ────────────────────────────────────────
@@ -1336,9 +1497,10 @@ export function archiveFileOf(target: MemoryTarget, cwd: string): string {
 /**
  * 把一批条目原样追加进这一格的 `.archive.md`（只移不删的同一份归档）。
  *
- * 用途：`applyLockedMemoryOperations` 在写盘之前按计划删除条目留档（A2：主回合、设置页、
- * 做梦轮都走这一条），以及 `pruneCells` 整理时留档。删掉的原条目在记忆文件里已经找不回来，
- * 归档是唯一的退路。
+ * 用途：`applyLockedMemoryOperations` 在写盘**成功之后**按计划删除条目留档（A2：主回合、
+ * 设置页、做梦轮都走这一条），以及 `pruneCells` 整理时留档。删掉的原条目在记忆文件里已经
+ * 找不回来，归档是唯一的退路，所以这里也走 {@link writeFileAtomic}：直写在半途失败会留下
+ * 半截归档，等于把唯一一份退路写坏（M6 复审 P1-1）。
  *
  * 跨进程（M5 审计 E2）：归档也是「读出现有 + 追加写回」，两个进程同时追加会丢一份，整段在
  * 归档文件的锁里。调用方若已持有格子锁，锁序固定为「格子锁 → 归档锁」（与 pruneCells 一致）。
@@ -1351,9 +1513,8 @@ export function appendArchive(target: MemoryTarget, cwd: string, entries: readon
   // 跨进程（M5 审计 E2）：归档也是「读出现有 + 追加写回」，两个进程同时追加会丢一份。
   const locked = withFileLock(archive, () => {
     try {
-      mkdirSync(dirname(archive), { recursive: true })
       const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-      writeFileSync(archive, joinEntries([...existing, ...entries]), 'utf8')
+      writeFileAtomic(archive, joinEntries([...existing, ...entries]))
       return true
     } catch {
       return false
@@ -1469,11 +1630,14 @@ export function pruneCells(
         continue
       }
       try {
-        mkdirSync(dirname(archive), { recursive: true })
+        // 原子写（M6 复审 P1-1）：归档与 keep 都走 tmp+rename。归档是删除的唯一退路，
+        // 写坏它就是少一版退路；keep 写到一半会留半截 Markdown。顺序仍是先归档再改格子：
+        // 万一改格子失败，归档里只是多几条（原文还在盘上），不会出现「格子删了、归档没有」。
         const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-        writeFileSync(archive, joinEntries([...existing, ...gone]), 'utf8')
-        writeFileSync(cell.filePath, joinEntries(keep), 'utf8')
-        lastKnown.set(cell.filePath, fingerprint(joinEntries(keep)))
+        writeFileAtomic(archive, joinEntries([...existing, ...gone]))
+        const kept = joinEntries(keep)
+        writeFileAtomic(cell.filePath, kept)
+        lastKnown.set(cell.filePath, fingerprint(kept))
         moved[target] = gone
         archivePaths[target] = archive
       } catch {
