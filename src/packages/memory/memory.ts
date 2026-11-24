@@ -851,11 +851,11 @@ function applyLockedMemoryOperations(
 
   // M6：先把这一批「要改哪几格、各写成什么」算出来，再分三段做：
   //   1) 漂移复检全部前置——读的时候没改，不代表写这一瞬也没改，被外面改过就整批不写；
-  //   2) 归档（A2，见下方）；
-  //   3) 原子写：每格先写同目录临时文件，全部写成功后逐个 rename 覆盖。
+  //   2) 原子写：每格先写同目录临时文件，全部写成功后逐个 rename 覆盖；
+  //   3) 删除条目归档（A2）：写盘成功之后才追加进 `.archive.md`（复审 P2-2 调序，见下）。
   // 「先全部 tmp 再逐个 rename」把跨格半批的窗口压到只剩 rename 那几步——同目录 rename
   // 近似不会失败；但它仍不是事务：rename 之间进程被杀，前面几格已经落地，回不去。
-  // 这一点写在注释里，不假装是事务。
+  // 这一点写在注释里，不假装是事务；失败回执会把已落地的格子点名（见 catch）。
   const writes: PendingCellWrite[] = []
   for (const [target, list] of planned.next) {
     const cell = cells.get(target)
@@ -884,33 +884,9 @@ function applyLockedMemoryOperations(
     }
   }
 
-  // A2（M6）：删除的条目在写盘之前先追加进同目录 `.archive.md`（`appendArchive` 自带归档
-  // 文件锁；此时格子锁仍持有，锁序与 `pruneCells` 一致：格子锁 → 归档锁。锁不可重入，所以
-  // 这里只调 appendArchive，不再套 apply*）。
-  //
-  // 为什么挪进写事务：原来 index.ts 在落盘后按 pre/post 差集归档，跨了三把不同的锁——另一个
-  // 进程在「写盘 → 读差集」之间改同一格，差集就可能少算/多算。现在按 `planOperations` 的
-  // 计划态算（与要写的那份文本同源），归档结果跟着这次写一起回给调用方。
-  // 代价：归档在写盘之前，写盘失败时归档里可能多几条（归档只是保险、原文不会丢；失败会
-  // 如实返回 ok:false，不谎报「已归档」）。
-  const removedByTarget = new Map<MemoryTarget, string[]>()
-  for (const write of writes) {
-    const nextEntries = new Set(planned.next.get(write.target) ?? [])
-    const removed = write.cell.entries.filter((entry) => !nextEntries.has(entry))
-    if (removed.length > 0) removedByTarget.set(write.target, removed)
-  }
-  const archived: MemoryTarget[] = []
-  const archiveFailed: MemoryTarget[] = []
-  let archivedCount = 0
-  for (const [target, removed] of removedByTarget) {
-    if (appendArchive(target, cwd, removed)) {
-      archived.push(target)
-      archivedCount += removed.length
-    } else {
-      archiveFailed.push(target)
-    }
-  }
-  const archiveNote = archiveNoteOf(archivedCount, archived, archiveFailed)
+  // A2（M6）：删除的条目归档。**顺序在复审 P2-2 里调过：先写盘、成功后再归档**（见下面
+  // 写盘之后的注释与 `removedByTarget`）。这里只把「这一批打算删哪些条目」的概念说清：
+  // planOperations 的计划态（`planned.next`）与要写的那份文本同源，所以差集不会漏算/多算。
 
   let currentFile = (writes[0] as PendingCellWrite).cell.filePath
   /** 已经 rename 落地的格子。跨格半批失败时回执要按这份名单如实说「哪几格写进去了」。 */
@@ -964,6 +940,42 @@ function applyLockedMemoryOperations(
       cells: targets.map((target) => readCell(target, cwd, limits)),
     }
   }
+
+  // A2（M6，复审 P2-2 调序）：删除的条目在**三格都写盘成功之后**才追加进同目录 `.archive.md`。
+  //
+  // 为什么挪到写盘之后：原来先归档再写盘，写盘失败就会留下「没删成却被归档」的条目——
+  // 记忆文件里那条还在，归档里已经有它；用户重试一次，`.archive.md` 就多一份重复。
+  // 归档只是保险，把它排在「真正的删除」之后，失败时磁盘上不会出现凭空多出来的档案。
+  //
+  // 锁：此刻格子锁仍持有，`appendArchive` 自己拿归档文件锁，锁序固定「格子锁 → 归档锁」
+  // （与 `pruneCells` 一致），不新增锁层级；锁不可重入，所以这里只调 appendArchive。
+  //
+  // 失败语义（写清楚，别假装是事务）：
+  //   - 写盘整批失败（一个 rename 都没成）：完全不归档，磁盘上不会凭空多出档案；
+  //   - 写盘半批失败（前面的格子已落地）：已落地格子删掉的条目这次也**不归档**——回执会
+  //     点名「部分写入：X 已落地」，用户能看出这是半批，别指望归档里找得到那几条；
+  //   - rename 全部成功、归档却因为锁被占/权限写不进去：条目已经删了、归档少了这几条，
+  //     回执按 `archiveNoteOf` 如实说「删除已成功，但原条目没能写进归档」；
+  //   - 进程崩在 rename 与归档之间会少一份归档。这几条都是「归档只是保险」口径下可接受的
+  //     取舍：宁可少一份保险，也不留「没删成却被归档」的假档案。
+  const removedByTarget = new Map<MemoryTarget, string[]>()
+  for (const write of writes) {
+    const nextEntries = new Set(planned.next.get(write.target) ?? [])
+    const removed = write.cell.entries.filter((entry) => !nextEntries.has(entry))
+    if (removed.length > 0) removedByTarget.set(write.target, removed)
+  }
+  const archived: MemoryTarget[] = []
+  const archiveFailed: MemoryTarget[] = []
+  let archivedCount = 0
+  for (const [target, removed] of removedByTarget) {
+    if (appendArchive(target, cwd, removed)) {
+      archived.push(target)
+      archivedCount += removed.length
+    } else {
+      archiveFailed.push(target)
+    }
+  }
+  const archiveNote = archiveNoteOf(archivedCount, archived, archiveFailed)
 
   const notes = archiveNote === '' ? planned.notes : [...planned.notes, archiveNote]
   return { ok: true, error: '', notes, cells: targets.map((target) => readCell(target, cwd, limits)) }
