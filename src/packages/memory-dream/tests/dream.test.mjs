@@ -5,8 +5,10 @@
  *   1. 节拍器 `DreamScheduler` 的四道闸门（忙 / 间隔 / 跨天重置 / 当日上限 / 连续失败熔断），
  *      全部用假时钟 + 假定时器推进，不真等；
  *   2. 一轮收尾后的预算记账（done / skipped / failed / aborted 各怎么记）；
- *   3. 做梦指令里确实带着条目原文与四步做法（模型侧看到什么，是这个包的主要产出）；
- *   4. package.json / cordis.patch.yml 的声明（order 285、overridable、一行 insert）。
+ *   3. 成本护栏的取消防火时机与收尾口径（usage 到数只挂标记、tool/call 才取消；
+ *      用户打断记 aborted，预算/墙钟截断记 failed 并进连续失败熔断）；
+ *   4. 做梦指令里确实带着条目原文与四步做法（模型侧看到什么，是这个包的主要产出）；
+ *   5. package.json / cordis.patch.yml 的声明（order 285、overridable、一行 insert）。
  *
  * 不测的（属于 `scripts/` 的集成探针，需要整套内核）：起真会话、真模型、写 `~/.dsc`、
  * `dsc/turn-end` 联动。本文件全程不碰真实家目录，也不起内核。
@@ -23,6 +25,7 @@ import { after, test } from 'node:test'
 const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey } = await import(
   '../../../../lib/packages/memory-dream/scheduler.js'
 )
+const { budgetStep, settleOutcome } = await import('../../../../lib/packages/memory-dream/runner.js')
 const { dreamPrompt, dreamSystemPrompt } = await import('../../../../lib/packages/memory-dream/prompt.js')
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -217,28 +220,103 @@ test('手工 /dream now 绕过节拍：间隔与当日上限都跳过', () => {
   passed += 1
 })
 
-test('记账：done 加轮数清零失败，failed 叠失败，aborted 什么都不改', () => {
+test('记账：done 加轮数清零失败，failed 叠失败，aborted 推进间隔但不计轮次', () => {
   const world = fakeWorld()
   const today = localDayKey(world.now)
   world.budget = { lastAt: world.now - 10 * HOUR, day: today, count: 2, failures: DREAM_FUSE_FAILURES - 1 }
   world.scheduler.settle('done')
   eq(world.budget.count, 3, 'done：当日轮数 +1')
   eq(world.budget.failures, 0, 'done：连续失败清零')
-  eq(world.budget.lastAt, world.now, 'done：上次跑完的时刻更新')
+  eq(world.budget.lastAt, world.now, 'done：上次收尾的时刻更新')
 
   world.budget = { ...world.budget, lastAt: world.now - 10 * HOUR, count: 3, failures: 0 }
   world.scheduler.settle('failed')
   eq(world.budget.failures, 1, 'failed：连续失败 +1')
   eq(world.budget.count, 3, 'failed：不算一轮做完')
+  eq(world.budget.lastAt, world.now, 'failed：上次收尾的时刻更新')
   world.scheduler.settle('failed')
   eq(world.budget.failures, 2, '连续两轮失败')
   eq(world.scheduler.canRun(false).ok, false, '两轮失败之后当天熔断')
 
+  // F3-C2：用户打断（aborted）不再「什么都不改」——要推进 lastAt（6 小时间隔对
+  // 被打断的轮次生效），但轮数与失败数都不动（不吃当日预算、不进失败熔断）。
   world.budget = { lastAt: world.now - 10 * HOUR, day: today, count: 3, failures: 1 }
   world.scheduler.settle('aborted')
-  eq(world.budget.lastAt, world.now - 10 * HOUR, 'aborted：上次跑完的时刻不动')
+  eq(world.budget.lastAt, world.now, 'aborted：上次收尾的时刻更新（间隔闸门对被打断轮生效）')
   eq(world.budget.count, 3, 'aborted：不算轮次')
   eq(world.budget.failures, 1, 'aborted：不算失败')
+  passed += 1
+})
+
+test('成本护栏：usage 到数只挂标记，下一次 tool/call 才取消（最终答复照常收工）', () => {
+  // maxTurns=1：第 1 次请求就是最终答复（没有 tool/call）——不许在 usage 里取消。
+  let overBudget = false
+  /** 跑一步纯判定，顺带维护 overBudget 标记（与 runner 的接线同构）。 */
+  const step = (event, requests) => {
+    const action = budgetStep({ event, requests, maxTurns: 1, overBudget })
+    if (action === 'arm') overBudget = true
+    return action
+  }
+  eq(step('usage', 1), 'arm', '第 1 次请求到数：只挂 overBudget，不取消')
+  eq(overBudget, true, 'overBudget 标记要置上')
+  eq(settleOutcome('completed', null).outcome, 'done', '没有 tool/call（最终答复）→ 按正常收工')
+
+  // maxTurns=2，第 2 次响应还要调工具：下一次 tool/call 才取消。
+  overBudget = false
+  const step2 = (event, requests) => {
+    const action = budgetStep({ event, requests, maxTurns: 2, overBudget })
+    if (action === 'arm') overBudget = true
+    return action
+  }
+  eq(step2('usage', 1), 'none', '没到数：不挂标记')
+  eq(step2('tool/call', 1), 'none', '没到数时的工具调用不许取消（否则每轮第一个工具就被打断）')
+  eq(step2('usage', 2), 'arm', '第 2 次请求到数：挂标记')
+  eq(step2('tool/call', 2), 'cancel', '到数之后还要调工具 → 这时才取消')
+  const cut = settleOutcome('aborted', 'budget')
+  eq(cut.outcome, 'failed', '预算取消收尾记 failed（不是 aborted）')
+  passed += 1
+})
+
+test('收尾口径：用户打断记 aborted，预算/墙钟截断记 failed 并写清原因', () => {
+  eq(settleOutcome('completed', null).outcome, 'done', '正常完成 → done')
+  eq(settleOutcome('completed', 'user').outcome, 'done', '已经做完再被 cancel 也不能翻成打断/失败')
+  const error = settleOutcome('error', null)
+  eq(error.outcome, 'failed', '模型请求失败 → failed')
+  ok(error.error.includes('模型请求失败'), '模型失败要保留原错误文案')
+
+  const user = settleOutcome('aborted', 'user')
+  eq(user.outcome, 'aborted', '用户回来打断 → aborted（不吃失败熔断）')
+  eq(user.error, undefined, '用户打断不写错误原因')
+
+  for (const reason of ['budget', 'wall']) {
+    const cut = settleOutcome('aborted', reason)
+    eq(cut.outcome, 'failed', `${reason} 截断 → failed（进连续失败熔断）`)
+    eq(cut.error, '这一轮被预算/墙钟截断，没做完', `${reason} 截断要写清原因`)
+  }
+  eq(settleOutcome(null, null).outcome, 'aborted', '没收到 turn/end 又没人取消 → 兜底 aborted（不冒充成功）')
+  passed += 1
+})
+
+test('预算/墙钟截断记 failed：连续失败累加到阈值就熔断', () => {
+  const world = fakeWorld()
+  const today = localDayKey(world.now)
+  world.budget = { lastAt: 0, day: today, count: 1, failures: 0 }
+  // 预算与墙钟两类截断都由 settleOutcome 归成 failed，scheduler 只认 outcome。
+  for (let index = 0; index < 3; index += 1) {
+    world.now += HOUR
+    const settled = settleOutcome('aborted', index % 2 === 0 ? 'budget' : 'wall')
+    eq(settled.outcome, 'failed', `第 ${String(index + 1)} 次截断要记 failed`)
+    world.scheduler.settle(settled.outcome)
+    eq(world.budget.count, 1, 'failed 不占当日轮次')
+    eq(world.budget.failures, index + 1, '连续失败如实累加')
+    eq(world.budget.lastAt, world.now, 'failed 要推进上次收尾时刻')
+  }
+  // 间隔闸门先跑：把时钟推过一个间隔，确认拒的是熔断那一条，不是被间隔挡住的假绿。
+  world.now += world.everyMs
+  const gate = world.scheduler.canRun(false)
+  eq(gate.ok, false, '连续 3 次 failed 之后仍在熔断')
+  ok(gate.reason.includes('熔断'), '拒绝理由要写明熔断（阈值是设计文档的连续 2 轮）')
+  eq(world.scheduler.canRunNow(false).ok, false, '手工 /dream now 也熔断')
   passed += 1
 })
 
