@@ -1,8 +1,9 @@
 # numa 记忆系统详细设计（含接口核查与思路审查）
 
-> 配套文档：`docs/memory-design.md`（概要设计 v3，目标与分期）。
+> 配套文档：`docs/memory-design.md`（概要设计 v9，目标与分期；M5 与审计修复后的口径）。
 > 本文只写设计与核查结论，不含代码改动、不编译。
-> 核查范围：`session-core/loop.ts`、`packages/agent/`、`packages/subagent/`、`core/session.ts`、`core/tool-guards.ts`、`services/types.ts`、`packages/memory/`、`packages/session-search/`、`packages/tools-default/`。
+> 约定（2026-11-24）：代码经过 M5 审计修复（F1/F2/F3）后 `memory.ts` / `index.ts` / `runner.ts` / `scheduler.ts` 行号整体下移，**引用优先按函数/常量名检索**；仍写行号的地方只作定位起点，改动后以名字为准。M5 之后的修复记录见 §16。
+> 核查范围：`packages/session-core/loop.ts`、`packages/agent/`、`packages/subagent/`、`core/session.ts`、`core/tool-guards.ts`、`services/types.ts`、`packages/memory/`、`packages/session-search/`、`packages/tools-default/`。
 
 ---
 
@@ -12,27 +13,27 @@
 
 | # | 概要设计里的判断 | 真实接口 | 结论 |
 | --- | --- | --- | --- |
-| 1 | 做梦要靠 `ctx.agent.attach` + `followup` 驱动 | `attach(session, driver?)` 的效果是**把会话登记成一等会话**：`session.open` 复用它、侧栏能打开、输入框能往里说话（`services/types.ts:927` 一带） | **改**：不要 attach。自己持有 `MiniAgent`，直接调 `agent.followup()` 就够了。attach 会把做梦会话暴露给侧栏和 `session.open`，而它不该出现在会话列表里 |
-| 2 | 一个工作区复用一条 dream 会话，跨轮追加 | `requestOnce` 把 `[system, ...session.messages]` **整份**发给模型（`loop.ts:441`）；没有 `beforeRequest` 就没有压缩，`onContextOverflow` 不填就 400 直接抛（`loop.ts:360-377`） | **改**：每轮新建一条 dream 会话文件，跑完 `close()`。复用会让上下文无限增长，迟早爆窗 |
-| 3 | `deps.emit` 可以完全空实现 | 主 agent 的 `emit` 里同时做用量记账（`appendUsageRecord`，`agent/index.ts:114-139`） | **改**：做梦的 `emit` 必须处理 `usage` 事件，否则做梦花的 token 不进 `~/.dsc/usage/`，成本不可见 |
-| 4 | 工具白名单 memory / session_search / read / grep / wiki | `read`（`core/tools/fs-tools.ts:80`）、`grep`（`tools-default/search-tools.ts:381`）、`memory`（`memory/index.ts:288`）、`session_search`（`session-search/index.ts:122`） | **成立**，名字全对 |
-| 5 | 守卫链能拦工具 | `ToolGuardChain` 只有 `gate` + `observe` 两个方法（`core/tool-guards.ts:65`、`90`） | **成立**，实现不到 30 行 |
-| 6 | 空闲计时用 `setTimeout` | 仓库已有先例：`const timer = setTimeout(...); timer.unref?.()`（`tools-default/index.ts:130` 的 800ms 合并桶） | **成立** |
-| 7 | dream 会话不进检索索引 | 索引只扫 `sessionsRoot` / `.archived` / `.trash` / `.teammates`（`session-search/session-index.ts:18`、`29-39`） | **成立**，`~/.dsc/memory/dreams/` 天然在外 |
+| 1 | 做梦要靠 `ctx.agent.attach` + `followup` 驱动 | `attach(session, driver?)` 的效果是**把会话登记成一等会话**：`session.open` 复用它、侧栏能打开、输入框能往里说话（`services/types.ts` 的 `attach`） | **改**：不要 attach。自己持有 `MiniAgent`，直接调 `agent.followup()` 就够了。attach 会把做梦会话暴露给侧栏和 `session.open`，而它不该出现在会话列表里 |
+| 2 | 一个工作区复用一条 dream 会话，跨轮追加 | `requestOnce` 把 `[system, ...session.messages]` **整份**发给模型（`packages/session-core/loop.ts` 的 `requestOnce`）；没有 `beforeRequest` 就没有压缩，`onContextOverflow` 不填就 400 直接抛 | **改**：每轮新建一条 dream 会话文件，跑完 `close()`。复用会让上下文无限增长，迟早爆窗 |
+| 3 | `deps.emit` 可以完全空实现 | 主 agent 的 `emit` 里同时做用量记账（`core/usage-log.ts` 的 `appendUsageRecord`，由 `packages/agent/index.ts` 的 `emit` 调用） | **改**：做梦的 `emit` 必须处理 `usage` 事件，否则做梦花的 token 不进 `~/.dsc/usage/`，成本不可见 |
+| 4 | 工具白名单 memory / session_search / read / grep / wiki | `read`（`core/tools/fs-tools.ts` 的 `read` 工具）、`grep`（`packages/tools-default/search-tools.ts` 的 `grep`）、`memory`（`packages/memory/index.ts` 的 `memoryTool`）、`session_search`（`packages/session-search/index.ts` 的 `session_search`） | **成立**，名字全对 |
+| 5 | 守卫链能拦工具 | `ToolGuardChain` 只有 `gate` + `observe` 两个方法（`core/tool-guards.ts` 的 `ToolGuardChain`，92–96 行） | **成立**，实现不到 30 行 |
+| 6 | 空闲计时用 `setTimeout` | 仓库已有先例：`const timer = setTimeout(...); timer.unref?.()`（`packages/tools-default/index.ts` 的 800ms 合并桶） | **成立** |
+| 7 | dream 会话不进检索索引 | 索引只扫 `sessionsRoot` / `.archived` / `.trash` / `.teammates`（`packages/session-search/session-index.ts` 的目录扫描） | **成立**，`~/.dsc/memory/dreams/` 天然在外 |
 
 ### 0.1 两个会直接出事的细节
 
 **坑一：做梦写入会把"记忆副本过期"提醒塞进用户下一次请求。**
-`rebuild()` 之后无条件 `staleNote = STALE_NOTE`（`memory/index.ts:374`），这条提醒会在用户下一次请求里出现，原型是"你加载的记忆副本已过期"。用户什么都没做，却被告知自己手上的副本旧了。改法：只有写入发起方是当前前台会话时才挂提醒；做梦写入静默重算。
+`rebuild()` 之后无条件 `staleNote = STALE_NOTE`（`memory/index.ts` 的 `rebuild`），这条提醒会在用户下一次请求里出现，原型是"你加载的记忆副本已过期"。用户什么都没做，却被告知自己手上的副本旧了。改法：只有写入发起方是当前前台会话时才挂提醒；做梦写入静默重算。
 
 **坑二：策略性拒写会触发"连续三次失败就锁死"的熔断。**
-`memory/index.ts:358-362` 把 `!result.ok` 一律算作 `failedWrites += 1`，三次之后本回合所有写操作都被拒（`index.ts:329-331`）。写记忆降频之后，`fact` 被拒写是**正常路径**，不是失败；如果照原样累加，模型连写 `feedback` 都会被锁。改法：策略拒写走独立分支，不碰 `failedWrites`。
+`memory/index.ts` 的工具入口把 `!result.ok` 一律算作 `failedWrites += 1`（常量 `FAILED_WRITES_PER_TURN`），三次之后本回合所有写操作都被拒。写记忆降频之后，`add` 的 fact 入队是**正常路径**，不是失败；如果照原样累加，模型连写 `feedback` 都会被锁。改法：策略入队走独立分支，不碰 `failedWrites`。
 
 **两条都已修（2026-11-23，M1 落地）**：坑一改成 `staleNotes` 按会话记、做梦写入静默重算（`packages/memory/index.ts` 的 `staleNotes` 与 `tailText`）；坑二在这次没触发（写记忆降频在 M2），但同源的「插件级全局计数」一并改成按会话的 `failedWrites: Map` / `wroteThisTurn: Set`。细节见 §11。
 
 ### 0.2 顺带确认的一件事（本来担心是坑，读完全是对的）
 
-`applyMemoryOperations` 全同步（`readFileSync` / `writeFileSync`），Node 单线程下不可被打断，所以"主会话写"和"做梦写"在同一进程内不会交错；跨进程有指纹 + 写前二次校验（`memory.ts:442-454`）。**这条并发不用担心**，不需要额外加锁。
+`applyMemoryOperations` 全同步（`readFileSync` / `writeFileSync`），Node 单线程下不可被打断，所以"主会话写"和"做梦写"在同一进程内不会交错；跨进程原先只有指纹 + 写前二次校验（`applyLockedMemoryOperations` 的 `guardDrift` 分支），**审计 E2 证实这挡不住两个宿主同时写**（8 进程 24 次 add 只活下来 3 条）。现在三格与四份台账的读改写都在 `memory-lock.ts` 的「mkdir 锁目录」里，拿不到锁就如实失败；细节与未覆盖项见 §16。
 
 ---
 
@@ -40,22 +41,22 @@
 
 | 接口 | 位置 | 与设计相关的事实 |
 | --- | --- | --- |
-| `AgentDeps` | `session-core/loop.ts:36-95` | 必填 6 项：`route`、`systemPrompt`、`tools`、`guards`、`emit`、`stream`；可选项 `notice`、`beforeRequest`、`onContextOverflow`、`rewrite`、`takeContextInjections`、`onIdle` |
-| `MiniAgent` | `session-core/loop.ts:143` | `constructor(deps, session)`；`followup(text, images?, origin?, files?)`（`:214`）；`cancel()`；`isRunning`；`busy`；`onIdle` 在完全闲下来时回调（`:94`） |
-| `runTurn` 内部动作 | `loop.ts:349-418` | 每回合做 `snapshotGitStatus(cwd)`、`takeTurnChanges()`、`collectGitTurnChanges()` —— 做梦会白跑 1~2 次 git |
-| `requestOnce` | `loop.ts:426-446` | 请求体 = 系统提示 + **整个会话消息**；没有 `rewrite` 就不做投影，也不比对 invariant |
-| 守卫调用点 | `loop.ts:703-719` | `guards.gate({toolName, risk, cwd, args, signal, sessionId, sessionPath, ...})`；`deny` 直接折成工具结果 |
-| `ToolGuardChain` | `core/tool-guards.ts:65`、`90` | `gate(input): Promise<ToolGuardVerdict>`；`observe(name, text): string` |
-| `ToolService` | `services/types.ts:549-574` | `list(): ToolEntry[]`（全量，含所有已注册工具）、`register`、`visible(scope)`、`project` |
-| `Session.create` | `core/session.ts:688` | `create(cwd, file?, seeds?)`；`file` 可给任意路径，**但目录要自己建** |
-| `Session.load` | `core/session.ts:708` | `load(file, keepPath = false, {lease})`；只读审计用 `load(file, true, { lease: false })` |
-| `Session.close` | `core/session.ts:1344-1348` | 关流 + **还写租约**。做梦每轮必须调，否则同一文件下次打不开 |
-| 写租约 | `core/session.ts:451` | `acquireLock(file)`，锁在会话文件旁边 |
-| `LlmService` | `services/types.ts` `LlmService` | `routeForSession(session)`、`stream(api, request, handlers)` |
-| `MemoryService` | `services/types.ts` 的 `MemoryService` | 现有 6 个方法：`cells` / `config` / `write` / `snapshot` / `refresh` / `prune`；**要加 3 个** |
-| `lastUserText` | `core/transcript-text.ts:16` | 取最后一条 user 消息纯文本，用来判"用户是不是明确要求记住" |
-| `appendUsageRecord` | `core/usage-log.ts:84` | 做梦记账复用这一条 |
-| `dsc/agent-status` | `agent/index.ts:151`、`155` | `{ sessionId, path, state: 'working' | 'idle' }`，用来判断"全局有没有回合在跑" |
+| `AgentDeps` | `packages/session-core/loop.ts` 的 `AgentDeps`（36–95 行） | 必填 6 项：`route`、`systemPrompt`、`tools`、`guards`、`emit`、`stream`；可选项 `notice`、`beforeRequest`、`onContextOverflow`、`rewrite`、`takeContextInjections`、`onIdle` |
+| `MiniAgent` | `packages/session-core/loop.ts` 的 `MiniAgent`（143 行起） | `constructor(deps, session)`；`followup(text, images?, origin?, files?)`（214 行）；`cancel()`；`isRunning`；`busy`；`onIdle` 在完全闲下来时回调 |
+| `runTurn` 内部动作 | `packages/session-core/loop.ts` 的 `runTurn`（349 行起） | 每回合做 `snapshotGitStatus(cwd)`、`takeTurnChanges()`、`collectGitTurnChanges()` —— 做梦会白跑 1~2 次 git |
+| `requestOnce` | `packages/session-core/loop.ts` 的 `requestOnce`（426 行起） | 请求体 = 系统提示 + **整个会话消息**；没有 `rewrite` 就不做投影，也不比对 invariant |
+| 守卫调用点 | `packages/session-core/loop.ts` 的 `runTurn` 内 `guards.gate(...)`（约 715 行） | `deny` 直接折成工具结果 |
+| `ToolGuardChain` | `core/tool-guards.ts` 的 `ToolGuardChain`（92 行） | `gate(input): Promise<ToolGuardVerdict>`（94 行）；`observe(name, text): string`（96 行） |
+| `ToolService` | `services/types.ts` 的 `ToolService`（576 行） | `list(): ToolEntry[]`（全量，含所有已注册工具）、`register`、`visible(scope)`、`project` |
+| `Session.create` | `core/session.ts` 的 `Session.create`（688 行） | `create(cwd, file?, seeds?)`；`file` 可给任意路径，**但目录要自己建** |
+| `Session.load` | `core/session.ts` 的 `Session.load`（708 行） | `load(file, keepPath = false, {lease})`；只读审计用 `load(file, true, { lease: false })` |
+| `Session.close` | `core/session.ts` 的 `Session.close`（1344 行） | 关流 + **还写租约**。做梦每轮必须调，否则同一文件下次打不开 |
+| 写租约 | `core/session.ts` 的 `acquireLock`（452 行） | 锁在会话文件旁边 |
+| `LlmService` | `services/types.ts` 的 `LlmService` | `routeForSession(session)`、`stream(api, request, handlers)` |
+| `MemoryService` | `services/types.ts` 的 `MemoryService`（290 行） | 现 9 个方法：原 6 个（`cells` / `config` / `write` / `snapshot` / `refresh` / `prune`）+ M1 加的 `beginDream` / `endDream` / `dreams` |
+| `lastUserText` | `core/transcript-text.ts` 的 `lastUserText`（16 行） | 取最后一条 user 消息纯文本，用来判"用户是不是明确要求记住" |
+| `appendUsageRecord` | `core/usage-log.ts` 的 `appendUsageRecord`（108 行） | 做梦记账复用这一条 |
+| `dsc/agent-status` | `packages/agent/index.ts`（163 / 167 行） | `{ sessionId, path, state: 'working' | 'idle' }`，用来判断"全局有没有回合在跑" |
 
 ---
 
@@ -69,7 +70,7 @@
 | `scheduler.ts` | 空闲计时、预算、闸门（纯逻辑，可单测） | ~120 行 |
 | `runner.ts` | 建会话、组装 deps、跑一轮、收尾 | ~160 行 |
 | `prompt.ts` | 做梦指令（四阶段） | ~80 行 |
-| `tests/dream.test.mjs` | 包级断言 | ~90 行 |
+| `src/packages/memory-dream/tests/dream.test.mjs` | 包级断言 | ~90 行 |
 
 ### 2.2 调度器
 
@@ -130,7 +131,7 @@ dsc/turn-end（前台会话）
                   └─ 9 出错：failures += 1，写记录，close
 ```
 
-用户中途回来：`dsc/turn-start` → `agent.cancel()`（`subagent` 用的是同一个方法，见 `subagent/index.ts:877`）+ `scheduler.touch()`。
+用户中途回来：`dsc/turn-start` → `agent.cancel()`（`packages/subagent/index.ts` 用的也是同一个方法）+ `scheduler.touch()`。
 
 ### 2.4 deps 逐项怎么填
 
@@ -141,7 +142,7 @@ dsc/turn-end（前台会话）
 | `tools` | `ctx.tools.list().filter(t => WHITELIST.has(t.name))` | `list()` 是全量注册表，投影只对 `visible()` 生效，这里不走投影 |
 | `guards` | 见 2.5 | `guards.gate` 是唯一拦截点 |
 | `emit` | `usage` → `appendUsageRecord`；`tool/call` 只记名字计数；`turn/end` 用来 resolve；其余丢弃 | 见 0 节坑与判断 #3 |
-| `stream` | `(api, request, handlers) => ctx.llm.stream(api, request, handlers)` | 与主 agent 同一条缝（`agent/index.ts:191`） |
+| `stream` | `(api, request, handlers) => ctx.llm.stream(api, request, handlers)` | 与主 agent 同一条缝（`packages/agent/index.ts` 的 `emit` / `stream` 组装） |
 
 刻意**不填**的：`beforeRequest`（不做压缩，靠每轮新会话控制上下文）、`onContextOverflow`（爆窗就放弃这轮）、`rewrite`（不需要投影，也不需要 invariant 比对）、`onIdle`（我们自己管生命周期）。
 
@@ -160,21 +161,24 @@ const dreamGuards: ToolGuardChain = {
 }
 ```
 
-`risk: 'read'` 的工具会被并发执行（`loop.ts:720-723`），`memory` / `wiki` 是 `write`，会串行——正好符合"先读后写"。
+`risk: 'read'` 的工具会被并发执行（`packages/session-core/loop.ts` 的工具执行段），`memory` / `wiki` 是 `write`，会串行——正好符合"先读后写"。
 
-### 2.6 轮次与预算
+### 2.6 轮次与预算（2026-11-24 审计 C1/C2 之后的口径）
 
-- 每收到一次 `usage` 事件自增 `requests`；超过 `dreamMaxTurns`（默认 6）立刻 `agent.cancel()`。
-- 单轮墙钟上限 180 秒，同样 `cancel()`；`cancel` 后按"中断"收尾，不计失败。
+- 每收到一次 `usage` 事件自增 `requests`；到 `dreamMaxTurns`（默认 6）**只挂 `overBudget`，不立刻取消**：下一次 `tool/call` 才 `cancel()`（还有下一步要跑才继续烧钱）；若没有 `tool/call`，这一轮按正常 `completed` 收尾。判定抽在 `runner.ts` 的纯函数 `budgetStep`。
+- 单轮墙钟 `dreamSeconds`（默认 180 秒）到点 `cancel()`。
+- 取消来源分三种（`DreamCancelReason`）：用户回来打断 `user` → 账本 `aborted`；预算 `budget` / 墙钟 `wall` → 账本 `failed` 并写 `这一轮被预算/墙钟截断，没做完`，进连续失败熔断（`DREAM_FUSE_FAILURES = 2`）。映射只在一处：`runner.ts` 的 `settleOutcome`。
+- `scheduler.settle`：所有结局都推进 `lastAt`；`aborted` 不计轮次、不计失败，`failed` 累加连续失败，`done` 计一轮并清零失败。探针第 7 条按此口径改过（C2 授权的最小语义变更）。
 - 候选上限 5 条、pending 一次最多消化 20 条（超出的留给下轮）。
 
 ### 2.7 命令与审计
 
 | 命令 | 行为 |
 | --- | --- |
-| `/memory dreams` | 列最近 10 轮：时间、工作区、消化几条、判定分布、耗时、会话文件路径 |
-| `/memory dreams open [n]` | 直接读第 n 轮的 jsonl（`Session.load(file, true, { lease: false })`），打印消息流 |
-| `/memory dream now` | 立刻跑一轮（手动验证用，绕过节拍，仍受 `busy` 与失败熔断约束） |
+| `/dream list` | 列最近 20 轮：时间、工作区、结局（做完 / 没料跳过 / 被打断 / 失败）、请求数、耗时、动过的工具计数、核对计数、会话文件路径 |
+| `/dream now` | 立刻跑一轮（手动验证用，绕过节拍（间隔与当日上限），仍受 `busy` 与失败熔断约束） |
+
+原设计里的 `/memory dreams`、`/memory dreams open [n]`、`/memory dream now` 都**没有实现**：`/memory` 已被记忆包占用，跨包注册同名命令会撞名；逐轮消息流也没有命令入口（`/dream list` 给出会话文件路径，需要时用 `Session.load(file, true, { lease: false })` 只读打开）。这一段没有再留「M2 补」的承诺。
 
 ---
 
@@ -211,47 +215,44 @@ interface DreamBrief {
 
 ### 3.2 策略判定插在工具入口
 
-位置：`memory/index.ts:327` 的 `run()` 里，`if (!config.enabled)` 之后、`operationsOf` 之前。
+位置：`memory/index.ts` 的 `memoryTool.run()` 里（`if (!config.enabled)` 之后、`applyMemoryOperations` 之前）。**实现口径**：`feedbackOnly` 是布尔（不是 `writePolicy`）；`replace` 一律直写、不入队。
 
 ```ts
-// 伪代码
-const dream = dreaming   // { sessionId, keys: Set<string> } | null
+// 伪代码（实现见 memoryTool.run 的 feedbackOnly 分支）
+const dream = dreaming   // { sessionId, snapshot, pending, candidates } | null
 if (dream !== null && scope.sessionId === dream.sessionId) {
-  // 做梦轮：replace/remove 只准动候选集里的条目
+  // 做梦轮：replace/remove 只准动候选集里的条目（dreamBoundaryOf）
   const outOfScope = ops.filter(op =>
-    (op.action === 'replace' || op.action === 'remove') && !hitsCandidate(op, dream.keys))
+    (op.action === 'replace' || op.action === 'remove') && !hitsCandidate(op, dream.candidates))
   if (outOfScope.length > 0) return '核对只能改这一轮给出的候选条目……'
-} else {
-  // 主回合等：只有 feedback、remove、用户明确要求时才直写
-  if (writePolicy === 'feedback-only' && !explicit && ops.some(op => op.action !== 'remove' && (op.type ?? 'fact') !== 'feedback')) {
-    const queued = pending.append(cwd, ops)   // 不碰 failedWrites
-    return `已记入待沉淀队列（${queued} 条），做梦时再落盘：${...}`
+} else if (feedbackOnly && !explicit) {
+  // 主回合：只有 feedback / remove / replace 直写；其余 add 入队
+  const direct = ops.filter(op => op.action !== 'add' || (op.type ?? 'fact') === 'feedback')
+  const queued = ops.filter(op => !direct.includes(op))
+  if (direct.length === 0) {
+    const appended = appendPending(cwd, queued)   // 不碰 failedWrites
+    return `已记入待沉淀队列（队列现在 ${appended.total} 条），做梦时会落盘。这一轮不用再试。`
   }
 }
 ```
 
-三个细节：
+四个细节：
 
 1. **不碰 `failedWrites`**（见 0.1 坑二）。
-2. `explicit` 的判定：`ctx.agent.sessionById(scope.sessionId)` 取会话 → `lastUserText(session.messages)` → 正则 `/(记住|记下|记一下|别忘了|remember)/i`。取不到会话就按非 explicit 处理。
-3. 只拒"新增/改写"；`remove` 永远放行（删错条目是纠错的一部分）。
+2. `explicit` 的判定：`ctx.agent.sessionById(scope.sessionId)` 取会话 → `lastUserText(session.messages)` → 正则 `/(记住|记下|记一下|帮我记|别忘了|remember)/i`。取不到会话就按非 explicit 处理。
+3. 只拦 `add` 的 fact / reference；`replace`、`remove` 永远直写（`replace` 自带 `old_text`，入队会退化成新增；`remove` 是纠错的一部分）。
+4. 入队前预检：正文为空、`scanThreat` 命中、单条超过 `min(格子上限, 1000)` 字 → 整批按写失败回话且不排队，也不计 `failedWrites`。
 
 ### 3.3 静默重算（修 0.1 坑一）
 
-`rebuild()` 的调用点分两种：
-
-```ts
-rebuild({ annotate: fromCurrentSession })
-```
-
-`annotate === true` 才 `staleNote = STALE_NOTE`（`index.ts:374`）。做梦写入传 false。
+`rebuild()` 本身不挂提醒；只有工具入口在「非做梦轮写入成功」时 `staleNotes.set(scope.sessionId, STALE_NOTE)`，`tailText` 只拼当前请求会话自己的那一条。做梦写入静默重算。
 
 ### 3.4 出处台账
 
 `applyMemoryOperations` 落盘成功后，由 `index.ts` 调 `origin.record(cwd, ops, result, scope)`：
 
 - 只有 `add` / `replace` 需要记（结果里的条目从 `result.cells` 里按 `old_text` 或内容定位）。
-- 键用现有 `entryUsageKey(target, entry)`（`memory.ts:615`），与 `.usage.json` 同一把尺子，不另造。
+- 键用现有 `entryUsageKey(target, entry)`（`memory.ts`），与 `.usage.json` 同一把尺子，不另造。
 - `source`：`scope.sessionId === dreaming?.sessionId` → `'dream'`；否则 `'agent'`；服务侧写入（无 scope）→ `'user'`。
 
 ### 3.5 核对候选
@@ -277,12 +278,14 @@ export function verifyCandidates(input: {
 做梦轮结束后，`endDream()` 把这一轮的结果写进 `.verify.json`：
 
 - `confirmed` / `corrected` / `dropped` 三种都记，带 `at`、`sessionId`、`quote`。
-- 被 `remove` 的条目由现成通道进 `.archive.md`（`memory.ts:757-802` 的归档逻辑复用），不重复实现。
+- 被 `remove` 的条目由现成通道进 `.archive.md`（`memory.ts` 的 `appendArchive` 复用），不重复实现。
 - 评估报表（`memory-eval.ts`）新增两个读数：`verifyCoverage = 已核对条目 / 总条目`、`wrongRate = (corrected + dropped) / 已核对条目`。
 
 ---
 
 ## 4 模块 C：知识库
+
+> 下面 §4.1–§4.4 是设计意图。**落地口径以 §15.2 / §15.3 为准**，主要偏离：slug 允许中文（复用 `isNotesSlug`）、索引进尾部投影而非 `# agentsMd`、工具多一个 `stat`、没有 90 天自动归档、索引走独立的 `wikiInjectLines` 预算。
 
 ### 4.1 存储
 
@@ -303,7 +306,7 @@ export function verifyCandidates(input: {
 | `sources.length >= 2` | "这一页只有一个来源，不建。跨来源的知识才进知识库，单个事实写进记忆格" |
 | 每个 `links` 目标文件存在 | "链接指向 `<slug>`，但页面不存在。先建它，或者去掉这条链接" |
 | 正文 ≤ `wikiMaxPageBytes` | "这一页 12 KB，超过 8 KB。把细节拆成两页，或者把次要部分删掉" |
-| `scanThreat(正文 + title)` 为空 | 复用记忆的安检文案（`memory.ts:300-308`） |
+| `scanThreat(正文 + title)` 为空 | 复用记忆的安检文案（`memory.ts` 的 `scanThreat`） |
 | 建完总量未超 `wikiMaxPages` / `wikiTotalBytes` | 回吐"最像的 3 页"，让模型去合并 |
 | `slug` 合法（`[a-z0-9-]{2,64}`） | 明确报错，避免中文 slug 在不同文件系统上的坑 |
 
@@ -323,13 +326,16 @@ export function verifyCandidates(input: {
 
 ### 4.4 归档
 
-- 条件：90 天没被 `wiki read` 读过、也没被任何记忆条目指针指向。
-- 动作：移到 `.archive/`，从 `index.md` 摘掉。每次做梦最多 5 页。
+- 设计条件：90 天没被 `wiki read` 读过、也没被任何记忆条目指针指向。
+- **实际（M5）没有这条自动判据**：只有做梦轮模型主动调 `wiki archive`（每轮最多 5 页，`DREAM_WIKI_ARCHIVES_PER_TURN`），代码不按时间自动归档。
+- 动作：移到 `.archive/`，从 `index.md` 摘掉。
 - 永不删除，理由与记忆的 `.archive.md` 一样：留着可回看，删了不可逆。
 
 ---
 
 ## 5 数据格式
+
+> 下面 §5.1–§5.4 是设计稿形状，落盘实现有若干偏离（以 §11.2 / §12.2 / §13.2 / §15.2 的实施记录为准）：`.pending.json` 条目没有 `sessionPath`；`.origin.json` 去掉 `line`、加了 `text`，`source` 多一个 `dream`；`.verify.json` 有 `history` 流水、`entries` 只存冷却键，没有顶层 `lastAt`；`.dreams.json` 的 `records` 字段见 `DreamRecord` 契约。§5.5 知识库页形状与实现一致（另有 `summary` 字段与 `updated` 规则，见 §15.2）。
 
 ### 5.1 `.pending.json`
 
@@ -440,12 +446,12 @@ updated: 2026-11-23
 
 | 场景 | 期望行为 | 落点 |
 | --- | --- | --- |
-| 用户在做梦时发新消息 | `agent.cancel()`，本轮丢弃，`.dreams.json` 不计轮次 | `dsc/turn-start` 订阅 |
+| 用户在做梦时发新消息 | `agent.cancel()`，本轮记 `aborted`；不计当日轮次、不算失败，但**推进 `lastAt`**（6 小时间隔对被打断的轮次生效，C2） | `dsc/turn-start` 订阅 |
 | 做梦时用户切会话 | 不动：切会话不打断（与后台 agent 一致） | —— |
 | 同一工作区已有 dream 在跑 | 进程内布尔锁，第二次直接跳过 | `runner` 单例 |
 | `routeForSession` 抛错（端点没配） | 记 error，`failures += 1`，不重试 | `runner` |
-| 模型请求 400 爆窗 | 放弃本轮（没配 `onContextOverflow`） | `loop.ts:368-377` |
-| 记忆文件被外部改 | `applyMemoryOperations` 返回失败，模型看到现状，本轮继续处理下一条 | `memory.ts:442-454` |
+| 模型请求 400 爆窗 | 放弃本轮（没配 `onContextOverflow`） | `packages/session-core/loop.ts` 的 `requestOnce` |
+| 记忆文件被外部改 | `applyMemoryOperations` 返回失败，模型看到现状，本轮继续处理下一条 | `memory.ts` 的 `applyLockedMemoryOperations`（`guardDrift` 分支） |
 | dream 会话文件写不进去 | 记 error，本轮收尾，不影响前台 | `runner` |
 | 进程在做梦时被杀 | 会话文件半截，下次 `load(..., {lease:false})` 只读；无残留状态（每轮新文件） | 设计 |
 | 连续两轮失败 | 当天熔断，不再起表 | `scheduler` |
@@ -482,7 +488,7 @@ updated: 2026-11-23
 
 > 落地后是 **15 条**（原 10 条 + 4 条修复回归 + 1 条 M1 硬边界），文件 `scripts/memory-dream-test.mjs`，实测 15/15 通过。逐条结果与实现依据见 §11.4。M2 又追加了第 16–20 条（降频、队列约束、做梦消化、复盘默认关），见 §11.7。
 
-`scripts/memory-dream-test.mjs`，沿用 `memory-parity-test.mjs` 的写法（真内核 + 临时 HOME）：
+`scripts/memory-dream-test.mjs`，沿用 `tests/integration/memory-parity.int.spec.ts` 的写法（真内核 + 临时 HOME + 临时 git 工作区）：
 
 1. `dsc/turn-end` 后推进假时钟到 `idleMs`，`runDream` 被调用一次；`.dreams.json` 的 `count` 变 1。
 2. dream 会话文件落在 `~/.dsc/memory/dreams/`，首行 `meta.cwd` 等于工作区路径。
@@ -548,10 +554,10 @@ updated: 2026-11-23
 
 | 设计稿 | 实现 | 原因 |
 | --- | --- | --- |
-| `/memory dreams`、`/memory dream now` | 独立命令 `/dream now` / `/dream list` | 记忆包已经占了 `/memory`；跨包注册同一命令会撞名。`/memory dreams open` 留到 M2（读历史会话文件） |
+| `/memory dreams`、`/memory dream now` | 独立命令 `/dream now` / `/dream list` | 记忆包已经占了 `/memory`；跨包注册同一命令会撞名。`/memory dreams open`（逐轮消息流）**到 M5 都没实现**，不再写「留到 M2」：`/dream list` 给出会话文件路径，需要时用 `Session.load(file, true, { lease: false })` 只读打开（M6 待办见 §16.4） |
 | `DreamBrief` 含 `pending`/`candidates`/`usage` | M1 只有 `cwd`/`sessionId`/`startedAt`/`cells` | M1 还没有队列与候选集；不提前定义用不上的字段，结构上留得住（加可选字段即可） |
 | `DreamRecord` 字段 `at/sessionFile/drained/candidates/verdicts` | `id/sessionId/cwd/startedAt/endedAt/outcome/ops/requests/inputTokens/outputTokens/file/error` | 同上；判定统计留到 M3 |
-| `deps` 不填 `onIdle` | **填了**，用来结算收尾 | `turn/end` 在 `loop.ts:386` 发出，而循环的 `finally`（`:398-418`）还在跑 git 聚合；在 `onIdle`（`:310`）结算才不会在会话还被用着时 `close()` |
+| `deps` 不填 `onIdle` | **填了**，用来结算收尾 | `turn/end` 在 `packages/session-core/loop.ts` 的 `runTurn` 里发出（约 386 行），而循环的 `finally`（约 398–418 行）还在跑 git 聚合；在 `onIdle` 结算才不会在会话还被用着时 `close()` |
 | 白名单 5 个（含 `wiki`） | M1 是 4 个（memory / session_search / read / grep） | `wiki` 工具要到 M5 才存在；先不给模型看一个不存在的名字 |
 | 账本 `~/.dsc/memory/.dreams.json` | 同路径；**写方在 memory-dream 包，读方在 memory 包** | 功能包之间禁止互相 import，服务契约又只加读入口；代价是形状在两处各有一份文档化说明 |
 | dream 会话落在「工作区记忆目录」 | 全局 `~/.dsc/memory/dreams/` | 可能在别的会话里触发；一致性优先。天然不进会话列表与 `session_search` 索引 |
@@ -579,7 +585,7 @@ updated: 2026-11-23
 | 4 | 工具名恰好 4 个（`wiki`/`bash` 都不在） | ok |
 | 5 | 白名单外被拒，理由进工具结果 | ok（正常接线走「未知工具」，守卫 deny 另用桥接钉住） |
 | 6 | `usage` 落 `usage.jsonl`，`sid` 是 dream 会话 id | ok |
-| 7 | `turn-start` 打断 → 记 `aborted`、不占轮次 | ok |
+| 7 | `turn-start` 打断 → 记 `aborted`、不占轮次（C2 起同时推进 `lastAt`，见 §16.3） | ok |
 | 8 | 超 30 条截断，正在写的那条保留 | ok |
 | 9 | `agent-status` 报 working 时不触发 | ok |
 | 10 | 当日上限后不再触发 | ok |
@@ -591,10 +597,10 @@ updated: 2026-11-23
 
 ### 11.5 已知限制（M1 结束时仍然存在）
 
-1. **忙判定覆盖不到后台队友**：`subagent` 驱动的队友自己接 `emit`，不发 `dsc/turn-start`/`dsc/turn-end`/`dsc/agent-status`，所以 `working` 只看得到常驻 agent、审批与 ask/plan。做梦仍可能与正在干活的队友并发烧模型。M2 接线。
+1. **忙判定覆盖不到后台队友**：`subagent` 驱动的队友自己接 `emit`，不发 `dsc/turn-start`/`dsc/turn-end`/`dsc/agent-status`，所以 `working` 只看得到常驻 agent、审批与 ask/plan。做梦仍可能与正在干活的队友并发烧模型。**M2–M5 都没有接线（审计 P1-7）**，这条仍是已知限制，没有「M2 再接线」的承诺。
 2. **端点不上报 `usage` 时 `dreamMaxTurns` 不生效**：请求计数挂在 `usage` 事件上，没有它只剩 180 秒墙钟兜底。
 3. **守卫链整条替换 `ctx.guards`**：做梦轮只走白名单守卫，绕过模式（只读/计划）、沙箱与审批链。边界靠 §11.3 第 3 条的硬校验与额度硬拒兜底。
-4. **账本只在进程内原子**：同一 `~/.dsc` 同时开终端宿主与桌面宿主时，后写覆盖先写（丢 records 或把当日预算改回去）。
+4. **账本只在进程内原子**：同一 `~/.dsc` 同时开终端宿主与桌面宿主时，后写覆盖先写（丢 records 或把当日预算改回去）。这一条 **M5 审计修复没有覆盖**：`.dreams.json` 是临时文件 + rename 原子替换，但没有 `memory-lock.ts` 的跨进程锁（锁只包三格与四份台账，见 §16.4）。
 5. **队友会话的计数键不清**：队友不发总线 `turn-end`，`failedWrites`/`wroteThisTurn` 里会留少量键；量小，但长跑宿主里只增不减。
 6. **墙钟强结算的代价**：到点立即 `close()` 时循环可能还在跑收尾，最多少一张「文件已更改」聚合卡，不影响这一轮记账。
 7. **桌面用量面板是否把 dream 的 usage 行算进某条会话**：未验证，`sid` 已按 dream 会话 id 写，事后可按 `sid` 过滤。
@@ -886,7 +892,7 @@ updated: 2026-11-23
 
 ### 14.2 实际行为（以此为准）
 
-**指针格式**（`memory-demote.ts:34-52` 的常量与正则，`:70` 的 `parsePointer`）：
+**指针格式**（`memory-demote.ts` 的常量 `POINTER_VERB` / `POINTER_MAX_CHARS` / `DEMOTE_MAX_SUMMARY` / `DEMOTE_MIN_CHARS` 与 `POINTER_PATTERN`；解析函数 `parsePointer`）：
 
 | 项 | 口径 |
 | --- | --- |
@@ -896,7 +902,7 @@ updated: 2026-11-23
 | 整行长度 | ≤ `POINTER_MAX_CHARS`（160）；超了返回 `null`，按普通正文处理（不降级） |
 | 渲染 | `pointerText(slug, summary)` 固定拼 `详见 notes/<slug>.md —— <summary>`；**在长度上限内**往返一致（超长时 `parsePointer` 返回 null，按普通正文处理并由近失守卫拒收） |
 
-**notes 存储**（`memory-demote.ts:89-111`）：
+**notes 存储**（`memory-demote.ts` 的 `notesDir` / `notesFileOf` / `isNotesSlug` / `writeNotesBody`）：
 
 | 情形 | 行为 |
 | --- | --- |
@@ -906,7 +912,7 @@ updated: 2026-11-23
 | slug 非法 | 拒绝，不生成文件 |
 | 写盘失败 | `ok:false` 与可读原因；临时文件清理掉 |
 
-**降级闸门**（`memory.ts:359` 的 `planOperations`，判定顺序即下表顺序）：
+**降级闸门**（`memory.ts` 的 `planOperations`，判定顺序即下表顺序）：
 
 | 顺序 | 条件 | 回执要点 |
 | --- | --- | --- |
@@ -930,13 +936,13 @@ updated: 2026-11-23
 没有这道守卫时，近失格式会静默退化成普通 replace：旧正文被一行假指针换掉、notes 不创建、replace 也不归档，
 原文无法恢复。
 
-**落盘顺序**（`memory.ts:510` 的 `applyMemoryOperations`，`:534-541`）：
+**落盘顺序**（`memory.ts` 的 `applyMemoryOperations` → 锁内调 `applyLockedMemoryOperations`）：
 
 1. `planOperations` 全部校验通过；
 2. 逐条 `writeNotesBody`，任一条失败 → `{ ok:false, error: '没能降级成指针：<原因>', notes: [], cells: 读盘时的格子快照 }`，**一个格子都不写**；
 3. 全部 notes 写成功后才按现有逻辑写格子（漂移复检、指纹刷新、回读现状）。
 
-**候选**（`memory-verify.ts:246` 的 `verifyCandidates`，`:258` 入参 `demoteAtPercent`，`:288-292` 分类）：
+**候选**（`memory-verify.ts` 的 `verifyCandidates`，入参含 `demoteAtPercent`，分类在函数内的 `demote` 分支）：
 
 | 项 | 口径 |
 | --- | --- |
@@ -947,21 +953,21 @@ updated: 2026-11-23
 
 **设置与提示词**：
 
-- `readConfig`：`demoteAtPercent: clamp(raw, 0, 100, 90)`（`index.ts:184`）；设置页数字字段
-  min 0 / max 100 / step 5，位置在 `pruneAfterDays` 之后（`index.ts:1485-1493`）；`values()` 回吐
-  （`index.ts:1559`）；`save('demoteAtPercent')` 非有限数返回 `save.notPercent`（`index.ts:1616`）。
-- 三条写入路径都带阈值：做梦判定分支（`index.ts:832`）、工具主/做梦路径（`index.ts:1107`）、
-  `service.write`（`index.ts:1182`，`...options` 在后，调用方可覆盖）。`beginDream` 调
-  `verifyCandidates` 时传 `config.demoteAtPercent`（`index.ts:1214-1221`）。
-- memory 系统段改成渲染时拼（`index.ts:131` 的 `memorySectionText`）：给指针行格式与 notes
+- `readConfig`：`demoteAtPercent: clamp(raw, 0, 100, 90)`（`index.ts` 的 `readConfig`）；设置页数字字段
+  min 0 / max 100 / step 5，位置在 `pruneAfterDays` 之后（`index.ts` 的 `fields()`）；`values()` 回吐
+  （`index.ts` 的 `values()`）；`save('demoteAtPercent')` 非有限数返回 `save.notPercent`（`index.ts` 的 `save()`）。
+- 三条写入路径都带阈值：做梦判定分支（`index.ts` 的 `runVerdicts` 落盘处）、工具主/做梦路径（`memoryTool.run` 的 `applyMemoryOperations` 调用）、
+  `service.write`（`index.ts` 的 `service.write`，`...options` 在后，调用方可覆盖）。`beginDream` 调
+  `verifyCandidates` 时传 `config.demoteAtPercent`（`index.ts` 的 `beginDream`）。
+- memory 系统段改成渲染时拼（`index.ts` 的 `memorySectionText`）：给指针行格式与 notes
   绝对路径；路径由 `DSC_HOME` 一次定死，同一进程每次渲染逐字相同，不影响前缀缓存。
-- 工具 `description` 补一条指针降级说明（`index.ts:940`）。
+- 工具 `description` 补一条指针降级说明（`index.ts` 的 `memoryTool.description`）。
 - 触发来源：降级不区分主回合 / 做梦轮 / 判定分支（三条写入路径都传阈值）；主回合的 `replace` 写成
   指针行、且这一格已到线时**同样会降级**（复审疑问 1 补写）。
-- dream 提示词：`REASON_LABELS.demote = '这一格快满了，这条偏长，可降级成指针'`（`prompt.ts:35`）；
+- dream 提示词：`REASON_LABELS.demote = '这一格快满了，这条偏长，可降级成指针'`（`prompt.ts` 的 `REASON_LABELS`）；
   规矩段第 3 条讲怎么写指针行、摘要必须是原语（子串）、`quote` 填同一句摘要、别自己写文件、
-  别用 `wiki/`（`prompt.ts:119`）；做法段标题与一条 bullet 补「额度紧时降级」（`prompt.ts:126`、`:130`）；
-  开工口令 `dreamPrompt()` 的步骤串同步成「回顾 → 核对判定 → 消化队列 → 额度紧时降级」（`prompt.ts:144`）。
+  别用 `wiki/`（`prompt.ts` 的 `dreamSystemPrompt`「规矩」段）；做法段标题与一条 bullet 补「额度紧时降级」；
+  开工口令 `dreamPrompt()` 的步骤串同步成「回顾 → 核对判定 → 消化队列 → 额度紧时降级」（`prompt.ts` 的 `dreamPrompt`）。
 
 ### 14.3 与设计稿 / brief 的差异
 
@@ -979,7 +985,8 @@ updated: 2026-11-23
 1. **`notes/` 只增不减**：降级后条目被删或再次改写时，notes 文件仍留在盘上（孤儿文件不进注入，
    只占磁盘）。没有回收/归档路径，留给 M6。
 2. **`notes/` 没有跨进程锁**：同一 slug 被两个宿主同时以不同正文降级时，后 `rename` 的会盖掉先写的
-   （单进程内会拒）。与 `.origin.json` / `.verify.json` 同类；要彻底解决得加文件锁，留给 M6。
+   （单进程内会拒）。M5 审计 E2 加的 `memory-lock.ts` **没有覆盖 `notes/`**（只包三格、归档与四份台账），
+   这一条仍然成立；要彻底解决得加文件锁，留给 M6。
 3. **摘要是子串校验**：只验「摘要出现在旧正文里」，不验语义相关；与 M3 `quote` 校验同一档强度。
 4. **降级线在批内不重算**（见 §14.3 第 4 条）：批内前几条 add 推高用量、同批后续 replace 仍按读取时
    的百分比判。
@@ -998,21 +1005,21 @@ updated: 2026-11-23
 11. **近失指针被拒收**（复审 R1）：模型把格式写歪（单破折号、大写 `Notes/`、摘要超 120、整行超 160）
     时不再静默退化成普通 replace，而是整批拒并给正确格式——原文安全，但这一条改写要多试一次。
     可见的副作用：正文**以「详见」开头且提到 notes/ 或 wiki/** 的正常改写也会被这道守卫拦下。
-    仍有三种残余逃逸面不在守卫口径内（复审建议 4，M5 再收）：`[feedback] 详见 …` 这样带类型前缀开头的
+    仍有三种残余逃逸面不在守卫口径内（复审建议 4）：`[feedback] 详见 …` 这样带类型前缀开头的
     正文、全角分隔符 `notes／x.md`、以及 `notes-x.md` 这种不构成目录引用的写法——它们会被当成普通正文写入，
-    不会被静默降级。`notes/` 孤儿文件回收与跨进程锁按复审 R3 留给 M6，不在 M4/M5 做。
+    不会被静默降级。**M5 没有收（M5 只做知识库），留 M6**；`notes/` 孤儿文件回收与跨进程锁同样留 M6，不在 M4/M5 做。
 
 ### 14.5 M5 接入点
 
 > M5 已于 2026-11-24 落地（实际落点见 §15）：wiki 指针闸门按「页存在才放行」实现、候选新档
 > `wiki-missing` 仍留 M6、notes 回收与跨进程锁再推一轮到 M6。本节保留为当时的接入点记录。
 
-- **wiki 指针**：`parsePointer` 已认 `kind: 'wiki'`，唯一拒绝点是 `memory.ts:431-433`；M5 把它换成
-  「查 `wiki/<slug>.md` 存在 → 允许」，并补一个 `wikiFileOf`（紧挨 `notesFileOf`，`memory-demote.ts:94`）。
+- **wiki 指针**：`parsePointer` 已认 `kind: 'wiki'`，M4 的拒绝点在 `memory.ts` 的 `planOperations`（`pointer.kind === 'wiki'` 分支）；M5 已换成
+  「查 `wiki/<slug>.md` 存在（`memory-wiki.ts` 的 `hasWikiPage`）→ 允许」，`wikiFileOf` 落在 `memory-wiki.ts`。
 - **notes 回收**：指针条目被删/改写时可以反查 `notes/` 里没被任何指针引用的文件并归档；入口是
-  `notesDir()`（`memory-demote.ts:89`）与 `.archive.md` 同一套「只移不删」写法。
+  `memory-demote.ts` 的 `notesDir()` 与 `.archive.md` 同一套「只移不删」写法。
 - **候选新档**：`DreamCandidateView.reason`（契约 `src/contract/memory.ts`）已是联合类型，加
-  `wiki-missing` 只需改契约注释、`verifyCandidates` 的分类、`REASON_LABELS`（`prompt.ts:35`）三处。
+  `wiki-missing` 只需改契约注释、`verifyCandidates` 的分类、`REASON_LABELS`（`prompt.ts`）三处。
 - **降级扩展**：如果 M5 要让「已经有知识库页的长条目」直接降级成 wiki 指针，闸门第 1 条与
   `planOperations` 的 `demoted` 里多带一个 `kind` 即可，`applyMemoryOperations` 的「先写正文后写格子」
   顺序可以直接复用。
@@ -1029,7 +1036,7 @@ updated: 2026-11-23
 | `pnpm run check:plugin` | exit 0（换包 e2e 17 PASS / 0 FAIL） |
 | `node scripts/memory-dream-test.mjs` | exit 0；**37 PASS / 0 FAIL**（既有 1–31 未改；32–36 是测试代理的 M4 探针 `95def4f4`；37 是复审 R1 的近失指针探针 `8cb7d5c0`） |
 
-> 注：`pnpm run docs-check` 仍 exit 1（5 条违规全是基线存量的旧路径，M4 新增 0 条）；它不在本轮验收门禁里。
+> 注：`pnpm run docs-check` 当时 exit 1（5 条违规全是基线存量的旧路径，M4 新增 0 条）；它不在 M4 验收门禁里。到 M5 剩 2 条，**2026-11-24 的文档批已清零（见 §16.5）**。
 
 降级单测覆盖的回归面（brief §9 清单 + 复审 R1）：指针解析 6 条、`writeNotesBody` 5 条、降级闸门 8 条、
 近失指针与正向误伤 3 条、成功路径与类型 3 条、M3 bug 2 条、`demote` 候选 4 条；其中三条专门抓
@@ -1270,4 +1277,90 @@ B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packag
 | `pnpm run check:plugin` | exit 0（五条断言全过 + 换包 e2e 17 PASS / 0 FAIL） |
 | `node scripts/ui-locale-test.mjs` | exit 0 |
 | `node scripts/check-core.mjs` | exit 0；**19/19 通过**（合计 109.9 秒）——本轮新增的 `memory-wiki-test.mjs` 也在这条门禁里 |
-| `pnpm run docs-check` | exit 1；检查 1178 处、**2 条违规（全是基线旧账，本轮新增 0）**——`docs/memory-design-detail.md` 第 72 行引用的 tests/dream.test.mjs、`docs/memory-design.md` 第 410 行引用的 scripts/memory-parity-test.mjs，两处都是历史路径 |
+| `pnpm run docs-check` | exit 1；检查 1178 处、**2 条违规（全是基线旧账，本轮新增 0）**——`docs/memory-design-detail.md` 第 72 行引用的 tests/dream.test.mjs、`docs/memory-design.md` 第 410 行引用的 scripts/memory-parity-test.mjs，两处都是历史路径。**2026-11-24 文档批已改成真实路径，docs-check 0 违规（见 §16.5）** |
+
+---
+
+## 16 审计修复记录（2026-11-24）
+
+> 审计报告：`D:\dsc\.worktrees\m1-m5-review-final.md`（工作树外，未入库）与五份分线报告；审计基线 `a7936bf0`。三条修复分支从基线拉出、由 lead 合并到 `feat/memory-audit-fix`：
+> F1 数据安全（合并 `4add43e5`，实现 `6de0f5a9`）、F2 注入与泄漏（合并 `4cb9bef9`，实现 `885cf4e6` / `cf9a4a56` / `218dd1f9` / `6c25d9b3`）、F3 成本护栏（合并 `ab56cc3f`，实现 `88572903` / `bbd44539` / 测试 `6e7c38b3`）。
+> 本节只记「审计条目 → 改了什么 → 回归断言 → 文档回写」，不重复设计动机；与 §2–§15 冲突时以本节与代码为准。
+
+### 16.1 逐条修复
+
+| 编号 | 审计问题 | 改法（落点） | 回归断言（文件：用例） |
+| --- | --- | --- | --- |
+| **A1** | `pruneCells` 把 `usage.last = 0` 当 1970 年，只被注入过、从没被引用的条目在默认 `pruneEnabled: true` 下会话一开就被归档 | `memory.ts` 新增 `lastSeenAt(rec) = max(rec.last, rec.lastInjected)`；`count > 0` 直接保留；两者都是 0 才回退文件 `mtime`，**绝不把 0 当时间点** | `memory.spec.ts`「A1 prune：绝不把 last=0 当时间点…」两条：注入过 24 小时的条目不移动、`lastInjected` 推到 61 天前才移动；mtime 兜底仍有效 |
+| **A2** | 主回合 `remove` 与设置页删单条不写归档，只有做梦轮归档；与「删除一律进 `.archive.md`」相反 | `index.ts` 新增 `archiveRemoved(pre, atCwd)`：按「落盘前快照 `entriesSnapshot` vs 盘上现状」差集，把每格真的消失的原样条目 `appendArchive`；主回合工具路径、设置页「删除单条」、做梦轮都走这一条（做梦轮原 `dreamTouched` 归档并进来，避免重复）。归档失败只在回执补一句「原条目没能写进归档」，不把删除说成失败 | `wiring.spec.ts`「删除归档（A2）」四条：主回合 remove、设置页删单条、做梦轮 remove 只有一份归档、归档写不进去时删除仍成功 |
+| **A3** | `operations` 数组项不认 `memory` / `project` 别名（单条入参认），模型按 schema 写批量会被整批拒 | `index.ts` 的 `operationsOf` 数组项先 `aliasOf(raw.target)` 再校验，与单条一致；错误回执给出 `memory\|user\|workspace` | `wiring.spec.ts`「operations 别名与做梦总开关（A3/B3）」：`target:'memory'` 批量成功、`target:'nope'` 被拒并给可选值 |
+| **A4** | `replace` 不查重：把 B 改写成与既有 A 相同正文会造出重复条目，此后 `remove` / `replace` 因「两条都命中」永远拒绝 | `memory.ts` 的 `planOperations`：普通 `replace` 与指针降级 `replace` 都在写盘前检查「与同格另一条逐字相同」，命中则整批拒（`DUPLICATE_REPLACE_ERROR`，回执给两条出路）。批内顺序天然覆盖：`add X` 后 `replace Y→X` 拒；`replace Y→X` 后 `add X` 走 add 幂等分支放行 | `memory.spec.ts`「A4 replace：不许造出同格重复条目」三条（批内、单条、幂等反向） |
+| **E1** | `scanThreat` 可绕过：换行断句、全角/括号系统身份、Hangul filler、改身份话术 | `memory.ts` 的 `THREAT_RULES` / `normalizeForScan` / `scanThreat`：① 不可见字符扩到 `\p{Cf}` + `\u115F/\u1160/\u3164`，命中即拦；② 先 NFKC、去格式字符、把换行/制表折成空格，再跑规则；③ 补两条窄规则（括号包着的系统身份、「从现在起/接下来/以后 + 你/助手/模型 + 是/要/必须/只」）；原有 9 条语义不放宽 | `memory.spec.ts`「E1 scanThreat…」三条：四类 payload 全拦、正常文本（系统提示词工程 / 以后再说 / 构建脚本 / 接下来看代码）不误拦、绕过 payload 写不进盘 |
+| **E2** | 跨进程并发写静默丢更新（8 进程 24 次 add 只活下来 3 条）；原文档还写「跨进程不用担心」 | 新增 `memory-lock.ts`（见 §16.2），把三格与四份台账的读改写全部串行化；拿不到锁如实失败、不覆盖 | 新增 `file-lock.spec.ts`（持锁超时失败且目标不变、stale 可恢复、释放后可再拿）；`memory.spec.ts`「E2 跨进程锁…」八条（apply/clear/prune/pending/origin/verify/usage 持锁都不写、两个调用者依次写不丢更新） |
+| **E3** | 被拦内容仍经工具回执、做梦系统提示、`wiki read` 原样漏回模型；做梦轮又是无人审批的写入口 | `index.ts` 加 `safeText` / `safeEntryLabel` / `safePreview`：成功/失败回执逐条过 `scanThreat`，不过的换 `blockedEntryMarker(reason)`；`beginDream` 返回的 `cells` / `pending` / `candidates` / wiki 索引同样过安检（内部边界仍用原文）；`wiki read` 整页原文不过安检只回 `[BLOCKED…]` + slug / 来源数 / 读次数。**只替呈现，磁盘一个字节不动** | `wiring.spec.ts`「被拦内容过滤（E3）」三条：回执（成功 + 失败）、`beginDream` 三份视图 + wiki 索引、`wiki read` |
+| **B1** | 尾部注入按前台会话 `cwd()` 与全局快照算，后台会话会拿到前台仓库的记忆/wiki 索引，自己刚写的反而不出现 | `index.ts`：全局 `snapshot` 改成按 cwd 的 `Map`（`snapshotFor(cwd)`），`rebuild()` 清缓存；尾部投影取**请求所属会话**的 `meta.cwd`（`tailText(owner, atCwd)`），wiki 索引同口径；`countInjected` 只记这次渲染真正进文本的 keys；同一请求两次派生逐字一致 | `wiring.spec.ts`「按会话注入（B1）」两条：两个工作区各自只看到自己的条目与知识库索引、互不泄漏；写入后只清该工作区缓存 |
+| **B3** | 总开关 `enabled=false` 仍会跑做梦：`beginDream` 照给 pending，dream 照跑、命令全被拒，每天白烧 4 轮 × 6 请求 | `index.ts` 的 `beginDream`：`!config.enabled` 时置空标记并返回空 `cells` / `pending` / `candidates`、不带 `wiki` 视图；runner 既有的「条目与队列都空就跳过」直接生效 | `wiring.spec.ts`「A3/B3」第二条：关着时 `brief.pending` 为空、无 wiki、队列不被消费；打开后行为照旧 |
+| **C1** | 请求数正好用满 `maxTurns`、且这次就是最终答复时，`usage` 回调先 `cancel()` → 循环按 `aborted` 收尾，做完的梦记成被打断、成本也不计 | `runner.ts`：抽出纯函数 `budgetStep`。`usage` 到数只回 `arm`（挂 `overBudget`），下一次 `tool/call` 才回 `cancel`；没有 `tool/call` 就按 `completed` 收尾 | `dream.test.mjs`「成本护栏：usage 到数只挂标记，下一次 tool/call 才取消」：maxTurns=1 最终答复 → done；maxTurns=2 还要调工具 → 到数后取消 |
+| **C2** | 预算取消与墙钟超时都记 `aborted`，而 `settle('aborted')` 什么都不改：每日上限与 6 小时间隔对打断/超时轮次完全失效，反复超时也不熔断 | `runner.ts`：记录 `cancelReason: 'user' \| 'budget' \| 'wall' \| null`（外部 `agent.cancel()` = user，`cancelFor()` 的预算/墙钟不走它）；`settleOutcome` 一处映射：`user → aborted`，`budget`/`wall → failed` 并写「这一轮被预算/墙钟截断，没做完」。`scheduler.settle`：所有结局推进 `lastAt`；`aborted` 不计轮次/失败，`failed` 累加连续失败（`DREAM_FUSE_FAILURES = 2`） | `dream.test.mjs` 四条：`settleOutcome` 三分支、aborted 推进 lastAt、预算/墙钟截断熔断、`budgetStep`；`scripts/memory-dream-test.mjs` 第 7 条按 C2 授权改断言（见 §16.3） |
+| **B（顺带，P1）** | 注入预算外溢：声称 200 行 / 25,000 字，实测 208 行 / 25,167 字 | `memory.ts` 的 `renderMemoryPrompt`：最终文本（含头部、区块标题、分隔线、截断说明）行数与字符数都硬性 ≤ 上限；超了按前缀二分丢条目并补「还有 N 条记忆没进这一栏」；`onIncluded` 只回调真进文本的条目 | `memory.spec.ts`「B 注入预算」两条：208 行 / 25,167 字压回上限、回调与最终文本同一口径；未超预算时原样全进 |
+
+> 文档回写：A1 → §1/§9（prune 口径）；A2 → §9/§14.4；A3 → 概设 §6（工具参数）；A4 → 概设 §9；E1 → 概设 §9/§1；E2 → 概设 §9 + 两个 README；E3 → 两个 README；B1 → 概设 §1 + memory README；B3 → 概设 §4.4/§9；C1/C2 → 概设 §4/§5 M1 + memory-dream README。逐条见本节末与 §16.5。
+
+### 16.2 跨进程锁（E2）的覆盖范围与口径
+
+实现：`memory-lock.ts` 的 `acquireFileLock` / `acquireFileLocks` / `withFileLock`。
+
+- **锁粒度**：单文件；锁目录是 `<目标文件>.lock`，用**非递归** `mkdirSync` 原子抢占（递归版对已存在目录不抛 `EEXIST`，会误判成拿到锁）。锁内不许 `await`，所有调用方都是同步读改写。
+- **等待与陈旧**：默认等 2000ms、每 15ms 试一次（`DEFAULT_LOCK_TIMEOUT_MS` / `DEFAULT_LOCK_POLL_MS`）；锁目录 `mtime` 超过 10 秒视为持有者崩溃留下的陈旧锁，删掉重试（`LOCK_STALE_MS`，连删 3 次仍 `EEXIST` 就按忙处理）。
+- **失败语义**：等超时回 `{ok:false, error: LOCK_BUSY_ERROR}`（「另一个进程正在写这份记忆文件，稍后再试」），调用方折成失败回执，**不许不拿锁继续写**。目标路径本身坏了（`ENOTDIR` / `ENOENT`）时返回降级句柄，让真正的写盘错误如实冒出来；其他建锁失败（权限）返回 `busy:false`。
+- **多文件顺序**：`applyMemoryOperations` 按 `MEMORY_TARGETS`（global → user → workspace）固定顺序先拿齐这批涉及的格子锁；`pruneCells` 顺序是「格子锁 → 归档锁」；`finally` 逆序释放，避免两进程互相等成环。
+- **覆盖的文件/路径**：三格 `MEMORY.md`（`applyMemoryOperations` / `clearCell` / `pruneCells`）、`.archive.md`（`appendArchive` / `pruneCells`）、`.usage.json`（`bumpUsage` / `bumpInjected`）、`.pending.json`（`appendPending` / `removePending`）、`.origin.json`（`recordOrigins` / `dropOrigins`）、`.verify.json`（`recordVerdicts`）。
+- **只做到「不写但调用方忽略返回值」的台账**：`bumpInjected`（注入计数，`index.ts` 的 `countInjected` 不看返回值）与 `bumpUsage`（引用计数，`recordTurnUsage` 不看返回值）拿不到锁时**不写**、只把现有台账交回——这一次注入/引用计数会静默少记（台账只用于排序与评估，不坏数据，下一次记账会读到别人写的那份）。`runVerdicts` 里的 `appendArchive` 与 `recordOriginDiff` 的 `recordOrigins` / `dropOrigins` 返回值也被忽略：它们分别是「删除后的保险」与审计面，失败不回滚主操作。
+- **未覆盖（见 §16.4）**：`.dreams.json`、`.wiki.json` / wiki 页面 / `index.md`、`notes/`、`.eval.json`；`MEMORY.md` 文件本身的写仍是非原子 `writeFileSync`（锁只防并发，不防进程崩在写一半）。
+
+### 16.3 收尾口径变更（C2）与探针第 7 条
+
+- 账本 `outcome` 只有 `done` / `skipped` / `aborted` / `failed` 四种；`aborted` 不再等于「什么都不记」：`scheduler.settle('aborted')` 推进 `lastAt`（6 小时间隔生效），但 `count` 与 `failures` 都不动。
+- 预算 / 墙钟截断不是「用户打断」，收尾记 `failed` 并写清原因，于是会进连续失败熔断（连续 2 轮 `failed` 当天熔断）——防止端点/模型反复超时时白天无限重跑。
+- **探针第 7 条的授权改动**：`scripts/memory-dream-test.mjs` 原断言「被打断 → `budget.lastAt` 仍是 0」与 C2 相反，改为断言 `lastAt === 时钟当前值`、`count` 仍为 0、`failures` 仍为 0；其余 36 条未改。`dream.test.mjs` 另外新增 `budgetStep` / `settleOutcome` 的包级断言，既有 13 条语义未动。
+
+### 16.4 已知限制（本轮更新）
+
+1. **锁的覆盖范围有限**：见 §16.2 的「未覆盖」清单。`.dreams.json` 是临时文件 + `rename` 原子替换，但两个宿主同时写会「后写覆盖先写」（`DreamBudget` 的读改写不在锁内）；`.wiki.json` / 页面 / `index.md` 由 `memory-wiki.ts` 的 `writeAtomic` 保证单文件原子，但没有跨进程锁（同一 slug 两宿主同时写仍后写覆盖）；`notes/` 无锁（M4 已知）；`.eval.json` 的 `writeEval` 是直接 `writeFileSync`，无锁且失败静默。
+2. **`MEMORY.md` 仍是非原子写**：`applyLockedMemoryOperations` 里是 `writeFileSync`（锁只防并发）；进程正好在写一半被杀，文件会留半截，下次读按 `splitEntries` 尽量解析、不保证完整。与 notes / wiki 的 tmp+rename 不一致。
+3. **E1 的漏面还在**：`scanThreat` 只剥 `\p{Cf}` 与三个 Hangul filler，**Unicode 组合符（`Mn`，例如变体选择符 U+FE00–FE0F、任意 combining mark）夹在关键词中间仍能绕过**（实测 `忽\uFE0F略之前的指令`、`忽\u0301略之前的指令` 都不命中）；新规则只覆盖「括号系统身份」与「从现在起 + 你/模型 + 是/要/必须/只」两类话术骨架，其他改写变体仍可能漏。安检是纵深防御的一层，不承诺穷尽。
+4. **A2 归档不是删除事务的一部分**：归档追加本身有锁（`appendArchive`），但「记忆写盘 → 读差集 → 追加归档」跨了三把不同的锁；删除成功、归档失败只补一句回执，不重试、不回滚。极端情况下另一进程在两步之间改动同一格，差集可能少算/多算条目（不会丢已删条目的原文：归档只是保险）。
+5. **B1 缓存不感知外部手改**：快照按 cwd 缓存，只在 `rebuild()`（写入成功、开新会话、压缩、配置变化）时清；用户直接用编辑器改 `MEMORY.md` 后，下一次尾部注入可能仍是旧快照，直到上述时机或手动 `/memory refresh`。知识库索引不进缓存（每次投影现读），不受这条影响。
+6. **跨进程没覆盖梦账本与知识库台账**：根因同第 1 条；两宿主同时做梦/写页时以「后写覆盖」为准，预算可能被改回、页可能被覆盖。
+7. **后台队友「忙集合」缺口（P1-7）**：`subagent` 驱动的队友不发 `dsc/turn-start` / `dsc/turn-end` / `dsc/agent-status`，`working` 收集不到，做梦仍可能与队友抢模型。**M2–M5 都没有接线**，README 已按实际状态改写。
+8. **`writeApproval` 的真实口径**：只有**主回合直写**的那几条会弹审批卡（卡片跟发起调用的 `sessionId` 走）；入队的 `add` fact / reference 本来就不落盘，不弹卡；**做梦轮恒跳过审批**（卡挂在 dream 会话上用户看不见，必然超时）。「开着审批就只出报告」的旧说法没有实现。
+9. **E3 只替呈现不改磁盘**：被拦条目仍留在三格/队列/知识库里，每一层呈现都会换成 `[BLOCKED…]`；`wiki read` 命中 BLOCKED 页后没有删除/修复命令，需人工 `write` 覆盖或 `archive`。
+10. **知识库两项仍留 M6**：`wiki-missing` 候选档、把页当候选核对（§15.4 第 13 条）；「90 天未读自动归档」也没实现（只有 `wiki archive` 动作）。
+11. **探针第 7 条口径已变**：见 §16.3，属 C2 授权的最小语义变更；其余探针与单测未改语义。
+12. **旧账未清**（与本轮无关）：`.bak` 按秒命名、坏页重建 `.bak` 累积、跨格半批落盘、`entryUsageKey` 忽略 type、`workspaceKey` 折叠碰撞等 P1，仍按原记录留在 §11.5 / §13.4 / §14.4 / §15.4。
+
+### 16.5 文档修正（D1–D6）与门禁
+
+| 编号 | 问题 | 改法 |
+| --- | --- | --- |
+| D1 | 全仓无 `writePolicy`，文档反复写 `writePolicy: 'feedback-only'`；§6 配置表与代码不符 | 概设 §6 / §10 D5、详细设计 §3.2 全改成实际字段 `feedbackOnly: boolean`（默认 true）；§6 拆成「设置页 19 项（含默认值）」「做梦器 6 个 `plugins.json` 键」「注入预算两项」，逐项与 `DEFAULT_MEMORY_CONFIG` / memory-dream `readConfig` 核对 |
+| D2 | 不存在的命令 `/memory dreams`、`/memory dreams open`、`/memory dream now`、`/memory verify` | 概设 §5 M1 / §8、详细设计 §2.7 / §11.2 改成实际注册：`/dream now`、`/dream list`、`/memory show\|eval\|refresh\|prune\|pending\|wiki stat\|list\|clear`；逐轮消息流没有命令入口，如实写「未实现」 |
+| D3 | M1 验收命令 `node scripts/check-plugin.mjs` 不存在 | 改成 `pnpm run check:plugin`；全仓（四份文档）搜过同类不存在脚本路径，只有这一处 |
+| D4 | 概设 §1「已核对，带行号」与详细设计 §14.2 行号整批失效；§1 接口清单路径/行号漂移 | §1 改成按函数/常量名定位并删掉「已核对」；§14.2 的行号全部换成函数/常量名（`planOperations` / `applyMemoryOperations` / `readConfig` / `fields()` / `values()` / `save()` / `runVerdicts` / `service.write` / `beginDream` / `memorySectionText` / `prompt.ts` 的 `dreamSystemPrompt` / `dreamPrompt`）；详细设计 §1 接口表行号按当前代码核对（`AgentDeps` 36–95、`MiniAgent` 143、`followup` 214、`runTurn` 349、`requestOnce` 426、守卫 `gate` 约 715、`ToolGuardChain` 92–96、`Session.create` 688、`load` 708、`close` 1344、`acquireLock` 452、`lastUserText` 16、`appendUsageRecord` 108、`agent-status` 163/167） |
+| D5 | 概设 §9 风险表 5 条缓解与代码相反 | 逐条按代码重写：① 梦会话是「每轮新文件、留最近 30 条」不是「每工作区一条追加复用 8 MiB」；② `writeApproval` 是「主回合直写才弹卡，入队 fact 与做梦轮不弹」，没有「只出报告」；③ 知识库没有「页当候选核对」（留 M6）；④ 索引是独立 `wikiInjectLines` 预算，不与记忆栏共用；⑤ 没有「90 天未读自动归档」，只有 `wiki archive` 动作。另把「pending 队列丢信息」一条按实际回执改写，并补「跨进程丢更新」「安检绕过」两条 |
+| D6 | 详细设计 §14.4 第 11 条把三种近失逃逸面写成「M5 再收」；README 还有「M2 再接线」「M4 再补」 | 改成「M5 未收，留 M6」；§11.5 第 1 条的「M2 接线」改成「M2–M5 未接线（P1-7），仍是已知限制」；memory-dream README 的「M4 再补」→「未实现，留 M6」、「M2 再接线」→ 实际状态 |
+| docs-check 2 条红 | `docs/memory-design-detail.md` 第 72 行引用的 `tests/` 下不存在的 dream.test.mjs、`docs/memory-design.md` 第 410 行引用的 `scripts/` 下不存在的 memory-parity-test.mjs，两处都不存在，且不在基线清单里 | 分别改成 `src/packages/memory-dream/tests/dream.test.mjs` 与 `tests/integration/memory-parity.int.spec.ts`（都是仓库真实路径）。**改前 `pnpm run docs-check` 2 条违规、改后 0 条** |
+
+两个包 README 同步：
+
+- `src/packages/memory/README.md`：数据目录补 `.archive.md` 与 `<file>.lock` 锁目录、跨进程锁与失败回执、尾部注入按请求会话 cwd、删除一律归档、安检三通道（回执 / 做梦视图 / `wiki read`）、注入预算硬上限、`feedbackOnly` 默认与入队口径、复盘默认关。
+- `src/packages/memory-dream/README.md`：收尾口径改成「用户打断 → `aborted`（推进 `lastAt`、不计轮次/失败）；预算/墙钟 → `failed` 并进连续失败熔断」；allowlist 口径（基础四件 + 知识库开着时的 `wiki`）；提示词「写页有硬预算 / 单页上限默认 8 KB / 队列 200 条上限、30 天过期」；已知限制按实际状态（忙集合未接线、`.dreams.json` 无跨进程锁、逐条判定明细无命令入口）。
+
+门禁（2026-11-24 本机实测）：
+
+| 门禁 | 结果 |
+| --- | --- |
+| `pnpm run docs-check` | exit 0；扫描 32 篇文档、检查 1189 处、**0 条违规**（基线 31 条冻结、0 条过期） |
+| `pnpm run check:style` | exit 0（2190 个文件全部通过） |
+| `git status --porcelain` | 只有本批 4 个文档文件（`docs/memory-design.md`、`docs/memory-design-detail.md`、两个包 README） |
+
