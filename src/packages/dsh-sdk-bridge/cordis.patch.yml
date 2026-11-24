@@ -1,0 +1,4 @@
+# dsh-sdk-bridge
+- insert:
+    - id: dsh-sdk-bridge
+      name: '@pneuma/dsh-sdk-bridge'

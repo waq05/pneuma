@@ -1,0 +1,215 @@
+/**
+ * DSH SDK 协议桥探针：`bin/numa-sdk.cjs` 起进程，按 newline-delimited JSON-RPC
+ * 喂帧，验它对外承诺的那几条协议契约。
+ *
+ * 与包级测试（`src/packages/dsh-sdk-bridge/tests/protocol.test.mjs`）的分工：
+ * 包级测试只盯「这个包自己」，这里多验一条集成味道的行为——**四条请求一次
+ * 灌进去**，响应必须按 id 各自对上，不能靠「先发先回」蒙对。两条都跑同一份
+ * `tests/_bridge-harness.mjs`，不各写一套 spawn/分行逻辑。
+ *
+ * 只按协议规格断言，不读实现：initialize 的 serverInfo、未知方法 -32601、
+ * 通知不回复、坏 JSON 不崩、末行无换行、EOF 退出码 0、stdout 纯净。
+ *
+ * 运行：node scripts/dsh-sdk-bridge-test.mjs
+ * 判据：退出码。本文件打印的 PASS/FAIL 只当注释（与 `_check-runner.mjs` 的
+ * 口径一致：门禁只看退出码）。
+ *
+ * @module dsc/scripts/dsh-sdk-bridge-test
+ */
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  isNotificationFrame,
+  isReplyFrame,
+  parseJsonLine,
+  repoRoot,
+  startBridge,
+} from '../src/packages/dsh-sdk-bridge/tests/_bridge-harness.mjs'
+
+/** 单次等待上限：启动要挂 82 个插件包，30 s 起步。 */
+const WAIT_MS = 30_000
+
+const root = repoRoot()
+const startedAt = Date.now()
+
+let pass = 0
+let fail = 0
+
+/**
+ * 记一条结论。
+ *
+ * @param {string} name 该发生什么。
+ * @param {boolean} ok 是否成立。
+ * @param {string} [detail] 失败现场。
+ */
+function check(name, ok, detail = '') {
+  if (ok) {
+    pass += 1
+    console.log(`  PASS  ${name}`)
+  } else {
+    fail += 1
+    console.log(`  FAIL  ${name}${detail === '' ? '' : ` — ${detail}`}`)
+  }
+}
+
+function clip(text, max = 320) {
+  const oneLine = String(text).split('\n').join(' ⏎ ')
+  return oneLine.length <= max ? oneLine : `${oneLine.slice(0, max)}…`
+}
+
+async function awaitResponse(bridge, id, label) {
+  try {
+    return { ok: true, frame: (await bridge.waitForResponse(id, { timeout: WAIT_MS, label })).value }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+async function awaitExit(bridge) {
+  try {
+    return { ok: true, value: await bridge.waitExit(WAIT_MS) }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+console.log('DSH SDK 协议桥探针：bin/numa-sdk.cjs 的协议契约')
+console.log(`  仓库根 ${root}`)
+
+check(
+  '入口与编译产物都在（bin/numa-sdk.cjs + lib/dsh-sdk.js）',
+  existsSync(join(root, 'bin', 'numa-sdk.cjs')) && existsSync(join(root, 'lib', 'dsh-sdk.js')),
+  `${join(root, 'bin', 'numa-sdk.cjs')} / ${join(root, 'lib', 'dsh-sdk.js')}`,
+)
+
+// ── 1. 协议主流程：四条请求一次灌进去，按 id 各自对上 ────────────────────────
+
+console.log('\n[1] 协议主流程（initialize / 未知方法 / 通知 / 坏 JSON / 末行无换行 / EOF）')
+{
+  const bridge = await startBridge({ timeoutMs: WAIT_MS })
+  try {
+    // 故意一次写四条：坏 JSON、无 id 通知、initialize(id=1)、未知方法(id=2)。
+    // 响应按 id 取，不按到达顺序取——协议允许乱序。
+    bridge.sendRaw('{"jsonrpc":"2.0","id":99,"method":"initialize",\n')
+    bridge.sendFrame({ jsonrpc: '2.0', method: 'session/status', params: { state: 'idle' } })
+    bridge.sendFrame({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { cwd: root, provider: 'dsh-sdk-bridge-probe', model: 'blackbox' },
+    })
+    bridge.sendFrame({ jsonrpc: '2.0', id: 2, method: 'foo/bar', params: {} })
+
+    const init = await awaitResponse(bridge, 1, 'initialize')
+    const info = init.ok ? init.frame?.result?.serverInfo : undefined
+    check('initialize 有同 id 响应', init.ok, init.ok ? '' : init.reason)
+    check('initialize 的 jsonrpc 是 "2.0"', init.ok && init.frame?.jsonrpc === '2.0', clip(JSON.stringify(init.ok ? init.frame : init.reason)))
+    check(
+      'serverInfo.name 逐字等于 deepseek-harness-sdk-runtime',
+      info?.name === 'deepseek-harness-sdk-runtime',
+      `实际：${clip(JSON.stringify(info))}`,
+    )
+    check('serverInfo.version 是 0.0.1', info?.version === '0.0.1', `实际：${clip(JSON.stringify(info))}`)
+
+    const unknown = await awaitResponse(bridge, 2, '未知方法')
+    check('未知方法有同 id 响应', unknown.ok, unknown.ok ? '' : unknown.reason)
+    check(
+      '未知方法 error.code === -32601',
+      unknown.ok && unknown.frame?.error?.code === -32601,
+      clip(JSON.stringify(unknown.ok ? unknown.frame : unknown.reason)),
+    )
+    check(
+      '未知方法 error.message 非空',
+      unknown.ok && typeof unknown.frame?.error?.message === 'string' && unknown.frame.error.message !== '',
+      clip(JSON.stringify(unknown.ok ? unknown.frame : unknown.reason)),
+    )
+
+    await bridge.settle(600)
+    const bogus = bridge.lines.filter(
+      (entry) => entry.frame.ok && isReplyFrame(entry.frame.value) && !Number.isInteger(entry.frame.value.id),
+    )
+    check('没有 id 的通知不产生响应行', bogus.length === 0, clip(JSON.stringify(bogus.map((entry) => entry.raw))))
+    check(
+      '坏 JSON 行被忽略（没有 id 99 的响应）',
+      !bridge.lines.some((entry) => entry.frame.ok && entry.frame.value?.id === 99),
+      clip(JSON.stringify(bridge.rawLines())),
+    )
+    check('坏 JSON 之后进程仍存活', bridge.isAlive())
+
+    // 末行无换行：写完整 JSON 但不写 \n，紧接着 EOF。
+    bridge.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'foo/bar', params: {} }))
+    bridge.endStdin()
+
+    const last = await awaitResponse(bridge, 3, '末行无换行帧')
+    check('末行没有换行符也按完整帧处理（id=3 有响应）', last.ok, last.ok ? '' : last.reason)
+    check(
+      '末行帧仍按未知方法处理（-32601）',
+      last.ok && last.frame?.error?.code === -32601,
+      clip(JSON.stringify(last.ok ? last.frame : last.reason)),
+    )
+
+    const exited = await awaitExit(bridge)
+    check('stdin 关闭后退出码 0', exited.ok && exited.value.code === 0, clip(JSON.stringify(exited.ok ? exited.value : exited.reason)))
+    check('EOF 退出不是被信号杀掉的', exited.ok && exited.value.signal === null, clip(JSON.stringify(exited.ok ? exited.value : exited.reason)))
+
+    const raw = bridge.rawLines()
+    const parsed = raw.map((line) => parseJsonLine(line))
+    check('stdout 每一行都能 JSON.parse', raw.length > 0 && parsed.every((item) => item.ok), clip(JSON.stringify(raw)))
+    check(
+      'stdout 只有协议帧（响应或通知，没有杂项输出）',
+      parsed.every(
+        (item) =>
+          item.ok &&
+          item.value !== null &&
+          typeof item.value === 'object' &&
+          item.value.jsonrpc === '2.0' &&
+          (isReplyFrame(item.value) || isNotificationFrame(item.value)),
+      ),
+      clip(JSON.stringify(raw)),
+    )
+    check('stdout 收尾没有半截没换行的尾巴', bridge.pendingTail().trim() === '', clip(bridge.pendingTail()))
+  } catch (error) {
+    check(`主流程意外中断：${error instanceof Error ? error.message : String(error)}`, false)
+  } finally {
+    await bridge.dispose()
+  }
+}
+
+// ── 2. shutdown：回 {} 后退出码 0 ────────────────────────────────────────────
+
+console.log('\n[2] shutdown：result 是 {}，进程自行退出码 0')
+{
+  const bridge = await startBridge({ timeoutMs: WAIT_MS })
+  try {
+    bridge.sendFrame({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { cwd: root, provider: 'dsh-sdk-bridge-probe', model: 'blackbox' },
+    })
+    const init = await awaitResponse(bridge, 1, 'initialize')
+    check('shutdown 前 initialize 有应答', init.ok, init.ok ? '' : init.reason)
+
+    bridge.sendFrame({ jsonrpc: '2.0', id: 2, method: 'shutdown', params: {} })
+    const bye = await awaitResponse(bridge, 2, 'shutdown')
+    check('shutdown 有同 id 响应', bye.ok, bye.ok ? '' : bye.reason)
+    check(
+      'shutdown result 是空对象 {}',
+      bye.ok && bye.frame?.result !== null && typeof bye.frame?.result === 'object' && !Array.isArray(bye.frame.result) && Object.keys(bye.frame.result).length === 0,
+      clip(JSON.stringify(bye.ok ? bye.frame : bye.reason)),
+    )
+
+    const exited = await awaitExit(bridge)
+    check('shutdown 后退出码 0', exited.ok && exited.value.code === 0, clip(JSON.stringify(exited.ok ? exited.value : exited.reason)))
+  } catch (error) {
+    check(`shutdown 场景意外中断：${error instanceof Error ? error.message : String(error)}`, false)
+  } finally {
+    await bridge.dispose()
+  }
+}
+
+// ── 汇总 ─────────────────────────────────────────────────────────────────────
+
+const seconds = ((Date.now() - startedAt) / 1000).toFixed(1)
+console.log(`\n${String(pass)} PASS / ${String(fail)} FAIL（${seconds}s）`)
+process.exit(fail === 0 ? 0 : 1)

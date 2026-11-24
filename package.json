@@ -16,7 +16,8 @@
     "node": ">=22.19"
   },
   "bin": {
-    "numa": "./bin/dsc.js"
+    "numa": "./bin/dsc.js",
+    "numa-sdk": "./bin/numa-sdk.cjs"
   },
   "files": [
     "bin",
