@@ -1192,6 +1192,11 @@ export const memoryPlugin: Plugin.Object = {
       const files = names.filter((name) => name.endsWith('.md'))
       if (files.length === 0) return ''
       const referenced = referencedNoteSlugs()
+      // 有记忆文件读不出来时**一个都不删**：那可能是权限/坏盘，不是「没有引用」。
+      // 宁可这轮不回收，也不能把还被别的格子指着的正文删成死链。
+      if (referenced.incomplete) {
+        return `notes 回收：这次没动 ${String(files.length)} 个（有记忆文件读不出来，不敢判断引用）`
+      }
       const now = Date.now()
       let deleted = 0
       let skipped = 0
@@ -1203,7 +1208,7 @@ export const memoryPlugin: Plugin.Object = {
           skipped += 1
           continue
         }
-        if (referenced.has(slug)) {
+        if (referenced.slugs.has(slug)) {
           skipped += 1
           continue
         }
@@ -1233,39 +1238,39 @@ export const memoryPlugin: Plugin.Object = {
     /**
      * 反查所有记忆条目里指向 `notes/<slug>.md` 的指针（`pruneNotesAndReport` 的判据）。
      *
-     * 读失败一律当「读不到就不知道有没有引用」——宁可少删（跳过），也不因为一个坏文件
-     * 把还有用的正文删掉。
+     * 读失败分两种：`ENOENT` / `ENOTDIR` 是「这个格子还没有文件」，按没有引用处理；其它
+     * 错误（权限、坏盘）记进 `incomplete`，调用方据此**整轮不删**——宁可少回收，也不能把
+     * 还被别的格子指着的正文删成死链。
      */
-    function referencedNoteSlugs(): Set<string> {
+    function referencedNoteSlugs(): { slugs: Set<string>; incomplete: boolean } {
       const slugs = new Set<string>()
-      const collect = (entries: readonly string[]): void => {
-        for (const entry of entries) {
+      let incomplete = false
+      const collect = (text: string): void => {
+        for (const entry of splitEntries(text)) {
           const pointer = parsePointer(entryText(entry))
           if (pointer !== null && pointer.kind === 'notes') slugs.add(pointer.slug)
         }
       }
-      // global / user 两格与 cwd 无关；workspace 那格需要遍历每个工作区目录。
-      for (const target of ['global', 'user'] as const) {
+      const readCellFile = (file: string): void => {
         try {
-          collect(readEntriesQuiet(target, cwd()))
-        } catch {
-          // 读不出来就当这格没有引用
+          collect(readFileSync(file, 'utf8'))
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') incomplete = true
         }
       }
+      // global / user 两格与 cwd 无关；workspace 那格需要遍历每个工作区目录。
+      for (const target of ['global', 'user'] as const) readCellFile(memoryFileOf(target, cwd()))
       let keys: string[]
       try {
         keys = readdirSync(join(memoryRoot(), 'workspaces'))
-      } catch {
-        return slugs
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') incomplete = true
+        return { slugs, incomplete }
       }
-      for (const key of keys) {
-        try {
-          collect(splitEntries(readFileSync(join(memoryRoot(), 'workspaces', key, 'MEMORY.md'), 'utf8')))
-        } catch {
-          // 没有 MEMORY.md / 读不出来：这个工作区没有引用
-        }
-      }
-      return slugs
+      for (const key of keys) readCellFile(join(memoryRoot(), 'workspaces', key, 'MEMORY.md'))
+      return { slugs, incomplete }
     }
 
     /**
