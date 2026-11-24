@@ -23,7 +23,18 @@
  * @module dsc/core/memory
  */
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
@@ -299,6 +310,53 @@ function backupFile(filePath: string, text: string): string {
   } catch {
     // 留不下副本也得继续往下走：副本是保险，不是这条规矩的全部
     return ''
+  }
+}
+
+// ── 原子写盘 ───────────────────────────────────────────────────────────────────
+
+/**
+ * 目标文件已存在但不可写时抛错。
+ *
+ * 为什么要单独看一眼：`tmp + rename` 在 POSIX 上只要求**目录**可写，目标文件自己是 0444
+ * 也照样能被换掉；直接 `writeFileSync` 则会 EACCES。用户 `chmod 444` 一个记忆文件的意思
+ * 就是「别动它」，换成原子写之后得自己把这道门补回来（Windows 上 rename 到只读文件本来
+ * 就会失败，这里统一两边的口径）。
+ */
+function assertTargetWritable(filePath: string): void {
+  if (!existsSync(filePath)) return
+  accessSync(filePath, constants.W_OK)
+}
+
+/** 同目录临时文件名：带 pid + 毫秒 + 随机后缀，与目标同卷，`rename` 才是原子替换。 */
+function temporaryPathOf(filePath: string): string {
+  return `${filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * 原子写一个小文件：同目录临时文件写完再 `renameSync` 覆盖。
+ *
+ * 为什么不用直接 `writeFileSync`：写到一半被强杀会留半截 Markdown / JSON，下次读出来就是
+ * 坏的；同目录 rename 是原子的——读侧要么看到旧全文、要么看到新全文，没有中间态。
+ * 任何异常都先删临时文件再把错误抛给调用方（锁不是吞错的理由）。
+ *
+ * 用途（M6 复审 P1-1）：三格记忆的「新写」「清空」「整理只留 keep」「追加归档」全走这一条，
+ * 不再有绕过它的直写路径。调用方都已经持有目标文件的锁，这里**不加锁**（锁不可重入）。
+ */
+function writeFileAtomic(filePath: string, text: string): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  assertTargetWritable(filePath)
+  const tmp = temporaryPathOf(filePath)
+  try {
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, filePath)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
+    }
+    throw error
   }
 }
 
@@ -1101,6 +1159,10 @@ export function renderMemoryPrompt(
  * 跨进程（M5 审计 E2）：读现状、留副本、清空、更新指纹全在这一格的文件锁内；拿不到锁
  * 就回 `ok:false`，绝不把「另一个进程正在写的内容」一并清掉。
  *
+ * 原子写（M6 复审 P1-1）：清空也走 {@link writeFileAtomic}。原来这里直接 `writeFileSync('')`，
+ * 半途被强杀会留一个空文件——相当于「清空成功了、副本却可能没写完」；现在要么是旧全文、
+ * 要么是空文件，没有中间态。
+ *
  * @param target - 哪一格。
  * @param cwd - 当前会话的工作目录。
  * @param limits - 各格上限。
@@ -1120,7 +1182,7 @@ export function clearCell(
     if (cell.entries.length === 0 || cell.missing) return { ok: true, error: '', backup: '' }
     const backup = backupFile(cell.filePath, joinEntries(cell.entries))
     try {
-      writeFileSync(cell.filePath, '', 'utf8')
+      writeFileAtomic(cell.filePath, '')
       lastKnown.set(cell.filePath, fingerprint(''))
       return { ok: true, error: '', backup }
     } catch (error) {
@@ -1283,34 +1345,11 @@ export function readEval(): Record<string, unknown> | null {
 }
 
 /**
- * 原子写一个小文件：同目录临时文件写完再 `renameSync` 覆盖。
- *
- * 为什么不用直接 `writeFileSync`：写到一半被强杀会留半截 JSON，下次读出来是坏的；同目录
- * rename 是原子的——读侧要么看到旧全文、要么看到新全文，没有中间态。任何异常都先删临时
- * 文件再把错误抛给调用方（锁不是吞错的理由）。
- */
-function writeFileAtomic(filePath: string, text: string): void {
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
-  try {
-    writeFileSync(tmp, text, 'utf8')
-    renameSync(tmp, filePath)
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch {
-      // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
-    }
-    throw error
-  }
-}
-
-/**
  * 落本次评估的裸读数（供下次算增量）；写失败静默，不许把宿主搞崩。
  *
  * 跨进程与原子性（M6）：`.eval.json` 是全局一份，两个宿主同时评估会互相覆盖；整段写盘
- * 放在台账文件的锁里（复用 `memory-lock.ts`，同步 API），文件本身 tmp + rename 原子替换。
- * 拿不到锁就跳过这次落盘——评估是保养，不值得为它阻塞会话或覆盖别人的读数。
+ * 放在台账文件的锁里（复用 `memory-lock.ts`，同步 API），文件本身走 {@link writeFileAtomic}
+ * 的 tmp + rename。拿不到锁就跳过这次落盘——评估是保养，不值得为它阻塞会话或覆盖别人的读数。
  *
  * 读侧（{@link readEval}）不加锁：rename 保证读到的要么是旧全文、要么是新全文，读不到
  * 半截；加读锁只会让「读上一次读数」在这段写锁窗口里白等，代价大于收益。
@@ -1336,9 +1375,10 @@ export function archiveFileOf(target: MemoryTarget, cwd: string): string {
 /**
  * 把一批条目原样追加进这一格的 `.archive.md`（只移不删的同一份归档）。
  *
- * 用途：`applyLockedMemoryOperations` 在写盘之前按计划删除条目留档（A2：主回合、设置页、
- * 做梦轮都走这一条），以及 `pruneCells` 整理时留档。删掉的原条目在记忆文件里已经找不回来，
- * 归档是唯一的退路。
+ * 用途：`applyLockedMemoryOperations` 在写盘**成功之后**按计划删除条目留档（A2：主回合、
+ * 设置页、做梦轮都走这一条），以及 `pruneCells` 整理时留档。删掉的原条目在记忆文件里已经
+ * 找不回来，归档是唯一的退路，所以这里也走 {@link writeFileAtomic}：直写在半途失败会留下
+ * 半截归档，等于把唯一一份退路写坏（M6 复审 P1-1）。
  *
  * 跨进程（M5 审计 E2）：归档也是「读出现有 + 追加写回」，两个进程同时追加会丢一份，整段在
  * 归档文件的锁里。调用方若已持有格子锁，锁序固定为「格子锁 → 归档锁」（与 pruneCells 一致）。
@@ -1351,9 +1391,8 @@ export function appendArchive(target: MemoryTarget, cwd: string, entries: readon
   // 跨进程（M5 审计 E2）：归档也是「读出现有 + 追加写回」，两个进程同时追加会丢一份。
   const locked = withFileLock(archive, () => {
     try {
-      mkdirSync(dirname(archive), { recursive: true })
       const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-      writeFileSync(archive, joinEntries([...existing, ...entries]), 'utf8')
+      writeFileAtomic(archive, joinEntries([...existing, ...entries]))
       return true
     } catch {
       return false
@@ -1469,11 +1508,14 @@ export function pruneCells(
         continue
       }
       try {
-        mkdirSync(dirname(archive), { recursive: true })
+        // 原子写（M6 复审 P1-1）：归档与 keep 都走 tmp+rename。归档是删除的唯一退路，
+        // 写坏它就是少一版退路；keep 写到一半会留半截 Markdown。顺序仍是先归档再改格子：
+        // 万一改格子失败，归档里只是多几条（原文还在盘上），不会出现「格子删了、归档没有」。
         const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-        writeFileSync(archive, joinEntries([...existing, ...gone]), 'utf8')
-        writeFileSync(cell.filePath, joinEntries(keep), 'utf8')
-        lastKnown.set(cell.filePath, fingerprint(joinEntries(keep)))
+        writeFileAtomic(archive, joinEntries([...existing, ...gone]))
+        const kept = joinEntries(keep)
+        writeFileAtomic(cell.filePath, kept)
+        lastKnown.set(cell.filePath, fingerprint(kept))
         moved[target] = gone
         archivePaths[target] = archive
       } catch {
