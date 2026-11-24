@@ -21,12 +21,16 @@
  *     不能反过来卡住记忆本身；
  *   - 读一律「读不到当空表」：文件不存在、半截 JSON、字段坏，都不抛。
  *
+ * 跨进程（M5 审计 E2）：写路径整段读改写放在 `.origin.json` 的文件锁里（见
+ * `memory-lock.ts`）；锁粒度是单文件，拿不到锁返回 `false`，不覆盖别人的台账。
+ *
  * @module dsc/plugins/memory/memory-origin
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { MemoryTarget, WriteOrigin } from '@pneuma/runtime/contract.js'
 import { MEMORY_TARGETS, memoryRoot } from './memory.js'
+import { withFileLock } from './memory-lock.js'
 
 /** 一条出处记录（落盘形状；`text` 是去类型前缀后的正文，便于人看）。 */
 export interface OriginRecord {
@@ -146,37 +150,51 @@ export function readOrigins(): OriginLedger {
  * 同一 key 再记一次就是覆盖（最后写的那次为准）。写失败返回 `false`，调用方不许
  * 因此回滚或谎报记忆写入失败。
  *
+ * 跨进程（M5 审计 E2）：整段「读出全部 → 合并 → 写回」放在 `.origin.json` 的文件锁里。
+ * 拿不到锁就返回 `false`（如实失败，不覆盖别人的台账）——出处是审计面，丢一条不该
+ * 反过来卡住记忆写入。
+ *
  * @param entries - 要记的条目（key 与 target/text 已经按落盘形状算好）。
  * @param origin - 谁写的、哪条会话、什么时刻。
  */
 export function recordOrigins(entries: readonly { key: string; target: MemoryTarget; text: string }[], origin: WriteOrigin): boolean {
   if (entries.length === 0) return true
-  const ledger = readRaw()
   const at = Number.isFinite(origin.at) ? origin.at : Date.now()
-  for (const entry of entries) {
-    if (entry.key === '') continue
-    ledger[entry.key] = {
-      target: entry.target,
-      text: entry.text,
-      source: origin.source,
-      sessionId: origin.sessionId,
-      file: origin.file,
-      at,
+  const locked = withFileLock(originFile(), () => {
+    const ledger = readRaw()
+    for (const entry of entries) {
+      if (entry.key === '') continue
+      ledger[entry.key] = {
+        target: entry.target,
+        text: entry.text,
+        source: origin.source,
+        sessionId: origin.sessionId,
+        file: origin.file,
+        at,
+      }
     }
-  }
-  return writeAll(trim(ledger))
+    return writeAll(trim(ledger))
+  })
+  return locked.ok ? locked.value : false
 }
 
-/** 删掉这些 key 的出处（条目已经不在盘上了，台账跟着删，防无限长）。没有要删的返回 true。 */
+/**
+ * 删掉这些 key 的出处（条目已经不在盘上了，台账跟着删，防无限长）。没有要删的返回 true。
+ *
+ * 跨进程锁口径同 {@link recordOrigins}：拿不到锁返回 `false`，不静默写。
+ */
 export function dropOrigins(keys: readonly string[]): boolean {
   if (keys.length === 0) return true
-  const ledger = readRaw()
-  let changed = false
-  for (const key of keys) {
-    if (ledger[key] === undefined) continue
-    delete ledger[key]
-    changed = true
-  }
-  if (!changed) return true
-  return writeAll(ledger)
+  const locked = withFileLock(originFile(), () => {
+    const ledger = readRaw()
+    let changed = false
+    for (const key of keys) {
+      if (ledger[key] === undefined) continue
+      delete ledger[key]
+      changed = true
+    }
+    if (!changed) return true
+    return writeAll(ledger)
+  })
+  return locked.ok ? locked.value : false
 }

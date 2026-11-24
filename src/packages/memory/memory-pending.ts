@@ -20,6 +20,10 @@
  *   - 超过 {@link PENDING_MAX_AGE_MS}（30 天）的条目在读时剔除；
  *   - 同一 `content` 去重，保留最新那条。
  *
+ * 跨进程（M5 审计 E2）：写路径整段（读出全部 → 合并 → 整份写回）在 `.pending.json`
+ * 的文件锁里跑（见 `memory-lock.ts`）；锁粒度是单文件，拿不到锁返回 `ok:false`，
+ * 调用方必须按「没记下」回话，绝不静默覆盖别的进程刚排进来的条目。
+ *
  * 为什么读时剔除而不是写时清：读的人是做梦器与工具入口，它们只关心「现在还值得落盘的」；
  * 写路径（入队）本来就会把整份列表重写一遍，过期与重复顺手就落掉了。
  *
@@ -32,6 +36,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path'
 import type { MemoryTarget, MemoryType, PendingItem } from '@pneuma/runtime/contract.js'
 import { MEMORY_TARGETS, MEMORY_TYPES, memoryRoot, workspaceKey } from './memory.js'
+import { withFileLock } from './memory-lock.js'
 
 /** 队列上限：再多只是让做梦那一轮读不完，还会把最老的事实挤掉。 */
 export const PENDING_MAX_ITEMS = 200
@@ -151,13 +156,21 @@ export interface PendingWriteResult {
  * 入队一批条目，返回写盘结果与写完后队列的总条数。
  *
  * 同正文的旧条目会被新的替换（`content` 去重）；超过上限从最老的开始丢。
+ *
+ * 跨进程（M5 审计 E2）：队列是「读出全部 → 合并 → 整份写回」，两个宿主同时入队会互相
+ * 覆盖（回执说已排队、其实没了）。整段读改写放在队列文件锁里；拿不到锁返回 `ok:false`，
+ * 调用方按「没记下」回话。
  */
 export function appendPending(cwd: string, items: readonly PendingItem[]): PendingWriteResult {
-  const now = Date.now()
-  const existing = normalizePending(readRaw(cwd), now)
-  const merged = normalizePending([...items, ...existing], now)
-  const ok = writeAll(cwd, merged)
-  return { ok, total: ok ? merged.length : existing.length }
+  const locked = withFileLock(pendingFile(cwd), () => {
+    const now = Date.now()
+    const existing = normalizePending(readRaw(cwd), now)
+    const merged = normalizePending([...items, ...existing], now)
+    const ok = writeAll(cwd, merged)
+    return { ok, total: ok ? merged.length : existing.length }
+  })
+  if (!locked.ok) return { ok: false, total: readPendingAll(cwd).length }
+  return locked.value
 }
 
 /**
@@ -166,14 +179,20 @@ export function appendPending(cwd: string, items: readonly PendingItem[]): Pendi
  * 做梦轮把一条事实真的写进记忆之后调它；没被消化的条目不会被删（留给下一轮）。
  * 删不掉只影响「下一轮可能重复写一次」，危害比入队失败小，口径仍与
  * {@link appendPending} 一致，调用方可以自己决定要不要当失败处理。
+ * 跨进程锁口径同 {@link appendPending}。
  */
 export function removePending(cwd: string, ids: readonly string[]): PendingWriteResult {
-  const existing = readPendingAll(cwd)
-  if (ids.length === 0) return { ok: true, total: existing.length }
-  const drop = new Set(ids)
-  const remaining = existing.filter((item) => !drop.has(item.id))
-  const ok = writeAll(cwd, remaining)
-  return { ok, total: ok ? remaining.length : existing.length }
+  const existingCount = readPendingAll(cwd).length
+  if (ids.length === 0) return { ok: true, total: existingCount }
+  const locked = withFileLock(pendingFile(cwd), () => {
+    const existing = readPendingAll(cwd)
+    const drop = new Set(ids)
+    const remaining = existing.filter((item) => !drop.has(item.id))
+    const ok = writeAll(cwd, remaining)
+    return { ok, total: ok ? remaining.length : existing.length }
+  })
+  if (!locked.ok) return { ok: false, total: existingCount }
+  return locked.value
 }
 
 /** 队列现在有多少条（过期与重复的已剔掉）。 */
