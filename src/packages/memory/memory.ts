@@ -919,11 +919,12 @@ function applyLockedMemoryOperations(
     for (const write of writes) {
       currentFile = write.cell.filePath
       mkdirSync(dirname(write.cell.filePath), { recursive: true })
-      // 临时文件带 pid + 毫秒 + 随机后缀：与目标同目录、同卷，rename 才是原子替换
-      // （Windows 上 rename 到已存在文件是覆盖语义）。
-      const tmp = temporaryPathOf(write.cell.filePath)
-      writeFileSync(tmp, write.text, 'utf8')
-      write.tmp = tmp
+      // 临时文件与目标同目录、同卷，rename 才是原子替换（Windows 上 rename 到已存在文件
+      // 是覆盖语义）。P2-3（复审）：先把名字登记进清理列表、再写内容——写一半失败（磁盘满、
+      // 进程被杀）时清理循环才删得到它；原来的顺序是写成功后才登记，半截临时文件会永远
+      // 留在记忆目录里，既占空间又会被下次扫描当成脏数据。
+      write.tmp = temporaryPathOf(write.cell.filePath)
+      writeFileSync(write.tmp, write.text, 'utf8')
     }
     for (const write of writes) {
       currentFile = write.cell.filePath
