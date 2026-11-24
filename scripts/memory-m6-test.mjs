@@ -28,13 +28,29 @@
  *   8. 90 天自动归档：120 天未读旧页在 `beginDream` 时进 `.archive/`，今天读过的页还在，
  *      索引重算只剩活页；
  *   9. 坏页 `.bak` 上限：同一页连续 5 次「改坏 → 重建」后 `.bak` 只留最近 3 份；
- *  10. notes 回收：孤儿 notes 删、被当前工作区引用的不删、30 天内的不删、被另一个工作区
- *      引用的也不删，回执数字对得上；
+ *  10. notes 回收：孤儿 notes **移进 `notes/.archive/`**（M6 复审改成只移不删）、被当前工作区
+ *      引用的不删、30 天内的不删、被另一个工作区引用的也不删，回执数字对得上；
  *  11. 做梦守卫链：真做梦轮里只读工具 `read` 过宿主 `ToolGuardChain` 且入参 `sessionId` 是
  *      **父会话** id；`memory` 写不经过宿主链且落盘成功；工具结果过 `observe`（假 observe 加
  *      的标记真的进了 dream 会话日志）；
  *  12. `.dreams.json` 预算锁：两个真子进程各在跨进程锁内做 25 次「追记录 + 预算」，50 条记录
- *      不丢不重、预算 count=50、无 `.tmp-` 残留。
+ *      不丢不重、预算 count=50、无 `.tmp-` 残留；
+ *  13. 原子写覆盖：`clearCell` / `pruneCells` 之后没有 `.tmp-` 残留、清空后文件为空、
+ *      整理后保留条目还在、被移走的条目进了 `.archive.md`；
+ *  14. 只读目标（M6 复审）：`MEMORY.md` 设只读后批量 replace / 清空都如实失败、原文件一个
+ *      字节不变；恢复可写后同样的操作能成功（证明失败是权限拦的，不是参数不对）；
+ *  15. 半批失败回执（M6 复审 P1-2）：第二格写盘失败时回执含「部分写入」并点名已落地/失败
+ *      格，`cells` 回读非空，第一格已落地内容与盘上一致；
+ *  16. A4 扩到正文（M6 复审 P2-7）：同格 `[fact] X` 与 `[feedback] X` 整批拒并提示重复；
+ *      老数据里早已存在的同正文重复不影响无关写入；
+ *  17. `.bak` 诚实（M6 复审 P2-1）：外部删掉 `MEMORY.md` 后写入 → 回执说「原文件已不存在 /
+ *      没有可留的副本」，不造 `.bak`、也不把「计划中的新正文」写成副本；
+ *  18. `service.write` 审批闸（M6 复审 P1-2）：`writeApproval=true` 时服务写入口 `ok:false`
+ *      且错误含「写审批开着」、磁盘不动；关掉后正常写；
+ *  19. wiki 审批闸（M6 复审 P1-1）：`writeApproval=true` 的做梦轮里 `wiki write` / `archive`
+ *      只出报告、页面未建未归档、每轮预算没被消耗；「90 天未读自动归档」照常发生；
+ *  20. notes 回收触发面（M6 复审 P1-3c）：`dsc/session-open` 的自动整理**不**回收孤儿
+ *      notes，用户显式 `/memory prune` 才移进 `.archive/`。
  *
  * 三条硬要求（与 dream 探针同一套纪律）：
  *   - **临时 DSC_HOME**：`core/path-policy.ts` 在模块加载时读一次 `DSC_HOME`，所以必须在任何
@@ -49,7 +65,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -118,6 +134,23 @@ function readFileOrNull(path) {
   } catch {
     return null
   }
+}
+
+/** 递归列出目录下所有文件；目录不存在返回 []。 */
+function walkFiles(dir) {
+  const out = []
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkFiles(full))
+    else out.push(full)
+  }
+  return out
 }
 
 /** 三格某一格的磁盘原文（用被测包的路径口径）。 */
@@ -460,8 +493,8 @@ await assertion(1, '原子写：三格内容逐字正确、无 .tmp- 残留；�
   }
 })
 
-// 2. A2 归档事务
-await assertion(2, 'A2 归档事务：remove 先归档且回执带「归档」；归档路径被占时删除仍成功、回执如实说没归档', async () => {
+// 2. A2 归档事务（复审 P2-2：先写盘、成功后再归档）
+await assertion(2, 'A2 归档事务：写盘成功后归档且回执带归档；写盘失败时不归档也不谎报；归档路径被占时删除仍成功、回执如实说没归档', async () => {
   resetHome()
   const mem = await mountMemory({ config: { feedbackOnly: false } })
   try {
@@ -506,7 +539,43 @@ await assertion(2, 'A2 归档事务：remove 先归档且回执带「归档」�
     } finally {
       rmSync(userArchive, { recursive: true, force: true })
     }
-    return `remove→「已删掉」+「已归档 1 条原条目」，archive.md 含原文；归档路径被目录占住→删除成功且回执含「删除已成功，但原条目没能写进归档」`
+
+    // 复审 P2-2（调序）：写入失败时**一个字节都不归档**，回执也不许谎报「已归档」。
+    // 把 MEMORY.md 设成只读：rename 换不动目标文件（Windows 上 EPERM），整批写不进盘。
+    // 留一条垫底条目：删掉 keepText 之后格子不能变空（否则先撞「不能一批清空」的整格保护）。
+    const padded = mem.service.write([{ target: 'workspace', action: 'add', content: '归档顺序：删完还剩的那条' }], workspace)
+    assert.equal(padded.ok, true, `垫底条目应写入成功，实际 ${JSON.stringify(padded)}`)
+    const workspaceFile = memoryLib.memoryFileOf('workspace', workspace)
+    const beforeReadonly = readFileSync(workspaceFile, 'utf8')
+    chmodSync(workspaceFile, 0o444)
+    try {
+      const failedOrder = await runMemoryTool(mem, { target: 'workspace', action: 'remove', old_text: keepText })
+      assert.ok(failedOrder.includes('没写进去'), `写盘失败应回「没写进去」，实际「${failedOrder.slice(0, 160)}」`)
+      assert.ok(
+        failedOrder.includes('记忆没能写进磁盘'),
+        `写盘失败应说明没能写进磁盘，实际「${failedOrder.slice(0, 200)}」`,
+      )
+      assert.equal(
+        failedOrder.includes('已归档'),
+        false,
+        `写盘失败时回执不许说已归档（归档排在写盘之后），实际「${failedOrder.slice(0, 240)}」`,
+      )
+      const archiveAfterFailure = archiveTextOf('workspace')
+      assert.equal(
+        archiveAfterFailure === null || !archiveAfterFailure.includes(keepText),
+        true,
+        `.archive.md 不该含这次计划删除但没删成的条目，实际「${String(archiveAfterFailure).slice(0, 240)}」`,
+      )
+      assert.equal(readFileSync(workspaceFile, 'utf8'), beforeReadonly, '写盘失败时记忆文件应一个字节都不变')
+    } finally {
+      chmodSync(workspaceFile, 0o666)
+    }
+    // 恢复可写后再删一次：这次真写成功，归档里应出现原文——证明归档确实排在写盘成功之后。
+    const retried = await runMemoryTool(mem, { target: 'workspace', action: 'remove', old_text: keepText })
+    assert.ok(retried.includes('已删掉'), `恢复可写后删除应成功，实际「${retried.slice(0, 160)}」`)
+    assert.ok(retried.includes('已归档 1 条原条目'), `恢复可写后回执应带「已归档 1 条原条目」，实际「${retried.slice(0, 240)}」`)
+    assert.ok(String(archiveTextOf('workspace')).includes(keepText), '写盘成功后归档里才该出现被删原文')
+    return `remove→「已删掉」+「已归档 1 条原条目」，archive.md 含原文；归档路径被目录占住→删除成功且回执含「删除已成功，但原条目没能写进归档」；只读时写盘失败→回执「记忆没能写进磁盘」、不含「已归档」、.archive.md 没有这次要删的条目、MEMORY.md 字节不变；恢复可写后重删→归档里出现原文`
   } finally {
     mem.cleanup()
   }
@@ -827,8 +896,8 @@ await assertion(9, '坏页 .bak 上限：同一页连续 5 次「改坏 → 重�
   return `5 次改坏重建后 .bak 剩 ${String(backups.length)} 份（上限 ${String(wikiLib.WIKI_BAK_KEEP)}），页面可正常解析`
 })
 
-// 10. notes 回收
-await assertion(10, 'notes 回收：孤儿删、被当前/另一个工作区引用的不删、30 天内的不删，回执数字对', async () => {
+// 10. notes 回收（复审 P1-3：保守反查 + 只移不删，移进 notes/.archive/）
+await assertion(10, 'notes 回收：孤儿移进 notes/.archive/、被当前/另一个工作区引用的不删、30 天内的不删，回执数字对', async () => {
   resetHome()
   const mem = await mountMemory({})
   try {
@@ -855,12 +924,26 @@ await assertion(10, 'notes 回收：孤儿删、被当前/另一个工作区引�
     }
 
     const notices = (await runMemoryCommand(mem, ['prune'])).join('\n')
-    assert.match(notices, /notes 回收：删 1 个、跳过 3 个/u, `回执数字应是删 1 跳过 3，实际「${notices.slice(0, 240)}」`)
-    assert.equal(existsSync(demoteLib.notesFileOf('orphan-old')), false, '孤儿 notes 应被删掉')
-    assert.equal(existsSync(demoteLib.notesFileOf('kept-referenced')), true, '被当前工作区引用的 notes 不许删')
-    assert.equal(existsSync(demoteLib.notesFileOf('kept-other-workspace')), true, '被另一个工作区引用的 notes 不许删')
-    assert.equal(existsSync(demoteLib.notesFileOf('fresh-note')), true, '不到 30 天的 notes 不许删')
-    return `回执「删 1 个、跳过 3 个」；orphan-old 删除，kept-referenced / kept-other-workspace / fresh-note 都保留`
+    // 复审 P1-3b：回收改成「移走」而不是删掉；回执话术跟着变（数量口径不变）。
+    assert.match(
+      notices,
+      /notes 回收：移走 1 个到 notes\/\.archive\/、跳过 3 个/u,
+      `回执应是「移走 1 个到 notes/.archive/、跳过 3 个」，实际「${notices.slice(0, 280)}」`,
+    )
+    assert.equal(existsSync(demoteLib.notesFileOf('orphan-old')), false, '孤儿 notes 应被移出 notes/ 目录')
+    const archiveDir = join(notesDir, '.archive')
+    assert.ok(existsSync(archiveDir), '回收应建出 notes/.archive/ 目录')
+    const archivedNames = readdirSync(archiveDir)
+    assert.ok(
+      archivedNames.some((name) => name.startsWith('orphan-old')),
+      `孤儿 notes 应出现在 .archive/ 里（只移不删，还能人工翻回来），实际 ${JSON.stringify(archivedNames)}`,
+    )
+    const archivedFile = join(archiveDir, archivedNames.find((name) => name.startsWith('orphan-old')))
+    assert.equal(readFileSync(archivedFile, 'utf8'), `${notes['orphan-old']}\n`, '归档副本应逐字等于原 notes 正文')
+    assert.equal(existsSync(demoteLib.notesFileOf('kept-referenced')), true, '被当前工作区引用的 notes 不许移走')
+    assert.equal(existsSync(demoteLib.notesFileOf('kept-other-workspace')), true, '被另一个工作区引用的 notes 不许移走')
+    assert.equal(existsSync(demoteLib.notesFileOf('fresh-note')), true, '不到 30 天的 notes 不许移走')
+    return `回执「移走 1 个到 notes/.archive/、跳过 3 个」；orphan-old 移进 notes/.archive/ 且逐字保留，kept-referenced / kept-other-workspace / fresh-note 都还在`
   } finally {
     mem.cleanup()
   }
@@ -1064,7 +1147,363 @@ console.log(JSON.stringify({ writer, failures: failures.length, errors: failures
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 八、收口
+ * 八、复审修复 A/B 新增行为的回归断言（13～20）
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 13. 原子写覆盖：clearCell / pruneCells
+await assertion(13, '原子写覆盖：clearCell 清空后无 .tmp- 残留；pruneCells 保留条目在、移走条目进 archive、无 .tmp- 残留', async () => {
+  resetHome()
+  const limits = memoryLib.MEMORY_LIMIT_DEFAULTS
+  // ── clearCell：清空走 tmp+rename，清完文件是空的、目录里不留临时文件、旧内容有副本 ──
+  const userFile = memoryLib.memoryFileOf('user', workspace)
+  mkdirSync(dirname(userFile), { recursive: true })
+  writeFileSync(userFile, `${memoryLib.formatEntry('fact', '原子写覆盖：清空前那条')}\n`, 'utf8')
+  // 探针进程里 `lastKnown`（外部改动检测的基准）是模块级的：上一场清理把记忆目录删过，
+  // 这里先读一次让模块认领「文件现在长这样」，免得 clearCell 把刚手动建的文件当外部新建拒写。
+  // 这条断言测的是原子写本身，不是漂移检测。
+  memoryLib.readCell('user', workspace)
+  const cleared = memoryLib.clearCell('user', workspace, limits)
+  assert.equal(cleared.ok, true, `清空应成功，实际 ${JSON.stringify(cleared)}`)
+  assert.equal(readFileSync(userFile, 'utf8'), '', '清空后文件应是 0 字节（原子替换过去）')
+  assert.notEqual(cleared.backup, '', '清空前应留一份副本（备份名非空）')
+  assert.equal(readFileSync(join(dirname(userFile), cleared.backup), 'utf8').includes('清空前那条'), true, '副本里应是清空前的全文')
+
+  // ── pruneCells：保留被引用过的、移走陈旧的，两份都走原子写 ──
+  const keepText = '原子写覆盖：被引用过的保留条目'
+  const staleText = '原子写覆盖：没人引用且陈旧的移走条目'
+  const keepEntry = memoryLib.formatEntry('fact', keepText)
+  const staleEntry = memoryLib.formatEntry('fact', staleText)
+  const workspaceFile = memoryLib.memoryFileOf('workspace', workspace)
+  mkdirSync(dirname(workspaceFile), { recursive: true })
+  writeFileSync(workspaceFile, memoryLib.joinEntries([keepEntry, staleEntry]), 'utf8')
+  // 用台账把 keep 标成「被引用过」；stale 没记录，靠文件 mtime 兜底判定陈旧。
+  mkdirSync(dirname(memoryLib.usageFile()), { recursive: true })
+  writeFileSync(
+    memoryLib.usageFile(),
+    JSON.stringify({ [memoryLib.entryUsageKey('workspace', keepEntry)]: { count: 2, last: Date.now() - 1000 } }),
+    'utf8',
+  )
+  const old = Date.now() - 100 * 24 * 60 * 60 * 1000
+  utimesSync(workspaceFile, old / 1000, old / 1000)
+  // 同上：先读一次让模块认领这份手写现场，pruneCells 才不会把它当外部改动整格跳过。
+  memoryLib.readCell('workspace', workspace)
+  const pruned = memoryLib.pruneCells(workspace, limits, { global: false, user: false, workspace: true }, { afterDays: 60 })
+  assert.deepEqual(pruned.moved.workspace, [staleEntry], `应只移走陈旧那条，实际 ${JSON.stringify(pruned.moved.workspace)}`)
+  assert.equal(readFileSync(workspaceFile, 'utf8').includes(keepText), true, '被引用过的保留条目应仍在记忆文件里')
+  assert.equal(readFileSync(workspaceFile, 'utf8').includes(staleText), false, '被移走的条目应从记忆文件里消失')
+  assert.equal(
+    String(readFileOrNull(memoryLib.archiveFileOf('workspace', workspace))).includes(staleText),
+    true,
+    '被移走的条目应进 .archive.md（只移不删）',
+  )
+  const tmpLeft = walkFiles(memoryLib.memoryRoot()).filter((file) => basename(file).includes('.tmp-'))
+  assert.deepEqual(tmpLeft, [], `clearCell / pruneCells 之后不该有 .tmp- 残留，实际 ${JSON.stringify(tmpLeft)}`)
+  return `clearCell：文件清成 0 字节、副本 ${cleared.backup}；pruneCells：移走 1 条进 archive、保留条目还在；0 个 .tmp- 残留`
+})
+
+// 14. 只读目标：批量替换 / 清空都如实失败且原文件不变
+await assertion(14, '只读目标：MEMORY.md 设只读后批量 replace / 清空都如实失败、原文件字节不变；恢复可写后同样的操作能成功', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const keepText = '只读目标：替换要动的那条'
+    const otherText = '只读目标：留着不动的那条'
+    const seeded = mem.service.write(
+      [
+        { target: 'workspace', action: 'add', content: keepText },
+        { target: 'workspace', action: 'add', content: otherText },
+      ],
+      workspace,
+    )
+    assert.equal(seeded.ok, true, `种子应写入成功，实际 ${JSON.stringify(seeded)}`)
+    const file = memoryLib.memoryFileOf('workspace', workspace)
+    const beforeBytes = readFileSync(file, 'utf8')
+    chmodSync(file, 0o444)
+    try {
+      const replaced = await runMemoryTool(mem, { target: 'workspace', action: 'replace', old_text: keepText, content: '只读目标：替换后的新正文' })
+      assert.ok(replaced.includes('没写进去'), `只读时替换应失败，实际「${replaced.slice(0, 160)}」`)
+      assert.ok(replaced.includes('记忆没能写进磁盘'), `回执应说明没能写进磁盘，实际「${replaced.slice(0, 240)}」`)
+      assert.equal(readFileSync(file, 'utf8'), beforeBytes, '替换失败时记忆文件应一个字节都不变')
+      assert.equal(readFileSync(file, 'utf8').includes('替换后的新正文'), false, '失败的新正文不该出现在盘上')
+
+      const clearNotices = (await runMemoryCommand(mem, ['clear', 'workspace'])).join('\n')
+      assert.ok(clearNotices.includes('没能清空'), `只读时清空应如实失败，实际「${clearNotices.slice(0, 200)}」`)
+      assert.equal(readFileSync(file, 'utf8'), beforeBytes, '清空失败时记忆文件应一个字节都不变')
+    } finally {
+      chmodSync(file, 0o666)
+    }
+    // 恢复可写：同样的替换这次必须成功——证明上面失败是「目标只读」拦的，不是参数写错。
+    const retried = await runMemoryTool(mem, { target: 'workspace', action: 'replace', old_text: keepText, content: '只读目标：替换后的新正文' })
+    assert.ok(retried.includes('已更新'), `恢复可写后替换应成功，实际「${retried.slice(0, 160)}」`)
+    assert.ok(readFileSync(file, 'utf8').includes('替换后的新正文'), '恢复可写后新正文应落盘')
+    return `只读时 replace→「没写进去：记忆没能写进磁盘」、清空→「没能清空」，原文件字节不变；恢复可写后替换成功并落盘`
+  } finally {
+    mem.cleanup()
+  }
+})
+
+// 15. 半批失败回执：第二格写失败时点名已落地/失败格，cells 回读非空
+await assertion(15, '半批失败回执：第二格写盘失败时回执含「部分写入」并点名已落地/失败格，cells 回读非空、第一格内容与盘一致', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const userSeed = '半批失败：用户格原有的那条'
+    const workspaceSeed = '半批失败：工作区格原有的那条'
+    const seeded = mem.service.write(
+      [
+        { target: 'user', action: 'add', content: userSeed },
+        { target: 'workspace', action: 'add', content: workspaceSeed },
+      ],
+      workspace,
+    )
+    assert.equal(seeded.ok, true, `种子应写入成功，实际 ${JSON.stringify(seeded)}`)
+    const userFile = memoryLib.memoryFileOf('user', workspace)
+    const workspaceFile = memoryLib.memoryFileOf('workspace', workspace)
+    const workspaceBefore = readFileSync(workspaceFile, 'utf8')
+    // 让第二格（写入顺序按 operations 的顺序：先 user 后 workspace）换不动目标文件。
+    chmodSync(workspaceFile, 0o444)
+    let out = ''
+    try {
+      out = await runMemoryTool(mem, {
+        operations: [
+          { target: 'user', action: 'add', content: '半批失败：用户格已落地的这条' },
+          { target: 'workspace', action: 'add', content: '半批失败：工作区格写不进的这条' },
+        ],
+      })
+    } finally {
+      chmodSync(workspaceFile, 0o666)
+    }
+    assert.ok(out.includes('没写进去'), `半批失败应回「没写进去」，实际「${out.slice(0, 200)}」`)
+    assert.ok(out.includes('记忆没能写进磁盘'), `回执应说明没能写进磁盘，实际「${out.slice(0, 240)}」`)
+    assert.ok(out.includes('部分写入'), `半批失败回执应含「部分写入」，实际「${out.slice(0, 260)}」`)
+    assert.ok(out.includes('已落地'), `回执应点名已落地的格子，实际「${out.slice(0, 260)}」`)
+    assert.ok(out.includes('用户偏好'), `回执应点名用户格已落地，实际「${out.slice(0, 300)}」`)
+    assert.ok(out.includes('本工作区'), `回执应点名本工作区失败，实际「${out.slice(0, 300)}」`)
+    // cells 回读非空：回执末尾会把现状逐格列出来（含已落地那条与失败格原有条目）。
+    assert.ok(out.includes('半批失败：用户格已落地的这条'), `cells 回读应含已落地内容，实际「${out.slice(0, 400)}」`)
+    assert.ok(out.includes(workspaceSeed), `cells 回读应含失败格的原有条目，实际「${out.slice(0, 400)}」`)
+    // 第一格已落地内容与盘上一致；第二格一个字节都没动。
+    assert.equal(readFileSync(userFile, 'utf8').includes('半批失败：用户格已落地的这条'), true, '第一格应真的落地')
+    assert.equal(readFileSync(workspaceFile, 'utf8'), workspaceBefore, '失败的第二格应一个字节都不变')
+    assert.equal(readFileSync(workspaceFile, 'utf8').includes('工作区格写不进的这条'), false, '失败的新增不该落盘')
+    return `回执「记忆没能写进磁盘…；部分写入：用户偏好 已落地，本工作区 失败」；cells 回读含已落地内容与失败格原条目；user 落盘、workspace 字节不变`
+  } finally {
+    mem.cleanup()
+  }
+})
+
+// 16. A4 扩到正文：同格同正文不同类型整批拒；老数据里的重复不影响无关写入
+await assertion(16, 'A4 扩到正文：同格 [fact] X 与 [feedback] X 整批拒并提示重复；老数据里已存在的同正文重复不影响无关写入', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const sameText = 'A4 正文查重：这一条正文只能有一份'
+    const first = await runMemoryTool(mem, { target: 'workspace', action: 'add', type: 'fact', content: sameText })
+    assert.ok(first.includes('已更新'), `第一条应写入成功，实际「${first.slice(0, 160)}」`)
+    const file = memoryLib.memoryFileOf('workspace', workspace)
+    const beforeConflict = readFileSync(file, 'utf8')
+    // 单条 add：正文逐字相同、只是类型前缀不同 → 台账键会撞，整批拒。
+    const single = await runMemoryTool(mem, { target: 'workspace', action: 'add', type: 'feedback', content: sameText })
+    assert.ok(single.includes('没写进去'), `同正文不同类型应被拒，实际「${single.slice(0, 200)}」`)
+    assert.ok(single.includes('逐字相同'), `拒收回执应说正文逐字相同，实际「${single.slice(0, 260)}」`)
+    assert.ok(single.includes('类型前缀不同也算重复'), `拒收回执应解释类型前缀不同也算重复，实际「${single.slice(0, 300)}」`)
+    assert.equal(readFileSync(file, 'utf8'), beforeConflict, '被拒的整批不应写盘')
+    // 批内两条同正文（类型不同）同样整批拒。
+    const batchText = 'A4 正文查重：同批里出现两次的正文'
+    const batch = await runMemoryTool(mem, {
+      operations: [
+        { target: 'workspace', action: 'add', type: 'fact', content: batchText },
+        { target: 'workspace', action: 'add', type: 'feedback', content: batchText },
+      ],
+    })
+    assert.ok(batch.includes('没写进去'), `批内同正文应整批拒，实际「${batch.slice(0, 200)}」`)
+    assert.equal(readFileSync(file, 'utf8'), beforeConflict, '被拒的批次一个字节都不该写')
+    assert.equal(readFileSync(file, 'utf8').includes(batchText), false, '批内重复的正文不该落盘')
+  } finally {
+    mem.cleanup()
+  }
+
+  // 老数据：盘上早就存在「同正文、不同类型」的两条（历史遗留），不能把整格锁死。
+  resetHome()
+  const legacyText = 'A4 老数据：历史遗留的同正文重复'
+  const legacyFile = memoryLib.memoryFileOf('workspace', workspace)
+  mkdirSync(dirname(legacyFile), { recursive: true })
+  writeFileSync(
+    legacyFile,
+    memoryLib.joinEntries([
+      memoryLib.formatEntry('fact', legacyText),
+      memoryLib.formatEntry('feedback', legacyText),
+      memoryLib.formatEntry('fact', 'A4 老数据：一条普通事实'),
+    ]),
+    'utf8',
+  )
+  const legacy = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const unrelated = await runMemoryTool(legacy, { target: 'workspace', action: 'add', content: 'A4 老数据：无关的新写入' })
+    assert.ok(unrelated.includes('已更新'), `老数据里的同正文重复不该挡住无关写入，实际「${unrelated.slice(0, 200)}」`)
+    const stored = entryTextsOf('workspace')
+    assert.equal(stored.filter((text) => text === legacyText).length, 2, `历史遗留的两条同正文应原样保留，实际 ${JSON.stringify(stored)}`)
+    assert.ok(stored.includes('A4 老数据：无关的新写入'), '无关的新写入应落盘')
+    return `同正文不同类型：单条 add / 批内两条都整批拒（回执说「逐字相同」「类型前缀不同也算重复」）；老数据里已有的两条同正文保留，无关写入正常落盘`
+  } finally {
+    legacy.cleanup()
+  }
+})
+
+// 17. .bak 诚实：外部删掉 MEMORY.md 后写入，不许拿「计划中的新正文」冒充副本
+await assertion(17, '.bak 诚实：外部删掉 MEMORY.md 后写入→回执说「原文件已不存在/没有可留的副本」，不造 .bak、也不重建文件', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const seedText = 'bak 诚实：先写一条让插件记住盘上指纹'
+    const seeded = await runMemoryTool(mem, { target: 'workspace', action: 'add', content: seedText })
+    assert.ok(seeded.includes('已更新'), `种子应写入成功，实际「${seeded.slice(0, 160)}」`)
+    const file = memoryLib.memoryFileOf('workspace', workspace)
+    const dir = dirname(file)
+    // 外部把文件删掉（不给插件任何一次「重新确认」的读，免得它把消失当成新基准）。
+    rmSync(file, { force: true })
+    const plannedText = 'bak 诚实：计划中的新正文，绝不能写成副本'
+    const out = await runMemoryTool(mem, { target: 'workspace', action: 'add', content: plannedText })
+    assert.ok(out.includes('没写进去'), `文件被删后写入应失败，实际「${out.slice(0, 200)}」`)
+    assert.ok(out.includes('原文件已不存在'), `回执应说原文件已不存在，实际「${out.slice(0, 260)}」`)
+    assert.ok(out.includes('没有可留的副本'), `回执应说没有可留的副本，实际「${out.slice(0, 300)}」`)
+    assert.equal(existsSync(file), false, '失败的写入不该把文件重建出来')
+    const backups = walkFiles(memoryLib.memoryRoot()).filter((path) => basename(path).includes('.bak.'))
+    assert.deepEqual(backups, [], `不该造 .bak（尤其不该把计划中的新正文写成副本），实际 ${JSON.stringify(backups)}`)
+    const allTexts = walkFiles(memoryLib.memoryRoot()).map((path) => readFileOrNull(path) ?? '')
+    assert.equal(allTexts.some((text) => text.includes(plannedText)), false, '.bak 或任何盘上文件都不该出现「计划中的新正文」')
+    return `回执「原文件已不存在，没有可留的副本」；MEMORY.md 没被重建、记忆目录下 0 个 .bak、计划中的新正文没出现在任何文件里`
+  } finally {
+    mem.cleanup()
+  }
+})
+
+// 18. service.write 审批闸
+await assertion(18, 'service.write 审批闸：writeApproval=true 时服务写入口 ok:false 且错误含「写审批开着」、磁盘不动；关掉后正常写', async () => {
+  resetHome()
+  const blockedMem = await mountMemory({ config: { writeApproval: true } })
+  try {
+    const blocked = blockedMem.service.write([{ target: 'workspace', action: 'add', content: '服务写入审批闸：这条不该落盘' }], workspace)
+    assert.equal(blocked.ok, false, `审批开着时服务写入口应拒绝，实际 ${JSON.stringify(blocked)}`)
+    assert.ok(String(blocked.error).includes('写审批开着'), `错误应含「写审批开着」，实际「${String(blocked.error)}」`)
+    assert.equal(existsSync(memoryLib.memoryFileOf('workspace', workspace)), false, '被拒的服务写入不该建出记忆文件')
+    assert.deepEqual(blocked.cells, [], '被拒回执不该回吐记忆现状（服务调用方只认 ok/error）')
+  } finally {
+    blockedMem.cleanup()
+  }
+  const openMem = await mountMemory({ config: { writeApproval: false } })
+  try {
+    const okWrite = openMem.service.write([{ target: 'workspace', action: 'add', content: '服务写入审批闸：关掉后应正常写' }], workspace)
+    assert.equal(okWrite.ok, true, `审批关着时服务写入口应成功，实际 ${JSON.stringify(okWrite)}`)
+    const stored = entryTextsOf('workspace')
+    assert.ok(stored.includes('服务写入审批闸：关掉后应正常写'), `恢复后服务写入应落盘，实际 ${JSON.stringify(stored)}`)
+    return '审批开：service.write ok:false、错误含「写审批开着」、磁盘没有记忆文件；审批关：同样调用 ok:true 并落盘'
+  } finally {
+    openMem.cleanup()
+  }
+})
+
+// 19. wiki 审批闸
+await assertion(19, 'wiki 审批闸：writeApproval 开着时做梦轮 wiki write/archive 只出报告、页面未建未归档、预算没消耗；自动归档照常', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { writeApproval: true, wikiEnabled: true, wikiPagesPerDream: 1 } })
+  assert.ok(mem.wikiTool !== undefined, 'memory 插件没注册 wiki 工具')
+  try {
+    const pageOf = (slug) => ({
+      slug,
+      title: `页面 ${slug}`,
+      summary: `页面 ${slug} 的摘要`,
+      sources: ['src/a.ts:1', 'src/b.ts:2'],
+      body: `# ${slug}\n\n这是 ${slug} 的正文。\n`,
+    })
+    const oldNow = Date.now() - 120 * 24 * 60 * 60 * 1000
+    const stale = wikiLib.writeWikiPage(workspace, pageOf('approval-stale'), WIKI_LIMITS, oldNow)
+    assert.equal(stale.ok, true, `旧页应写成功，实际 ${JSON.stringify(stale)}`)
+    const live = wikiLib.writeWikiPage(workspace, pageOf('approval-live'), WIKI_LIMITS, oldNow)
+    assert.equal(live.ok, true, `活页应写成功，实际 ${JSON.stringify(live)}`)
+    assert.equal(wikiLib.bumpWikiRead(workspace, 'approval-live', Date.now()), true, '活页应记上今天的读次数')
+
+    const dreamScope = { sessionId: 'm6-dream-wiki-approval', cwd: workspace }
+    const toolScope = {
+      sessionId: dreamScope.sessionId,
+      cwd: workspace,
+      sessionPath: join(dscHome, 'sessions', 'm6-dream-wiki-approval.jsonl'),
+      signal: new AbortController().signal,
+    }
+    const call = async (args) => String(await mem.wikiTool.run(args, toolScope))
+    const brief = mem.service.beginDream(dreamScope)
+    try {
+      // 「90 天未读自动归档」是维护动作，审批开着也照常执行（只移不删）。
+      assert.equal(existsSync(wikiLib.wikiFileOf(workspace, 'approval-stale')), false, '120 天未读页应被自动归档（审批开着也照常）')
+      assert.ok(
+        readdirSync(wikiLib.wikiArchiveDirOf(workspace)).includes('approval-stale.md'),
+        '自动归档的页应进 .archive/',
+      )
+      assert.equal(brief.wiki?.pages, 1, `做梦视图页数应是归档后的 1，实际 ${String(brief.wiki?.pages)}`)
+      // write：只出报告，页面不建。
+      const writeDenied = await call({ action: 'write', ...pageOf('approval-new') })
+      assert.ok(writeDenied.includes('只出报告'), `审批开着时 wiki write 应回「只出报告」，实际「${writeDenied.slice(0, 200)}」`)
+      assert.ok(writeDenied.includes('不落盘'), `回执应说明不落盘，实际「${writeDenied.slice(0, 200)}」`)
+      assert.equal(existsSync(wikiLib.wikiFileOf(workspace, 'approval-new')), false, '被拒的 wiki write 不该建页')
+      // archive：只出报告，页面仍在。
+      const archiveDenied = await call({ action: 'archive', slug: 'approval-live' })
+      assert.ok(archiveDenied.includes('只出报告'), `审批开着时 wiki archive 应回「只出报告」，实际「${archiveDenied.slice(0, 200)}」`)
+      assert.equal(existsSync(wikiLib.wikiFileOf(workspace, 'approval-live')), true, '被拒的 wiki archive 不该移走页面')
+
+      // 翻掉审批（走设置分区保存，与用户点开关同一条路）：写页 / 归档都能成功，
+      // 证明前面两次被拒没有消耗这一轮的 wikiPagesPerDream / 归档预算。
+      const section = mem.captured.sections.get('memory')
+      assert.ok(section !== undefined, 'memory 没注册设置分区，翻不了审批开关')
+      section.save('writeApproval', false)
+      const writeOk = await call({ action: 'write', ...pageOf('approval-new') })
+      assert.equal(writeOk.includes('这一轮已经写了'), false, `拒绝不该消耗每轮写页预算，实际「${writeOk.slice(0, 240)}」`)
+      assert.equal(existsSync(wikiLib.wikiFileOf(workspace, 'approval-new')), true, '关掉审批后应能建页')
+      // 预算真的生效：上限 1 页，第二页被拒。
+      const writeOver = await call({ action: 'write', ...pageOf('approval-new-2') })
+      assert.ok(writeOver.includes('这一轮已经写了 1 页'), `第二页应撞每轮写页上限，实际「${writeOver.slice(0, 240)}」`)
+      assert.equal(existsSync(wikiLib.wikiFileOf(workspace, 'approval-new-2')), false, '超预算的页不该建出来')
+      const archiveOk = await call({ action: 'archive', slug: 'approval-live' })
+      assert.ok(archiveOk.includes('已归档'), `归档预算没被消耗，关掉审批后应能归档，实际「${archiveOk.slice(0, 240)}」`)
+      assert.equal(existsSync(wikiLib.wikiFileOf(workspace, 'approval-live')), false, '关掉审批后归档应真的移走页面')
+    } finally {
+      mem.service.endDream()
+    }
+    return '审批开：120 天旧页照常自动归档；wiki write/archive 回「只出报告」、页面未建未归档；关审批后写页与归档都成功且第二页撞「这一轮已经写了 1 页」（预算没被拒掉的调用消耗）'
+  } finally {
+    mem.cleanup()
+  }
+})
+
+// 20. notes 回收触发面：自动整理不回收，用户显式 /memory prune 才回收
+await assertion(20, 'notes 回收触发面：dsc/session-open 自动整理不回收孤儿 notes，用户 /memory prune 才移进 .archive/', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { pruneEnabled: true } })
+  try {
+    const notesDir = demoteLib.notesDir()
+    mkdirSync(notesDir, { recursive: true })
+    const slug = 'orphan-session-open'
+    const body = '孤儿正文：只能被用户显式整理回收'
+    const file = demoteLib.notesFileOf(slug)
+    writeFileSync(file, `${body}\n`, 'utf8')
+    const old = Date.now() - 40 * 24 * 60 * 60 * 1000
+    utimesSync(file, old / 1000, old / 1000)
+
+    // 打开会话会顺带整理条目（pruneEnabled=true），但孤儿 notes **不该**被它搬走。
+    mem.bus.emit('dsc/session-open', undefined)
+    assert.equal(existsSync(file), true, 'dsc/session-open 的自动整理不该回收孤儿 notes（用户没点过任何东西）')
+
+    const notices = (await runMemoryCommand(mem, ['prune'])).join('\n')
+    assert.match(notices, /notes 回收：移走 1 个到 notes\/\.archive\//u, `用户显式整理应回收 notes，实际「${notices.slice(0, 240)}」`)
+    assert.equal(existsSync(file), false, '用户 /memory prune 后孤儿 notes 应被移出 notes/')
+    assert.ok(readdirSync(join(notesDir, '.archive')).some((name) => name.startsWith(slug)), '被回收的 notes 应进 notes/.archive/')
+    return 'dsc/session-open 后孤儿 notes 仍在；/memory prune 后移进 notes/.archive/'
+  } finally {
+    mem.cleanup()
+  }
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 九、收口
  * ──────────────────────────────────────────────────────────────────────────── */
 
 const total = passed + failures.length
