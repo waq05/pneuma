@@ -23,7 +23,7 @@
  *   5. 白名单外的工具调用被拒、理由写进工具结果（部分断言：正常接线下令牌表已经先过滤，
  *      实测走「未知工具」分支；另用 `gateAs` 桥接把真名递到守卫，钉住 `deny` 理由）；
  *   6. 有 `usage` 时 `$DSC_HOME/usage/usage.jsonl` 多一行，且 `sid` 是 dream 会话 id；
- *   7. `dsc/turn-start` 到达后 dream agent 被取消，账本记 `aborted`、不占当日轮次；
+ *   7. `dsc/turn-start` 到达后 dream agent 被取消，账本记 `aborted`、不占当日轮次、推进收尾时刻；
  *   8. `$DSC_HOME/memory/dreams/` 超过 30 个文件时最旧的被删，正在写的这条还在；
  *   9. `dsc/agent-status` 报 working 时到点不触发；
  *  10. 当天 `count` 到 `dreamMaxPerDay` 后不再触发；
@@ -1161,7 +1161,9 @@ await assertion(7, 'dsc/turn-start 到达后 dream agent 被取消，账本记 a
     assert.equal(record.outcome, 'aborted', `本轮判定应为 aborted，实际 ${record.outcome}`)
     const ledger = readLedger()
     assert.equal(ledger.budget.count, 0, '被打断不算当日轮次')
-    assert.equal(ledger.budget.lastAt, 0, '被打断不该推进「上次跑完」的时刻')
+    // F3-C2：被打断也要推进「上次收尾」的时刻，让 6 小时间隔对这类轮次生效；仍不算失败。
+    assert.equal(ledger.budget.lastAt, clock.now, '被打断要推进上次收尾的时刻（6 小时间隔生效）')
+    assert.equal(ledger.budget.failures, 0, '被打断不算失败')
     assert.ok(typeof record.file === 'string', '半截 dream 日志应留着（文件路径进账本）')
     await waitDreamFile(record)
     return `outcome=aborted，count 仍为 0，半截日志=${basename(record.file)}`
