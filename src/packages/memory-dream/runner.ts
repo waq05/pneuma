@@ -17,6 +17,15 @@
  * （git 聚合等）还没跑完，那时就关会话有竞态。正常收工等 `onIdle`（循环彻底闲下来才调）；
  * 墙钟到点与宽限超时是兜底，防「工具/流不吃 abort」时一轮永远挂着。
  *
+ * 成本护栏的两条口径（F3 审计修复，改之前先看这一节）：
+ *   - 请求数到 `maxTurns` 的那一次**不许在 `usage` 里取消**：`usage` 发在回复落库之后、
+ *     循环判 `aborted` 之前，当场取消会把「第 maxTurns 次请求就是正常最终答复」的一轮
+ *     记成被打断。到数只挂 `overBudget`，下一次 `tool/call` 才取消（有下一步才继续烧钱）；
+ *     若没有 `tool/call`，这一轮按正常 `completed` 收尾。
+ *   - 取消要分来源：用户回来打断（外部 `agent.cancel()`）→ 账本 `aborted`；预算到数 /
+ *     墙钟超时是我们自己踩的刹车 → 账本 `failed` 并写清截断原因。后一类进连续失败熔断，
+ *     才不会「每次超时都不记账、白天无限重跑」。口径由 {@link settleOutcome} 一处决定。
+ *
  * @module dsc/plugins/memory-dream/runner
  */
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -82,9 +91,9 @@ export interface DreamRunDeps {
   /** 这一轮针对的工作区（dream 会话的 cwd，也是记忆 workspace 那一格的口径）。 */
   cwd: string
   services: DreamRunServices
-  /** 单轮最多几次模型请求：到数就 `cancel()`，按打断收尾。 */
+  /** 单轮最多几次模型请求：到数后还要调工具才取消，按预算截断收尾（最终答复照常 done）。 */
   maxTurns: number
-  /** 单轮墙钟上限（毫秒）：到点同样 `cancel()`。 */
+  /** 单轮墙钟上限（毫秒）：到点中断，按墙钟截断记 `failed`。 */
   maxMs: number
   /** 现在（毫秒）；缺省 `Date.now`，探针可换假钟。 */
   now?(): number
@@ -101,6 +110,49 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
     resolve = settle
   })
   return { promise, resolve }
+}
+
+/** 模型请求失败时写进账本的错误文案（明细在 dream 会话日志里，这里只留一句人话）。 */
+const MODEL_ERROR_TEXT = '模型请求失败（端点或请求出错，明细在 dream 会话日志里）'
+
+/** 这一轮为什么被取消：`user` 用户回来打断；`budget` 请求预算到数；`wall` 墙钟超时；null 没取消。 */
+export type DreamCancelReason = 'user' | 'budget' | 'wall' | null
+
+/**
+ * 请求预算到数后「下一步该不该取消」的纯判定（语义见模块头「成本护栏」）。
+ *
+ * `usage` 到数只回 `arm`（挂标记，不取消）；之后来 `tool/call` 才回 `cancel`。
+ * 最终答复没有 `tool/call`，于是这一轮不取消、`turn/end` 按 `completed` 收尾——
+ * 正好第 `maxTurns` 次请求做完的活不会被误记成「被打断」。
+ */
+export function budgetStep(input: {
+  event: 'usage' | 'tool/call'
+  requests: number
+  maxTurns: number
+  overBudget: boolean
+}): 'none' | 'arm' | 'cancel' {
+  if (input.event === 'usage') return input.requests >= input.maxTurns ? 'arm' : 'none'
+  return input.overBudget ? 'cancel' : 'none'
+}
+
+/**
+ * 收尾口径（唯一一处把「为什么结束」折成账本 `outcome` 的地方）。
+ *
+ * - `completed` → `done`；`error` → `failed`（模型请求失败）；
+ * - `aborted`（含没收到 `turn/end` 的兜底）要看取消来源：用户打断照旧 `aborted`；
+ *   预算/墙钟是我们自己踩的刹车，记 `failed` 并写清原因，才会进连续失败熔断，
+ *   防止端点/模型反复超时时白天无限重跑、白烧日预算。
+ */
+export function settleOutcome(
+  endReason: 'completed' | 'aborted' | 'error' | null,
+  cancelReason: DreamCancelReason,
+): { outcome: 'done' | 'aborted' | 'failed'; error?: string } {
+  if (endReason === 'completed') return { outcome: 'done' }
+  if (endReason === 'error') return { outcome: 'failed', error: MODEL_ERROR_TEXT }
+  if (cancelReason === 'budget' || cancelReason === 'wall') {
+    return { outcome: 'failed', error: '这一轮被预算/墙钟截断，没做完' }
+  }
+  return { outcome: 'aborted' }
 }
 
 /** 缺省的 dream 会话目录。 */
@@ -191,6 +243,8 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
   }
   let session: Session | null = null
   let agent: MiniAgent | null = null
+  /** 原始 `cancel`（未包来源标记）；MiniAgent 建出来之前是 null，调它是空操作。 */
+  let cancelAgent: (() => void) | null = null
   let wallTimer: ReturnType<typeof setTimeout> | null = null
   let graceTimer: ReturnType<typeof setTimeout> | null = null
   /** 「做梦进行中」标记置上了没有：只有置上了才需要清。 */
@@ -232,11 +286,20 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
      */
     const allow: ReadonlySet<string> = brief.wiki?.enabled === true ? new Set([...DREAM_TOOL_ALLOW, 'wiki']) : DREAM_TOOL_ALLOW
     const tools = (): ToolEntry[] => deps.services.tools.list().filter((tool) => allow.has(tool.name))
-    // 每来一次 usage 自增请求数；到预算就打断。打断后循环走 `aborted` 收尾，
-    // 这一轮按「被打断」记账（不计失败）。
-    const cancel = (): void => {
+    /** 这一轮被谁取消（见 {@link DreamCancelReason}）：先到先得，后到的取消不覆盖。 */
+    let cancelReason: DreamCancelReason = null
+    /** 请求数到 `maxTurns` 之后挂上；下一次 `tool/call` 才真取消（见模块头「成本护栏」）。 */
+    let overBudget = false
+    /**
+     * 自己踩刹车（预算到数 / 墙钟超时）：先记来源，再调原始 cancel。
+     *
+     * 不走 `agent.cancel()`——那一个被包成「外部调用 = 用户打断」，自己取消会被记成 user，
+     * 于是预算/墙钟截断就漏掉了「记 failed、进连续失败熔断」这条口径。
+     */
+    const cancelFor = (reason: 'budget' | 'wall'): void => {
+      if (cancelReason === null) cancelReason = reason
       try {
-        agent?.cancel()
+        cancelAgent?.()
       } catch {
         // 已收摊的 agent 再 cancel 是空操作，别让它顶掉收尾
       }
@@ -269,11 +332,18 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
               ...(event.ttftMs === undefined ? {} : { ft: event.ttftMs }),
               ...(event.decodeMs === undefined ? {} : { d: event.decodeMs }),
             })
-            if (record.requests >= deps.maxTurns) cancel()
+            // 到数先挂标记，别当场取消：这一次响应可能就是最终答复（审计 P0-C1）。
+            if (budgetStep({ event: 'usage', requests: record.requests, maxTurns: deps.maxTurns, overBudget }) === 'arm') {
+              overBudget = true
+            }
             return
           }
           if (event.type === 'tool/call') {
             record.ops[event.name] = (record.ops[event.name] ?? 0) + 1
+            // 预算已到数且还要调工具：说明还有下一步要烧钱，这时才真取消。
+            if (budgetStep({ event: 'tool/call', requests: record.requests, maxTurns: deps.maxTurns, overBudget }) === 'cancel') {
+              cancelFor('budget')
+            }
             return
           }
           // 其余事件（message / delta / tool/result …）做梦不需要：不转发、不落界面。
@@ -295,6 +365,13 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     } catch {
       // 插件侧的登记失败不该让这一轮起不来
     }
+    // 外部打断的唯一入口是 `agent.cancel()`（`index.ts` 的用户回来 / 插件卸载）。包一层记
+    // 来源：从这里进来的一律按用户打断；runner 自己的预算/墙钟取消走 cancelFor()，不经过这里。
+    cancelAgent = agent.cancel.bind(agent)
+    agent.cancel = (): void => {
+      if (cancelReason === null) cancelReason = 'user'
+      cancelAgent?.()
+    }
     // 单轮墙钟上限：模型卡死时不能让「有 dream 在跑」的布尔锁一直挂着。
     // 到点先 cancel，再结算——工具/流不吃 abort 时 turn/end 与 onIdle 都可能永远不来。
     // 口径按已经收到的 `turn/end` 算：可能只是 git 聚合拖过了墙钟，那一轮其实已经
@@ -302,7 +379,7 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     // 可能还在跑收尾；`Session` 会重开写流（append 模式），最多少一张「文件已更改」聚合卡。
     // 这是「绝不挂着」的取舍：宁可丢一张卡，也不能让布尔锁与写租约占死。
     const wall = setTimeout(() => {
-      cancel()
+      cancelFor('wall')
       finished.resolve(endReason ?? 'aborted')
     }, Math.max(1000, deps.maxMs))
     wall.unref?.()
@@ -315,8 +392,9 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     graceTimer = grace
     agent.followup(dreamPrompt(), undefined, 'notice')
     const reason = await finished.promise
-    record.outcome = reason === 'completed' ? 'done' : reason === 'aborted' ? 'aborted' : 'failed'
-    if (record.outcome === 'failed') record.error = '模型请求失败（端点或请求出错，明细在 dream 会话日志里）'
+    const settled = settleOutcome(reason, cancelReason)
+    record.outcome = settled.outcome
+    if (settled.error !== undefined) record.error = settled.error
   } catch (error) {
     record.outcome = 'failed'
     record.error = errText(error)
@@ -324,7 +402,7 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
     // 顺序：先停 agent、再清标记、再关会话、最后清旧文件——任何一步抛错都不能挡住
     // 后面的步骤（尤其是 endDream：标记不清，M2 的候选键集会跟着驻留到下一轮）。
     try {
-      agent?.cancel()
+      cancelAgent?.()
     } catch {
       // 已经收摊
     }
