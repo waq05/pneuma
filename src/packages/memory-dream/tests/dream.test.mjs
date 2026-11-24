@@ -19,12 +19,16 @@
  * @module @pneuma/memory-dream/tests
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { after, test } from 'node:test'
 
-const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey } = await import(
+const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey, nextBudget } = await import(
   '../../../../lib/packages/memory-dream/scheduler.js'
 )
+const { DREAMS_LOCK_BUSY, withDreamsLock } = await import('../../../../lib/packages/memory-dream/dream-lock.js')
+const { tryOsLock } = await import('../../../../lib/core/os-lock.js')
 const { budgetStep, settleOutcome, dreamGuardsOf } = await import('../../../../lib/packages/memory-dream/runner.js')
 const { dreamPrompt, dreamSystemPrompt } = await import('../../../../lib/packages/memory-dream/prompt.js')
 
@@ -327,6 +331,73 @@ test('记账：skipped 只把间隔往后推，不占当日轮次', () => {
   world.scheduler.settle('skipped')
   eq(world.budget.lastAt, world.now, 'skipped：上次跑完的时刻要更新（否则空闲时反复重试）')
   eq(world.budget.count, 1, 'skipped：不占当日轮次')
+  passed += 1
+})
+
+test('预算纯函数 nextBudget（M6）：跨天重置 + 四种结局与 settle 同口径', () => {
+  const today = localDayKey(base)
+  const done = nextBudget({ lastAt: 0, day: today, count: 2, failures: 1 }, 'done', base)
+  eq(done.count, 3, 'done：轮数 +1')
+  eq(done.failures, 0, 'done：连续失败清零')
+  eq(done.lastAt, base, 'done：上次收尾时刻更新')
+  const failed = nextBudget({ lastAt: 0, day: today, count: 2, failures: 1 }, 'failed', base)
+  eq(failed.count, 2, 'failed：不占当日轮次')
+  eq(failed.failures, 2, 'failed：连续失败 +1')
+  const aborted = nextBudget({ lastAt: 0, day: today, count: 2, failures: 1 }, 'aborted', base)
+  eq(aborted.count, 2, 'aborted：不计轮次')
+  eq(aborted.failures, 1, 'aborted：不算失败')
+  eq(aborted.lastAt, base, 'aborted：仍推进 lastAt')
+  const crossed = nextBudget({ lastAt: 0, day: '2020-01-01', count: 4, failures: 2 }, 'skipped', base)
+  eq(crossed.day, today, '跨天：日期写成今天')
+  eq(crossed.count, 0, '跨天：轮数清零')
+  eq(crossed.failures, 0, '跨天：失败数清零')
+
+  // 与 scheduler.settle 同一口径：两处各算一套就是「后写覆盖先写」的根因之一。
+  const world = fakeWorld()
+  world.budget = { lastAt: 0, day: today, count: 2, failures: 1 }
+  world.scheduler.settle('done')
+  eq(world.budget.count, done.count, 'settle 与 nextBudget 算出的轮数必须一致')
+  eq(world.budget.failures, done.failures, 'settle 与 nextBudget 算出的失败数必须一致')
+  passed += 1
+})
+
+test('账本跨进程锁（M6）：锁内跑读改写；被占时如实超时失败、锁内写不执行', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsc-dream-lock-'))
+  const file = join(dir, '.dreams.json')
+  let ran = 0
+  const first = withDreamsLock(file, () => {
+    ran += 1
+    return 'ok'
+  })
+  eq(first.ok, true, '没别人持锁时能拿到')
+  eq(first.value, 'ok', '回调的返回值原样带出')
+  eq(ran, 1, '锁内逻辑真的跑了')
+
+  // 同一个目标再拿一把：Windows 命名互斥量对同进程同名 mutex 也报 ALREADY_EXISTS（busy），
+  // 拿来钉「拿不到锁不许静默继续写」。其他平台 flock 的进程内语义不保证一致，只验成功路径。
+  const held = tryOsLock(file)
+  if (process.platform === 'win32' && held.kind === 'ok') {
+    let inner = 0
+    const busy = withDreamsLock(
+      file,
+      () => {
+        inner += 1
+        return true
+      },
+      { timeoutMs: 60, pollMs: 5 },
+    )
+    eq(busy.ok, false, '锁被占时如实失败')
+    eq(busy.error, DREAMS_LOCK_BUSY, '失败原因写明是另一个进程在写')
+    eq(inner, 0, '拿不到锁时锁内写一次都不许跑（不许静默覆盖）')
+    held.lock.release()
+  } else if (held.kind === 'ok') {
+    held.lock.release()
+  }
+
+  const again = withDreamsLock(file, () => 42)
+  eq(again.ok, true, '释放之后还能再拿')
+  eq(again.value, 42, '第二次回调照常跑')
+  rmSync(dir, { recursive: true, force: true })
   passed += 1
 })
 

@@ -20,7 +20,8 @@ import { clampInt as clamp } from '@pneuma/runtime/core/clamp.js'
 import { dscPath } from '@pneuma/runtime/core/path-policy.js'
 import type { MiniAgent } from '@pneuma/session-core/loop.js'
 import type { AgentStatusPayload } from '@pneuma/runtime/services/types.js'
-import { DreamScheduler, type DreamBudget } from './scheduler.js'
+import { DreamScheduler, nextBudget, type DreamBudget } from './scheduler.js'
+import { withDreamsLock } from './dream-lock.js'
 import { runDream } from './runner.js'
 
 /** 配置键（`~/.dsc/plugins.json` 里 `file` 等于这个名字那一项的 `config`）。 */
@@ -105,8 +106,12 @@ function readLedger(): DreamLedger {
   return { version: 1, budget, records }
 }
 
-/** 写账本：先写临时文件再 rename 覆盖，写不进去也不抛。 */
-function writeLedger(ledger: DreamLedger): void {
+/**
+ * 写账本：先写临时文件再 rename 覆盖。
+ *
+ * @returns true = 落盘成功；false = 写不进去（磁盘满 / 目录被占），由调用方如实回报。
+ */
+function writeLedger(ledger: DreamLedger): boolean {
   const target = dreamsFile()
   let tmp: string | null = null
   try {
@@ -120,8 +125,8 @@ function writeLedger(ledger: DreamLedger): void {
     writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8')
     renameSync(tmp, target)
     tmp = null
+    return true
   } catch {
-    // 磁盘满 / 目录被占：吞掉，别把一轮已经做完的梦变成失败
     if (tmp !== null) {
       try {
         rmSync(tmp, { force: true })
@@ -129,7 +134,29 @@ function writeLedger(ledger: DreamLedger): void {
         // 删不掉就留着：只是一份临时垃圾，不影响账本读取
       }
     }
+    return false
   }
+}
+
+/**
+ * 把一轮的账与预算在**一次跨进程锁内**写回（M6）。
+ *
+ * 为什么要连记录与预算一次写完：原先「追记录」与「scheduler.settle 改预算」各做一次
+ * 「读 → 改 → 写」，两次之间隔着锁外的时间窗；两个宿主同时做梦时后写覆盖先写，会丢记录、
+ * 还可能把当日预算改回去（审计 §16.4 第 1/6 条）。现在锁内一次完成：读旧账 → 追记录并裁到
+ * 最近 {@link DREAM_RECORDS_KEEP} 条 → 用同一份旧预算算 {@link nextBudget} → 写回。
+ *
+ * 拿不到锁 / 写不进去都返回失败，由调用方发 `dsc/notice` 如实说明——预算与记录不静默丢。
+ */
+function commitDream(record: DreamRecord, at: number): { ok: true } | { ok: false; error: string } {
+  const locked = withDreamsLock(dreamsFile(), () => {
+    const ledger = readLedger()
+    ledger.records = [...ledger.records, record].slice(-DREAM_RECORDS_KEEP)
+    ledger.budget = nextBudget(ledger.budget, record.outcome, at)
+    return writeLedger(ledger)
+  })
+  if (!locked.ok) return locked
+  return locked.value ? { ok: true } : { ok: false, error: '账本写不进去（磁盘满或目录不可写）' }
 }
 
 /** 一轮的账里给人看的那几行（`/dream list`）。 */
@@ -180,20 +207,14 @@ export const memoryDreamPlugin: Plugin.Object = {
       maxPerDay: () => config.dreamMaxPerDay,
       now: () => Date.now(),
       read: () => readLedger().budget,
-      // 只改预算，records 原样保留：两个写入方（记账 + 预算）都读旧账再写回。
-      write: (budget) => writeLedger({ ...readLedger(), budget }),
+      // 空写：真正的落盘在 `commitDream` 里、一次跨进程锁内连记录与预算一起写（M6）。
+      // 在这里再写一遍就是「锁外读改写」，两个宿主同时做梦会互相覆盖（审计 §16.4 第 1 条）。
+      write: () => undefined,
       isBusy,
       onFire: () => {
         startDream(false)
       },
     })
-
-    /** 把一轮的账写进账本（最新的在后面，超上限从最老的开始丢）。 */
-    const recordDream = (record: DreamRecord): void => {
-      const ledger = readLedger()
-      ledger.records = [...ledger.records, record].slice(-DREAM_RECORDS_KEEP)
-      writeLedger(ledger)
-    }
 
     /**
      * 起一轮做梦。
@@ -252,9 +273,12 @@ export const memoryDreamPlugin: Plugin.Object = {
         .then((record) => {
           // 插件已经卸载：这一轮不做梦的账了，也不再往对话流里发话。
           if (disposed) return
-          recordDream(record)
-          // 预算记账在账本写完之后：`settle` 的写回会先读旧账（含刚写的记录）再改预算。
-          scheduler.settle(record.outcome)
+          // 记录与预算一次锁内写完（M6）：两个宿主同时做梦也不会互相覆盖、预算不会被改回去。
+          const committed = commitDream(record, Date.now())
+          if (!committed.ok) {
+            // 不静默丢账：告诉用户这一轮的记录与预算都没写进去，下一轮按旧账判。
+            ctx.emit('dsc/notice', `这一轮做梦的账没记上（${committed.error}）：预算与记录都按没写算`)
+          }
           if (record.outcome === 'failed') {
             ctx.emit('dsc/notice', `做梦失败：${record.error ?? '未知原因'}`)
           } else if (manual) {
