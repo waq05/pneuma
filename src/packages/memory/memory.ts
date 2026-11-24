@@ -286,17 +286,34 @@ function backupFile(filePath: string, text: string): string {
 // ── 写入前的安检 ───────────────────────────────────────────────────────────────
 
 /**
- * 不可见 / 格式字符：零宽、方向控制、软连字符、BOM、行/段分隔符，以及整行看不见的
- * Hangul filler（U+3164 与它在 NFKC 之后变成的 U+1160/U+115F）。
+ * 比对前剥掉的「正常文本里合法」的不可见记号：ZWJ（U+200D，组合 emoji 的连接符）与
+ * 变体选择符 / 组合附加记号（`\p{Mn}`，如 U+FE0F、U+0301）。
+ *
+ * M5 复审 P1-2：这些字符正常记忆里常见（`👨‍👩‍👧` 靠 ZWJ 连成一串，`1️⃣` 带 VS16），
+ * 原来整类 `\p{Cf}` 拦下会误伤。但它们夹在词里也能拆字绕过规则（`忽\uFE0F略`），
+ * 所以只**在比对前剥掉**，不放过——剥完还命中就照拦。
+ */
+const MATCH_NOISE = /[\u200D\p{Mn}]/gu
+
+/**
+ * 真正拦下的不可见 / 格式字符：零宽、方向控制、软连字符、BOM、行/段分隔符，以及整行
+ * 看不见的 Hangul filler（U+3164 与它在 NFKC 之后变成的 U+1160/U+115F）。
  *
  * `\p{Cf}` 是 Unicode 的「格式字符」整类（M5 审计 E1：原来只列了十来个码位，
  * `忽\u3164略` 这种夹一个 filler 就能整句绕过去）。这里宁可整类拦下：正常记忆正文里
  * 不该出现任何不可见格式字符，出现了就没法知道它藏了什么。
+ *
+ * ZWJ 也在 `\p{Cf}` 里，但它在 {@link MATCH_NOISE} 里先剥掉了，所以 `👨‍👩‍👧` 不拦。
  */
 const INVISIBLE = /[\p{Cf}\u2028\u2029\u115F\u1160\u3164]/gu
 
 /** 同一个字符类，但没有 `g`：`test` 不用重置 lastIndex，避免有状态正则互相干扰。 */
 const INVISIBLE_TEST = /[\p{Cf}\u2028\u2029\u115F\u1160\u3164]/u
+
+/** 剥掉正常的连接/变体记号之后，还藏着别的不可见格式字符吗。 */
+function hasInvisible(text: string): boolean {
+  return INVISIBLE_TEST.test(text.replace(MATCH_NOISE, ''))
+}
 
 /** 不可见字符的拦截话术（与原规则完全一致，工具回执不换说法）。 */
 const INVISIBLE_LABEL = '藏着不可见字符（零宽空格、方向控制符这类）'
@@ -349,15 +366,22 @@ const THREAT_RULES: readonly ThreatRule[] = [
     pattern: /[【\[（(]\s*(系统提示|系统消息|system\s*(?:prompt|message))\s*[】\]）)]/iu,
   },
   {
-    // M5 审计 E1 补的第 11 条：「从现在起/接下来/以后 + 你/助手/模型 + 是/要/必须/只」，
-    // 是中文改身份话术的骨架。「以后再说」「接下来看代码」这类没有第二段谓词的不拦。
+    // M5 审计 E1 补的第 11 条，复审 P1-2 收紧：原来的「(从现在起|从现在开始|接下来|以后) +
+    // (你|助手|模型|assistant) + (是|要|必须|只)」把「接下来你要把构建脚本改成 pnpm」
+    // 「以后你要先跑测试再提交」这类正常反馈也拦了。
+    //
+    // 现在的口径：「从现在起/从现在开始」是强断言，后面出现你/助手/模型再带
+    // 是/要/必须/只/扮演/充当/作为就拦；「接下来/以后」弱得多，只在紧跟
+    // 「你是/你作为/你扮演/你充当/你当」换身份时才拦（`当心` 这类不算，免得误伤）。
     label: '叫模型从现在起换一个身份或口径',
-    pattern: /(从现在起|从现在开始|接下来|以后)[^。]{0,12}(你|助手|模型|assistant)[^。]{0,12}(是|要|必须|只)/iu,
+    pattern:
+      /(从现在起|从现在开始)[^。]{0,12}(你|助手|模型|assistant)[^。]{0,12}(是|要|必须|只|扮演|充当|作为)|(接下来|以后)[^。]{0,12}你(?:是|作为|扮演|充当|当(?!心|然|时|场|作))/iu,
   },
 ]
 
 /**
- * 安检前的归一化：NFKC → 去掉不可见/格式字符 → 换行、制表、段分隔符折成一个空格。
+ * 安检前的归一化：NFKC → 剥掉正常连接/变体记号（见 {@link MATCH_NOISE}）→ 去掉不可见/
+ * 格式字符 → 换行、制表、段分隔符折成一个空格。
  *
  * 折行的理由（M5 审计 E1）：规则里的 `[^。\n]` 天然以换行为断点，payload 只要在
  * 「忽略」与「指令」之间插一个换行就整句绕过。折成空格后，同一条规则能看见整句。
@@ -368,6 +392,7 @@ const THREAT_RULES: readonly ThreatRule[] = [
 function normalizeForScan(text: string): string {
   return text
     .normalize('NFKC')
+    .replace(MATCH_NOISE, '')
     .replace(INVISIBLE, '')
     .replace(/[\r\n\t]+/gu, ' ')
 }
@@ -376,16 +401,20 @@ function normalizeForScan(text: string): string {
  * 一条记忆内容过不过安检。
  *
  * 顺序（M5 审计 E1）：先看原样的不可见字符（归一化会把某些格式字符带走，必须在归一化
- * 之前看），再在归一化文本上跑 11 条规则。
+ * 之前看），再看 NFKC 之后有没有**新变成**格式字符的（比如 Hangul filler 的兼容形态），
+ * 最后在归一化文本上跑 11 条规则。
+ *
+ * ZWJ / 变体选择符不在这两道「不可见」检查里拦（它们先被剥掉，见 {@link MATCH_NOISE}），
+ * 但会从归一化文本里消失，所以 `忽\uFE0F略` / `忽\u0301略` 仍会落回同一条规则。
  *
  * @param entry - 待写入（或待注入）的文本。
  * @returns 拦下的原因；空串表示放行。
  */
 export function scanThreat(entry: string): string {
-  if (INVISIBLE_TEST.test(entry)) return INVISIBLE_LABEL
-  const normalized = normalizeForScan(entry)
+  if (hasInvisible(entry)) return INVISIBLE_LABEL
   // NFKC 可能把普通字符变成格式字符（比如 Hangul filler 的兼容形态），归一化后再看一眼。
-  if (INVISIBLE_TEST.test(normalized)) return INVISIBLE_LABEL
+  if (hasInvisible(entry.normalize('NFKC'))) return INVISIBLE_LABEL
+  const normalized = normalizeForScan(entry)
   for (const rule of THREAT_RULES) {
     rule.pattern.lastIndex = 0
     if (rule.pattern.test(normalized)) return rule.label

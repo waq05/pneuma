@@ -564,6 +564,10 @@ export const memoryPlugin: Plugin.Object = {
       const parse = (item: unknown): MemoryOperation | null => {
         if (item === null || typeof item !== 'object') return null
         const raw = item as Record<string, unknown>
+        // A3 复审补洞：批量项缺 target / 空串时不许静默默认到全局格（schema 里 target 是
+        // 必填，模型漏填多半是写错了地方）。返回 null 让整批拒，与非法 target 同一句话术。
+        // 单条入口在下面先把缺省折成 `global`（`aliasOf(undefined)`），不受这条影响。
+        if (raw.target === undefined || raw.target === null || String(raw.target).trim() === '') return null
         // A3：数组项与单条同一套别名归一（`memory` / `project` / `cwd` 这些模型习惯的写法
         // 批量里也认），否则 schema 写着 `memory | user | workspace`、批量却只认后两个。
         const target = aliasOf(raw.target) as MemoryTarget
@@ -1083,13 +1087,24 @@ export const memoryPlugin: Plugin.Object = {
           : { global: false, user: false, workspace: false, [target]: enabled[target] }
       const result = pruneCells(cwd(), config.limits, picked, { afterDays: config.pruneAfterDays })
       const touched = MEMORY_TARGETS.filter((item) => result.moved[item].length > 0)
+      // 复审 P1-3：锁被别的进程占着的格子必须如实报出来。原来只读 `moved`，拿不到锁时
+      // 回执是「没有需要整理的条目」——用户/模型会以为记忆不需要整理，实际是这次没轮到。
+      const busy = MEMORY_TARGETS.filter((item) => picked[item] && result.busy.includes(item))
       rebuild()
-      if (touched.length === 0) return t('action.nothingToPrune')
-      if (annotate) staleNotes.set(ctx.session.current().meta.id, STALE_NOTE)
-      const detail = touched
-        .map((item) => t('action.pruneItem', { cell: cellLabels()[item], count: result.moved[item].length, path: result.archivePaths[item] }))
-        .join(t('action.pruneSeparator'))
-      return t('action.pruned', { detail })
+      if (touched.length === 0 && busy.length === 0) return t('action.nothingToPrune')
+      const parts: string[] = []
+      if (touched.length > 0) {
+        if (annotate) staleNotes.set(ctx.session.current().meta.id, STALE_NOTE)
+        const detail = touched
+          .map((item) => t('action.pruneItem', { cell: cellLabels()[item], count: result.moved[item].length, path: result.archivePaths[item] }))
+          .join(t('action.pruneSeparator'))
+        parts.push(t('action.pruned', { detail }))
+      }
+      if (busy.length > 0) {
+        const cells = busy.map((item) => cellLabels()[item]).join('、')
+        parts.push(`有 ${String(busy.length)} 格因为别的进程正在写没整理（${cells}），稍后再试`)
+      }
+      return parts.join('\n')
     }
 
     const memoryTool: ToolEntry = {
@@ -1323,9 +1338,16 @@ export const memoryPlugin: Plugin.Object = {
       },
     }
 
-    /** 一页在 `wiki list` 里的那一行（工具与 `/memory wiki list` 共用一套口径）。 */
+    /**
+     * 一页在 `wiki list` 里的那一行（工具与 `/memory wiki list` 共用一套口径）。
+     *
+     * 复审 P1-1（E3 漏出口）：摘要会原样回给模型，手改/旧版本写进来的页不能借 `list`
+     * 绕开注入安检。只替**呈现**（不过的换成 `[BLOCKED…]`），磁盘一个字节不动；
+     * slug / 字节数 / 读次数是元信息，照给。标题不在这行里出现（只进索引，索引注入
+     * 另有逐行过滤），所以这里替 summary 就够。
+     */
     function wikiListLine(page: WikiPageView): string {
-      return `- ${page.slug} —— ${page.summary}（${String(page.sources.length)} 源，${String(page.bytes)} 字节，读过 ${String(page.reads)} 次）`
+      return `- ${page.slug} —— ${safeText(page.summary)}（${String(page.sources.length)} 源，${String(page.bytes)} 字节，读过 ${String(page.reads)} 次）`
     }
 
     /**
