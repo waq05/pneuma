@@ -1765,7 +1765,29 @@ export const memoryPlugin: Plugin.Object = {
     const service: MemoryService = {
       cells: (at?: string) => readAllCells(at ?? cwd(), config.limits, enabledCells()),
       config: () => config,
+      /**
+       * 服务写入口（M6 复审 P1-2）：**模型可触发的写不许绕审批**。
+       *
+       * 唯一调用方是 self-improve 的 learning promote（`src/packages/self-improve/index.ts:1095`，
+       * 由 `learning` 工具的 promote 动作调用，risk: 'write'，模型可以直接触发；同一函数也被
+       * 用户命令 `/learnings promote` 走到）。它不是主回合审批卡那条路——`writeApproval` 开着时
+       * 主回合直写会先在工具入口被拦下弹卡，如果这里放过去，模型就能用 promote 绕过「每次写入
+       * 都要我点头」，把候选正文直接塞进记忆格。所以 `writeApproval=true` 时服务侧一律不落盘：
+       * 只有主回合审批卡（用户当场点头）与 `/memory pending approve`（用户事后批准队列）两条
+       * 用户在场的路能写。
+       *
+       * 拒绝回执用 `MemoryWriteResult` 的空形状（notes / cells 都是空数组）：调用方 self-improve
+       * 只需要 `ok` 与 `error`，多余数据没有意义，也不该回吐记忆现状。
+       */
       write: (ops, at?, options?) => {
+        if (config.writeApproval) {
+          return {
+            ok: false,
+            error: '写审批开着：服务写入口不落盘。只有主回合审批卡与 /memory pending approve 能写。',
+            notes: [],
+            cells: [],
+          }
+        }
         const result = applyMemoryOperations(ops, at ?? cwd(), { limits: config.limits, demoteAtPercent: config.demoteAtPercent, ...options })
         // 落盘成功就重算：走服务写的（设置页/脚本）也不会读到旧快照。
         if (result.ok) rebuild()
