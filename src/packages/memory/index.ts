@@ -1309,7 +1309,7 @@ export const memoryPlugin: Plugin.Object = {
         '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
         '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
         '做梦轮核对：用 verdicts 参数对【核对候选】逐条给 confirmed / corrected / dropped（与 operations 二选一）；主回合不用它。',
-        '审批（writeApproval）开着时：主回合直写（feedback / remove / replace）会弹审批卡；入队等做梦落盘的 add 不弹卡（它本来就不落盘）；做梦轮一条都不写、只出报告，待沉淀队列留给用户用 /memory pending approve <序号>|all 批准。看到「写审批开着：这一轮只出报告」就不要再重试写入。',
+        '审批（writeApproval）开着时：主回合直写（feedback / remove / replace）会弹审批卡；入队等做梦落盘的 add 不弹卡（它本来就不落盘）；做梦轮记忆格与知识库写入一条都不写、只出报告，待沉淀队列留给用户用 /memory pending approve <序号>|all 批准。例外是知识库「90 天未读自动归档」照常执行——它只把旧页移进 .archive/，不新增任何内容。看到「写审批开着：这一轮只出报告」就不要再重试写入。',
         '每格有字数上限（含分隔符）。写满会被整次拒绝并把现状回吐给你，这时先把同类条目合并成一条，别硬塞。',
         '这里的内容下次会作为事实重新注入，所以不要写会让下一次的你做错事的话。',
       ].join(''),
@@ -1366,8 +1366,11 @@ export const memoryPlugin: Plugin.Object = {
          * 旧口径是「做梦轮恒跳过审批」（卡挂在 `~/.dsc/memory/dreams/` 的临时会话上，用户
          * 界面的待办列表只渲染当前查看的会话，必然等满超时），等于 writeApproval 对后台写入
          * 完全失效：用户打开「每次写入都要我点头」，做梦轮照样每天自己搬条目。M6 改成这一轮
-         * 一条都不写——待沉淀队列原样留着（`dreamConsumed` 根本没机会被删），由用户
-         * `/memory pending approve <序号>|all` 批准；判定结论这一轮只写进回话/记录。
+         * 记忆格与知识库写入一条都不写（知识库侧在 `wikiTool` 里同一口径拦），待沉淀队列原样
+         * 留着（`dreamConsumed` 根本没机会被删），由用户 `/memory pending approve <序号>|all`
+         * 批准；判定结论这一轮只写进回话/记录。例外：知识库「90 天未读自动归档」照常执行——
+         * 它只把旧页移进 `.archive/`、不新增任何内容，属于可恢复的维护动作（见
+         * `memory-wiki.ts` 的 `archiveStaleWikiPages`）。
          *
          * 边界校验（`dreamBoundaryOf`）仍排在它前面：边界是纯校验、不写盘，先把「这轮到底
          * 允许动哪些」说清楚，回执才可操作（越界的 add 仍然报「不在队列里」而不是统一报审批）。
@@ -1581,6 +1584,7 @@ export const memoryPlugin: Plugin.Object = {
         '建页规矩：只把「跨 ≥2 个来源才拼得出的结论」写成一页，正文写结论与出处、别抄原文；已有同主题页就 write 覆盖更新，别建同义页。',
         '想不起某个 slug 有什么页，先用 list 看；read 不到时回执会给最像的几页。',
         'missing 是只读动作：列出「被别的页 links 引用、但页还不存在」的 slug 与谁在引用（按引用次数降序）。写页前先用它看看哪些死链该补、哪些 links 该删。',
+        '审批（writeApproval）开着时：做梦轮的 write / archive 也只出报告、不落盘（与记忆格同一口径，不占这一轮的写页/归档预算）；例外是「90 天未读自动归档」照常执行——它只移不删、不新增内容，属于维护动作。',
       ].join(''),
       parameters: {
         type: 'object',
@@ -1614,6 +1618,15 @@ export const memoryPlugin: Plugin.Object = {
         if (action === 'write' || action === 'archive') {
           if (!config.wikiEnabled) return '知识库在设置里关着（wikiEnabled = false）。'
           if (!isDreaming(scope.sessionId)) return '只有做梦轮能建/改/归档知识库页；主回合用 memory 记事实。'
+          // 写审批开着的做梦轮：记忆格（memory 工具）已经整轮只出报告，知识库写入必须同一口径，
+          // 否则同一轮里「记忆格不落盘、页面照样建/归档」——用户打开了「每次写入都要我点头」，
+          // 后台却还能改知识库（M6 复审 P1-1）。这段放在预算检查之前：这一轮本来就不写，不该
+          // 先报「预算用完了」；直接返回也保证不消耗 `dreamWiki` 的写页/归档计数。
+          // 90 天未读自动归档不走这个工具（见 `beginDream` 与 memory-wiki.ts 的
+          // `archiveStaleWikiPages`），它是只移不删的维护动作，照常执行。
+          if (config.writeApproval) {
+            return '写审批开着：这一轮只出报告，知识库页面不落盘。（记忆格也一样；90 天未读页的自动归档照常执行，它只移不删、不新增内容。）'
+          }
           budget = dreamWiki !== null && dreamWiki.sessionId === scope.sessionId ? dreamWiki : null
           if (budget === null) return '这一轮的知识库预算没记上（做梦状态丢了）；下一轮再试。'
           if (action === 'write' && budget.writes >= config.wikiPagesPerDream) {
@@ -1821,6 +1834,9 @@ export const memoryPlugin: Plugin.Object = {
           // M6-B3：做梦开始先做一次 90 天未读自动归档（单次最多 3 页、失败只记不炸）。
           // 放在读索引之前：这一轮的【知识库索引】与页数应当反映归档后的现状，免得模型
           // 还被提示去维护早就该收起来的旧页。函数内部逐条吞错，这里不 try。
+          // 这是**维护动作，不是写入**：`writeApproval` 开着也照常执行（只移不删、不新增
+          // 内容、可恢复）；它也不占每轮预算（`wikiPagesPerDream` / `DREAM_WIKI_ARCHIVES_PER_TURN`
+          // 只记 `wiki` 工具里的真写入；这里单次上限 3 页，见 `WIKI_AUTO_ARCHIVE_LIMIT`）。
           archiveStaleWikiPages(input.cwd, startedAt)
           const pages = listWikiPages(input.cwd).length
           let index = readWikiIndexLines(input.cwd, 60)
