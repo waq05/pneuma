@@ -21,7 +21,6 @@ import { errText } from '@pneuma/runtime/adapter/transcript.js'
 import { lastAssistantText as lastAssistantMessageText, lastUserText as lastUserMessageText } from '@pneuma/runtime/core/transcript-text.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import {
-  appendArchive,
   applyMemoryOperations,
   blockedEntryMarker,
   bumpInjected,
@@ -43,6 +42,7 @@ import {
   readUsage,
   renderMemoryPrompt,
   scanThreat,
+  splitArchiveNote,
   TARGET_LABELS,
   usedChars,
   writeEval,
@@ -635,8 +635,8 @@ export const memoryPlugin: Plugin.Object = {
      * @returns `block` 空串 = 放行；否则是回给模型的话。`consumed` 是这批 `add` 匹配到的
      *          队列条目 id（落盘成功后按它删队列）。
      *
-     * 删除的归档不从这里拿「命中了哪几条」：落盘后按开工前快照与盘上现状的差集算
-     * （见 {@link archiveRemoved}），主回合、设置页与做梦轮走同一条，不会漏也不会重复。
+     * 删除的归档不从这里拿「命中了哪几条」：`applyMemoryOperations` 在写盘前按计划删除
+     * 条目归档（M6 起归档进写事务），主回合、设置页与做梦轮走同一条，不会漏也不会重复。
      */
     function dreamBoundaryOf(ops: readonly MemoryOperation[]): {
       block: string
@@ -822,36 +822,6 @@ export const memoryPlugin: Plugin.Object = {
     }
 
     /**
-     * 删除落盘后的「只移不删」退路（A2）：拿落盘前快照与盘上现状的差集，把每一格真的
-     * 从文件里消失的原样条目追加进同目录 `.archive.md`。
-     *
-     * 为什么按差集而不是按 operations 反推：`replace` 会换正文、`remove` 会消失、重复
-     * `add` 是幂等空操作，只有比前/后两份现状才拿得准哪些条目真的不在盘上了。主回合、
-     * 设置页删单条与做梦轮共用这一条（做梦轮原来按 `dreamTouched` 归档的逻辑并进来，
-     * 避免同一批删除被归档两遍）。
-     *
-     * 归档失败不回滚、也不把删除说成失败：删除已经落盘了，归档只是保险，回执里补一句
-     * 实话即可（设计口径：删除一律进 `.archive.md`，但保险写不进去不能反咬主操作）。
-     *
-     * @param pre - 落盘前拍的三格条目快照（{@link entriesSnapshot}）。
-     * @param atCwd - 这次写入实际落盘用的工作目录（`scope.cwd`，不是 `cwd()`）。
-     * @returns 归档失败时的补充说明；空串 = 没有失败（含没有条目被删）。
-     */
-    function archiveRemoved(pre: ReadonlyArray<{ target: MemoryTarget; entry: string }>, atCwd: string): string {
-      const failed: string[] = []
-      for (const target of MEMORY_TARGETS) {
-        const before = pre.filter((item) => item.target === target).map((item) => item.entry)
-        if (before.length === 0) continue
-        const after = new Set(readEntriesQuiet(target, atCwd))
-        const removed = before.filter((entry) => !after.has(entry))
-        if (removed.length === 0) continue
-        if (!appendArchive(target, atCwd, removed)) failed.push(TARGET_LABELS[target])
-      }
-      if (failed.length === 0) return ''
-      return `（删除已成功，但原条目没能写进归档：${failed.join('、')}——归档只是保险，不影响这次删除。）`
-    }
-
-    /**
      * 做梦轮的判定入口（M3）：对【核对候选】逐条给 `confirmed` / `corrected` / `dropped`。
      *
      * 为什么判定不走 `operations`：`operations` 的 `replace` / `remove` 只表达「改哪条」，
@@ -968,6 +938,8 @@ export const memoryPlugin: Plugin.Object = {
       const pre = ops.length > 0 ? entriesSnapshot(scope.cwd) : []
       /** 落盘后的三格现状：`corrected` 的冷却键从这里取（R3），不用 content 现算。 */
       let writtenCells: MemoryCell[] = []
+      /** 归档回执（写事务在写盘前按计划删除条目归档）：失败时也要如实带回给模型。 */
+      let archiveNote = ''
       if (ops.length > 0) {
         const result = applyMemoryOperations(ops, scope.cwd, { limits: config.limits, demoteAtPercent: config.demoteAtPercent })
         if (!result.ok) {
@@ -984,13 +956,10 @@ export const memoryPlugin: Plugin.Object = {
         }
         failedWrites.delete(scope.sessionId)
         writtenCells = result.cells
-        // 判错删掉的条目先留档再算完：归档用**原样条目**（带 `[类型] ` 前缀，从开工快照
-        // 按 key 取），别用去前缀的正文——否则归档里丢了类型（2026-11 复审 R3）。
-        for (const plan of plans) {
-          if (plan.verdict !== 'dropped') continue
-          const candidate = candidates[plan.index] as DreamCandidateView
-          appendArchive(candidate.target, scope.cwd, [entriesByKey.get(candidate.key) ?? candidate.text])
-        }
+        // A2（M6）：`dropped` / `corrected` 的原样条目由 `applyMemoryOperations` 的写事务在写盘
+        // 前归档（归档的是带 `[类型] ` 前缀的原条目——与复审 R3 的口径一致）；这里不再手工
+        // 补一遍，否则同一次删除会被归档两遍。归档失败随写结果一起回来，回执里如实补一句。
+        archiveNote = splitArchiveNote(result.notes).archiveNote
         recordOriginDiff(pre, scope.cwd, {
           sessionId: scope.sessionId,
           file: scope.sessionPath ?? '',
@@ -1036,6 +1005,7 @@ export const memoryPlugin: Plugin.Object = {
       return [
         `核对完成：确认 ${String(tally.confirmed)} 条、纠正 ${String(tally.corrected)} 条、删除 ${String(tally.dropped)} 条`,
         ...details,
+        ...(archiveNote === '' ? [] : [archiveNote]),
       ].join('\n')
     }
 
@@ -1307,10 +1277,11 @@ export const memoryPlugin: Plugin.Object = {
           at: Date.now(),
           source: isDreaming(scope.sessionId) ? 'dream' : 'agent',
         })
-        // 删除的条目一律进 `.archive.md`（A2，只移不删）：主回合、设置页与做梦轮同一条
-        // 差集口径，做梦轮不再单独按 `dreamTouched` 归档（那会把同一批删除写两遍）。
-        // 归档失败只在回执里补一句实话，不反过来把已经成功的删除说成失败。
-        const archiveNote = archiveRemoved(preEntries, scope.cwd)
+        // 删除的条目一律进 `.archive.md`（A2，只移不删）：M6 起归档挪进 `applyMemoryOperations`
+        // 的写事务（写盘之前按计划删除条目追加，见 `memory.ts` 的 `applyLockedMemoryOperations`），
+        // 不再在这里落盘后拍差集——那要跨三把不同的锁，另一进程在「写盘 → 读差集」之间改同一格
+        // 就会少算/多算。归档回执随写结果一起回来（带 `归档：` 前缀的那条），单独放在末尾。
+        const { notes: opNotes, archiveNote } = splitArchiveNote(result.notes)
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
         // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
         // 不该在下次请求里被告知副本过期（0.1 坑一）。
@@ -1321,7 +1292,7 @@ export const memoryPlugin: Plugin.Object = {
         const writtenBody = touched
           .map((target) => {
             const cell = result.cells.find((item) => item.target === target)
-            return cell === undefined ? `${TARGET_LABELS[target]}：已写入` : reportOf(target, cell, result.notes)
+            return cell === undefined ? `${TARGET_LABELS[target]}：已写入` : reportOf(target, cell, opNotes)
           })
           .join('\n')
         const written = archiveNote === '' ? writtenBody : `${writtenBody}\n${archiveNote}`
@@ -2150,8 +2121,9 @@ export const memoryPlugin: Plugin.Object = {
             })
             if (!result.ok) return result.error
             recordOriginDiff(preEntries, cwd(), { sessionId: '', file: '', at: Date.now(), source: 'user' })
-            // A2：设置页删单条与主回合同一条「删除一律进归档」口径；归档失败只说一句实话。
-            const archiveNote = archiveRemoved(preEntries, cwd())
+            // A2（M6）：删除一律进归档，归档已挪进 `applyMemoryOperations` 的写事务；这里只把
+            // 随写结果回来的归档回执单独放在末尾（失败也如实说，不把删除说成失败）。
+            const archiveNote = splitArchiveNote(result.notes).archiveNote
             form.entry = ''
             rebuild()
             ctx.emit('dsc/changed')

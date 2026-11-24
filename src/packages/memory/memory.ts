@@ -709,6 +709,49 @@ interface PendingCellWrite {
   tmp: string
 }
 
+/** 写结果 `notes` 里归档回执的前缀：调用方用 {@link splitArchiveNote} 把它挑出来单独展示。 */
+export const ARCHIVE_NOTE_PREFIX = '归档：'
+
+/**
+ * 把归档结果拼成一条回执（塞进 `MemoryWriteResult.notes`）。
+ *
+ * 为什么不加 `archiveNote` 字段：`MemoryWriteResult` 在契约层，本轮不许改 `src/contract/**`；
+ * `notes` 是现成的「附加说明」通道，用固定前缀区分即可。
+ *
+ * @returns 空串 = 这一批没有删除、不需要归档回执；否则是给人看的一句话。
+ */
+function archiveNoteOf(archivedCount: number, archived: readonly MemoryTarget[], failed: readonly MemoryTarget[]): string {
+  const parts: string[] = []
+  if (archivedCount > 0) {
+    parts.push(`已归档 ${String(archivedCount)} 条原条目（${archived.map((target) => TARGET_LABELS[target]).join('、')}）`)
+  }
+  if (failed.length > 0) {
+    parts.push(
+      `删除已成功，但原条目没能写进归档：${failed.map((target) => TARGET_LABELS[target]).join('、')}——归档只是保险，不影响这次删除。`,
+    )
+  }
+  return parts.length === 0 ? '' : `${ARCHIVE_NOTE_PREFIX}${parts.join('；')}`
+}
+
+/**
+ * 从写结果的 `notes` 里拆出归档回执（最多一条；按 {@link ARCHIVE_NOTE_PREFIX} 前缀识别）。
+ *
+ * 主回合、设置页删单条与做梦判定三个出口用它把归档句放在回执末尾，不混进逐条操作说明；
+ * 其他调用方（`service.write`）照旧拿原始 `notes`，行为不变。
+ */
+export function splitArchiveNote(notes: readonly string[]): { notes: string[]; archiveNote: string } {
+  const rest: string[] = []
+  let archiveNote = ''
+  for (const note of notes) {
+    if (!note.startsWith(ARCHIVE_NOTE_PREFIX)) {
+      rest.push(note)
+      continue
+    }
+    archiveNote = note.slice(ARCHIVE_NOTE_PREFIX.length)
+  }
+  return { notes: rest, archiveNote }
+}
+
 /** {@link applyMemoryOperations} 的锁内部分：调用方已经拿到这批格子文件的锁。 */
 function applyLockedMemoryOperations(
   operations: readonly MemoryOperation[],
@@ -783,6 +826,34 @@ function applyLockedMemoryOperations(
     }
   }
 
+  // A2（M6）：删除的条目在写盘之前先追加进同目录 `.archive.md`（`appendArchive` 自带归档
+  // 文件锁；此时格子锁仍持有，锁序与 `pruneCells` 一致：格子锁 → 归档锁。锁不可重入，所以
+  // 这里只调 appendArchive，不再套 apply*）。
+  //
+  // 为什么挪进写事务：原来 index.ts 在落盘后按 pre/post 差集归档，跨了三把不同的锁——另一个
+  // 进程在「写盘 → 读差集」之间改同一格，差集就可能少算/多算。现在按 `planOperations` 的
+  // 计划态算（与要写的那份文本同源），归档结果跟着这次写一起回给调用方。
+  // 代价：归档在写盘之前，写盘失败时归档里可能多几条（归档只是保险、原文不会丢；失败会
+  // 如实返回 ok:false，不谎报「已归档」）。
+  const removedByTarget = new Map<MemoryTarget, string[]>()
+  for (const write of writes) {
+    const nextEntries = new Set(planned.next.get(write.target) ?? [])
+    const removed = write.cell.entries.filter((entry) => !nextEntries.has(entry))
+    if (removed.length > 0) removedByTarget.set(write.target, removed)
+  }
+  const archived: MemoryTarget[] = []
+  const archiveFailed: MemoryTarget[] = []
+  let archivedCount = 0
+  for (const [target, removed] of removedByTarget) {
+    if (appendArchive(target, cwd, removed)) {
+      archived.push(target)
+      archivedCount += removed.length
+    } else {
+      archiveFailed.push(target)
+    }
+  }
+  const archiveNote = archiveNoteOf(archivedCount, archived, archiveFailed)
+
   let currentFile = (writes[0] as PendingCellWrite).cell.filePath
   try {
     for (const write of writes) {
@@ -818,7 +889,8 @@ function applyLockedMemoryOperations(
     }
   }
 
-  return { ok: true, error: '', notes: planned.notes, cells: targets.map((target) => readCell(target, cwd, limits)) }
+  const notes = archiveNote === '' ? planned.notes : [...planned.notes, archiveNote]
+  return { ok: true, error: '', notes, cells: targets.map((target) => readCell(target, cwd, limits)) }
 }
 
 /** 逐条安检的分组：能注入的、只能换成 BLOCKED 标记的。 */
@@ -1264,8 +1336,12 @@ export function archiveFileOf(target: MemoryTarget, cwd: string): string {
 /**
  * 把一批条目原样追加进这一格的 `.archive.md`（只移不删的同一份归档）。
  *
- * 用途：做梦轮删条目（`remove` / 判定 `dropped`）前先留档——删掉的原条目在记忆文件里
- * 已经找不回来，归档是唯一的退路。与 {@link pruneCells} 共用同一份归档文件与写法。
+ * 用途：`applyLockedMemoryOperations` 在写盘之前按计划删除条目留档（A2：主回合、设置页、
+ * 做梦轮都走这一条），以及 `pruneCells` 整理时留档。删掉的原条目在记忆文件里已经找不回来，
+ * 归档是唯一的退路。
+ *
+ * 跨进程（M5 审计 E2）：归档也是「读出现有 + 追加写回」，两个进程同时追加会丢一份，整段在
+ * 归档文件的锁里。调用方若已持有格子锁，锁序固定为「格子锁 → 归档锁」（与 pruneCells 一致）。
  *
  * @returns 成功 `true`；失败静默 `false`（归档是保险，不能反过来把一次成功的删除说成失败）。
  */
