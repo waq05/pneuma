@@ -1,6 +1,6 @@
 # numa 记忆系统概要设计（对齐 Anthropic《The components of agent memory》）
 
-> 状态：v9，M1–M5 已落地（2026-11-24，M5 见详细设计 §15）；随后按 M1–M5 审计修完 11 条代码 P0（F1 数据安全 / F2 注入与泄漏 / F3 成本护栏），合并记录见详细设计 §16。M1 记录见 §11，M2 见 §12，M3 见 §13，M4 见 §14，M5 见 §15。
+> 状态：v10，M1–M6 已落地（2026-11-24，M6 见详细设计 §17）；M1–M5 之后按审计修完 11 条代码 P0（F1 数据安全 / F2 注入与泄漏 / F3 成本护栏），记录见详细设计 §16；M6 清数据完整性旧账、把「审批真实语义 / 知识库 90 天自动归档与死链 / 做梦守卫链与账本锁 / 队友忙集合 / 注入缓存指纹」接到位。M1 记录见 §11，M2 见 §12，M3 见 §13，M4 见 §14，M5 见 §15。
 > 约定：文中 `文件:行号` 会随代码改动漂移，**优先按函数/常量名检索**；行号只作定位起点。
 > 配套：`docs/memory-design-detail.md`（详细设计：接口核查、函数级设计、数据格式、探针断言）。
 > 参照：`anthropic-components-of-agent-memory.md`（Anthropic，2026-11-06）。
@@ -16,6 +16,7 @@
 - **v7**（落地 M4）：指针降级已实现——`replace` 的新正文写成 `详见 notes/<文件名>.md —— 摘要` 时触发，旧正文原子搬进 `~/.dsc/memory/notes/`、格子里只留指针行；七道闸门（wiki 拒、0 关拒、未到线拒、已是指针拒、正文 <200 字拒、摘要不是原文子串拒、同批重复 slug 拒）任一不满足整批不写；写入顺序先 notes 后格子。复审 R1 起另加「近失指针」窄守卫：格式没对上就拒收，不让旧正文被一行假指针换掉。顺手修 M3 类型继承 bug（`entryType(hits[0])` → `entryType(list[index])`）。新的 `demote` 候选档排最前，设置页加 `demoteAtPercent`。单测 120 → **151 条**（`demote.spec.ts` 31 条），集成探针 31 → **37 条全绿**；记录见详细设计 §14（复审修订见 §14.7）；知识库（M5）仍未开工。
 - **v8**（落地 M5）：结构化知识库已实现——存储层 `memory-wiki.ts`（行式 front matter、台账 `.wiki.json`、索引 `index.md`、`.archive/` 只移不删）、`wiki` 工具（write / read / list / archive / stat；write / archive 只做梦轮，每轮写页与归档有硬预算）、索引拼进尾部投影（≤`wikiInjectLines` 行、逐行安检）、做梦第 5 步「建/维护知识库」与动态 allowlist（只在 `wikiEnabled` 时多一个 `wiki`）、`/memory wiki stat|list`、设置页一个开关 + 五个数字刹车；M4 的 wiki 指针闸门放开成「页存在才允许降级，旧正文仍备份进 notes/」。默认 `wikiEnabled: false`，先跑人工效果验收再考虑默认开。单测 151 → **213 条**；集成探针 37 条**全绿**（第 34 条按 M5 语义改写：页不存在仍拒、页存在放行），另新增 `scripts/memory-wiki-test.mjs` **14 条全绿**并自动进 `check-core`。记录见详细设计 §15（已知限制见 §15.4）。
 - **v9**（审计修复，2026-11-24）：M1–M5 审计发现 11 条代码 P0 + 5 条文档 P0（本批文档修复拆成 D1–D6 六项），全部按代码事实修完（代码在分支 `feat/memory-audit-fix`，合并提交 `4add43e5` / `4cb9bef9` / `ab56cc3f`）。行为变化摘要：prune 不再把 `usage.last=0` 当时间点；删除一律归档（主回合/设置页/做梦轮同一条差集）；`replace` 查重；`scanThreat` 归一化并补两条规则；三格与四份台账加跨进程文件锁；被拦内容在回执/做梦视图/`wiki read` 三通道换标记；尾部注入按**请求所属会话**的 cwd 取快照；`operations` 数组项认 `target` 别名；总开关关掉时做梦不再白烧；预算到数改在「下一次 `tool/call`」才取消；被打断的轮次推进 `lastAt`、预算/墙钟截断记 `failed` 并进连续失败熔断。本版同时把 §1/§4/§5/§6/§8/§9 的过期行号、已不存在的设置项与命令按代码重写；逐条记录见详细设计 §16。
+- **v10**（落地 M6，2026-11-24）：一批「数据完整性 + 授权语义 + 知识库维护 + 做梦器接线」的收口，记录见详细设计 §17。行为变化摘要：三格写入改成「先全部写临时文件、再逐个 rename」的原子替换，`clearCell` / `pruneCells` / `appendArchive` / `.eval.json` 同为原子写；删除归档挪进写事务（写盘成功后按计划差集追加）；`.bak` 改毫秒命名并在冲突时顺延、源文件已被删时不造假副本；A4 查重扩到正文（类型前缀不同也算）；`writeApproval` 改成真实语义（主回合直写才弹卡，审批开着时做梦轮只出报告，队列交给 `/memory pending approve`，服务写入口拒绝）；知识库多 `wiki action:'missing'` 死链清单与「90 天未读自动归档」（跳过被活页 links 引用的页）；坏页 `.bak` 每页最多 3 份；工作区键消歧且兼容旧目录；做梦轮只读工具接入宿主守卫链（身份改写 + 遮红），`.dreams.json` 加跨进程锁，后台队友发 `dsc/agent-status` 进入忙集合；注入缓存命中前比对三格文件指纹。零契约改动、功能包之间不互相依赖。
 
 ---
 
@@ -82,18 +83,19 @@
 
 ```
 写入回路（主回合，改后变窄）
-  用户纠正/确认 ──> memory 工具（add 的 feedback / remove / replace 直写）──> 安检/额度 ──> 三格 .md ──> 快照重算 ──> 同会话下一请求
+  用户纠正/确认 ──> memory 工具（add 的 feedback / remove / replace 直写）──> 安检/额度 ──> 三格 .md（临时文件 + rename 原子替换）──> 快照重算 ──> 同会话下一请求
   add 的 fact / reference ──> 工具回执「已入队」，进 .pending.json 待沉淀队列（不落格、不占额度、不注入；用户明确说「记住」时整批直写）
-  删除（remove）──> 落盘成功后按「落盘前快照 vs 盘上现状」的差集把原条目追加进 .archive.md
+  删除（remove）──> 三格写盘成功后、同一次写事务里按「计划前快照 vs 计划后条目」的差集把原条目追加进 .archive.md
 
 做梦回路（后台，新增）
-  空闲计时到点 ──> 起后台 dream 会话 ──> ① 消化 .pending 队列 ──> ② 核对候选（C1）
-                                       └── ③ 建/维护知识库（跨来源才建页）
+  空闲计时到点 ──> 起后台 dream 会话 ──> ⓪ 知识库 90 天未读自动归档（只移不删，单次 ≤ 3 页）──> ① 消化 .pending 队列 ──> ② 核对候选（C1）
+                                       └── ③ 建/维护知识库（先看 wiki missing 死链，再按 sources 复核旧页，跨来源才建页）
                                        └── ④ 按需检索补漏
-                                       └── 判定 confirmed / corrected / dropped ──> 写回三格
+                                       └── 判定 confirmed / corrected / dropped ──> 写回三格（审批开着时只出报告，不落盘）
 
 保养回路（会话开，已有）
   dsc/session-open ──> prune：没被引用 + 60 天 ──> .archive.md（只移不删）
+  /memory prune 或设置页「现在整理一次」──> 顺手回收孤儿 notes（没被任何格子引用 + 超过 30 天）──> notes/.archive/（只移不删）
 ```
 
 ### 3.3 新概念（先定义再使用）
@@ -139,7 +141,7 @@
 
 - 起表：`dsc/turn-end` 之后挂一个 `setTimeout(idleMinutes)`。
 - 停表：`dsc/turn-start`、`dsc/session-open`、进程退出（`dsc/exit`）任一到达就清掉重来。
-- "有没有回合在跑"不看单个会话：订阅 `dsc/agent-status`（`packages/agent/index.ts` 发出的跨会话状态点）维护一个 `working` 集合，集合为空才算闲。只看当前会话的 `isRunning` 会漏掉后台队友在跑的情况（后台队友不发总线事件，这一条至今仍未覆盖，见详细设计 §16.4）。
+- "有没有回合在跑"不看单个会话：订阅 `dsc/agent-status`（`packages/agent/index.ts` 发出的跨会话状态点）维护一个 `working` 集合，集合为空才算闲。只看当前会话的 `isRunning` 会漏掉后台队友在跑的情况。**M6 起队友也发这个状态点**（`subagent/index.ts` 的 `emitTeammateStatus`：队友回合起止发 `working` / `idle`，stop / 移除 / 挤出名单 / 卸载也补 idle），忙集合能看见后台队友；残余缺口见详细设计 §17.4 第 12 条。
 - 到点再核四道闸门：① `working` 集合为空；② 距上次收尾 ≥ `dreamEveryHours`（任何结局都推进 `lastAt`）；③ 当天轮数未超 `dreamMaxPerDay`；④ 当天连续失败 < 2 次。
 - 计时器 `timer.unref?.()`（先例：`packages/tools-default/index.ts` 的 800ms 合并桶），不阻止进程退出；计时本身不落盘，但 `.dreams.json` 里的当天轮数与上次时刻落盘，重启不会把配额刷回去。
 
@@ -155,13 +157,14 @@
 
 **为什么不塞进 memory 包**：memory 包的职责是"存储 + 注入"，要干净得能单独测。做梦涉及会话生命周期、后台循环、计时器，放进同一个包会让存储层的测试全都要假装有 llm。新包通过 `provide/inject` 拿 memory 服务，符合项目"新功能挂扩展点"的铁律。
 
-**三个文件**
+**四个文件**
 
 | 文件 | 职责 |
 | --- | --- |
-| `scheduler.ts`（`DreamScheduler`） | 计时器、四道闸门、当天预算与连续失败熔断 |
-| `runner.ts`（`runDream`） | 每轮新建 dream 会话、组装 `AgentDeps`、`new MiniAgent`、跑完 `close()`、收尾记账 |
-| `prompt.ts`（`dreamSystemPrompt` / `dreamPrompt`） | 做梦指令正文（回顾 → 核对判定 → 消化队列 → 额度紧时降级 → 建/维护知识库） |
+| `scheduler.ts`（`DreamScheduler`） | 计时器、四道闸门、当天预算与连续失败熔断；预算计算抽成纯函数 `nextBudget`，供插件与测试共用 |
+| `runner.ts`（`runDream`） | 每轮新建 dream 会话、组装 `AgentDeps`、`new MiniAgent`、跑完 `close()`、收尾记账；守卫是「白名单 + 宿主守卫链」组合（M6） |
+| `prompt.ts`（`dreamSystemPrompt` / `dreamPrompt`） | 做梦指令正文（回顾 → 核对判定 → 消化队列 → 额度紧时降级 → 建/维护知识库；M6 补 wiki missing 找缺口与旧页 sources 复核两步） |
+| `dream-lock.ts`（`withDreamsLock`） | `.dreams.json` 的跨进程锁（M6）：OS 锁优先、不可用时退回 mkdir 锁目录；「读账本 → 追记录 → 更新预算 → 写回」一次锁内完成 |
 
 **驱动方式（详细设计已修正：不 attach）**
 
@@ -185,11 +188,13 @@ Session.create(cwd, dreams/<key>-<ts>.jsonl)  // 每轮一条；不在 sessionsR
 | `route` | `ctx.llm.routeForSession(dreamSession)`；抛错就整轮跳过并记 error |
 | `systemPrompt` | 静态做梦指令 + 工作区信息，不拼 AGENTS.md（做梦不需要项目规矩） |
 | `tools` | 从 `ctx.tools.list()` 里按白名单筛：基础四件 `memory`、`session_search`、`read`、`grep`，知识库开启时这一轮再加 `wiki`（`runner.ts` 的 `DREAM_TOOL_ALLOW` 与按 `brief.wiki.enabled` 现算的 `allow`） |
-| `guards` | 一条"做梦守卫"（`ToolGuardChain` 只有 `gate` + `observe` 两个方法）：白名单外一律 `deny` |
+| `guards` | 一条「做梦守卫」：白名单先拒未知工具；`memory` / `wiki` 且 `risk: write` 直接放行（只写插件内部数据，过宿主沙箱会按越界写拒）；`read` / `grep` / `session_search` 把会话身份改写成**触发这一轮的宿主会话**再问宿主链（沙箱 / 模式 / 钩子照常判）；其余风险档拒绝；`observe` 走宿主链（遮红生效）。缺 `guards` 服务时退回纯白名单（M6，见详细设计 §17.2.5） |
 | `emit` | `usage` 事件 → `appendUsageRecord` 记账（否则做梦花的 token 看不见）；`turn/end` 用来收尾；其余丢弃，**不调 `ctx.transcript`** |
 | `stream` | `ctx.llm` 的适配器表，与主会话同一条缝 |
 
 **预算**：单轮最多 `dreamMaxTurns`（默认 6）次模型请求；到数只挂 `overBudget`，下一次 `tool/call` 才 `cancel()`（最终答复不取消、按正常完成收尾）。单轮墙钟 `dreamSeconds`（默认 180 秒）到点取消；候选最多 5 条、待沉淀一次最多给 20 条。用户回来打断记 `aborted`；预算/墙钟截断记 `failed` 并进连续失败熔断（阈值 `DREAM_FUSE_FAILURES = 2`）。
+
+**授权语义（M6，`writeApproval`）**：主回合直写（feedback / remove / replace）才弹审批卡，卡跟发起调用的会话走；入队 add 不弹卡（本来不落盘）。审批开着时做梦轮**记忆格与知识库写入一条都不写、只出报告**（`approvalReports`），待沉淀队列留给用户用 `/memory pending approve <序号>|all` 批准落盘；核对判定 `verdicts` 也只出报告；服务写入口（self-improve 的 `/learnings promote` 那条路）直接拒绝。例外是知识库「90 天未读自动归档」照常执行——只移不删、可恢复。旧口径「做梦轮恒跳过审批卡、想写就写」在 M6 废止，见详细设计 §17.2.2。
 
 **状态与审计**：`/dream list` 列最近 20 轮（时间、工作区、结局、请求数、耗时、会话文件路径、核对计数），`/dream now` 立刻跑一轮（绕过节拍，仍受忙与失败熔断约束）。原设计稿里的 `/memory dreams`、`/memory dreams open`、`/memory dream now` 都不存在：`/memory` 已被记忆包占用，逐轮消息流也没有命令入口——`/dream list` 给出会话文件路径，需要时用 `Session.load(file, true, { lease: false })` 只读打开。
 
@@ -209,6 +214,7 @@ Session.create(cwd, dreams/<key>-<ts>.jsonl)  // 每轮一条；不在 sessionsR
 
 - `index.ts` 的工具入口：`feedbackOnly` 判定早于审批与 `applyMemoryOperations`；直写堆与入队堆分开回话（混合批次先说写了什么、再说排了几条）。
 - 新文件 `memory-pending.ts`：`appendPending(cwd, items)` / `removePending(cwd, ids)` / `readPending(cwd, limit?)`，上限 200 条 / 30 天，过期自动丢；读改写走 `memory-lock.ts` 的文件锁。
+- **批准落盘（M6）**：`/memory pending approve <序号>|all` 把队列条目整批走 `applyMemoryOperations`（全成或全败），成功后按 id 删队列、出处记 `source: 'user'`、重算快照；失败时队列一条不动。审批开着时这是与主回合审批卡并列的第二条「用户在场」写入口（详细设计 §17.2.2）。
 - 工具描述（`index.ts` 的 `memoryTool.description`）已同步：说明"主回合只直接记 feedback / 删除 / 改写，其余 add 进队列"。
 - **策略入队不许计进 `failedWrites`**（`index.ts` 工具入口把它们分开：入队是正常路径，只有真正落盘失败才累加）。三次熔断的常量是 `FAILED_WRITES_PER_TURN`。
 - **做梦写入不许挂"记忆副本已过期"提醒**：只有前台会话自己写入才 `staleNotes.set(scope.sessionId, STALE_NOTE)`；做梦/脚本写入静默重算（`rebuild()` 不挂提醒）。
@@ -242,7 +248,7 @@ export interface VerifyCandidate {
 
 **3.3 核对判定**：做梦轮的提示要求每条候选给一个结论——`confirmed` / `corrected`（新正文 + 引文）/ `dropped`。`corrected` 的新正文必须包含引文片段，代码侧校验，不含就拒收。
 
-**3.4 硬闸门**：新增 `dreaming` 标志（做梦轮专用）。做梦轮里：只放行候选集条目的 `replace` / `remove`，越界直接拒；`add` 不受此限（消化 pending 时要新增）。任何 `remove` 原样进 `.archive.md`。
+**3.4 硬闸门**：新增 `dreaming` 标志（做梦轮专用）。做梦轮里：只放行候选集条目的 `replace` / `remove`，越界直接拒；`add` 不受此限（消化 pending 时要新增）。任何 `remove` 由写事务把原样条目追加进 `.archive.md`（M6 起归档在写盘成功后、同一次写事务内完成；`writeApproval` 开着时这一轮整轮只出报告、一条都不落盘，见 §5 M1 的授权语义）。
 
 ### M4 指针降级（`demoteAtPercent` 默认 90，填 0 关）
 
@@ -326,13 +332,13 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | 建页 | 同一主题在 ≥ 2 个来源里出现，且索引里还没有对应页 | 每轮最多 `wikiPagesPerDream`（默认 2）页 |
 | 改页 | 核对发现页里的结论与来源不符 | 计入同一预算 |
 | 并页 | 两页主题重叠 | 设计意图是「不占预算、每轮最多 1 次」；**实际没有 `merge` 动作**，并页 = write 一页 + archive 另一页，占同一轮预算（见本节末「实现后的实际口径」） |
-| 归档 | 页面 90 天没被 `read` 也没被记忆指针引用 | 设计意图是自动判据；**实际没有 90 天自动归档**，只有模型主动调 `wiki archive` 动作（每次做梦最多 5 页）（见本节末「实现后的实际口径」） |
+| 归档 | 页面 90 天没被 `read` 也没被记忆指针引用 | M5 只有模型主动调 `wiki archive`（每轮最多 5 页）；M6 补上自动判据：只归「从未读过且 `updated` 超过 90 天」的页、跳过被活页 `links` 引用的页、单次最多 3 页 |
 
-> 上面是设计意图。M5 实际落地与它有三处偏离（并页无专项动作、归档没有 90 天自动判据、索引独立预算），以本节末表格与详细设计 §15.2 / §15.4 为准。
+> 上面是设计意图。M5 实际落地与它有三处偏离（并页无专项动作、索引独立预算、归档判据），其中归档判据在 M6 补上（只归从未读过且 90 天没更新的页）；以本节末表格与详细设计 §15 / §17.2.4 为准。
 
 #### 5.4 工具
 
-新增工具 `wiki`，四个动作：
+新增工具 `wiki`，六个动作（`write` / `archive` 只在做梦轮；审批开着时做梦轮这两个动作也只出报告）：
 
 | 动作 | 入参 | 校验 |
 | --- | --- | --- |
@@ -340,6 +346,8 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | `read` | slug | 返回正文 + 出处 |
 | `list` | 前缀 / 全部 | 标题 + 摘要 + 大小 |
 | `archive` | slug | 只移不删 |
+| `stat` | —— | 页数、总字节、索引占用、坏页、归档数 |
+| `missing` | —— | 只读：被 `links` 引用但不存在的页（按引用次数降序，最多 20 条） |
 
 `write` 走与 `applyMemoryOperations` 同一套安全模型：全成或全败、指纹防外部改动、失败回吐现状（照搬 `memory.ts` 的 `planOperations` / `applyMemoryOperations` 结构）。写页时把索引重算并挂一次性过期提醒（`index.ts` 的尾部投影已有形状）。
 
@@ -351,7 +359,7 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | 总量上限 | `wikiMaxPages` 200 页、`wikiTotalBytes` 512 KB | 文章里 wiki 长到 203 KB 比原文还大 |
 | 索引上限 | 30 行注入 | 顶层注入膨胀，挤压 AGENTS.md 与三格记忆 |
 
-超限时的行为（实际）：达上限直接拒建，并回吐"现在最像的 3 页"（`similarPages`），让模型自己去合并或归档；没有"先自动合并、再自动归档 90 天未读页"这一层。
+超限时的行为（实际）：达上限直接拒建，并回吐"现在最像的 3 页"（`similarPages`），让模型自己去合并或归档；没有「先自动合并」这一层。M6 加的 90 天自动归档是独立的维护动作（`beginDream` 与 `/memory wiki stat` 触发，只归从未读过的旧页、单次最多 3 页），不在「写页被拒」这条路径里。
 
 #### 5.6 边界：知识库 ≠ 技能
 
@@ -375,7 +383,10 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | wiki 指针「不再重复建档」 | 旧正文仍备份进 `notes/`，不复用 wiki 页正文（安全优先）；指针只在页存在时放行（D7） |
 | 做梦第 ③ 阶段建库 | 提示词里排最后一步（先核对、后建库）；工具白名单按 `brief.wiki.enabled` **每轮现算**，`tools()` 与守卫同一集合（D6） |
 | 并页不占预算 | 没有 merge 动作：并页 = write 一页 + archive 另一页，占同一轮预算（D6） |
-| `wiki-missing` 候选档 | 本轮不做，留 M6（D9） |
+| `wiki-missing` 候选档 | M6 不做成候选档（页与记忆条目没有稳定映射），改成只读的 `wiki action:'missing'` 死链清单与 `/memory wiki missing`（D9 / 详细设计 §17.2.4） |
+| 归档没有自动判据（M5） | M6 补「90 天未读自动归档」：只归从未读过、有效更新时间超过 90 天的页；跳过被活页 `links` 引用的页；单次最多 3 页；不计入每轮写页 / 归档预算，审批开着也执行（它只移不删） |
+| 坏页 `.bak` 会无限累积（M5 已知限制） | M6 加「每页最多 3 份」上限（毫秒命名不变，超出的按 mtime 删最旧） |
+| 短路径工作区键折叠碰撞（M5 已知限制） | M6 给短路径键加 8 位哈希消歧；旧键目录存在时继续用它做兼容读，升级前已共存的碰撞目录不迁移 |
 
 ---
 
@@ -387,9 +398,16 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | `.pending.json`、`.origin.json`、`.verify.json`、`.dreams.json`（新点号文件） | 不迁移；缺失 = 空表；不参与注入 |
 | `dreams/<key>-<ts>.jsonl` | **每轮一条**，保留最近 30 条；不在 `sessionsRoot`，不进侧栏、不进检索索引 |
 | `wiki/<workspaceKey>/*.md`、`wiki/.archive/` | 新目录；页面带 `sources` / `links` 头部；不进 `session_search` 索引 |
-| `MemoryService` 契约 | **只加 3 个方法**：`beginDream` / `endDream` / `dreams`。做梦器拿不到 `write` / `prune`，写入一律由模型经 `memory` 工具完成 |
+| `MemoryService` 契约 | **只加 3 个方法**：`beginDream` / `endDream` / `dreams`。做梦器拿不到 `write` / `prune`，写入一律由模型经 `memory` 工具完成。**M6 零契约改动**：审批闸加在 `write` 的实现里（`writeApproval` 开着时返回 `ok:false`），不扩签名 |
 | 记忆正文格式 | 一个字都不改，`splitEntries` / `parseEntry` 不动 |
+| 写入落盘方式（M6） | 三格与 `.archive.md`、`clearCell` / `pruneCells` / `.eval.json` 全部改成「同目录临时文件 + rename」原子替换；跨格批量是「先全部写 tmp、再逐个 rename」，不是事务（崩溃会半批，回执会点名已落地格子） |
+| 外部手改副本 `.bak`（M6） | 命名从 `.bak.<秒>` 改成 `.bak.<13 位毫秒>`，同毫秒撞名按 `-1` / `-2` 顺延；源文件已被外部删除时不再造空副本，回执直说「没有可留的副本」 |
+| `notes/.archive/`（M6） | 孤儿 notes 回收的落点（只移不删）；回收判据是「没有任何记忆文件提到 `notes/<slug>.md` 且 mtime 超过 30 天」，只在用户显式整理时触发（`/memory prune`、设置页「现在整理一次」） |
+| `.dreams.json` 跨进程锁（M6） | 记录与预算在一次 `withDreamsLock` 内读完改写，临时文件 + rename 写回；两个宿主同时做梦不再互相覆盖 |
+| 知识库目录键（M6） | 短路径（flat ≤ 48）用「旧键 + 8 位哈希」消歧；旧键目录存在时继续用它做兼容读；已共存的折叠碰撞目录不迁移 |
+| 注入缓存（M6） | 快照缓存命中前比对三格文件指纹（`mtimeMs:size`），外部手改会被发现并只重建该工作区；同毫秒同尺寸改写仍会漏检 |
 | 设置页（`memory` 分区）字段 | 实际 19 项与默认值：`enabled`（true）、`userProfile`（true）、`workspace`（true）、`globalLimit`（2200）、`userLimit`（1375）、`workspaceLimit`（2200）、`writeApproval`（false）、`feedbackOnly`（**true**）、`reviewEnabled`（**false**）、`reviewEveryTurns`（10）、`pruneEnabled`（true）、`pruneAfterDays`（60）、`demoteAtPercent`（90，0 = 关）、`wikiEnabled`（**false**，先人工验证）、`wikiMaxPages`（200）、`wikiTotalBytes`（512 KB）、`wikiMaxPageBytes`（8 KB）、`wikiInjectLines`（30）、`wikiPagesPerDream`（2）。`feedbackOnly` 就是原设计稿里的 `writePolicy`，实际是布尔值，**全仓没有 `writePolicy` 这个字段**。同步 `locale/ui.zh.json`、`locale/ui.en.json` |
+| `writeApproval` 的真实语义（M6） | 默认仍 false，字段与默认值不变，变的是行为口径：开着时只有**主回合直写**（feedback / remove / replace）弹审批卡，入队 add 不弹；做梦轮的记忆格与知识库写入只出报告，队列留给 `/memory pending approve <序号>|all`；核对判定 `verdicts` 也只出报告；服务写入口（`/learnings promote` 那条路）拒绝；知识库 90 天未读自动归档照常执行（只移不删、不新增内容） |
 | 做梦器配置（只有 `plugins.json`，无设置分区） | `dreamEnabled`（true）、`idleMinutes`（10）、`dreamEveryHours`（6）、`dreamMaxPerDay`（4）、`dreamMaxTurns`（6）、`dreamSeconds`（180）。memory-dream 包没有 `settingsSection`，这些值只能手改 `~/.dsc/plugins.json` |
 | 注入预算配置 | 未新增设置项：`maxIndexLines`（200）、`maxIndexChars`（25,000）沿用原值，但现在按**最终文本硬上限**执行（含标题、分隔线与截断说明） |
 
@@ -416,10 +434,11 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | M3 | 出处 + 核对 | 上述 + 三种判定用例 + 越界操作被拒 + 冷却期生效 |
 | M4 | 指针降级 | 上述 + 90% 时 replace 落 `notes/`、指针行注入、`read` 能取回正文 |
 | M5 | 结构化知识库（页面 + 链接 + 索引 + 三道刹车） | 上述 + `scripts/memory-wiki-test.mjs`：单源建页被拒、死链被拒、超 8 KB 被拒、200 页上限后拒建并回吐候选、索引 ≤ 30 行、归档只移不删 |
+| M6 | 数据完整性旧账 + 审批真实语义 + 知识库维护（死链 / 90 天自动归档 / `.bak` 上限 / 工作区键）+ 做梦守卫链与账本锁 + 队友忙集合 + 注入缓存指纹 | 上述 + 新增 `scripts/memory-m6-test.mjs`：20 条端到端断言（原子写、半批回执、归档事务、E1 拆字、`.eval.json` / `.dreams.json` 双进程锁、缓存指纹、审批只出报告与 `pending approve`、wiki missing、90 天自动归档、坏页 `.bak` 上限、notes 回收、守卫链） |
 
 探针沿用 `tests/integration/memory-parity.int.spec.ts` 的写法：真内核 + 临时 HOME + 临时 git 工作区，不碰真实 `~/.dsc`。
 
-手工验收：`/memory show`（条目、额度、队列条数、核对统计）、`/memory eval`（死重、引用率、核对覆盖率、错记率）、`/memory pending`（待沉淀队列内容）、`/dream list`（做梦历史，含会话文件路径）、`/dream now`（手动跑一轮）、`/memory wiki stat|list`（页面数、总字节、索引占用）。
+手工验收：`/memory show`（条目、额度、队列条数、核对统计）、`/memory eval`（死重、引用率、核对覆盖率、错记率）、`/memory pending`（待沉淀队列内容）、`/memory pending approve <序号>|all`（审批开着时把队列条目批准落盘）、`/dream list`（做梦历史，含会话文件路径）、`/dream now`（手动跑一轮）、`/memory wiki stat|list|missing`（页面数、总字节、索引占用、死链清单）。
 
 M5 额外一道效果验收（不做完不开默认）：拿本仓库 3~5 个跨文件问题，先只用 `grep` 答，再开知识库答，比答对率与 token 花费。达不到"跨来源题更好"，`wikiEnabled` 就保持 false。
 
@@ -434,15 +453,16 @@ M5 额外一道效果验收（不做完不开默认）：拿本仓库 3~5 个跨
 | `AgentDeps` 组装跟主 agent 漂移 | 组装代码只依赖 `packages/session-core/loop.ts` 的接口，不复制主 agent 的提示词与工具逻辑；探针断言工具白名单（基础四件 + 知识库开着时的 `wiki`） | 删掉 memory-dream 包即完全无损 |
 | 做梦会话泄漏（文件越攒越多） | **每轮新建一条** `dreams/<key>-<ts>.jsonl`，只留最近 `DREAM_SESSION_FILES_KEEP`（30）条；截断时连会话文件旁的 `.lock` 锚点与孤儿锁一起清（`runner.ts` 的 `trimDreamFiles`） | 删 `~/.dsc/memory/dreams/` |
 | pending 队列丢信息 | 入队成功只回「已记入待沉淀队列（队列现在 N 条）」、不回原文；入队前预检（过 `scanThreat`、单条 ≤ `min(格子上限, 1000)` 字），不过就整批拒并说清；队列写盘失败会明说「没记下，请写进回话」；队列 200 条上限 / 30 天过期 | 无需回退 |
-| 核对轮乱删记忆 | 只准动候选集（最多 5 条）；所有删除（主回合 / 设置页 / 做梦轮）都按「落盘前快照 vs 盘上现状」差集追加进 `.archive.md`；**做梦轮恒跳过审批卡**（卡挂在 dream 会话上，用户看不见） | 关 M3 |
-| **知识库膨胀**（文章的反例：203 KB 比原文 115 KB 还大） | 单源不建页 + 200 页 / 512 KB 硬上限 + 每轮写页 ≤ `wikiPagesPerDream`（默认 2）；**没有「90 天未读自动归档」**，只有模型主动调 `wiki archive`（每轮最多 5 页） | `wikiEnabled: false`，页面原样留在盘上，删目录也无损 |
-| 知识库写错、以讹传讹 | 每页必须写出处（`sources ≥ 2`）；写/改页时过安检并校验 links；读页时按台账 sha256 检测外部改动、坏页拒改；**没有「把页当候选核对」**（M5 未做，留 M6，见详细设计 §15.4 第 13 条） | 同上 |
+| 核对轮乱删记忆 | 只准动候选集（最多 5 条）；所有删除（主回合 / 设置页 / 做梦轮）都由写事务在写盘成功后把原条目追加进 `.archive.md`；审批开着时做梦轮只出报告、一条不写（M6 口径） | 关 M3 |
+| **知识库膨胀**（文章的反例：203 KB 比原文 115 KB 还大） | 单源不建页 + 200 页 / 512 KB 硬上限 + 每轮写页 ≤ `wikiPagesPerDream`（默认 2）；M6 补「90 天未读自动归档」：只归从未读过、超过 90 天的页，跳过被活页 `links` 引用的页，单次最多 3 页（只移不删） | `wikiEnabled: false`，页面原样留在盘上，删目录也无损 |
+| 知识库写错、以讹传讹 | 每页必须写出处（`sources ≥ 2`）；写/改页时过安检并校验 links；读页时按台账 sha256 检测外部改动、坏页拒改；M6 补 `wiki missing` 死链清单与「旧页按 sources 复核」的做梦提示词，但仍没有「把页当候选核对」的自动判定 | 同上 |
 | 索引挤占注入预算 | 索引走**独立预算** `wikiInjectLines`（默认 30 行，含「还有 N 页没列」省略行），按 `.wiki.json` 读次数排序截断；不跟三格记忆共用 200 行 / 25,000 字 | 调小 `wikiInjectLines` |
-| 两个宿主同时写记忆/台账丢更新 | `memory-lock.ts`：目标文件旁 `<file>.lock` 目录原子抢占，等锁 2 秒、15ms 轮询、10 秒判陈旧；三格、`.archive.md`、`.usage.json`、`.pending.json`、`.origin.json`、`.verify.json` 的读改写都在锁内；拿不到锁就回 `ok:false`（不覆盖） | 无（失败可重试） |
+| 两个宿主同时写记忆/台账丢更新 | `memory-lock.ts`：目标文件旁 `<file>.lock` 目录原子抢占，等锁 2 秒、15ms 轮询、10 秒判陈旧；三格、`.archive.md`、`.usage.json`、`.pending.json`、`.origin.json`、`.verify.json` 的读改写都在锁内；M6 把 `notes/` 写盘、`.eval.json` 与做梦账本 `.dreams.json` 也纳入锁（做梦账本用 `dream-lock.ts`，OS 锁优先 + mkdir 兜底），拿不到锁就回 `ok:false`（不覆盖）。知识库台账 / 页面仍无跨进程锁 | 无（失败可重试） |
 | 做梦会话上下文爆窗 | 每轮新建会话 + 单轮 6 次请求 + 180 秒上限；不配 `onContextOverflow`，爆了直接放弃这轮 | 无需回退 |
 | 用户体验被"副本过期"提醒打扰 | 做梦写入静默重算，只有前台会话自己写入才挂提醒（详细设计 §0.1） | 无需回退 |
 | 策略拒写误触发熔断 | 入队走独立分支，不累加 `failedWrites`（详细设计 §0.1） | 无需回退 |
-| 注入内容绕过安检 | `scanThreat` 先查不可见/格式字符（`\p{Cf}` + Hangul filler），再在 NFKC + 折行后的文本上跑 11 条规则；回执、做梦视图、`wiki read` 三个出口逐条过安检，不过的换 `[BLOCKED…]` 标记 | 无需回退 |
+| 注入内容绕过安检 | `scanThreat` 先剥掉正常书写里合法的连接 / 组合记号（ZWJ、ZWNJ、`Mn` / `Mc` / `Me`），再查不可见 / 格式字符（`\p{Cf}` + Hangul filler），最后在 NFKC + 折行后的文本上跑规则；回执、做梦视图、`wiki read` 三个出口逐条过安检，不过的换 `[BLOCKED…]` 标记。空格 / 普通字母拆词仍可能绕过，安检不承诺穷尽（详细设计 §17.4 第 5 条） | 无需回退 |
+| 后台队友在跑时做梦抢模型 | M6 起 `subagent` 在队友回合起止发 `dsc/agent-status`（working / idle），stop / 移除 / 挤出名单 / 卸载也补 idle，做梦的忙闸能看见队友；残余是 stop 后的毫秒级假空闲与父会话状态点（详细设计 §17.4 第 12 条） | 无 |
 
 ---
 
@@ -476,9 +496,9 @@ M5 额外一道效果验收（不做完不开默认）：拿本仓库 3~5 个跨
 | D3 指针降级 | **已完成（M4）** | `memory-demote.ts` 管指针格式 / slug / notes 原子写；`planOperations` 七道闸门 + 近失指针守卫 + `applyMemoryOperations` 先写 notes 后写格子；`demoteAtPercent` 默认 90、0 = 关；候选多一档 `demote`（组 0）；设置页与 zh/en 文案落地；复审修订见 §14.7 |
 | D4 真后台独立 dream 会话 | **已落地** | 新包 `src/packages/memory-dream/`，每轮新建会话、留最近 30 条 |
 | D5 写记忆降频 | **已完成（M2）** | 主回合直写 feedback / remove / replace / 用户明确要求记的；其余 add 入 `.pending.json`，做梦时消化；复盘默认关 |
-| D6 结构化知识库 | **已完成（M5，默认关）** | `memory-wiki.ts` 存储层 + `wiki` 工具（write/read/list/archive/stat）+ 尾部索引注入 + 做梦第 5 步与动态 allowlist + `/memory wiki stat\|list` + 设置页六项；`wikiEnabled` 默认 false，先跑 §M5 的人工效果验收再决定要不要默认开。实现口径与已知限制见详细设计 §15 |
+| D6 结构化知识库 | **已完成（M5，默认关；M6 补维护动作）** | `memory-wiki.ts` 存储层 + `wiki` 工具（write/read/list/archive/stat/missing）+ 尾部索引注入 + 做梦第 5 步与动态 allowlist + `/memory wiki stat\|list\|missing` + 设置页六项；`wikiEnabled` 默认 false，先跑 §M5 的人工效果验收再决定要不要默认开。M6 补 90 天未读自动归档、坏页 `.bak` 上限与工作区键消歧。实现口径与已知限制见详细设计 §15 与 §17 |
 
-阶段进度：M1 完成（9 个提交、15 条探针）、M2 完成（4 个提交，探针扩到 20 条）、M3 完成（8 个实现/测试提交 + 复审修订与文档回写；集成探针 20 → 31 条全绿，120 条单测全过，终审 PASS / 0 条必须改）、M4 完成（6 个实现/测试提交 + 2 次文档回写，含复审 R1/R2 修订；集成探针 31 → 37 条全绿，单测 120 → 151 条全过，含 `demote.spec.ts` 31 条）、M5 完成（A 存储层 + B 接线共 10 个实现/测试提交 + 测试代理 2 个探针/回归提交 + 2 次文档回写；单测 151 → 213 条全过，集成探针 37 条全绿，新增 `memory-wiki-test.mjs` 14 条全绿，`check-core` 19/19 通过）。分段与验收口径见 §8；实际落地清单与已知限制见详细设计 §11（M1）、§12（M2）、§13（M3，复审修订见 §13.6）、§14（M4，复审修订见 §14.7）与 §15（M5）。
+阶段进度：M1 完成（9 个提交、15 条探针）、M2 完成（4 个提交，探针扩到 20 条）、M3 完成（8 个实现/测试提交 + 复审修订与文档回写；集成探针 20 → 31 条全绿，120 条单测全过，终审 PASS / 0 条必须改）、M4 完成（6 个实现/测试提交 + 2 次文档回写，含复审 R1/R2 修订；集成探针 31 → 37 条全绿，单测 120 → 151 条全过，含 `demote.spec.ts` 31 条）、M5 完成（A 存储层 + B 接线共 10 个实现/测试提交 + 测试代理 2 个探针/回归提交 + 2 次文档回写；单测 151 → 213 条全过，集成探针 37 条全绿，新增 `memory-wiki-test.mjs` 14 条全绿，`check-core` 19/19 通过）、**M6 完成**（数据链路旧账 / 做梦器守卫 / 注入缓存与审批语义三批开发 + 两轮复审修复 + 复测，开发与复测共 45 个提交（不含文档批）；新增 `memory-m6-test.mjs` 20 条探针全绿，单测目标面 19 个文件 / 368 条全过，`check-core` 21/21）。分段与验收口径见 §8；实际落地清单与已知限制见详细设计 §11（M1）、§12（M2）、§13（M3，复审修订见 §13.6）、§14（M4，复审修订见 §14.7）、§15（M5）与 §17（M6，已知限制见 §17.4）。
 
 **审计修复（2026-11-24）**：M1–M5 完成后做了一轮独立审计（16 条 P0：11 条代码 + 5 条文档，另加 20 条 P1），代码 P0 已全部修完并合并到分支 `feat/memory-audit-fix`（F1 数据安全 `4add43e5`、F2 注入与泄漏 `4cb9bef9`、F3 成本护栏 `ab56cc3f`）：
 
@@ -487,3 +507,5 @@ M5 额外一道效果验收（不做完不开默认）：拿本仓库 3~5 个跨
 - **C1 / C2**（F3）：请求数到 `maxTurns` 只挂标记、下一次 `tool/call` 才取消（最终答复按正常完成）；取消来源分 `user` / `budget` / `wall`，用户打断记 `aborted`、预算/墙钟截断记 `failed` 并进连续失败熔断；`aborted` 也推进 `lastAt`。
 
 逐条改法、回归断言与遗留限制见详细设计 §16；本次同时修正了本文档 §1/§4/§5/§6/§8/§9/§10 的过期行号、不存在的 `writePolicy` 与 `/memory dreams` 类命令。
+
+**M6（2026-11-24，落地）**：M5 之后的一轮「把旧账清掉、把授权语义改准、把该接的线接上」的收口，零契约改动、功能包之间不互相依赖。四条主线：① 数据完整性——三格与归档 / 清空 / 整理 / `.eval.json` 改原子写，删除归档进写事务，`.bak` 改毫秒命名且不造假副本，A4 查重扩到正文，notes 幂等刷新 mtime；② 审批真实语义——主回合直写才弹卡，做梦轮只出报告、队列交给 `/memory pending approve`，服务写入口拒绝，知识库写入同口径，90 天自动归档例外；③ 知识库 M6——`wiki missing` 死链清单、90 天未读自动归档（跳过被活页 links 引用的页）、坏页 `.bak` 上限、工作区键消歧且兼容旧目录；④ 做梦器——只读工具接宿主守卫链、`.dreams.json` 跨进程锁、后台队友进忙集合、提示词补 wiki missing 与旧页复核两步。门禁与探针数字见详细设计 §17.3，已知限制见 §17.4；本次同时把 §1/§3/§4/§5/§6/§8/§9 与两个包 README 按这些事实回写。
