@@ -1538,6 +1538,20 @@ export interface PruneResult {
    * 不能让调用方以为「没东西可整理」。
    */
   busy: MemoryTarget[]
+  /**
+   * 这一轮写不进格子、因此一条都没移的格子（M6 二次复审 A1）。
+   *
+   * 写 keep 失败时**不归档**（否则归档里凭空多出还留在格子里的条目）；条目原样留着，
+   * 调用方要如实说「这次没整理成」，不能说成「没有需要整理的条目」。
+   */
+  failed: MemoryTarget[]
+  /**
+   * 这一轮格子已经写好、但移走的条目没能写进归档的格子（M6 二次复审 A1）。
+   *
+   * 与 {@link failed} 分开：这里整理本身成功了（条目已经从格子移走），只是归档少了一份；
+   * 归档只是保险，回执按「已整理但归档没写进去」说，不把整理说成失败。
+   */
+  archiveFailed: MemoryTarget[]
 }
 
 export interface PruneOptions {
@@ -1573,8 +1587,13 @@ function lastSeenAt(rec: MemoryUsageRecord | undefined): number {
  * 时间点。`count > 0` 直接保留；否则取 `max(last, lastInjected)`，两者都为 0 时回退文件
  * mtime（老文件我们没登记过的才会被当成陈旧）。
  *
- * 跨进程（M5 审计 E2）：每格的读、判定、写归档、写格子全在该格文件锁内；归档文件另外
- * 加锁（格子锁 → 归档锁，顺序固定）。锁被占的格子跳过并在 `busy` 里报出来。
+ * 落盘顺序（M6 二次复审 A1）：与 `applyLockedMemoryOperations` 同一口径，**先原子写 keep、
+ * 成功之后才把移走的条目追加进归档**。写 keep 失败就一条都不移、也不归档，记进 `failed`；
+ * 归档失败记进 `archiveFailed`——回执分别如实说，不能让失败落成「没有需要整理的条目」。
+ *
+ * 跨进程（M5 审计 E2）：每格的读、判定、写格子全在该格文件锁内；归档文件另外
+ * 加锁（格子锁 → 归档锁，顺序固定，归档锁由 {@link appendArchive} 自己拿）。
+ * 锁被占的格子跳过并在 `busy` 里报出来。
  *
  * @param cwd - 当前会话工作目录（决定 workspace 那一格）。
  * @param limits - 各格上限。
@@ -1594,6 +1613,8 @@ export function pruneCells(
   const moved: Record<MemoryTarget, string[]> = { global: [], user: [], workspace: [] }
   const archivePaths: Record<MemoryTarget, string> = { global: '', user: '', workspace: '' }
   const busy: MemoryTarget[] = []
+  const failed: MemoryTarget[] = []
+  const archiveFailed: MemoryTarget[] = []
   for (const target of MEMORY_TARGETS) {
     if (!enabled[target]) continue
     const lock = acquireFileLock(memoryFileOf(target, cwd))
@@ -1622,34 +1643,35 @@ export function pruneCells(
       const keep = cell.entries.filter((entry) => !stale(entry))
       const gone = cell.entries.filter((entry) => stale(entry))
       if (gone.length === 0) continue
-      const archive = archiveFileOf(target, cwd)
-      // 归档也要锁：两个进程同时「读出现有归档 + 追加」会丢一份，而归档是删除的唯一退路。
-      const archiveLock = acquireFileLock(archive)
-      if (!archiveLock.ok) {
-        busy.push(target)
+      // 复审 A1（M6 二次复审）：顺序与 `applyLockedMemoryOperations` 对齐——**先原子写 keep，
+      // 成功之后才把移走的条目追加进归档**。原来反过来（先归档再写格子）：写格子失败时归档
+      // 里已经多出这些 stale 条目、格子里却还在；下次整理成功会再归档一份，重复；而且
+      // `pruneAndReport` 看到 `moved=[]`、`busy=[]` 会回「没有需要整理的条目」，与磁盘事实不符。
+      const kept = joinEntries(keep)
+      try {
+        writeFileAtomic(cell.filePath, kept)
+      } catch {
+        // 写不进格子：一条都不移、也不归档。记进 `failed` 让回执如实说「这次没整理成」，
+        // 不能落成「没有需要整理的条目」（A1）。
+        failed.push(target)
         continue
       }
-      try {
-        // 原子写（M6 复审 P1-1）：归档与 keep 都走 tmp+rename。归档是删除的唯一退路，
-        // 写坏它就是少一版退路；keep 写到一半会留半截 Markdown。顺序仍是先归档再改格子：
-        // 万一改格子失败，归档里只是多几条（原文还在盘上），不会出现「格子删了、归档没有」。
-        const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-        writeFileAtomic(archive, joinEntries([...existing, ...gone]))
-        const kept = joinEntries(keep)
-        writeFileAtomic(cell.filePath, kept)
-        lastKnown.set(cell.filePath, fingerprint(kept))
+      lastKnown.set(cell.filePath, fingerprint(kept))
+      const archive = archiveFileOf(target, cwd)
+      // 归档是删除的唯一退路：keep 已经落地，这时才追加（归档锁由 appendArchive 自己拿，
+      // 锁序仍是「格子锁 → 归档锁」）。归档失败不影响「整理成功」的结论——条目确实已经从
+      // 格子里移走了，但要记进 `archiveFailed`，回执如实说归档没写上。
+      if (appendArchive(target, cwd, gone)) {
         moved[target] = gone
         archivePaths[target] = archive
-      } catch {
-        // 单格移不动就跳过这一格，别的格照旧（整理是保养，不该变成事故）
-      } finally {
-        archiveLock.release()
+      } else {
+        archiveFailed.push(target)
       }
     } finally {
       lock.release()
     }
   }
-  return { moved, archivePaths, cells: readAllCells(cwd, limits, enabled), busy }
+  return { moved, archivePaths, cells: readAllCells(cwd, limits, enabled), busy, failed, archiveFailed }
 }
 
 /** 磁盘现状（自检比对用）。 */

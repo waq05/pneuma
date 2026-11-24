@@ -1141,12 +1141,17 @@ export const memoryPlugin: Plugin.Object = {
       // 复审 P1-3：锁被别的进程占着的格子必须如实报出来。原来只读 `moved`，拿不到锁时
       // 回执是「没有需要整理的条目」——用户/模型会以为记忆不需要整理，实际是这次没轮到。
       const busy = MEMORY_TARGETS.filter((item) => picked[item] && result.busy.includes(item))
+      // 复审 A1（M6 二次复审）：写不进格子（没整理成）与「整理成功但归档没写进去」也要如实
+      // 报出来。原来只看 moved/busy，写失败时回执是「没有需要整理的条目」——与磁盘事实不符
+      // （陈旧条目还在格子里，下次还会再试）。
+      const failed = MEMORY_TARGETS.filter((item) => picked[item] && result.failed.includes(item))
+      const archiveFailed = MEMORY_TARGETS.filter((item) => picked[item] && result.archiveFailed.includes(item))
       // 顺手回收孤儿 notes（M6-B4）：这是同一件事的两半——条目整理完，指向它们的正文才有
       // 可能真的没人引用。notes 结果独立成一行，不跟「哪一格移走几条」混在一起。
       // 只能在显式整理时做（P1-3c，原因见 `reclaimNotes` 参数说明）。
       const notesNote = reclaimNotes ? pruneNotesAndReport() : ''
       rebuild()
-      if (touched.length === 0 && busy.length === 0) {
+      if (touched.length === 0 && busy.length === 0 && failed.length === 0 && archiveFailed.length === 0) {
         return notesNote === '' ? t('action.nothingToPrune') : `${t('action.nothingToPrune')}\n${notesNote}`
       }
       const parts: string[] = []
@@ -1160,6 +1165,16 @@ export const memoryPlugin: Plugin.Object = {
       if (busy.length > 0) {
         const cells = busy.map((item) => cellLabels()[item]).join('、')
         parts.push(`有 ${String(busy.length)} 格因为别的进程正在写没整理（${cells}），稍后再试`)
+      }
+      if (failed.length > 0) {
+        // 写不进磁盘：条目原样留在格子里、也没归档（复审 A1），不能报成「没东西可整理」。
+        const cells = failed.map((item) => cellLabels()[item]).join('、')
+        parts.push(`有 ${String(failed.length)} 格这次没整理成（写不进磁盘：${cells}），条目原样留着、归档也没动，稍后再试`)
+      }
+      if (archiveFailed.length > 0) {
+        // 整理本身成功了（条目已经从格子里移走），只是归档没写上；归档只是保险，如实说不报失败。
+        const cells = archiveFailed.map((item) => cellLabels()[item]).join('、')
+        parts.push(`有 ${String(archiveFailed.length)} 格已整理，但移走的条目没能写进归档（${cells}）——归档只是保险，条目已经从格子里移走`)
       }
       if (notesNote !== '') parts.push(notesNote)
       return parts.join('\n')
