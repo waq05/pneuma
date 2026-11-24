@@ -39,8 +39,9 @@
  *      整理后保留条目还在、被移走的条目进了 `.archive.md`；
  *  14. 只读目标（M6 复审）：`MEMORY.md` 设只读后批量 replace / 清空都如实失败、原文件一个
  *      字节不变；恢复可写后同样的操作能成功（证明失败是权限拦的，不是参数不对）；
- *  15. 半批失败回执（M6 复审 P1-2）：第二格写盘失败时回执含「部分写入」并点名已落地/失败
- *      格，`cells` 回读非空，第一格已落地内容与盘上一致；
+ *  15. 整批 precheck（M6 二次复审 A2）：第二格只读时**整批不写**，回执点名「本工作区这一格
+ *      是只读的」「整批没写」、不含「部分写入」，两格字节都不变、cells 回读仍是旧值；
+ *      半批回执路径（rename 阶段失败）改由单测 `partial-batch.spec.ts` 覆盖；
  *  16. A4 扩到正文（M6 复审 P2-7）：同格 `[fact] X` 与 `[feedback] X` 整批拒并提示重复；
  *      老数据里早已存在的同正文重复不影响无关写入；
  *  17. `.bak` 诚实（M6 复审 P2-1）：外部删掉 `MEMORY.md` 后写入 → 回执说「原文件已不存在 /
@@ -50,7 +51,13 @@
  *  19. wiki 审批闸（M6 复审 P1-1）：`writeApproval=true` 的做梦轮里 `wiki write` / `archive`
  *      只出报告、页面未建未归档、每轮预算没被消耗；「90 天未读自动归档」照常发生；
  *  20. notes 回收触发面（M6 复审 P1-3c）：`dsc/session-open` 的自动整理**不**回收孤儿
- *      notes，用户显式 `/memory prune` 才移进 `.archive/`。
+ *      notes，用户显式 `/memory prune` 才移进 `.archive/`；
+ *  21. 评估读数没落盘（M6 二次复审 A3）：`/memory eval` 读数写不进盘时回执末尾补「评估读数
+ *      没落盘：<原因>」，正常路径文案不变；
+ *  22. 只读格整理（M6 二次复审 A1）：`/memory prune` 写不进格子时回执如实说「这次没整理成」，
+ *      `.archive.md` 不含本次 stale 条目、格子条目原样；
+ *  23. A4 拒收话术含可执行出路（M6 二次复审 A5）：同正文重复的拒绝话术写明「改写重复的那条」
+ *      「类型前缀」「先清空整格再重写」。
  *
  * 三条硬要求（与 dream 探针同一套纪律）：
  *   - **临时 DSC_HOME**：`core/path-policy.ts` 在模块加载时读一次 `DSC_HOME`，所以必须在任何
@@ -1242,13 +1249,13 @@ await assertion(14, '只读目标：MEMORY.md 设只读后批量 replace / 清�
   }
 })
 
-// 15. 半批失败回执：第二格写失败时点名已落地/失败格，cells 回读非空
-await assertion(15, '半批失败回执：第二格写盘失败时回执含「部分写入」并点名已落地/失败格，cells 回读非空、第一格内容与盘一致', async () => {
+// 15. 整批 precheck（M6 二次复审 A2）：任一目标只读时整批不写
+await assertion(15, '整批 precheck：第二格只读时整批不写（回执点名「本工作区这一格是只读的」「整批没写」），两格字节都不变、cells 回读仍是旧值', async () => {
   resetHome()
   const mem = await mountMemory({ config: { feedbackOnly: false } })
   try {
-    const userSeed = '半批失败：用户格原有的那条'
-    const workspaceSeed = '半批失败：工作区格原有的那条'
+    const userSeed = '整批 precheck：用户格原有的那条'
+    const workspaceSeed = '整批 precheck：工作区格原有的那条'
     const seeded = mem.service.write(
       [
         { target: 'user', action: 'add', content: userSeed },
@@ -1259,34 +1266,40 @@ await assertion(15, '半批失败回执：第二格写盘失败时回执含「�
     assert.equal(seeded.ok, true, `种子应写入成功，实际 ${JSON.stringify(seeded)}`)
     const userFile = memoryLib.memoryFileOf('user', workspace)
     const workspaceFile = memoryLib.memoryFileOf('workspace', workspace)
+    const userBefore = readFileSync(userFile, 'utf8')
     const workspaceBefore = readFileSync(workspaceFile, 'utf8')
-    // 让第二格（写入顺序按 operations 的顺序：先 user 后 workspace）换不动目标文件。
+    // 让第二格（写入顺序按 operations 的顺序：先 user 后 workspace）只读。
+    // 收尾修复（A2）把检查提前到写 tmp 之前：任一目标不可写就整批不写，不再让第一格先落地。
     chmodSync(workspaceFile, 0o444)
     let out = ''
     try {
       out = await runMemoryTool(mem, {
         operations: [
-          { target: 'user', action: 'add', content: '半批失败：用户格已落地的这条' },
-          { target: 'workspace', action: 'add', content: '半批失败：工作区格写不进的这条' },
+          { target: 'user', action: 'add', content: '整批 precheck：用户格这条不该落地' },
+          { target: 'workspace', action: 'add', content: '整批 precheck：工作区格写不进的这条' },
         ],
       })
     } finally {
       chmodSync(workspaceFile, 0o666)
     }
-    assert.ok(out.includes('没写进去'), `半批失败应回「没写进去」，实际「${out.slice(0, 200)}」`)
-    assert.ok(out.includes('记忆没能写进磁盘'), `回执应说明没能写进磁盘，实际「${out.slice(0, 240)}」`)
-    assert.ok(out.includes('部分写入'), `半批失败回执应含「部分写入」，实际「${out.slice(0, 260)}」`)
-    assert.ok(out.includes('已落地'), `回执应点名已落地的格子，实际「${out.slice(0, 260)}」`)
-    assert.ok(out.includes('用户偏好'), `回执应点名用户格已落地，实际「${out.slice(0, 300)}」`)
-    assert.ok(out.includes('本工作区'), `回执应点名本工作区失败，实际「${out.slice(0, 300)}」`)
-    // cells 回读非空：回执末尾会把现状逐格列出来（含已落地那条与失败格原有条目）。
-    assert.ok(out.includes('半批失败：用户格已落地的这条'), `cells 回读应含已落地内容，实际「${out.slice(0, 400)}」`)
-    assert.ok(out.includes(workspaceSeed), `cells 回读应含失败格的原有条目，实际「${out.slice(0, 400)}」`)
-    // 第一格已落地内容与盘上一致；第二格一个字节都没动。
-    assert.equal(readFileSync(userFile, 'utf8').includes('半批失败：用户格已落地的这条'), true, '第一格应真的落地')
-    assert.equal(readFileSync(workspaceFile, 'utf8'), workspaceBefore, '失败的第二格应一个字节都不变')
-    assert.equal(readFileSync(workspaceFile, 'utf8').includes('工作区格写不进的这条'), false, '失败的新增不该落盘')
-    return `回执「记忆没能写进磁盘…；部分写入：用户偏好 已落地，本工作区 失败」；cells 回读含已落地内容与失败格原条目；user 落盘、workspace 字节不变`
+    assert.ok(out.includes('没写进去'), `整批被拒应回「没写进去」，实际「${out.slice(0, 200)}」`)
+    assert.ok(out.includes('记忆没能写进磁盘'), `回执应说明没能写进磁盘，实际「${out.slice(0, 260)}」`)
+    assert.ok(out.includes('本工作区这一格是只读的'), `回执应点名只读格，实际「${out.slice(0, 300)}」`)
+    assert.ok(out.includes('整批没写'), `回执应说明整批没写，实际「${out.slice(0, 300)}」`)
+    assert.ok(out.includes('一格写不进去'), `回执应解释为什么不落半批，实际「${out.slice(0, 340)}」`)
+    assert.equal(out.includes('部分写入'), false, `新语义下不该再有半批落地，实际「${out.slice(0, 340)}」`)
+    // 两格都必须一个字节不变（含第一格：不能先落地再报错）。
+    assert.equal(readFileSync(userFile, 'utf8'), userBefore, '第一格也必须一个字节不变（precheck 整批拒）')
+    assert.equal(readFileSync(workspaceFile, 'utf8'), workspaceBefore, '只读的第二格应一个字节都不变')
+    assert.equal(readFileSync(userFile, 'utf8').includes('用户格这条不该落地'), false, '第一格的新增不该落盘')
+    assert.equal(readFileSync(workspaceFile, 'utf8').includes('工作区格写不进的这条'), false, '第二格的新增不该落盘')
+    // cells 回读仍是旧值：回执末尾列出现状（两格旧条目），不含两条新正文。
+    assert.ok(out.includes(userSeed), `cells 回读应含用户格旧条目，实际「${out.slice(0, 400)}」`)
+    assert.ok(out.includes(workspaceSeed), `cells 回读应含工作区格旧条目，实际「${out.slice(0, 400)}」`)
+    assert.equal(out.includes('用户格这条不该落地'), false, 'cells 回读不该混进没落盘的新正文')
+    const tmpLeft = walkFiles(memoryLib.memoryRoot()).filter((path) => basename(path).includes('.tmp-'))
+    assert.deepEqual(tmpLeft, [], `precheck 拒绝时不该留下 tmp 文件，实际 ${JSON.stringify(tmpLeft)}`)
+    return `回执「记忆没能写进磁盘…：本工作区这一格是只读的，这次整批没写（一格写不进去就一个字节都不动）」、不含「部分写入」；user/workspace 两格字节都不变、cells 回读仍是旧条目；0 个 .tmp- 残留。半批回执路径改由 rename 阶段失败覆盖（单测 partial-batch.spec）`
   } finally {
     mem.cleanup()
   }
@@ -1503,7 +1516,104 @@ await assertion(20, 'notes 回收触发面：dsc/session-open 自动整理不回
 })
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 九、收口
+ * 九、M6 收尾补丁回归（21～23）
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+// 21. 评估读数没落盘：回执如实说明
+await assertion(21, '评估读数没落盘：/memory eval 写不进读数时回执末尾补「评估读数没落盘：<原因>」，正常路径不出现该句', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const normal = (await runMemoryCommand(mem, ['eval'])).join('\n')
+    assert.ok(normal.includes('记忆评估'), `正常评估应出报表，实际「${normal.slice(0, 200)}」`)
+    assert.equal(normal.includes('评估读数没落盘'), false, `正常落盘时不该出现失败话术，实际「${normal.slice(0, 240)}」`)
+    const evalFile = memoryLib.evalFile()
+    assert.equal(existsSync(evalFile), true, '正常评估后应落下 .eval.json 读数')
+    chmodSync(evalFile, 0o444)
+    try {
+      const failed = (await runMemoryCommand(mem, ['eval'])).join('\n')
+      assert.ok(failed.includes('记忆评估'), `读数写失败也要出报表，实际「${failed.slice(0, 200)}」`)
+      assert.ok(failed.includes('评估读数没落盘'), `回执应如实说明读数没落盘，实际「${failed.slice(0, 300)}」`)
+    } finally {
+      chmodSync(evalFile, 0o666)
+    }
+    return '正常评估→报表且不含「评估读数没落盘」；.eval.json 只读→报表照出、末尾补「评估读数没落盘：<原因>」'
+  } finally {
+    mem.cleanup()
+  }
+})
+
+// 22. 只读格整理：回执如实说没整理成，归档不动、格子原样
+await assertion(22, '只读格整理：/memory prune 写不进格子时回执说「这次没整理成」、.archive.md 不含 stale 条目、格子条目原样；恢复可写后能真整理', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const staleA = '只读格整理：陈旧条目甲'
+    const staleB = '只读格整理：陈旧条目乙'
+    const seeded = mem.service.write(
+      [
+        { target: 'workspace', action: 'add', content: staleA },
+        { target: 'workspace', action: 'add', content: staleB },
+      ],
+      workspace,
+    )
+    assert.equal(seeded.ok, true, `种子应写入成功，实际 ${JSON.stringify(seeded)}`)
+    const file = memoryLib.memoryFileOf('workspace', workspace)
+    const archive = memoryLib.archiveFileOf('workspace', workspace)
+    // 让两条都算陈旧：没被引用过 + 文件 mtime 推老（陈旧判定回退到 mtime）。
+    const old = Date.now() - 100 * 24 * 60 * 60 * 1000
+    utimesSync(file, old / 1000, old / 1000)
+    // 手工改 mtime 后先让模块认领现状（模块级 lastKnown 是外部改动基准），免得整格被当外部改动跳过。
+    memoryLib.readCell('workspace', workspace)
+    const before = readFileSync(file, 'utf8')
+    chmodSync(file, 0o444)
+    let notices = ''
+    try {
+      notices = (await runMemoryCommand(mem, ['prune'])).join('\n')
+    } finally {
+      chmodSync(file, 0o666)
+    }
+    assert.ok(notices.includes('这次没整理成'), `回执应说这次没整理成，实际「${notices.slice(0, 260)}」`)
+    assert.ok(notices.includes('写不进磁盘'), `回执应说写不进磁盘，实际「${notices.slice(0, 300)}」`)
+    assert.ok(notices.includes('本工作区'), `回执应点名哪一格，实际「${notices.slice(0, 300)}」`)
+    assert.ok(notices.includes('条目原样留着'), `回执应说条目原样留着，实际「${notices.slice(0, 320)}」`)
+    assert.equal(notices.includes('没有需要整理的条目'), false, '写失败时不许报成「没有需要整理的条目」')
+    assert.equal(readFileSync(file, 'utf8'), before, '写不进格子时条目应一个字节不变')
+    assert.equal(String(readFileOrNull(archive)).includes(staleA), false, '写失败时 .archive.md 不该含本次 stale 条目')
+    assert.equal(existsSync(archive), false, '写失败时不该凭空建出 .archive.md')
+    // 恢复可写：同一份现场这次必须真整理（证明上面不是「本来就没什么可整理」）。
+    const retried = (await runMemoryCommand(mem, ['prune'])).join('\n')
+    assert.equal(retried.includes('移走 2 条'), true, `恢复可写后应真移走 2 条，实际「${retried.slice(0, 260)}」`)
+    assert.equal(readFileSync(file, 'utf8').includes(staleA), false, '恢复可写后陈旧条目应从格子里移走')
+    assert.equal(String(readFileOrNull(archive)).includes(staleA), true, '恢复可写后陈旧条目应进归档')
+    return `只读时回执「有 1 格这次没整理成（写不进磁盘：本工作区），条目原样留着、归档也没动」，不含「没有需要整理的条目」；格子字节不变、没建 .archive.md；恢复可写后回执「移走 2 条」、归档里出现原文`
+  } finally {
+    mem.cleanup()
+  }
+})
+
+// 23. A4 拒收话术含可执行出路
+await assertion(23, 'A4 拒收话术含可执行出路：同正文重复的拒绝话术写明「改写重复的那条」「类型前缀」「先清空整格再重写」', async () => {
+  resetHome()
+  const mem = await mountMemory({ config: { feedbackOnly: false } })
+  try {
+    const sameText = 'A4 出路话术：只能有一份的正文'
+    const first = await runMemoryTool(mem, { target: 'workspace', action: 'add', type: 'fact', content: sameText })
+    assert.ok(first.includes('已更新'), `第一条应写入成功，实际「${first.slice(0, 160)}」`)
+    const all = String(await runMemoryTool(mem, { target: 'workspace', action: 'add', type: 'feedback', content: sameText }))
+    assert.ok(all.includes('没写进去'), `同正文不同类型应被拒，实际「${all.slice(0, 200)}」`)
+    assert.ok(all.includes('改写重复的那条'), `话术应给「改写重复的那条」这条出路，实际「${all.slice(0, 340)}」`)
+    assert.ok(all.includes('类型前缀'), `话术应说明 old_text 写整行、带类型前缀能唯一定位，实际「${all.slice(0, 360)}」`)
+    assert.ok(all.includes('先清空整格再重写'), `话术应给「先清空整格再重写」这条出路，实际「${all.slice(0, 380)}」`)
+    assert.equal(all.includes('要么删掉重复的那条'), false, '旧的「删掉重复的那条」话术（按正文会命中两条）应已换掉')
+    return '回执含「改写重复的那条」「类型前缀」「先清空整格再重写」，不含旧话术「删掉重复的那条」'
+  } finally {
+    mem.cleanup()
+  }
+})
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 十、收口
  * ──────────────────────────────────────────────────────────────────────────── */
 
 const total = passed + failures.length
