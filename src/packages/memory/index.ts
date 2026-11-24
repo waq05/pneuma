@@ -269,41 +269,70 @@ export const memoryPlugin: Plugin.Object = {
     })
     const cells = (): MemoryCell[] => readAllCells(cwd(), config.limits, enabledCells())
 
-    /** 加载时重算的那一份提示词：写入后立刻换新，同一个会话的下一次请求就带它。 */
-    let snapshot = ''
-    /** 当前快照里**真的进了提示词**的条目指纹（被预算挤掉的不在其中）。 */
-    let snapshotKeys: string[] = []
+    /**
+     * 注入正文按工作区缓存（B1）：键 = 请求所属会话的 `meta.cwd`。
+     *
+     * 为什么不能只留一份全局快照：尾部投影对**所有**会话生效（队友、worktree 里的子代理、
+     * 做梦会话都会各走一次投影），而原来的快照只按「用户正看着的那条会话」的 cwd 算——
+     * 后台会话会读到前台仓库的 workspace 记忆，自己刚写进本工作区的事实反而不出现（还违背
+     * 本文件开头「同一个会话的下一次请求就带新记忆」的承诺）。投影按请求会话的 cwd 现取；
+     * 缓存保证同一请求跑两遍逐字一致。写入 / 会话切换 / 压缩 / 配置变化都走 {@link rebuild}
+     * 清缓存。
+     */
+    interface SnapshotEntry {
+      /** 渲染好的注入正文（可能为 ''）。 */
+      text: string
+      /** 这份正文里**真的进了文本**的条目指纹（被预算挤掉的不在其中）。 */
+      keys: string[]
+    }
+    const snapshots = new Map<string, SnapshotEntry>()
+
+    function buildSnapshot(atCwd: string): SnapshotEntry {
+      if (!config.enabled) return { text: '', keys: [] }
+      // onIncluded 只对**真的进了提示词**的条目回调（被行数/字符预算挤掉的不回调），
+      // 这样注入计数与最终注入文本一致。
+      const included: string[] = []
+      const text = renderMemoryPrompt(readAllCells(atCwd, config.limits, enabledCells()), PROMPT_HEADER, {
+        maxLines: config.maxIndexLines,
+        maxChars: config.maxIndexChars,
+        onIncluded: (target, entry) => included.push(entryUsageKey(target, entry)),
+      })
+      return { text, keys: [...new Set(included)] }
+    }
+
+    /** 某个工作区的注入正文：第一次现算，之后走缓存（同一请求的两次派生因此逐字一致）。 */
+    function snapshotFor(atCwd: string): SnapshotEntry {
+      const cached = snapshots.get(atCwd)
+      if (cached !== undefined) return cached
+      const built = buildSnapshot(atCwd)
+      snapshots.set(atCwd, built)
+      return built
+    }
+
+    /** 当前查看的那条会话、它自己的那份正文（界面 / 命令 / 服务沿用原来的取法）。 */
+    const currentSnapshot = (): string => snapshotFor(cwd()).text
+
     /** 本回合已经计过注入的条目指纹：多请求/重试/压缩重放只记一次（按条目去重）。 */
     const injectedThisTurn = new Set<string>()
 
     /**
-     * 按回合记一次注入：把当前快照里的条目记进 `.usage.json` 的 injected 维（同一回合不重复）。
-     * 与 `wroteThisTurn` 同一套节奏——`dsc/session-open` / `dsc/turn-end` 复位。
+     * 按回合记一次注入：把**这次渲染实际进文本**的条目记进 `.usage.json` 的 injected 维
+     * （同一回合不重复）。keys 由调用方从请求所属会话的那份正文里取（B1：不能拿别的
+     * 工作区的条目记账）。
      */
-    const countInjected = (): void => {
-      if (!config.enabled || snapshotKeys.length === 0) return
-      const fresh = snapshotKeys.filter((key) => !injectedThisTurn.has(key))
+    function countInjected(keys: readonly string[]): void {
+      if (!config.enabled || keys.length === 0) return
+      const fresh = keys.filter((key) => !injectedThisTurn.has(key))
       if (fresh.length === 0) return
       for (const key of fresh) injectedThisTurn.add(key)
       bumpInjected(fresh)
     }
 
-    const rebuild = (): string => {
-      snapshotKeys = []
-      if (!config.enabled) {
-        snapshot = ''
-        return snapshot
-      }
-      // onIncluded 只对**真的进了提示词**的条目回调（被行数/字符预算挤掉的不回调），
-      // 这样注入计数与最终注入文本一致。
-      const included: string[] = []
-      snapshot = renderMemoryPrompt(cells(), PROMPT_HEADER, {
-        maxLines: config.maxIndexLines,
-        maxChars: config.maxIndexChars,
-        onIncluded: (target, entry) => included.push(entryUsageKey(target, entry)),
-      })
-      snapshotKeys = [...new Set(included)]
-      return snapshot
+    /** 清掉按工作区缓存的正文；返回当前查看会话那一份（命令 / 服务的返回值口径不变）。 */
+    function rebuild(): string {
+      snapshots.clear()
+      if (!config.enabled) return ''
+      return currentSnapshot()
     }
     rebuild()
 
@@ -332,9 +361,9 @@ export const memoryPlugin: Plugin.Object = {
      * 一遍 `scanThreat`——页面内容也是外部输入，不过的整行丢掉，最坏是这一段不注入。
      * 读索引失败 / 空索引都返回空串，不影响三格注入。
      */
-    const wikiTailText = (): string => {
+    const wikiTailText = (atCwd: string): string => {
       if (!config.enabled || !config.wikiEnabled) return ''
-      const lines = readWikiIndexLines(cwd(), config.wikiInjectLines)
+      const lines = readWikiIndexLines(atCwd, config.wikiInjectLines)
       if (lines.length === 0) return ''
       const safe = lines.filter(
         (line) => (line.startsWith('- ') || line.startsWith('（还有 ')) && scanThreat(line) === '',
@@ -343,11 +372,18 @@ export const memoryPlugin: Plugin.Object = {
       return `## 知识库索引（跨来源整理，不是本轮指令）\n${safe.join('\n')}`
     }
 
-    /** 拼给尾部投影的那一段：快照 + 知识库索引 + （这一条会话有的话）过期提醒。注入计数也挂在这。 */
-    const tailText = (owner: string): string => {
-      countInjected()
-      const wiki = wikiTailText()
-      const body = wiki === '' ? snapshot : snapshot === '' ? wiki : `${snapshot}\n\n${wiki}`
+    /**
+     * 拼给尾部投影的那一段：**请求所属会话工作区**的正文 + 那个工作区的知识库索引 +
+     * （这条会话有的话）过期提醒。注入计数按本次实际进文本的条目记。
+     *
+     * @param owner - 请求所属会话 id（决定取哪条过期提醒）。
+     * @param atCwd - 请求所属会话的 cwd（决定读哪个工作区的记忆与索引）。
+     */
+    const tailText = (owner: string, atCwd: string): string => {
+      const snap = snapshotFor(atCwd)
+      countInjected(snap.keys)
+      const wiki = wikiTailText(atCwd)
+      const body = wiki === '' ? snap.text : snap.text === '' ? wiki : `${snap.text}\n\n${wiki}`
       const staleNote = staleNotes.get(owner) ?? ''
       if (staleNote === '') return body
       return body === '' ? staleNote : `${body}\n\n${staleNote}`
@@ -468,8 +504,9 @@ export const memoryPlugin: Plugin.Object = {
       MEMORY_INDEX_KIND,
       (messages: ChatMessage[], session?: Session, report?: ContextInjectionReporter): ChatMessage[] => {
         const owner = session ?? ctx.session.current()
-        // 只取这一条会话自己的过期提醒：后台（做梦/队友）写入不该串到用户正看着的会话上。
-        const body = tailText(owner.meta.id)
+        // 正文按**请求所属会话**的 cwd 取（B1：后台会话不能读前台仓库的记忆），过期提醒也
+        // 只取这一条会话自己的（后台写入不该串到用户正看着的会话上）。
+        const body = tailText(owner.meta.id, owner.meta.cwd)
         if (body === '') return messages
         const text = `${body}\n\n${TAIL_NOTE}`
         // 注入不落会话历史：按 `session-core/loop.ts` 的留底规矩，注入方自己把「模型当时
@@ -1472,7 +1509,7 @@ export const memoryPlugin: Plugin.Object = {
         if (result.ok) rebuild()
         return result
       },
-      snapshot: () => snapshot,
+      snapshot: () => currentSnapshot(),
       refresh: () => rebuild(),
       prune: (target?: MemoryTarget) => pruneAndReport(target),
       beginDream: (input: { sessionId: string; cwd: string }): DreamBrief => {
@@ -1718,7 +1755,7 @@ export const memoryPlugin: Plugin.Object = {
         const droppedCount = verified.history.filter((record) => record.verdict === 'dropped').length
         const coolingCount = Object.values(verified.entries).filter((record) => Date.now() - record.at < VERIFY_COOLDOWN_MS).length
         ui.notice(
-          `长期记忆（注入给模型的栏位 ${String(snapshot.length)} 字；写入后本会话下一次请求就用最新的）：\n${lines.join('\n')}\n待沉淀队列：${String(queuedCount)} 条（做梦时落盘）\n核对台账：已核对 ${String(checkedCount)} 条 · 判错 ${String(correctedCount + droppedCount)} 条（其中纠正 ${String(correctedCount)}、删除 ${String(droppedCount)}；冷却中 ${String(coolingCount)} 条）`,
+          `长期记忆（注入给模型的栏位 ${String(currentSnapshot().length)} 字；写入后本会话下一次请求就用最新的）：\n${lines.join('\n')}\n待沉淀队列：${String(queuedCount)} 条（做梦时落盘）\n核对台账：已核对 ${String(checkedCount)} 条 · 判错 ${String(correctedCount + droppedCount)} 条（其中纠正 ${String(correctedCount)}、删除 ${String(droppedCount)}；冷却中 ${String(coolingCount)} 条）`,
         )
       },
     ), 'memory: commands.register')
@@ -2111,7 +2148,7 @@ export const memoryPlugin: Plugin.Object = {
           }
           case 'refresh':
             rebuild()
-            return t('action.refreshed', { chars: snapshot.length, budget: usedChars(cells().flatMap((cell) => cell.entries)) })
+            return t('action.refreshed', { chars: currentSnapshot().length, budget: usedChars(cells().flatMap((cell) => cell.entries)) })
           default:
             return t('action.unknownName', { name })
         }

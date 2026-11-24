@@ -325,10 +325,35 @@ function runCommand(harness: Harness, args: string[]): string[] {
 
 /** 跑一次尾部投影（memory-index）；返回追加的那条 user 消息正文，没注入时 undefined。 */
 function tail(harness: Harness): string | undefined {
+  return tailFor(harness, undefined)
+}
+
+/** 最小假会话：投影只用到 `meta.id` / `meta.cwd` / `state` / `appendState` 四个面。 */
+interface FakeSession {
+  meta: { id: string; cwd: string }
+  messages: Array<{ role: string; content: string }>
+  state: () => unknown
+  appendState: (id: string, payload: unknown) => void
+}
+
+function fakeSession(id: string, cwd: string): FakeSession {
+  const states = new Map<string, unknown>()
+  return {
+    meta: { id, cwd },
+    messages: [],
+    state: (stateId: string) => states.get(stateId),
+    appendState: (stateId: string, payload: unknown) => {
+      states.set(stateId, payload)
+    },
+  }
+}
+
+/** 按指定会话跑一次尾部投影（B1：正文与知识库索引都该按该会话的 cwd 取）。 */
+function tailFor(harness: Harness, session: unknown): string | undefined {
   const projection = harness.projections.find((entry) => entry.id === 'memory-index')
   expect(projection, '缺 memory-index 投影').toBeDefined()
   const messages = [{ role: 'system', content: '系统提示' }, ...harness.session.messages]
-  const out = projection!.apply(messages)
+  const out = projection!.apply(messages, session)
   if (out.length === messages.length) return undefined
   const last = out.at(-1)
   return last?.role === 'user' ? String(last.content) : undefined
@@ -936,6 +961,71 @@ describe('被拦内容过滤（E3）', () => {
     // 元信息还在：来源数与 slug。
     expect(text).toContain('wiki/e3-blocked.md')
     expect(text).toContain('2 源')
+  })
+})
+
+// ── 审计修复 B1：尾部注入按请求会话的 cwd 取数 ───────────────────────────────
+
+describe('按会话注入（B1）', () => {
+  test('两个工作区的假会话各渲染一次：只看到自己的条目与知识库索引，互不泄漏', async () => {
+    const wiki = await import('../memory-wiki.js')
+    const frontCwd = newWorkspace()
+    const backCwd = newWorkspace()
+    const tag = `会话隔离${String(Date.now())}`
+    writeConfig({ feedbackOnly: false, wikiEnabled: true })
+    const harness = fakeCtx({ cwd: frontCwd })
+    // 前台会话（用户正看着的仓库）写一条本工作区事实。
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}前台事实` })
+    // 后台会话（另一个仓库）写自己的。
+    harness.setCwd(backCwd)
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}后台事实` })
+    harness.setCwd(frontCwd)
+    // 两个工作区各建一页知识库：索引行必须各看各的。
+    const limits = { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 }
+    for (const page of [
+      { cwd: frontCwd, slug: 'front-wiki' },
+      { cwd: backCwd, slug: 'back-wiki' },
+    ]) {
+      const wrote = wiki.writeWikiPage(
+        page.cwd,
+        { slug: page.slug, title: `页 ${page.slug}`, summary: `摘要 ${page.slug}`, sources: ['a.ts', 'b.ts'], body: '正文' },
+        limits,
+        Date.now(),
+      )
+      expect(wrote.ok, wrote.error ?? '').toBe(true)
+    }
+
+    const front = tailFor(harness, fakeSession('front-session', frontCwd)) ?? ''
+    const back = tailFor(harness, fakeSession('back-session', backCwd)) ?? ''
+    expect(front).toContain(`${tag}前台事实`)
+    expect(front, '前台不该看到后台工作区的记忆').not.toContain(`${tag}后台事实`)
+    expect(back).toContain(`${tag}后台事实`)
+    expect(back, '后台不该看到前台工作区的记忆').not.toContain(`${tag}前台事实`)
+    expect(front).toContain('front-wiki')
+    expect(front, '前台不该看到后台工作区的知识库索引').not.toContain('back-wiki')
+    expect(back).toContain('back-wiki')
+    expect(back, '后台不该看到前台工作区的知识库索引').not.toContain('front-wiki')
+    // 同一请求的两次派生（真请求 + invariant 重建）必须逐字一致：缓存要保证这一点。
+    expect(tailFor(harness, fakeSession('back-session', backCwd))).toBe(back)
+    expect(tailFor(harness, fakeSession('front-session', frontCwd))).toBe(front)
+  })
+
+  test('写入后只清该工作区的缓存：另一个工作区的正文照旧、下次请求也带新值', async () => {
+    const frontCwd = newWorkspace()
+    const backCwd = newWorkspace()
+    const tag = `会话缓存${String(Date.now())}`
+    const harness = fakeCtx({ cwd: frontCwd })
+    harness.setCwd(backCwd)
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}后台旧条目` })
+    harness.setCwd(frontCwd)
+    const before = tailFor(harness, fakeSession('back-session', backCwd)) ?? ''
+    expect(before).toContain(`${tag}后台旧条目`)
+
+    // 前台写一条：全局重建会清掉缓存；后台那份按自己的 cwd 重算，仍然只有后台自己的条目。
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}前台新条目` })
+    const after = tailFor(harness, fakeSession('back-session', backCwd)) ?? ''
+    expect(after).toContain(`${tag}后台旧条目`)
+    expect(after).not.toContain(`${tag}前台新条目`)
   })
 })
 
