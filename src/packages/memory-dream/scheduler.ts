@@ -16,7 +16,10 @@
  *   - 到点过闸被拒就**不重排**，等下一次用户活动（`touch()`）重新起表——否则被拒之后
  *     自己再排一轮，就变成每 `idleMs` 空转一次；
  *   - 定时器必须 `unref()`：做梦是后台功能，不该因为它存在就拖住进程退出；
- *   - 一轮被用户打断（`aborted`）既不算轮次也不算失败，间隔仍按上次成功的时间算。
+ *   - 一轮被用户打断（`aborted`）不算轮次也不算失败，但**要推进「上次跑完」的时刻**：
+ *     否则用户每次活动都能让被打断的轮重来，6 小时间隔与当日上限对这类轮次全部失效；
+ *   - 请求预算到数 / 墙钟超时由 runner 归成 `failed`（不是 `aborted`），照常累加连续失败，
+ *     连续失败到 {@link DREAM_FUSE_FAILURES} 就当天熔断——防止反复超时白烧预算。
  *
  * @module dsc/plugins/memory-dream/scheduler
  */
@@ -32,7 +35,12 @@ export const DREAM_FUSE_FAILURES = 2
  * 放大成 N 倍。每轮的 `cwd` 记在 {@link DreamRecord} 里，归属照样看得见。
  */
 export interface DreamBudget {
-  /** 上次真跑完（或没料跳过）的时刻；0 = 从没跑过。 */
+  /**
+   * 上次有轮次收尾的时刻（任何结局都推进：做完 / 跳过 / 失败 / 被打断；0 = 从没跑过）。
+   *
+   * 管的是 6 小时间隔这道闸：间隔按「距上次真跑过」算，不按「距上次成功」算——否则
+   * 被打断或失败的轮次等于没发生，用户一活动就能无限重跑。
+   */
   lastAt: number
   /** 上次记账那一天的本地日期（`YYYY-MM-DD`）；变了就是跨天。 */
   day: string
@@ -174,19 +182,21 @@ export class DreamScheduler {
    * - `done`：轮数 +1、连续失败清零；
    * - `skipped`：没料可做，只把「上次跑完」的时刻往后推，不占当日轮次；
    * - `failed`：连续失败 +1（到 {@link DREAM_FUSE_FAILURES} 当天熔断）；
-   * - `aborted`：用户回来打断，什么都不改（见模块头注释）。
+   * - `aborted`：用户回来打断，只把「上次跑完」的时刻往后推，不计轮次、不算失败——
+   *   不推进的话，用户一活动就能再跑，6 小时间隔与当日上限对被打断的轮次全失效。
+   *
+   * 所有结局都推进 `lastAt`：间隔闸门是「距上一次真跑过多久」，不是「距上一次成功多久」。
    */
   settle(outcome: DreamRecord['outcome'], at: number = this.opts.now()): void {
     const budget = this.readBudget(at)
-    if (outcome !== 'aborted') {
-      budget.lastAt = at
-      if (outcome === 'done') {
-        budget.count += 1
-        budget.failures = 0
-      } else if (outcome === 'failed') {
-        budget.failures += 1
-      }
+    budget.lastAt = at
+    if (outcome === 'done') {
+      budget.count += 1
+      budget.failures = 0
+    } else if (outcome === 'failed') {
+      budget.failures += 1
     }
+    // `skipped` / `aborted`：只推进 lastAt，轮数与失败数都不动。
     // 跨天重置本身也要落盘：否则新一天第一次读到的还是昨天的 day，累计判断全乱。
     this.opts.write(budget)
   }
