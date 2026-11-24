@@ -27,10 +27,12 @@
  *   8. `$DSC_HOME/memory/dreams/` 超过 30 个文件时最旧的被删，正在写的这条还在；
  *   9. `dsc/agent-status` 报 working 时到点不触发；
  *  10. 当天 `count` 到 `dreamMaxPerDay` 后不再触发；
- *  11. 做梦写入不弹审批卡（`memory/index.ts:635` 按 `isDreaming` 放行）；做梦会话自己的
+ *  11. M6-B2 审批真实语义：`writeApproval` 开着时做梦轮「只出报告、不落盘」——工具回话含
+ *      「写审批开着」/「只出报告」；`MEMORY.md` 字节与条目、待沉淀队列条数都不变；
+ *      `approval.calls` 仍为 0（旧语义是「做梦轮静默跳过审批落盘」，M6 起不再静默写）。
+ *      对照：同一配置下主回合 `feedback` 直写仍弹 1 次审批并成功落盘；做梦会话自己的
  *      `dsc/agent-status{state:'awaiting-approval'}` 不进忙集合（`memory-dream/index.ts:274-278`），
- *      下一轮还能起；反向对照用 `feedback` 直写（M2 起普通 `fact` 会被策略闸入队），
- *      证明审批计数器真的接上了；
+ *      下一轮还能起；
  *  12. 失败路径也一定调 `endDream`（`runner.ts:265-291` 的三条结算路径），且进程内
  *      `running` 锁已释放、下一轮 `/dream now` 不被拒；
  *  13. 日志截断时 `.lock` 锚点随 `.jsonl` 一起回收，老版本留下的孤儿锁被清（`runner.ts:126-163`）；
@@ -39,7 +41,8 @@
  *  15. 做梦边界（`memory/index.ts:459-504` 的 `dreamBoundaryOf`）：M2 起做梦轮禁「队列外」
  *      `add`（队列内的 `add` 见第 19 条），`replace`/`remove` 只准动开工快照
  *      （`beginDream` 时的 `cells[].text`）里唯一命中的条目；快照外条目拒改、快照内条目
- *      可改、被拒的 `add` 没有进队列，且边界判断在审批之前；
+ *      可改、被拒的 `add` 没有进队列。这条验的是边界本身，所以 `writeApproval` 显式关掉
+ *      （M6 语义下开着就只出报告，走不到「快照内放行并落盘」的后半段，见第 11 条）；
  *  16. 主回合 `add` 一条 `fact` 进待沉淀队列：回话含「待沉淀队列」、正文进 `.pending.json`、
  *      记忆条目数不变（没落盘）；连撞 3 条之后第 4 条照样入队，且回话不出现失败熔断话术
  *      （策略入队不碰 `failedWrites`，`memory/index.ts:602-629`）；
@@ -1248,8 +1251,8 @@ await assertion(10, '当天 count 到 dreamMaxPerDay 后不再触发', async () 
   }
 })
 
-// 11. 做梦写入不弹审批卡；做梦会话的 awaiting-approval 不进忙集合，下一轮还能起
-await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 working 占死', async () => {
+// 11. writeApproval 开着时做梦轮只出报告、不落盘；主回合直写仍弹审批
+await assertion(11, 'writeApproval 开着时做梦轮只出报告、不落盘，主回合直写仍弹 1 次审批', async () => {
   clock.now += 3_600_000
   resetHome()
   const mem = await mountMemory({ config: { writeApproval: true } })
@@ -1258,10 +1261,13 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
   const endDreamCalls = { value: 0 }
   // 做梦轮没有候选条目会直接 skipped（runner.ts:202-205），先种一条让这一轮真跑起来。
   // 种子必须在 `beginDream` 之前落盘：M1 硬边界只认开工快照里的条目（memory/index.ts:388），
-  // 而做梦轮禁 `add`，所以这一轮拿这条种子做 `replace`，验的仍是「做梦写入不弹审批卡」。
+  // 而做梦轮禁 `add`，所以这一轮拿这条种子做 `replace`——M6 语义下它会停在「只出报告」。
   const seedText = '探针种子：构建先跑 pnpm run build'
   const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: seedText }], workspace)
   assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  // 预置一条待沉淀队列：M6 的「只出报告」承诺这一轮不消化队列，条数必须原样保留。
+  const queuedText = '审批开着时队列里的事实：这一轮不该被消化'
+  writePendingItems([pendingItemOf('pend-11-keep', queuedText, clock.now - 1000)])
   /** 做梦轮里那次 memory 工具调用拿到的会话 id（用来模拟审批路径发的状态事件）。 */
   let dreamSessionId = null
   let toolOutput = ''
@@ -1296,22 +1302,28 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
   })
   handleRef = handle
   try {
+    // 开工前拍下现场的「字节 + 条目 + 队列条数」：这一轮一条都不许动。
+    const beforeMemory = memoryFileText('workspace')
+    const beforeEntries = mem.service.cells(workspace).flatMap((cell) => cell.entries)
+    assert.equal(pendingCount(), 1, `开工前队列应预置 1 条，实际 ${String(pendingCount())} 条`)
     await triggerIdle(handle)
     const record = await waitDreamRecord()
     await waitDreamFile(record)
     assert.equal(record.outcome, 'done', `这一轮应记 done，实际 ${String(record.outcome)}`)
-    assert.equal(mem.approval.calls, 0, `做梦写入不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次`)
-    assert.equal(dreamSessionId, record.sessionId, `被触发的工具调用应属于这一轮 dream 会话（实际 ${String(dreamSessionId)}）`)
-    assert.ok(toolOutput.includes('已更新'), `做梦写入应真的落盘成功，工具回话「${toolOutput.slice(0, 80)}」`)
-    const dreamEntries = mem.service.cells(workspace).flatMap((cell) => cell.entries)
-    assert.ok(
-      dreamEntries.some((entry) => entry.includes('做梦轮改写后的条目')),
-      `种子条目应被 replace 改写成做梦轮的新内容，实际 ${JSON.stringify(dreamEntries)}`,
+    assert.match(toolOutput, /写审批开着/u, `做梦轮回执应说明写审批开着，实际「${toolOutput.slice(0, 120)}」`)
+    assert.match(toolOutput, /只出报告/u, `做梦轮回执应说明这一轮只出报告，实际「${toolOutput.slice(0, 120)}」`)
+    assert.equal(mem.approval.calls, 0, `做梦轮不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次`)
+    assert.equal(memoryFileText('workspace'), beforeMemory, 'M6 语义：做梦轮只出报告，MEMORY.md 字节应一个字节都不变')
+    assert.deepEqual(
+      mem.service.cells(workspace).flatMap((cell) => cell.entries),
+      beforeEntries,
+      'M6 语义：做梦轮只出报告，条目应原样不变',
     )
-    assert.equal(dreamEntries.some((entry) => entry.includes(seedText)), false, '被 replace 掉的种子原文不该还在')
+    assert.equal(pendingCount(), 1, `M6 语义：待沉淀队列条数应不变，实际 ${String(pendingCount())} 条`)
+    assert.equal(dreamSessionId, record.sessionId, `被触发的工具调用应属于这一轮 dream 会话（实际 ${String(dreamSessionId)}）`)
     assert.equal(endDreamCalls.value, 1, '这一轮收尾应调一次 endDream')
     // 反向对照：同一个 writeApproval=true 的配置，普通会话写入必须问一次审批——证明计数
-    // 真接上了，上面那个 0 是 `isDreaming` 放的，不是审批面根本没通。
+    // 真接上了，上面那个 0 是「做梦轮整轮只出报告」的结果，不是审批面根本没通。
     // 用 `type: 'feedback'`：M2 起普通会话的 fact 会被策略闸排进待沉淀队列（见第 16 条），
     // 根本走不到审批与落盘；feedback 仍在直写通道里（`memory/index.ts:610-629`），
     // 验的仍是「审批计数器真接上了」，与降频策略无关。
@@ -1324,7 +1336,7 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
     assert.ok(control.includes('已更新'), `对照写入应成功，实际「${control.slice(0, 80)}」`)
     assert.equal(mem.approval.calls, 1, `对照：普通会话写入应弹 1 次审批，实际 ${String(mem.approval.calls)} 次`)
 
-    // 那条 awaiting-approval 已经被忽略：越过间隔后再做一轮，忙集合不该挡住它。
+    // 那条 awaiting-approval 已经被忽略：越过间隔后再做一轮，忙集合不该挡住它；第二轮同样只出报告。
     await advance(3_600_000)
     await triggerIdle(handle)
     await waitFor('第二轮做梦记进账本', () => (readLedger()?.records?.length ?? 0) >= 2)
@@ -1332,7 +1344,9 @@ await assertion(11, '做梦写入不弹审批卡，做梦会话也不会把 work
     assert.equal(ledger.records[1].outcome, 'done', `第二轮应正常收工，实际 ${String(ledger.records[1].outcome)}`)
     assert.equal(ledger.budget.count, 2, `第二轮跑完后当日轮数应为 2，实际 ${String(ledger.budget.count)}`)
     assert.equal(endDreamCalls.value, 2, '第二轮收尾也要调 endDream')
-    return `approval.decide 0 次；种子条目已 replace 成「做梦轮改写后的条目：审批不该弹卡」；${String(dreamSessionId)} 的 awaiting-approval 被忽略，第二轮 done、count=2、endDream=2`
+    assert.equal(mem.approval.calls, 1, `两轮做梦都不该弹审批卡，只有对照那次主回合写入问过 1 次（实际 ${String(mem.approval.calls)} 次）`)
+    assert.equal(pendingCount(), 1, `第二轮也只出报告，队列条数应仍是 1，实际 ${String(pendingCount())} 条`)
+    return `回执照「写审批开着：这一轮只出报告」；MEMORY.md 字节/条目与队列（1 条）都没变；approval.decide 0 次（对照主回合 feedback 1 次）；${String(dreamSessionId)} 的 awaiting-approval 被忽略，第二轮 done、count=2、endDream=2`
   } finally {
     await handle.cleanup()
     await mem.cleanup()
@@ -1469,9 +1483,11 @@ await assertion(14, '做梦会话连续写失败不污染普通会话的失败�
 await assertion(15, '做梦轮禁队列外新增，且只能动开工快照里的条目', async () => {
   clock.now += 3_600_000
   resetHome()
-  // 这条验的是做梦边界，不是降频：显式关掉 `feedbackOnly`，免得下面「开工后普通会话写入」
-  // 被策略闸排进队列（那条要走直写通道才能证明「快照里没有开工后才写的条目」）。
-  const mem = await mountMemory({ config: { writeApproval: true, feedbackOnly: false } })
+  // 这条验的是做梦边界，不是审批：显式关掉 `feedbackOnly`，免得下面「开工后普通会话写入」
+  // 被策略闸排进队列（那条要走直写通道才能证明「快照里没有开工后才写的条目」）；同时显式
+  // 关掉 `writeApproval`——M6 语义下审批开着时做梦轮整轮只出报告（第 11 条），15b/15c 会
+  // 停在「只出报告」而走不到「快照外拒改 / 快照内放行」的后半段。
+  const mem = await mountMemory({ config: { writeApproval: false, feedbackOnly: false } })
   assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
   /** 开工前就存在的种子：既让这一轮真跑起来，也做「快照内放行」的改写对象。 */
   const seedText = '探针边界种子：提交前先跑 node scripts/check-core.mjs'
@@ -1570,11 +1586,12 @@ await assertion(15, '做梦轮禁队列外新增，且只能动开工快照里�
       assert.ok(afterInside.some((entry) => entry.includes('做梦轮改写后的边界种子')), '快照内条目应被真的改写')
       assert.equal(afterInside.some((entry) => entry.includes(seedText)), false, '被改写掉的种子原文不该还在')
 
-      // 边界在审批之前：做梦轮那几次写入都不弹卡，只有 15b 那次普通会话写入签了 1 次。
+      // 这条断言里 writeApproval 是关着的：做梦轮三次写入都该直接落到边界判定（拒/放行），
+      // 一次审批卡都不弹；15b 那次普通会话写入同样不该弹（审批关了）。
       assert.equal(
         mem.approval.calls,
-        1,
-        `做梦轮的写入都不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次（其中 1 次应是普通会话写入）`,
+        0,
+        `writeApproval=false 时不该弹审批卡，实际问了 ${String(mem.approval.calls)} 次`,
       )
     } finally {
       mem.service.endDream()
@@ -1584,7 +1601,7 @@ await assertion(15, '做梦轮禁队列外新增，且只能动开工快照里�
       `队列外 add→「做梦轮只新增队列里的事实」，条目 ${String(baselineCount)}→${String(evidence.afterAdd)} 条、队列仍 1 条`,
       `快照外 replace→「${evidence.outside}」，条目 ${String(evidence.afterOutside)} 条、原文未动`,
       `快照内 replace→「${evidence.inside}」，条目 ${String(evidence.afterInside)} 条、种子被改写`,
-      'approval.decide 仅普通会话 1 次',
+      'approval.decide 0 次（writeApproval=false，边界判定与落盘都不经过审批）',
     ].join('；')
   } finally {
     await handle.cleanup()
