@@ -974,9 +974,9 @@ function applyLockedMemoryOperations(
     }
   }
 
+  // 半批失败时「哪几格已经写进去了」由 `write.tmp === ''` 推导（rename 成功才会清空 tmp），
+  // 不再单独记一份格子名单（A4：原来那个数组只写不读，是死变量）。
   let currentFile = (writes[0] as PendingCellWrite).cell.filePath
-  /** 已经 rename 落地的格子。跨格半批失败时回执要按这份名单如实说「哪几格写进去了」。 */
-  const replaced: MemoryTarget[] = []
   try {
     for (const write of writes) {
       currentFile = write.cell.filePath
@@ -996,7 +996,6 @@ function applyLockedMemoryOperations(
       assertTargetWritable(write.cell.filePath)
       renameSync(write.tmp, write.cell.filePath)
       write.tmp = ''
-      replaced.push(write.target)
       lastKnown.set(write.cell.filePath, fingerprint(write.text))
     }
   } catch (error) {
