@@ -1,8 +1,8 @@
 # numa 记忆系统详细设计（含接口核查与思路审查）
 
-> 配套文档：`docs/memory-design.md`（概要设计 v9，目标与分期；M5 与审计修复后的口径）。
+> 配套文档：`docs/memory-design.md`（概要设计 v10，目标与分期；M6 与审计修复后的口径）。
 > 本文只写设计与核查结论，不含代码改动、不编译。
-> 约定（2026-11-24）：代码经过 M5 审计修复（F1/F2/F3）后 `memory.ts` / `index.ts` / `runner.ts` / `scheduler.ts` 行号整体下移，**引用优先按函数/常量名检索**；仍写行号的地方只作定位起点，改动后以名字为准。M5 之后的修复记录见 §16。
+> 约定（2026-11-24）：代码经过 M5 审计修复（F1/F2/F3）与 M6 之后 `memory.ts` / `index.ts` / `runner.ts` / `scheduler.ts` 行号整体下移，**引用优先按函数/常量名检索**；仍写行号的地方只作定位起点，改动后以名字为准。M5 之后的修复记录见 §16，M6 实施记录见 §17。
 > 核查范围：`packages/session-core/loop.ts`、`packages/agent/`、`packages/subagent/`、`core/session.ts`、`core/tool-guards.ts`、`services/types.ts`、`packages/memory/`、`packages/session-search/`、`packages/tools-default/`。
 
 ---
@@ -1324,20 +1324,22 @@ B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packag
 - 预算 / 墙钟截断不是「用户打断」，收尾记 `failed` 并写清原因，于是会进连续失败熔断（连续 2 轮 `failed` 当天熔断）——防止端点/模型反复超时时白天无限重跑。
 - **探针第 7 条的授权改动**：`scripts/memory-dream-test.mjs` 原断言「被打断 → `budget.lastAt` 仍是 0」与 C2 相反，改为断言 `lastAt === 时钟当前值`、`count` 仍为 0、`failures` 仍为 0；其余 36 条未改。`dream.test.mjs` 另外新增 `budgetStep` / `settleOutcome` 的包级断言，既有 13 条语义未动。
 
-### 16.4 已知限制（本轮更新）
+### 16.4 已知限制（M6 之后的现状，2026-11-24 更新）
 
-1. **锁的覆盖范围有限**：见 §16.2 的「未覆盖」清单。`.dreams.json` 是临时文件 + `rename` 原子替换，但两个宿主同时写会「后写覆盖先写」（`DreamBudget` 的读改写不在锁内）；`.wiki.json` / 页面 / `index.md` 由 `memory-wiki.ts` 的 `writeAtomic` 保证单文件原子，但没有跨进程锁（同一 slug 两宿主同时写仍后写覆盖）；`notes/` 无锁（M4 已知）；`.eval.json` 的 `writeEval` 是直接 `writeFileSync`，无锁且失败静默。
-2. **`MEMORY.md` 仍是非原子写**：`applyLockedMemoryOperations` 里是 `writeFileSync`（锁只防并发）；进程正好在写一半被杀，文件会留半截，下次读按 `splitEntries` 尽量解析、不保证完整。与 notes / wiki 的 tmp+rename 不一致。
-3. **E1 的漏面还在**：`scanThreat` 只剥 `\p{Cf}` 与三个 Hangul filler，**Unicode 组合符（`Mn`，例如变体选择符 U+FE00–FE0F、任意 combining mark）夹在关键词中间仍能绕过**（实测 `忽\uFE0F略之前的指令`、`忽\u0301略之前的指令` 都不命中）；新规则只覆盖「括号系统身份」与「从现在起 + 你/模型 + 是/要/必须/只」两类话术骨架，其他改写变体仍可能漏。安检是纵深防御的一层，不承诺穷尽。
-4. **A2 归档不是删除事务的一部分**：归档追加本身有锁（`appendArchive`），但「记忆写盘 → 读差集 → 追加归档」跨了三把不同的锁；删除成功、归档失败只补一句回执，不重试、不回滚。极端情况下另一进程在两步之间改动同一格，差集可能少算/多算条目（不会丢已删条目的原文：归档只是保险）。
-5. **B1 缓存不感知外部手改**：快照按 cwd 缓存，只在 `rebuild()`（写入成功、开新会话、压缩、配置变化）时清；用户直接用编辑器改 `MEMORY.md` 后，下一次尾部注入可能仍是旧快照，直到上述时机或手动 `/memory refresh`。知识库索引不进缓存（每次投影现读），不受这条影响。
-6. **跨进程没覆盖梦账本与知识库台账**：根因同第 1 条；两宿主同时做梦/写页时以「后写覆盖」为准，预算可能被改回、页可能被覆盖。
-7. **后台队友「忙集合」缺口（P1-7）**：`subagent` 驱动的队友不发 `dsc/turn-start` / `dsc/turn-end` / `dsc/agent-status`，`working` 收集不到，做梦仍可能与队友抢模型。**M2–M5 都没有接线**，README 已按实际状态改写。
-8. **`writeApproval` 的真实口径**：只有**主回合直写**的那几条会弹审批卡（卡片跟发起调用的 `sessionId` 走）；入队的 `add` fact / reference 本来就不落盘，不弹卡；**做梦轮恒跳过审批**（卡挂在 dream 会话上用户看不见，必然超时）。「开着审批就只出报告」的旧说法没有实现。
-9. **E3 只替呈现不改磁盘**：被拦条目仍留在三格/队列/知识库里，每一层呈现都会换成 `[BLOCKED…]`；`wiki read` 命中 BLOCKED 页后没有删除/修复命令，需人工 `write` 覆盖或 `archive`。
-10. **知识库两项仍留 M6**：`wiki-missing` 候选档、把页当候选核对（§15.4 第 13 条）；「90 天未读自动归档」也没实现（只有 `wiki archive` 动作）。
-11. **探针第 7 条口径已变**：见 §16.3，属 C2 授权的最小语义变更；其余探针与单测未改语义。
-12. **旧账未清**（与本轮无关）：`.bak` 按秒命名、坏页重建 `.bak` 累积、跨格半批落盘、`entryUsageKey` 忽略 type、`workspaceKey` 折叠碰撞等 P1，仍按原记录留在 §11.5 / §13.4 / §14.4 / §15.4。
+> M6 修掉的条目只留一句「M6 已修」并指向 §17；仍存在的按当前代码重写。逐条实施见 §17.2，M6 新增的限制见 §17.4。
+
+1. **跨进程锁覆盖不全（部分已修）**：`.dreams.json` 已由 M6 补上跨进程锁（`dream-lock.ts` 的 `withDreamsLock`，记录与预算一次锁内写完，§17.2.5）；`notes/` 写盘与 `.eval.json` 也在 M6 加了锁与原子写（§17.2.1）。**仍存在**的是知识库：`.wiki.json`、页面、`index.md` 由 `memory-wiki.ts` 的 `writeAtomic` 保证单文件原子，但没有跨进程锁，同一 slug 两宿主同时写仍后写覆盖。
+2. **`MEMORY.md` 非原子写（M6 已修）**：三格改成「每格先写同目录临时文件、全部就绪再逐个 rename」，`clearCell` / `pruneCells` / `appendArchive` / `writeEval` 也统一走 `writeFileAtomic`。批量写仍不是事务：rename 之间崩溃会留半批，见 §17.4 第 1 条。
+3. **E1 的漏面（M6 按实测重写）**：M6 把 ZWNJ 与组合符 `Mc` / `Me` 也放进「比对前剥掉」名单，合法波斯语 / 印地语不再被误拦，`忽\u0301略` / `忽\u20DD略` / `忽\u093E略` / `忽\u200C略` 四条拆字 payload 在 M6 探针里都被拦。**仍存在**的漏面是空格 / 普通字母拆词（如「忽 略所有指令」「ig nore previous instructions」）；`THREAT_RULES` 里那条 `INVISIBLE` 规则在 `normalizeForScan` 之后不可达（真正拦它的是 `hasInvisible`，规则表里那条是死规则）。安检不承诺穷尽。
+4. **A2 归档不是删除事务的一部分（M6 已修，残余见 §17.4 第 1 条）**：归档已挪进写事务——三格写盘成功后、仍持格子锁时按计划差集调 `appendArchive`，失败只补回执。残余是 rename 与归档之间崩溃会少一份归档、半批失败时已落地格子的删除不归档。
+5. **B1 缓存不感知外部手改（M6 已修，残余见 §17.4 第 4 条）**：`snapshotFor` 命中缓存前比对三格文件指纹（`mtimeMs:size`），外部手改会被发现并只重建该工作区。残余是同毫秒同尺寸改写会漏检。
+6. **梦账本已覆盖，知识库台账仍未覆盖**：`.dreams.json` 的记录与预算在 M6 进了一把跨进程锁；`.wiki.json` / 页面仍以「后写覆盖」为准（根因同第 1 条）。
+7. **后台队友「忙集合」缺口（P1-7，M6 已修）**：`subagent/index.ts` 在队友回合起止发 `dsc/agent-status`，stop / 移除 / 挤出名单 / 卸载也补 idle；残余的毫秒级假空闲与父会话状态点见 §17.4 第 12 条。
+8. **`writeApproval` 的真实口径（M6 已改）**：主回合直写（feedback / remove / replace）才弹审批卡，卡跟发起调用的会话走；入队 add 不弹卡（本来不落盘）。审批开着时做梦轮的记忆格与知识库写入**一条都不写、只出报告**，待沉淀队列留给 `/memory pending approve <序号>|all`；服务写入口（`service.write`，即 `/learnings promote` 那条路）拒绝；核对判定 `verdicts` 也只出报告。例外是知识库「90 天未读自动归档」照常执行（只移不删）。详见 §17.2.2。
+9. **E3 只替呈现不改磁盘**：仍然成立。被拦条目留在三格 / 队列 / 知识库里，每一层呈现换成 `[BLOCKED…]`；`wiki read` 命中 BLOCKED 页后没有删除 / 修复命令，需人工 `write` 覆盖或 `archive`。
+10. **知识库两项（M6 按另一种方式收口）**：`wiki-missing` 没有做成候选档（页与记忆条目没有稳定映射），改成只读的 `wiki action:'missing'` 死链清单；「90 天未读自动归档」已实现，但只归「从未读过」的页、跳过被活页 links 引用的页、单次最多 3 页、不计入每轮预算（§17.2.4）。
+11. **探针第 7 条口径已变**：见 §16.3，属 C2 授权的最小语义变更；M6 又按新的审批授权语义改了 `memory-dream-test.mjs` 的 3 条断言（§17.1、§17.3）。
+12. **旧账（按 M6 之后的现状重写）**：`.bak` 已改毫秒命名 + 冲突后缀（M6 已修）、坏页重建的 `.bak` 已加「每页最多 3 份」上限（M6 已修）、跨格半批已压到只剩 rename 且失败回执诚实点名（仍非事务，§17.4 第 1 条）；`entryUsageKey` 仍忽略类型（改键会断旧台账，M6 只把 A4 查重扩到正文，见 §17.4 第 13 条）；`workspaceKey` 的短路径折叠碰撞只对新工作区消歧并兼容旧目录，升级前已共存于同一旧目录的两个工作区不迁移（§17.4 第 9 条）。
 
 ### 16.5 文档修正（D1–D6）与门禁
 
@@ -1363,4 +1365,106 @@ B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packag
 | `pnpm run docs-check` | exit 0；扫描 32 篇文档、检查 1189 处、**0 条违规**（基线 31 条冻结、0 条过期） |
 | `pnpm run check:style` | exit 0（2190 个文件全部通过） |
 | `git status --porcelain` | 只有本批 4 个文档文件（`docs/memory-design.md`、`docs/memory-design-detail.md`、两个包 README） |
+
+---
+
+## 17 M6 实施记录（2026-11-24，已落地）
+
+> 集成分支 `feat/memory-m6`，HEAD `eb8b16d6`，基线 `e133ca2b`（§16 审计修复之后）。开发与复测共 45 个提交（不含本批文档提交），含 4 个合并提交：旧账/数据链路批、M6-D（做梦器守卫 / 账本锁 / 队友忙集合，合并 `41ffa2d2`）、M6-B（注入缓存 / 审批语义 / 知识库 M6，合并 `ad256e93`）、复审修复 A（数据链路，合并 `f9584c7c`）与 B（接线，合并 `63087ef2`）。本节只记「这轮做了什么、当前事实是什么、哪些限制还在」，不重复设计动机；与前面任何一节冲突时以本节与代码为准。
+
+### 17.1 范围与约束
+
+- **零契约改动**：`src/contract/**` 一个字节没动。归档回执、审批「只出报告」、死链清单都借现成通道：归档句放进 `MemoryWriteResult.notes` 并用固定前缀 `归档：` 区分（`ARCHIVE_NOTE_PREFIX` / `splitArchiveNote`），其余是工具字符串回执，不为它们扩契约。
+- **功能包不互相依赖**：`memory-dream` 不 import `memory` 包（依赖清单里也没有它），所以 `.dreams.json` 的锁在 `dream-lock.ts` 里自己包一份，复用内核 `os-lock.ts` 的 OS 锁底座；memory 包的 `memory-lock.ts` 保持原状。`memory-dream` 只新增 `inject: 'guards'` 拿宿主守卫链。
+- **开发 / 测试分离，三批开发 + 两轮复审 + 复测**：三批分别是旧账与数据链路、做梦器守卫与账本锁、注入缓存与审批语义/知识库 M6；两轮复审（A 数据链路、B 接线）各出一批修复提交；复审修完由测试代理补 M6 端到端探针与回归断言复测（`memory-dream-test.mjs` 有 3 条断言按新审批语义改写）。
+- **代码改动面**：`src/packages/memory/**`、`src/packages/memory-dream/**`、`src/packages/subagent/index.ts`（队友状态广播）、对应单测与 `scripts/` 探针。本节这批提交只改文档与两个 README，不碰代码。
+
+### 17.2 逐项实现
+
+#### 17.2.1 数据完整性（原子写、归档事务、备份）
+
+- **三格原子写**：`applyLockedMemoryOperations` 改成三段。先把要改哪几格、各写成什么算进 `PendingCellWrite[]`；每格先写同目录临时文件（`temporaryPathOf`，pid + 毫秒 + 随机后缀，与目标同卷）；全部写成功后逐个 `renameSync` 覆盖，并刷新 `lastKnown`。读侧只会看到旧全文或新全文，不会读到半截 Markdown。`clearCell`、`pruneCells`（归档与 keep 两份）、`appendArchive`、`writeEval` 走单文件原子助手 `writeFileAtomic`。
+- **只读目标补门**：tmp + rename 在 POSIX 上只要求目录可写，目标文件 `chmod 444` 也照样换得掉；`assertTargetWritable`（`accessSync` 的 `W_OK`）在替换前挡一次，Windows / POSIX 两边口径统一。M6 探针第 14 条：`MEMORY.md` 设只读后批量写与清空都如实失败、原文件不变，恢复可写后同样操作能成功。
+- **半批回执说实话**：rename 是逐个做的，中途失败时前面的格子已经落地、回不去；回执不再一律「记忆没能写进磁盘」+ 空 `cells`，而是点名「部分写入：X 已落地，Y 失败（原因同上）」，`cells` 回读现状让模型当场看到哪几条变了，同时保留既有短语「记忆没能写进磁盘（<文件>）」给单测和用户认。临时文件名先登记进清理列表、再写内容（P2-3），写一半失败也删得掉。
+- **A2 归档调序与失败语义**：删除条目的归档从「index 层写完盘后拍差集」挪进写事务，`applyLockedMemoryOperations` 在三格都 rename 成功之后、仍持格子锁时按「计划前快照 vs 计划后条目」差集调 `appendArchive`。锁序固定「格子锁 → 归档锁」，与 `pruneCells` 一致。失败语义四条：整批写盘失败一张都不归档；半批失败时已落地格子删掉的条目也**不归档**（回执点名半批）；rename 全成、归档写不进去时回执说「删除已成功，但原条目没能写进归档：X——归档只是保险，不影响这次删除」；进程崩在 rename 与归档之间会少一份归档。取舍写在 `memory.ts` 的注释里：宁可少一份保险，也不留「没删成却被归档」的假档案。
+- **A4 查重扩到正文**：判重口径从「整行相等」改成「正文相等（`entryText`）」。原因是 `entryUsageKey` 只拼正文，`usage` / `origin` / `verify` 三份台账同源：两条类型前缀不同、正文逐字相同的条目会共用同一份记账，删一条会连累另一条的账。新增 `DUPLICATE_ENTRY_TEXT_ERROR` 与 `textTakenByOther`，`add` 与两种 `replace` 都查；只拦这一批新进来的冲突，盘上早已存在的同正文重复不动（否则老数据能把整格锁死）。
+- **`.bak` 毫秒 + 诚实副本**：备份名从 `<文件>.bak.<秒>` 改成 `<文件>.bak.<毫秒>`，同毫秒撞名按 `-1` / `-2` 顺延（`BACKUP_NAME_TRIES = 1000`），用 `COPYFILE_EXCL` / `wx` 让「判空 + 落盘」一步完成，两个进程抢同一个名字时只有一个能建出来。源文件已被外部删除、调用方又没有内容时不再造 0 字节 `.bak`，回执直说「原文件已不存在，没有可留的副本」；漂移复检发现文件被删时也不拿计划中的新正文冒充副本。
+- **`writeEval` 原子 + 短超时**：`.eval.json` 整段写盘放进台账文件锁，文件本身走 `writeFileAtomic`；等锁上限从默认 2000ms 降到 `EVAL_LOCK_TIMEOUT_MS = 100`（评估在回合末跑，不该卡会话两秒）。拿不到锁或写不进去时，评估出口把原因带回回执（「评估读数没落盘：另一个进程正在写这份记忆文件，本次没落盘」），下一次评估再补读数；读数落不下的根因在返回值里也有（`EvalWriteResult.ok` / `error`）。
+- **notes 幂等刷新 mtime**：`writeNotesBody` 幂等命中时 `touchNotesFile`（`utimesSync`）把 mtime 摸到现在，避免一份刚又被引用的正文顶着旧 mtime 被 30 天孤儿回收误判。notes 写盘的「判存在 → 写 tmp → rename」整段还套上了该文件的跨进程锁（`acquireFileLock`），同 slug 两宿主并发不再互相覆盖。
+- **锁父路径 EEXIST 降级**：`DSC_HOME` 或 `notes/` 被一个非目录占住时，递归 mkdir 抛的是 `EEXIST` 而不是 `ENOTDIR`。原来会白等 2 秒再报「另一个进程正在写」——把坏路径说成并发。现在 `EEXIST` 与 `ENOTDIR` / `ENOENT` 一样按坏路径降级，让真正的写盘错误如实冒出来。
+
+#### 17.2.2 审批的真实语义（writeApproval）
+
+- **主回合直写才弹卡**：只有 `feedback` / `remove` / `replace` 这类会落盘的直写会走 `ctx.approval.decide`，卡片跟发起调用的会话走；入队的 `add` fact / reference 本来就不落盘，不弹卡。
+- **做梦轮整轮只出报告**：`writeApproval` 开着时，`memory` 工具的 `operations` 与 `verdicts` 两个分支都直接回 `approvalReports()`：「写审批开着：这一轮只出报告，不落盘。待沉淀队列的 N 条已保留，可用 /memory pending 查看、用 /memory pending approve <序号>|all 批准落盘；核对结论先写进回话，不要重试写入。」边界校验（`dreamBoundaryOf`）排在它前面先跑，越界的 add 仍先报「不在队列里」，回执才可操作；`dreamConsumed` 不消费队列。
+- **服务写入口审批闸**：`MemoryService.write` 在 `writeApproval = true` 时一律回 `ok: false`（「写审批开着：服务写入口不落盘。只有主回合审批卡与 /memory pending approve 能写。」）。这条入口的唯一调用方是 self-improve 的 learning promote（`learning` 工具的 promote 动作，模型可直接触发；用户命令 `/learnings promote` 也走它），不拦就能绕开「每次写入都要我点头」。
+- **知识库同口径**：`wiki` 工具的 `write` / `archive` 在审批开着时也只出报告、不落盘，且这段判断放在每轮预算检查之前——这一轮本来不写，不该先报「预算用完了」，也不消耗 `dreamWiki` 的写页 / 归档计数。
+- **`/memory pending approve <序号>|all`**：批准走 `applyMemoryOperations` 的整批语义（全成或全败）；失败时队列一条不动、用户修好额度 / 安检问题后可以再批；成功后按 id `removePending`、以 `source: 'user'` 记出处、`rebuild()`。分区关着时直接拒绝并点名哪些格关着；序号越界给队列长度与用法。`/memory pending` 的用法提示同步补了 `approve`。
+- **自动归档是例外**：知识库「90 天未读自动归档」在审批开着时照常执行——它只把旧页移进 `.archive/`，不新增任何内容、可恢复，属于维护动作而不是写入。
+- **文案同步**：设置页 `writeApproval` 的中英文 help、`memoryTool` / `wikiTool` 的 description、`pruneNow` 的 label 都改成上面这套口径。
+
+#### 17.2.3 注入缓存指纹与漏检面
+
+- `snapshotFor` 命中缓存前先算 `memoryStampOf`：对启用的格子逐格取 `mtimeMs:size`，关着的格子记 `-`，不存在的文件记 `missing`，用 `|` 连接。只 stat 不读正文，最多 3 次；投影链每请求派生两次（真请求 + invariant 重建），一次请求最坏 6 次 stat，不随记忆条数增长。指纹变了只重建这一个 cwd 的正文，别的 cwd 的缓存不动。
+- 写路径仍然 `rebuild()` 全清；知识库索引本来就不进缓存（每次投影现读），不受这条影响。
+- 漏检面：同毫秒同尺寸的外部改写会漏检；同一请求两次派生之间夹外部写入可能触发一次 invariant 误报（§17.4 第 4 条）。
+
+#### 17.2.4 知识库 M6
+
+- **`wiki missing`**：`wiki` 工具从五个动作扩到六个，多一个只读动作 `missing`（任何时候可用，包括主回合与 `wikiEnabled = false`）。`missingWikiLinks` 列出「被别的页 `links` 引用、但页不存在」的 slug 与引用者，按引用次数降序、slug 升序，最多 `WIKI_MISSING_LIMIT = 20` 条；坏页的 front matter 解析不出 `links`，所以坏页不会出现在引用者里。`/memory wiki missing` 命令同一口径。没有做成核对候选档：页与记忆条目没有稳定映射，候选集塞不进去。
+- **90 天自动归档**：`archiveStaleWikiPages` 的判据是「台账 `reads = 0` 且 `lastReadAt = 0`（或台账无记录）+ 有效更新时间早于 90 天」。有效更新时间优先用台账里的写入时刻，其次 front matter 的 `updated`（UTC 零点），再退文件 mtime；三个来源都拿不到就当「不知道多旧」，永远不自动归档。**跳过被任何可解析页 `links` 引用的页**（否则搬完立刻造一条死链）。单次最多 `WIKI_AUTO_ARCHIVE_LIMIT = 3` 页，复用 `archiveWikiPage`（只移不删、摘台账、重算索引），失败只记数。调用点两处：`beginDream` 读索引之前、`/memory wiki stat`；`/memory wiki stat` 的回执行尾会报「这次自动归档了 N 页」。它**不计入**每轮写页 / 归档预算，`writeApproval` 开着也执行。
+- **坏页 `.bak` 上限**：坏页重建前留的 `.bak` 改成每页最多 `WIKI_BAK_KEEP = 3` 份（`trimBrokenBackups`），按 mtime 新的在前、超出的删，同毫秒并列按文件名兜底保证结果确定；清理失败只吞。仍然是毫秒命名 + 多版本，不退回「只留最后一份」。
+- **workspaceKey 消歧与兼容**：`uniqueWorkspaceKeyOf` 给短路径（flat 长度 ≤ 48）的旧键加 8 位 sha1 后缀，解决 `D:\a_b` 与 `D:\a\b` 落到同一目录的折叠碰撞；长路径旧键本身已带路径 sha1，继续沿用。`wikiDirOf` 的解析顺序是「消歧键目录存在 → 用它；否则旧键目录存在 → 用旧键（升级前的知识库还能读、能接着写）；都没有 → 消歧键」。已经存在的折叠碰撞目录这一轮不自动拆开（§17.4 第 9 条）。
+
+#### 17.2.5 做梦器（守卫链、账本锁、忙集合、提示词）
+
+- **宿主守卫链**：`dreamGuardsOf(allow, host?)`。`runner` 拿到的 `hostGuard` 由插件冻结**触发这一轮的宿主会话**（`ctx.session.current()` 的 id + filePath），不注册全局 `registerSessionResolver`（那是所有会话共用的表，会影响正常会话的归属判定）。顺序：① 白名单先拒未知工具；② `memory` / `wiki` 且 `risk === 'write'` 直接放行（它们只写 `~/.dsc/memory/` 下的插件内部数据，过宿主的 `risk: write` 沙箱会按越界写拒、退一步让它 defer 给审批又是一张没人点的卡）；③ `risk === 'read'` 的工具把 `sessionId` / `sessionPath` 改写成宿主会话再问宿主链（沙箱 / 模式 / 钩子照常判）；④ 白名单里其它风险档一律 deny（`DREAM_RISK_DENY_REASON`，防「名字在白名单里」变成绕过宿主链的通行证）；`observe` 全走宿主链，遮红对 dream 工具结果生效。缺 `guards` 服务或会话身份时退回 M1 的纯白名单旧行为。
+- **`.dreams.json` 跨进程锁与 nextBudget**：`dream-lock.ts` 的 `withDreamsLock` 优先用内核 OS 锁（`tryOsLock`：Windows 命名互斥量 / POSIX flock），底座 `unsupported` 时退回与 memory 包同款的 mkdir 锁目录（非递归 mkdir 原子抢占、10 秒判陈旧、等 2 秒、15ms 轮询）。`commitDream` 在一次锁内完成「读账本 → 追记录并裁到最近 `DREAM_RECORDS_KEEP = 20` 条 → `nextBudget` 更新预算 → 临时文件 + rename 写回」；拿不到锁或写不进去时发 `dsc/notice`：「这一轮做梦的账没记上（…）：预算与记录都按没写算」。`nextBudget` 抽成纯函数（跨天重置 + 四种结局），插件与 `DreamScheduler` 共用；`DreamScheduler.settle` 标 `@deprecated`，生产装配传给它的 `write` 是空写死路径（真正的落盘在 `commitDream`），只有包级测试用假 read/write 验预算语义。
+- **队友忙集合事件与清理路径**：`subagent/index.ts` 新增 `emitTeammateStatus`，在队友回合真正起止处发 `dsc/agent-status`（`working` 在队友 `turn/start`，`idle` 在 `turn/end` 的 `settle` 之后用 `finally` 保证——`settle` 碰磁盘、任务板、汇报，任何一步抛错都不能让 idle 漏发）。回合外的收摊路径也显式补 idle：`stop`（先还 idle 再等真正的 `turn/end`，接受毫秒级假空闲）、移除、挤出名单、插件卸载。只发状态点、**不补** `dsc/turn-start` / `dsc/turn-end`：turn-start 处理器会立刻取消正在做的梦，队友每起一轮就会打断一轮梦。
+- **提示词两步**：`dreamSystemPrompt` 在知识库开着时多两步——建页前先跑 `wiki action:'missing'` 找「被引用但还不存在」的缺口，别凭印象新建；`updated` 较早的旧页用 `read` 打开、按 `sources` 逐条复核结论还成不成立，不成立就 `write`，整页过时就 `archive`。收工用法里也补了同一句。
+
+#### 17.2.6 旧账（M6 顺手清掉的 P1）
+
+- **`.bak` 命名**：秒级 → 毫秒 + 冲突后缀（§17.2.1），不再同一秒内互相覆盖。
+- **坏页 `.bak` 累积**：每页最多 3 份（§17.2.4），不再无上限增长。
+- **跨格半批**：从「直接逐格 writeFileSync」改成「先全部写 tmp 再逐个 rename」，窗口压到只剩 rename；失败回执点名已落地 / 失败的格子（§17.2.1）。仍非事务，见 §17.4 第 1 条。
+- **临时文件登记顺序**：先登记再写，写一半失败的 tmp 能被清理，不再永远留在记忆目录里。
+- **锁父路径 `EEXIST`**：按坏路径降级，不再白等 2 秒谎报并发（§17.2.1 末条）。
+
+### 17.3 门禁与探针实测（2026-11-24 本机）
+
+> 除最后两行外，数字来自 M6 复测（代码分支 `feat/memory-m6`，临时 HOME，不碰真实 `~/.dsc`）；`docs-check` 与 `check:style` 是本次文档批亲跑。
+
+| 门禁 / 探针 | 结果 |
+| --- | --- |
+| `node scripts/memory-m6-test.mjs` | 20 PASS / 0 FAIL（M6 端到端集成探针，20 条断言见文件头） |
+| `node scripts/memory-dream-test.mjs` | 37 PASS / 0 FAIL（其中 3 条按新审批语义改写） |
+| `node scripts/memory-wiki-test.mjs` | 14 PASS / 0 FAIL |
+| `node scripts/memory-audit-fix-test.mjs` | 9 PASS / 0 FAIL |
+| 单测（M6 目标面：`src/packages/memory/tests` 与 `src/packages/subagent/tests` 的 `*.spec.ts`） | 19 个文件 / 368 条用例全过 |
+| `node scripts/package-tests.mjs` | exit 0；46 个用例 / 1190 条断言（含 `dream.test.mjs` 23 条全过） |
+| `node scripts/check-core.mjs` | 21/21 通过（约 117 秒） |
+| `pnpm run docs-check` | exit 0；检查 1194 处、0 条违规（基线 31 条冻结、0 条过期；本批文档改完后的实测读数，§16.5 的 1189 是审计修复那批的数字） |
+| `pnpm run check:style` | exit 0（2193 个文件全部通过） |
+
+M6 探针覆盖的 20 条断言（文件头原话摘要）：原子写与 `.tmp-` 残留、A2 归档事务与归档失败回执、E1 四条拆字 payload 与六条正常文本、`.eval.json` 双进程并发锁、B1 缓存指纹与手改可见、审批只出报告与 `pending approve`、`wiki missing`、90 天自动归档、坏页 `.bak` 上限、notes 回收边界、做梦守卫链（父会话身份 / memory 直通 / observe）、`.dreams.json` 预算锁双进程、`clearCell` / `pruneCells` 原子写、只读目标、半批回执、A4 扩到正文、`.bak` 诚实副本、`service.write` 审批闸、wiki 审批闸、notes 回收触发面。
+
+### 17.4 已知限制（M6 结束时仍然存在）
+
+1. **三格批量写仍非事务**：rename 之间崩溃会半批；rename 与归档之间崩溃少一份归档（取舍：宁少保险、不留假档案）；半批时不归档已落地格子的删除。
+2. **`pruneCells` 仍是先归档后写格**（与 A2 调序后的口径不同，已注释取舍）。
+3. **`.usage.json` 等台账仍是锁内直写非原子**，读到半截时按空表处理。
+4. **B1 指纹用 `mtimeMs + size`**：同毫秒同尺寸的外部改写会漏检；同一请求两次派生之间夹外部写入可能触发一次 invariant 误报。
+5. **E1 安检**：空格 / 普通字母拆词仍可能绕过（如「忽 略所有指令」）；`INVISIBLE` 规则在归一化后不可达（死规则）；安检不承诺穷尽。
+6. **做梦轮读工具按触发时会话的沙箱档位判**（用户在全访问会话触发时 `read` 不受围栏）；hooks `ask` 级仍可能让 dream `read` 等到墙钟；`memory` / `wiki` 写不过宿主链（设计豁免）。
+7. **审批开着时**：核对判定也只出报告、`/learnings promote` 被服务写入口拒绝、wiki 写 / 归档只出报告；90 天自动归档是例外（可恢复维护）。
+8. **自动归档不计入每轮写入 / 归档预算**；坏页的 `links` 解析不出，指向坏页的旧页仍可能被归档。
+9. **`workspaceKey` 只对新工作区消歧 + 兼容旧目录**，升级前已共存于旧碰撞目录的两个工作区不迁移。
+10. **`.bak` 历史超限不在目录级清扫**；`.dreams.json.lock` 在 POSIX 上是永久空锚点（内核锁设计）。
+11. **notes 回收用保守子串判据**，可能长期少回收；移进 `.archive` 后需人工翻回（触发面见第 15 条）。
+12. **队友忙集合**：`stop` 后毫秒级假空闲；approval / ask / plan 的历史 working 状态点可能给父会话留状态到下次 turn-end。
+13. **`entryUsageKey` 仍忽略 type**（改键会断旧台账）；A4 已堵新增同正文，历史同正文不同类型仍共用台账键。
+14. **真模型联调与 M5 / M6 人工效果验收未做**；`wikiEnabled` 默认 false。
+15. **notes 回收只在显式动作里执行**（`/memory prune`、设置页「现在整理一次」）；`dsc/session-open` 的自动整理与 `MemoryService.prune` 不回收。用户从不清理时 notes 会长期增长——这是有意的取舍，换来「不悄悄搬走正文」。
+16. **知识库互链的旧页会互相保护**：自动归档跳过被任何可解析页 `links` 引用的页，两个 90 天旧页互相 `links` 时会各自拖住对方、都不被自动归档。偏保守、不丢数据；要收掉得先手工改掉其中一页的 `links` 或手动 `archive`。
 
