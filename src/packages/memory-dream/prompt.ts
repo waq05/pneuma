@@ -15,7 +15,7 @@
  *
  * @module dsc/plugins/memory-dream/prompt
  */
-import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
+import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, DreamWikiView, MemoryTarget, MemoryType } from '@pneuma/runtime/contract.js'
 
 /** 各格在提示词里的叫法（工具参数仍用 global / user / workspace 原名）。 */
 const TARGET_LABELS: Record<MemoryTarget, string> = {
@@ -87,6 +87,18 @@ function renderPending(items: readonly DreamPendingView[]): string {
 }
 
 /**
+ * 知识库索引（M5）：一行一页，直接来自 `readWikiIndexLines` 的口径
+ * （`- <slug> —— <summary>（N 源，用过 M 次）`）。
+ *
+ * 空索引要**明说**「还没有页面」：留一段空白会让模型以为「索引没给 = 不用建」，
+ * 而恰恰是空库时最该建第一批页。
+ */
+function renderWikiIndex(wiki: DreamWikiView): string {
+  if (wiki.index.length === 0) return '（还没有知识库页面。）'
+  return wiki.index.join('\n')
+}
+
+/**
  * 做梦轮的系统提示。
  *
  * @param brief - 开工时拿到的现场快照（`beginDream` 的返回）。
@@ -109,26 +121,44 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
     '这些是主回合排队、等你在做梦时落盘的事实：用 memory 的 add 一条一条写进对应格子；',
     '写不下就留着，下一轮还会给你（队列里没写的不会丢，也不会因为额度满就跳过）。',
     renderPending(brief.pending ?? []),
+    // M5：知识库只在这一轮真的开着时才渲染（`brief.wiki` 缺席 = 设置里关着，整段不出现）。
+    ...(brief.wiki?.enabled === true
+      ? [
+          '',
+          '【知识库索引】',
+          '这些是已经建好的跨来源页面（这里只有索引，看细节用 wiki 的 read）：',
+          renderWikiIndex(brief.wiki),
+        ]
+      : []),
     '',
     '【规矩】',
-    '1. 工具只用 memory、session_search、read、grep（别的调用会被拒）。',
+    `1. 工具只用 memory、session_search、read、grep${brief.wiki?.enabled === true ? '、wiki' : ''}（别的调用会被拒）。`,
     '2. 核对：对【核对候选】里每一条用 memory 的 verdicts 给一个结论——confirmed（原样成立）、',
     '   corrected（给新正文 content 与 quote：quote 是你查到的原文片段（transcript / 代码 / 工单），',
     '   必须出现在 content 里）、dropped（不成立，删掉进归档）。',
     '   定位用整条候选正文最稳；同一条正文在多个格子出现时，带上 target 指明哪一格。',
     '3. 降级：候选里标「可降级成指针」的，用 verdicts 的 corrected 改写成一行',
     '   `详见 notes/<文件名>.md —— <摘要>`；<摘要> 必须原样取自这条正文（子串），quote 填同一句摘要；',
-    '   旧正文会自动搬进 notes/，正文随时可以用 read 打开。别自己写文件，也别用 wiki/（M5 才有）。',
+    '   旧正文会自动搬进 notes/，正文随时可以用 read 打开。别自己写文件（建知识库页只能用 wiki 的 write）。',
     '4. 落盘队列：add 只准新增上面【待沉淀队列】里的事实（一条 add 对一条，格子和类型要对）。',
     '5. 别的 replace / remove 只准动【核对候选】里的条目，越界会被拒。',
     '6. 额度写满整批拒；没有该做的事立刻收工。',
+    ...(brief.wiki?.enabled === true
+      ? [
+          '7. 知识库：只把「跨 ≥2 个来源才拼得出的结论」建页；sources 写文件路径（≥2 个不同来源），',
+          '   links 只连已存在的页；正文 ≤8 KB、写结论与出处，别抄原文；每轮写页数有硬预算，超了会被拒。',
+          '8. 知识库已有同主题页就 write 覆盖更新，别建同义页；确实没用的 archive（只移不删）。',
+          '   主回合不能写库，别试权限之外的调用，该收工就收工。',
+        ]
+      : []),
     '',
-    '【这一轮的活：回顾 → 核对判定 → 消化队列 → 额度紧时降级】',
+    '【这一轮的活：回顾 → 核对判定 → 消化队列 → 额度紧时降级 → 建/维护知识库】',
     '- 回顾：先用 session_search / read / grep 查支持某条候选的原始依据，确认它还成立。',
     '- 核对判定：每条候选给一个结论；confirmed 不改盘，纠正（改正文）与删除都算判错后的处理。',
     '- 消化队列：把【待沉淀队列】里的事实一条 add 对一条写进对应格子。',
     '- 额度紧时降级：格子快到上限、候选里标「可降级成指针」的，按第 3 条改写成指针行。',
     '- 抽象与补料并进核对：几条同一件事的零碎事实合并成一条，缺关键前提或出处的用 corrected 补全。',
+    '- 建/维护知识库：先核对、后建库（知识库关着就跳过这一步）；把跨来源的结论写成页，库里的页要能指回来源。',
     '',
     '收工时用一句话说明：动了哪几条、为什么；一条都没动就直说「这一轮没东西可做」。',
   ].join('\n')
@@ -141,5 +171,5 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
  * 只管「你是谁、有什么」，两者分开以后换做法不用动消息流。
  */
 export function dreamPrompt(): string {
-  return '现在开始这一轮做梦。按系统提示里的顺序做：回顾 → 核对判定 → 消化队列 → 额度紧时降级；没有真正该做的就直接说「这一轮没东西可做」收工，别硬改。'
+  return '现在开始这一轮做梦。按系统提示里的顺序做：回顾 → 核对判定 → 消化队列 → 额度紧时降级 → 建/维护知识库（库关着就跳过）；没有真正该做的就直接说「这一轮没东西可做」收工，别硬改。'
 }

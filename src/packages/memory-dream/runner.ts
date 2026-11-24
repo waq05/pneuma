@@ -40,28 +40,34 @@ export const DREAM_SESSION_FILES_KEEP = 30
 const LOCK_SUFFIX = '.lock'
 
 /**
- * 做梦轮允许模型用的工具名。
+ * 做梦轮允许模型用的**基础**工具名。
  *
- * 不含 `wiki`：知识库工具到 M5 才有，现在写进来只是让工具目录与守卫名单对不上。
- * M5 加工具时和提示词一起补。
+ * M5 起 `wiki` 在知识库开着（`brief.wiki?.enabled === true`）时才临时加进这一轮的白名单：
+ * 工具集合与守卫必须同一份（{@link dreamGuardsOf}），否则模型能看见却不能用、或能用却
+ * 被守卫拒。这一份常量保持四件不变——既有探针/测试引用它时行为不变。
  */
 const DREAM_TOOL_ALLOW = new Set(['memory', 'session_search', 'read', 'grep'])
 
 /**
- * 做梦守卫：只放行白名单，其余当场拒。
+ * 做梦守卫：只放行 `allow` 里的工具，其余当场拒。
  *
  * 为什么在守卫里再拦一道、而 `tools()` 已经过滤过：模型可以凭空喊一个没给它的工具名
  * （照历史习惯），不拦就会真的去执行。`observe` 原样返回——做梦结果不回显给用户，
  * 没有遮红的需要。
+ *
+ * 为什么做成工厂：M5 的白名单每轮现算（知识库开着才多一个 `wiki`），守卫必须与
+ * `tools()` 用同一份集合，拒绝理由里的名单也跟着这一轮实际可用工具走。
  */
-const dreamGuards: ToolGuardChain = {
-  async gate({ toolName }) {
-    if (DREAM_TOOL_ALLOW.has(toolName)) return { action: 'pass' }
-    return { action: 'deny', reason: `做梦轮只用 ${[...DREAM_TOOL_ALLOW].join('、')}，不用 ${toolName}` }
-  },
-  observe(_toolName, text) {
-    return text
-  },
+export function dreamGuardsOf(allow: ReadonlySet<string>): ToolGuardChain {
+  return {
+    async gate({ toolName }) {
+      if (allow.has(toolName)) return { action: 'pass' }
+      return { action: 'deny', reason: `做梦轮只用 ${[...allow].join('、')}，不用 ${toolName}` }
+    },
+    observe(_toolName, text) {
+      return text
+    },
+  }
 }
 
 /** 做梦器要用到的服务面：只取真用到的几个方法（不把整个 Context 塞进来）。 */
@@ -218,7 +224,14 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
      * 跑完，那一刻 `session.close()` 会和还在跑的收尾动作抢状态。真正的结算点是 `onIdle`。
      */
     let endReason: 'completed' | 'aborted' | 'error' | null = null
-    const tools = (): ToolEntry[] => deps.services.tools.list().filter((tool) => DREAM_TOOL_ALLOW.has(tool.name))
+    /**
+     * 这一轮的白名单与工具投影：知识库开着才多一个 `wiki`（M5）。
+     *
+     * 两个地方必须用同一份 `allow`：`tools()` 决定模型看得见什么，`guards` 决定它真喊
+     * 出来时放不放行。分开算的话，要么模型看见却不能用（烧一轮），要么能用却没列出来。
+     */
+    const allow: ReadonlySet<string> = brief.wiki?.enabled === true ? new Set([...DREAM_TOOL_ALLOW, 'wiki']) : DREAM_TOOL_ALLOW
+    const tools = (): ToolEntry[] => deps.services.tools.list().filter((tool) => allow.has(tool.name))
     // 每来一次 usage 自增请求数；到预算就打断。打断后循环走 `aborted` 收尾，
     // 这一轮按「被打断」记账（不计失败）。
     const cancel = (): void => {
@@ -236,7 +249,7 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
         systemPrompt: () => ({ text: dreamSystemPrompt(brief), sections: [] }),
         // 只看白名单：`tools.list()` 是全量注册表，这里手动投影（不走 visible()）。
         tools,
-        guards: dreamGuards,
+        guards: dreamGuardsOf(allow),
         emit: (event: CoreEvent) => {
           if (event.type === 'usage') {
             record.requests += 1
