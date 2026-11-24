@@ -772,6 +772,24 @@ function backupBrokenPage(file: string, raw: string): string {
   }
 }
 
+/** 大小写不敏感文件系统上，找与 slug 仅大小写不同的已有页文件名（S3 回执点明用）。 */
+function caseClashOf(cwd: string, slug: string): string {
+  let names: string[]
+  try {
+    names = readdirSync(wikiDirOf(cwd))
+  } catch {
+    return ''
+  }
+  const lowered = slug.toLowerCase()
+  for (const name of names) {
+    if (!name.endsWith('.md')) continue
+    const stem = name.slice(0, -'.md'.length)
+    if (stem === slug) continue
+    if (stem.toLowerCase() === lowered) return stem
+  }
+  return ''
+}
+
 /**
  * 写一页（新建或覆盖）。
  *
@@ -854,9 +872,13 @@ export function writeWikiPage(
     } else {
       const known = ledger.entries[page.slug]
       if (known === undefined) {
+        // S3：大小写不敏感的文件系统（Windows/macOS）上 `Page.md` 与 slug `page` 命中同一个
+        // 文件，只说「台账里没有记录」会让模型去 read 一个 slug 对不上的页，白烧一轮。
+        const clash = caseClashOf(cwd, page.slug)
+        const why = clash === '' ? '（可能是手动放进去的）' : `（磁盘上已有大小写不同的同名页 wiki/${clash}.md，slug 请与它保持一致）`
         return {
           ok: false,
-          error: `wiki/${page.slug}.md 在磁盘上有，但台账里没有它的记录（可能是手动放进去的）。先 wiki read 一次再改`,
+          error: `wiki/${page.slug}.md 在磁盘上有，但台账里没有它的记录${why}。先 wiki read 一次再改`,
           notes: '',
         }
       }
@@ -880,7 +902,8 @@ export function writeWikiPage(
       ok: false,
       error:
         `已经 ${String(scanned.pages.length)} 页 / ${kbText(sumOf(scanned.pages))} KB（上限 ` +
-        `${String(maxPages)} 页 / ${kbText(totalBytes)} KB），先合并或归档。` +
+        `${String(maxPages)} 页 / ${kbText(totalBytes)} KB），先合并或归档；` +
+        `页数已经超了就先 archive 到上限以下再来改。` +
         `这一页写进去会到 ${String(nextPages)} 页 / ${kbText(nextBytes)} KB。${hint}`,
       notes: '',
     }
