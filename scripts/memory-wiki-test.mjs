@@ -31,6 +31,9 @@
  *      重复归档 / 不存在各有回执；
  *  10. W6 指针降级：页不存在 → 主回合 `replace` 仍拒（回执「还不存在」、盘上一个字节不变）；
  *      先建页再降级 → 成功、格子里换成指针行、wiki 页字节不变、旧正文逐字进 `notes/<slug>.md`；
+ *      ③ 大小写不一致的 wiki 指针（`3c58f1d5` 收测试 P3）：大小写不敏感 FS 上写 `CasePage`
+ *      后降级成 `详见 wiki/casepage.md` 必须被拒、记忆/notes 不变、`CasePage` 仍可读；敏感 FS
+ *      上两个 slug 各自合法、两页并存互不覆盖；
  *  11. W1 附带回归（M5-B 审查 M1）：总开关 `enabled=false` 而 `wikiEnabled=true` 时，尾部投影
  *      仍为空、`wiki` 工具回「长期记忆现在是关着的」——总开关语义不能被知识库旁路；
  *  12. W2/W3 附带回归（审查 M2/S8）：索引超 `wikiInjectLines` 时尾部保留「（还有 N 页没列）」
@@ -923,8 +926,8 @@ function demoteScene() {
   return { summary, longBody, filler, longType, stored, used, limit }
 }
 
-// 10. 指针降级两路
-await assertion(10, 'W6 指针降级：页不存在 → 主回合 replace 仍拒（回执「还不存在」、盘上不变）；先建页再降级 → 成功、指针落地、wiki 页字节不变、旧正文逐字进 notes/<slug>.md', async () => {
+// 10. 指针降级两路（+ ③ P3：大小写不一致的指针）
+await assertion(10, 'W6 指针降级：页不存在 → 主回合 replace 仍拒（回执「还不存在」、盘上不变）；先建页再降级 → 成功、指针落地、wiki 页字节不变、旧正文逐字进 notes/<slug>.md；大小写不一致的 wiki 指针（P3）在大小写不敏感 FS 上被拒且不产生死指针', async () => {
   resetHome()
   const plan = demoteScene()
   const scene = await mountMemoryScene({ config: { workspaceLimit: plan.limit, wikiEnabled: true } })
@@ -988,7 +991,91 @@ await assertion(10, 'W6 指针降级：页不存在 → 主回合 replace 仍拒
     assert.equal(readFileOrNull(notesPath), `${plan.longBody}\n`, '旧正文应逐字写进 notes/<slug>.md（落盘带一个结尾换行）')
     const notes = notesSnapshot()
     assert.deepEqual(Object.keys(notes ?? {}), [`${wikiSlug}.md`], `notes 目录应只有这一份备份，实际 ${JSON.stringify(Object.keys(notes ?? {}))}`)
-    return `页面不存在→「${missingOut.split('\n')[0].slice(0, 80)}」，盘上不变；建页后→「${out.split('\n')[0].slice(0, 80)}」，格子只剩指针、wiki 页字节不变、notes 逐字=${String(plan.longBody.length)} 字`
+    // ③ 大小写不一致的 wiki 指针（收 `3c58f1d5` 的 P3）：判存在改成 `hasWikiPage`（与
+    //    `wiki read` 同口径：文件名与页内 slug 完全一致、front matter 能解析），不再用
+    //    `existsSync`。现场重来一场：页面经**真工具**（做梦轮 `wiki write`）建，再在主回合降级。
+    let p3Detail = ''
+    resetHome()
+    const casePlan = demoteScene()
+    const caseScene = await mountMemoryScene({ config: { workspaceLimit: casePlan.limit, wikiEnabled: true } })
+    try {
+      const caseSeeded = caseScene.service.write(
+        [
+          { target: 'workspace', action: 'add', type: casePlan.longType, content: casePlan.longBody },
+          { target: 'workspace', action: 'add', type: 'fact', content: casePlan.filler },
+        ],
+        workspace,
+      )
+      assert.equal(caseSeeded.ok, true, `P3：降级现场两条种子应写入成功，实际 ${JSON.stringify(caseSeeded)}`)
+      const caseRound = await runDreamRound(caseScene, {
+        behavior: stepsThenFinal([
+          toolStep('w6-p3-write', 'wiki', {
+            action: 'write',
+            ...pageInput('CasePage', { title: '大小写页', summary: '大小写不一致的指针探测', body: '大写页的正文，不该被降级改动。' }),
+          }),
+        ]),
+      })
+      assert.ok(toolRowOf(caseRound.rows, 'w6-p3-write').includes('已写页'), 'P3：CasePage 应经真 wiki 工具建页成功')
+      const upperPath = wikiLib.wikiFileOf(workspace, 'CasePage')
+      const upperBefore = readFileSync(upperPath, 'utf8')
+      assert.equal(wikiLib.hasWikiPage(workspace, 'CasePage'), true, 'P3：`hasWikiPage` 对精确 slug 应判存在')
+      // 探测文件系统大小写口径：大写页已存在时，按小写路径能不能摸到同一个文件。
+      const caseInsensitive = existsSync(wikiLib.wikiFileOf(workspace, 'casepage'))
+      const p3Before = {
+        workspace: readFileOrNull(memoryLib.memoryFileOf('workspace', workspace)),
+        notes: notesSnapshot(),
+      }
+      const p3Pointer = `详见 wiki/casepage.md —— ${casePlan.summary}`
+      const p3Out = String(
+        await caseScene.callMemory(
+          { target: 'workspace', action: 'replace', old_text: casePlan.longBody, content: p3Pointer },
+          'probe-w6-p3',
+        ),
+      )
+      assert.equal(p3Out.includes('已更新'), false, `P3：大小写不一致的指针不该放行成死指针，实际「${p3Out.slice(0, 200)}」`)
+      assert.match(p3Out, /还不存在/u, `P3：拒收回执应说「还不存在」，实际「${p3Out.slice(0, 240)}」`)
+      assert.equal(
+        readFileOrNull(memoryLib.memoryFileOf('workspace', workspace)),
+        p3Before.workspace,
+        'P3：被拒后记忆文件应逐字不变',
+      )
+      assert.deepEqual(notesSnapshot(), p3Before.notes, 'P3：被拒后 notes 目录不该有变化')
+      assert.equal(existsSync(demoteLib.notesFileOf('casepage')), false, 'P3：被拒后不该建 notes/casepage.md')
+
+      if (caseInsensitive) {
+        // 关键面：`CasePage` 明明在盘上，但按小写 slug 读不出来（页内 slug 不一致），必须拒。
+        assert.equal(wikiLib.hasWikiPage(workspace, 'casepage'), false, 'P3：`hasWikiPage` 不该把大小写不同的页判成存在')
+        assert.equal(wikiLib.readWikiPage(workspace, 'casepage'), null, 'P3：小写 slug 应读不出大写页')
+        const caseRead = String(await caseScene.callWiki({ action: 'read', slug: 'CasePage' }, 'probe-user-session'))
+        assert.ok(caseRead.includes('CasePage') && caseRead.includes('大写页的正文'), 'P3：拒收后原大写页仍应可读')
+        assert.equal(readFileSync(upperPath, 'utf8'), upperBefore, 'P3：拒收后原大写页应逐字节不变')
+        assert.equal(wikiLib.listWikiPages(workspace).length, 1, 'P3：拒收后盘上仍应只有一页')
+        p3Detail = `大小写不一致指针→「${p3Out.split('\n')[0].slice(0, 70)}」，memory/notes 不变、CasePage 仍可读`
+      } else {
+        // 大小写敏感 FS：`casepage` 是另一个合法 slug，先确认它确实不存在（上面已拒），
+        // 再单独建页：两页并存、互不覆盖（不硬造「同一文件」的行为）。
+        const lowerRound = await runDreamRound(caseScene, {
+          behavior: stepsThenFinal([
+            toolStep('w6-p3-write-lower', 'wiki', {
+              action: 'write',
+              ...pageInput('casepage', { title: '小写页', summary: '大小写敏感 FS 的另一个合法 slug', body: '小写页的正文。' }),
+            }),
+          ]),
+        })
+        assert.ok(toolRowOf(lowerRound.rows, 'w6-p3-write-lower').includes('已写页'), '大小写敏感 FS：casepage 应能独立建页')
+        assert.equal(wikiLib.listWikiPages(workspace).length, 2, '大小写敏感 FS：CasePage 与 casepage 应并存')
+        assert.equal(readFileSync(upperPath, 'utf8'), upperBefore, '大小写敏感 FS：大写页不该被小写页覆盖')
+        assert.ok(
+          String(await caseScene.callWiki({ action: 'read', slug: 'casepage' }, 'probe-user-session')).includes('小写页的正文'),
+          '大小写敏感 FS：小写页应可读',
+        )
+        p3Detail = '大小写敏感 FS：两个 slug 各自合法、两页并存互不覆盖'
+      }
+    } finally {
+      await caseScene.cleanup()
+    }
+
+    return `页面不存在→「${missingOut.split('\n')[0].slice(0, 80)}」，盘上不变；建页后→「${out.split('\n')[0].slice(0, 80)}」，格子只剩指针、wiki 页字节不变、notes 逐字=${String(plan.longBody.length)} 字；${p3Detail}`
   } finally {
     await scene.cleanup()
   }
