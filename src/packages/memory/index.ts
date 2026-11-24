@@ -589,13 +589,14 @@ export const memoryPlugin: Plugin.Object = {
      * 不留下「前几条改了、后几条被拒」的半批状态。
      *
      * @returns `block` 空串 = 放行；否则是回给模型的话。`consumed` 是这批 `add` 匹配到的
-     *          队列条目 id（落盘成功后按它删队列）；`touched` 是 `replace` / `remove`
-     *          命中的原条目（做梦轮删除成功后据此归档）。
+     *          队列条目 id（落盘成功后按它删队列）。
+     *
+     * 删除的归档不从这里拿「命中了哪几条」：落盘后按开工前快照与盘上现状的差集算
+     * （见 {@link archiveRemoved}），主回合、设置页与做梦轮走同一条，不会漏也不会重复。
      */
     function dreamBoundaryOf(ops: readonly MemoryOperation[]): {
       block: string
       consumed: string[]
-      touched: Array<{ target: MemoryTarget; entry: string }>
     } {
       const pending = dreaming?.pending ?? []
       const snapshot = dreaming?.snapshot ?? []
@@ -603,7 +604,6 @@ export const memoryPlugin: Plugin.Object = {
       const candidateKeys = new Set(candidates.map((candidate) => candidate.key))
       const taken = new Set<string>()
       const consumed: string[] = []
-      const touched: Array<{ target: MemoryTarget; entry: string }> = []
       /** 队列正文与模型 add 正文的比对口径（同一套归一化）。 */
       const normalizeText = (value: string): string => value.trim().replace(/\s+/gu, ' ')
       for (const op of ops) {
@@ -611,7 +611,7 @@ export const memoryPlugin: Plugin.Object = {
           const content = normalizeText(op.content ?? '')
           const type = op.type ?? 'fact'
           if (content === '') {
-            return { block: '做梦轮新增必须给出内容：写的是上面【待沉淀队列】里的哪一条。', consumed: [], touched: [] }
+            return { block: '做梦轮新增必须给出内容：写的是上面【待沉淀队列】里的哪一条。', consumed: [] }
           }
           // 只在「没被这一批前面的 add 占用、格子相同」的条目里找。
           const available = pending.filter((item) => !taken.has(item.id) && item.target === op.target)
@@ -637,7 +637,6 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `这条正文同时包含队列里的多条事实（${listed}），别合并着写：一次 add 只写其中一条的原文。`,
               consumed: [],
-              touched: [],
             }
           }
           // 3. 类型对不上：正文能对上（全等/更全/片段），但 type 不同。
@@ -650,7 +649,6 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `这条在队列里的类型是「${MEMORY_TYPE_LABELS[wrongType.type]}」，add 要带同样的 type（${wrongType.type}）再写；确认一下是不是记错格子或类型了。`,
               consumed: [],
-              touched: [],
             }
           }
           // 4. 片段：模型只写了队列那条的一部分 → 拒绝，把原文贴回去让它照抄。
@@ -659,7 +657,6 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `你写的是这条的片段，请照队列里的原文写全：${fragment.content}`,
               consumed: [],
-              touched: [],
             }
           }
           // 5. 这条队列项本批已经写过了（R3）：`taken` 会挡住第二次，但回执不能误导模型
@@ -670,12 +667,11 @@ export const memoryPlugin: Plugin.Object = {
             return text === content || content.includes(text)
           })
           if (alreadyTaken !== undefined) {
-            return { block: '这条队列项本批已经写过了，不用重复写。', consumed: [], touched: [] }
+            return { block: '这条队列项本批已经写过了，不用重复写。', consumed: [] }
           }
           return {
             block: '做梦轮只新增队列里的事实，这条不在队列里（或格子不对）——队列之外的条目这一轮不写，留着下次再说。',
             consumed: [],
-            touched: [],
           }
         }
         const oldText = (op.oldText ?? '').trim()
@@ -683,7 +679,6 @@ export const memoryPlugin: Plugin.Object = {
           return {
             block: '做梦轮要改条目必须用 old_text 指明动哪一句：这一轮没有「按位置/按整格」改的口径。',
             consumed: [],
-            touched: [],
           }
         }
         // R2：只在 `op.target` 这一格的快照里数命中——跨格完全同正文时，另一格那条不该
@@ -697,7 +692,6 @@ export const memoryPlugin: Plugin.Object = {
           return {
             block: `「${oldText}」在「${TARGET_LABELS[op.target]}」这一格里有 ${String(exactHits.length)} 条完全相同的正文，先人工清理掉重复条目再来改。`,
             consumed: [],
-            touched: [],
           }
         } else {
           const hits = sameTarget.filter((item) => item.text.includes(oldText))
@@ -705,14 +699,12 @@ export const memoryPlugin: Plugin.Object = {
             return {
               block: `你要改的这句不在这一轮的候选里（「${TARGET_LABELS[op.target]}」这一格命中 0 条）：「${oldText}」`,
               consumed: [],
-              touched: [],
             }
           }
           if (hits.length > 1) {
             return {
               block: `「${oldText}」在「${TARGET_LABELS[op.target]}」这一格命中 ${String(hits.length)} 条，请用整条候选正文（全等）再写一次。`,
               consumed: [],
-              touched: [],
             }
           }
           hit = hits[0] as { target: MemoryTarget; entry: string; text: string; key: string }
@@ -725,12 +717,10 @@ export const memoryPlugin: Plugin.Object = {
               listed === '' ? '（这一轮没有核对候选。）' : listed,
             ].join('\n'),
             consumed: [],
-            touched: [],
           }
         }
-        touched.push({ target: hit.target, entry: hit.entry })
       }
-      return { block: '', consumed, touched }
+      return { block: '', consumed }
     }
 
     /** 判定回执里的中文名。 */
@@ -785,6 +775,36 @@ export const memoryPlugin: Plugin.Object = {
         }
         if (removed.length > 0) dropOrigins(removed.map((entry) => entryUsageKey(target, entry)))
       }
+    }
+
+    /**
+     * 删除落盘后的「只移不删」退路（A2）：拿落盘前快照与盘上现状的差集，把每一格真的
+     * 从文件里消失的原样条目追加进同目录 `.archive.md`。
+     *
+     * 为什么按差集而不是按 operations 反推：`replace` 会换正文、`remove` 会消失、重复
+     * `add` 是幂等空操作，只有比前/后两份现状才拿得准哪些条目真的不在盘上了。主回合、
+     * 设置页删单条与做梦轮共用这一条（做梦轮原来按 `dreamTouched` 归档的逻辑并进来，
+     * 避免同一批删除被归档两遍）。
+     *
+     * 归档失败不回滚、也不把删除说成失败：删除已经落盘了，归档只是保险，回执里补一句
+     * 实话即可（设计口径：删除一律进 `.archive.md`，但保险写不进去不能反咬主操作）。
+     *
+     * @param pre - 落盘前拍的三格条目快照（{@link entriesSnapshot}）。
+     * @param atCwd - 这次写入实际落盘用的工作目录（`scope.cwd`，不是 `cwd()`）。
+     * @returns 归档失败时的补充说明；空串 = 没有失败（含没有条目被删）。
+     */
+    function archiveRemoved(pre: ReadonlyArray<{ target: MemoryTarget; entry: string }>, atCwd: string): string {
+      const failed: string[] = []
+      for (const target of MEMORY_TARGETS) {
+        const before = pre.filter((item) => item.target === target).map((item) => item.entry)
+        if (before.length === 0) continue
+        const after = new Set(readEntriesQuiet(target, atCwd))
+        const removed = before.filter((entry) => !after.has(entry))
+        if (removed.length === 0) continue
+        if (!appendArchive(target, atCwd, removed)) failed.push(TARGET_LABELS[target])
+      }
+      if (failed.length === 0) return ''
+      return `（删除已成功，但原条目没能写进归档：${failed.join('、')}——归档只是保险，不影响这次删除。）`
     }
 
     /**
@@ -1089,12 +1109,10 @@ export const memoryPlugin: Plugin.Object = {
         // 做梦轮的硬边界放在审批之前：边界不靠人签，先自己挡住（见 dreamBoundaryOf）。
         // 不做梦的会话不命中这里，行为一条不变。
         let dreamConsumed: string[] = []
-        let dreamTouched: Array<{ target: MemoryTarget; entry: string }> = []
         if (isDreaming(scope.sessionId)) {
           const boundary = dreamBoundaryOf(parsed.ops)
           if (boundary.block !== '') return boundary.block
           dreamConsumed = boundary.consumed
-          dreamTouched = boundary.touched
         }
         // M2 主回合写记忆降频：非做梦轮只直写「删除」「feedback」「用户明确要求记的」，
         // 其余 add / replace 原文进待沉淀队列，等做梦时落盘（见 `docs/memory-design.md` M2 表）。
@@ -1209,12 +1227,10 @@ export const memoryPlugin: Plugin.Object = {
           at: Date.now(),
           source: isDreaming(scope.sessionId) ? 'dream' : 'agent',
         })
-        // 做梦轮批量 remove 掉的条目先归档（只移不删的同一份口径）：记忆文件里已经找不回来，
-        // 归档是唯一退路。replace 的原文不归档——它还在盘上，只是正文被改写了。
-        const removeOldTexts = parsed.ops.filter((op) => op.action === 'remove').map((op) => (op.oldText ?? '').trim())
-        for (const hit of dreamTouched) {
-          if (removeOldTexts.some((old) => old !== '' && hit.entry.includes(old))) appendArchive(hit.target, scope.cwd, [hit.entry])
-        }
+        // 删除的条目一律进 `.archive.md`（A2，只移不删）：主回合、设置页与做梦轮同一条
+        // 差集口径，做梦轮不再单独按 `dreamTouched` 归档（那会把同一批删除写两遍）。
+        // 归档失败只在回执里补一句实话，不反过来把已经成功的删除说成失败。
+        const archiveNote = archiveRemoved(preEntries, scope.cwd)
         // 写入成功 → 立刻重算注入快照：本会话的下一次请求就带新记忆（P0-1）。
         // 过期提醒只挂给「发起写入的那条会话」；做梦轮在后台写记忆，用户什么都没做，
         // 不该在下次请求里被告知副本过期（0.1 坑一）。
@@ -1222,12 +1238,13 @@ export const memoryPlugin: Plugin.Object = {
         rebuild()
         if (parsed.ops.length > 0 && !isDreaming(scope.sessionId)) staleNotes.set(scope.sessionId, STALE_NOTE)
         const touched = [...new Set(parsed.ops.map((op) => op.target))]
-        const written = touched
+        const writtenBody = touched
           .map((target) => {
             const cell = result.cells.find((item) => item.target === target)
             return cell === undefined ? `${TARGET_LABELS[target]}：已写入` : reportOf(target, cell, result.notes)
           })
           .join('\n')
+        const written = archiveNote === '' ? writtenBody : `${writtenBody}\n${archiveNote}`
         // 混合批次：直写的部分已经落盘，排队的部分再进队列，两段分开说清（哪些写了、
         // 哪些排进了队列）。入队放在落盘成功之后，避免「写没写成、队列却多了一批」。
         // C1：队列写失败时照样明说「没记下」，不能说成已入队。
@@ -2013,10 +2030,12 @@ export const memoryPlugin: Plugin.Object = {
             })
             if (!result.ok) return result.error
             recordOriginDiff(preEntries, cwd(), { sessionId: '', file: '', at: Date.now(), source: 'user' })
+            // A2：设置页删单条与主回合同一条「删除一律进归档」口径；归档失败只说一句实话。
+            const archiveNote = archiveRemoved(preEntries, cwd())
             form.entry = ''
             rebuild()
             ctx.emit('dsc/changed')
-            return t('action.entryDeleted')
+            return archiveNote === '' ? t('action.entryDeleted') : `${t('action.entryDeleted')}\n${archiveNote}`
           }
           case 'cellClear': {
             if (!form.clearArmed) {

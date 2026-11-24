@@ -754,6 +754,89 @@ describe('生命周期与服务', () => {
   })
 })
 
+// ── 审计修复 A2：删除一律进归档 ───────────────────────────────────────────────
+
+describe('删除归档（A2）', () => {
+  test('主回合 remove：原条目进 .archive.md，磁盘上确实没了', async () => {
+    const harness = fakeCtx()
+    const memory = await import('../memory.js')
+    const tag = `主回合归档${String(Date.now())}`
+    await runTool(harness, { target: 'global', action: 'add', content: `${tag}保留下来的` })
+    await runTool(harness, { target: 'global', action: 'add', content: `${tag}要删掉的` })
+    const reply = String(await runTool(harness, { target: 'global', action: 'remove', old_text: `${tag}要删掉的` }))
+    expect(reply).toContain('已删掉')
+
+    const file = globalFile()
+    expect(readFileSync(file, 'utf8')).not.toContain(`${tag}要删掉的`)
+    const archive = memory.archiveFileOf('global', harness.session.meta.cwd)
+    expect(existsSync(archive), '主回合删条目也要留归档').toBe(true)
+    const archived = memory.splitEntries(readFileSync(archive, 'utf8'))
+    expect(archived).toContain(`${tag}要删掉的`)
+    expect(archived, '没删的条目不该进归档').not.toContain(`${tag}保留下来的`)
+  })
+
+  test('设置页删单条：原条目同样进 .archive.md', async () => {
+    const harness = fakeCtx()
+    const memory = await import('../memory.js')
+    const tag = `设置页归档${String(Date.now())}`
+    // 用本用例独有的 workspace 格，避免 global 格跨用例共用导致「第 0 条」不是自己的。
+    harness.section.save('cell', 'workspace')
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}第一条` })
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}第二条` })
+
+    harness.section.save('entry', '0')
+    expect(String(harness.section.action('entryDelete'))).toContain('已删掉')
+    const archive = memory.archiveFileOf('workspace', harness.session.meta.cwd)
+    expect(existsSync(archive), '设置页删单条也要留归档').toBe(true)
+    const archived = memory.splitEntries(readFileSync(archive, 'utf8'))
+    expect(archived.filter((entry) => entry.includes(tag))).toHaveLength(1)
+  })
+
+  test('做梦轮 remove：原条目进归档，且只有一份（不与原有逻辑重复）', async () => {
+    const harness = fakeCtx()
+    const memory = await import('../memory.js')
+    const cwd = harness.session.meta.cwd
+    const tag = `做梦归档${String(Date.now())}`
+    const content = `${tag}候选待删`
+    await runTool(harness, { target: 'workspace', action: 'add', content })
+    // 第二条件留下：planOperations 不允许把一格删空（那是「整格清空」的事）。
+    await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}留下的` })
+    // 造一个 dead-weight 候选：注入过 3 轮、从没被引用。
+    const entry = memory.readEntriesQuiet('workspace', cwd)[0] as string
+    const key = memory.entryUsageKey('workspace', entry)
+    for (let index = 0; index < 3; index += 1) memory.bumpInjected([key])
+    const brief = harness.service.beginDream({ sessionId: 'dream-archive', cwd })
+    const candidates = brief['candidates'] as Array<{ text: string }>
+    expect(candidates.map((candidate) => candidate.text)).toContain(content)
+
+    const reply = String(
+      await runToolAs(harness, 'memory', { target: 'workspace', action: 'remove', old_text: content }, 'dream-archive'),
+    )
+    expect(reply).toContain('已删掉')
+    harness.service.endDream()
+
+    const archive = memory.archiveFileOf('workspace', cwd)
+    const archived = memory.splitEntries(readFileSync(archive, 'utf8'))
+    expect(archived.filter((item) => item.includes(tag)), '同一批删除只该归档一份').toHaveLength(1)
+    expect(readFileSync(cellFile(harness, 'workspace'), 'utf8')).not.toContain(content)
+  })
+
+  test('归档写不进去：删除仍算成功，回执只说归档没写成', async () => {
+    const harness = fakeCtx()
+    const memory = await import('../memory.js')
+    const tag = `归档失败${String(Date.now())}`
+    await runTool(harness, { target: 'global', action: 'add', content: `${tag}要删掉的` })
+    // 把归档文件路径占成目录：appendArchive 读/写都会失败。
+    const archivePath = memory.archiveFileOf('global', harness.session.meta.cwd)
+    rmSync(archivePath, { force: true, recursive: true })
+    mkdirSync(archivePath, { recursive: true })
+    const reply = String(await runTool(harness, { target: 'global', action: 'remove', old_text: `${tag}要删掉的` }))
+    expect(reply).toContain('已删掉')
+    expect(reply).toContain('原条目没能写进归档')
+    expect(readFileSync(globalFile(), 'utf8')).not.toContain(`${tag}要删掉的`)
+  })
+})
+
 // ── M5：知识库配置、提示段与 wiki 工具 ────────────────────────────────────────
 
 describe('M5 知识库接线', () => {
