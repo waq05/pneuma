@@ -552,9 +552,42 @@ export interface DemotedEntry {
  * 为什么整批拒而不是悄悄允许：一旦同格出现两条逐字相同的条目，之后 `remove` / `replace`
  * 按正文定位时永远命中 ≥2 条，而两条没有「更具体」的写法可区分，整格只能用 clear 清空。
  * 所以要在写盘前拦住，并给一条模型/人能照做的出路。
+ *
+ * M6（复审 P2-7）：判重口径从「整行相等」改成「正文相等（{@link entryText}）」——
+ * 类型前缀不同的两条，台账键其实是同一个，见 {@link textTakenByOther}。
  */
 const DUPLICATE_REPLACE_ERROR =
   '改写后会与另一条记忆重复（同一条正文已经在了）。要么删掉重复的那条，要么把这条改成不同的说法。'
+
+/**
+ * `add` 进来的正文与同格另一条逐字相同（只是类型前缀不同也算）的拒绝话术。
+ *
+ * 为什么不能像 `add` 重复那样幂等放行：这一条的类型与被撞的那条不同，落盘后是两条
+ * 各自可见的条目，但它们共用同一份 usage / origin / verify 记账——不是「已经在了」，
+ * 而是「两条变成一笔账」。要么改说法，要么先删掉旧的。
+ */
+const DUPLICATE_ENTRY_TEXT_ERROR =
+  '这条记忆的正文与另一条逐字相同（类型前缀不同也算重复，因为使用记录、出处、核对记录都按正文记账）。要么删掉重复的那条，要么把这条改成不同的说法。'
+
+/**
+ * 一条新正文是不是已经挂在同格的另一条记忆上（不看类型前缀）。
+ *
+ * A4 扩展（M6 复审 P2-7）：`usage` / `origin` / `verify` 三份台账的键都按**正文**算
+ * （`entryUsageKey` 只拼 `entryText`，出处与核对记录同源），两条类型不同、正文逐字相同的
+ * 条目会共用同一份记账：删掉其中一条，另一条的引用次数、出处、核对记录跟着错位。
+ * 所以查重也必须按正文，而不是按「类型前缀 + 正文」整行比。
+ *
+ * 只对**这一批新进来的**正文查：盘上早就存在的同正文重复不动它，否则老数据能把整格锁死
+ * （连别的改写都做不了）。批内顺序天然覆盖：先 `add X` 再 `replace Y→X` 时 X 已在 list 里，
+ * 这里命中；反过来 `replace Y→X` 再 `add X` 由 add 的幂等分支接住（不会重复占额度）。
+ *
+ * @param list - 这一格当前的条目（含本批前面操作的结果）。
+ * @param position - 被替换那条的下标；`-1` 表示新增（没有要排除的位置）。
+ * @param text - 新正文（已 trim、已去掉类型前缀）。
+ */
+function textTakenByOther(list: readonly string[], position: number, text: string): boolean {
+  return list.some((entry, index) => index !== position && entryText(entry) === text)
+}
 
 /** 把一批操作套在现有条目上得到最终状态；不对就带原因回来。 */
 function planOperations(
@@ -598,6 +631,8 @@ function planOperations(
         notes.push('这一条已经在了，没重复记')
         continue
       }
+      // A4 扩展（M6 复审 P2-7）：正文相同、只是类型前缀不同 → 台账键会撞，整批拒。
+      if (textTakenByOther(list, -1, content)) return { ok: false, error: DUPLICATE_ENTRY_TEXT_ERROR }
       list.push(stored)
       notes.push('已记下')
       continue
@@ -669,8 +704,9 @@ function planOperations(
       }
       demotedSlugs.add(pointerKey)
       const pointerStored = formatEntry(op.type ?? entryType(list[index] as string), content)
-      // A4：指针行也是正文，跟另一条逐字相同同样会造出「无法再定位」的重复条目。
-      if (list.some((entry, position) => position !== index && entry === pointerStored)) {
+      // A4（指针行也是正文）：跟另一条正文逐字相同同样会造出「无法再定位」的重复条目。
+      // M6 起按正文（entryText）比，类型前缀不同也算——见 `textTakenByOther`。
+      if (textTakenByOther(list, index, content)) {
         return { ok: false, error: DUPLICATE_REPLACE_ERROR }
       }
       list[index] = pointerStored
@@ -699,7 +735,9 @@ function planOperations(
     // A4（M5 审计）：新正文与**另一条**逐字相同就整批拒。批内顺序天然覆盖：
     // 先 `add X` 再 `replace Y→X` 时 X 已经在 list 里，这里会命中；反过来
     // `replace Y→X` 再 `add X` 由 add 的幂等分支接住，是允许的。
-    if (list.some((entry, position) => position !== index && entry === replacement)) {
+    // M6（复审 P2-7）：按正文比而不是整行比——类型前缀不同、正文相同的两条会共用
+    // usage/origin/verify 的同一个键，删一条会连累另一条的账。
+    if (textTakenByOther(list, index, content)) {
       return { ok: false, error: DUPLICATE_REPLACE_ERROR }
     }
     list[index] = replacement
