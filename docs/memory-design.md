@@ -13,7 +13,7 @@
 - **v5**（落地 M2）：主回合写记忆降频 + 待沉淀队列 + 做梦消化队列已实现，集成探针扩到 20 条；出处与核对（M3）、指针降级（M4）、知识库（M5）仍未开工。
 - **v6**（落地 M3）：出处台账（`.origin.json`）+ 核对候选（`.verify.json`，7 天冷却、最多 5 条）+ `verdicts` 判定闭环 + `/memory pending` 与核对统计已实现；集成探针 20 → **31 条全绿**（M3 新增 21–31）；第一轮独立审查判 FAIL 后已按复审意见修正候选分类与嵌套/跨格匹配，终审 PASS（必须改 0 条），记录见详细设计 §13.6；指针降级（M4）、知识库（M5）仍未开工。
 - **v7**（落地 M4）：指针降级已实现——`replace` 的新正文写成 `详见 notes/<文件名>.md —— 摘要` 时触发，旧正文原子搬进 `~/.dsc/memory/notes/`、格子里只留指针行；七道闸门（wiki 拒、0 关拒、未到线拒、已是指针拒、正文 <200 字拒、摘要不是原文子串拒、同批重复 slug 拒）任一不满足整批不写；写入顺序先 notes 后格子。复审 R1 起另加「近失指针」窄守卫：格式没对上就拒收，不让旧正文被一行假指针换掉。顺手修 M3 类型继承 bug（`entryType(hits[0])` → `entryType(list[index])`）。新的 `demote` 候选档排最前，设置页加 `demoteAtPercent`。单测 120 → **151 条**（`demote.spec.ts` 31 条），集成探针 31 → **37 条全绿**；记录见详细设计 §14（复审修订见 §14.7）；知识库（M5）仍未开工。
-- **v8**（落地 M5）：结构化知识库已实现——存储层 `memory-wiki.ts`（行式 front matter、台账 `.wiki.json`、索引 `index.md`、`.archive/` 只移不删）、`wiki` 工具（write / read / list / archive / stat；write / archive 只做梦轮，每轮写页与归档有硬预算）、索引拼进尾部投影（≤`wikiInjectLines` 行、逐行安检）、做梦第 5 步「建/维护知识库」与动态 allowlist（只在 `wikiEnabled` 时多一个 `wiki`）、`/memory wiki stat|list`、设置页一个开关 + 五个数字刹车；M4 的 wiki 指针闸门放开成「页存在才允许降级，旧正文仍备份进 notes/」。默认 `wikiEnabled: false`，先跑人工效果验收再考虑默认开。单测 151 → **203 条**；集成探针 37 条里第 34 条「`详见 wiki/x.md` 必拒」按新语义交给测试代理改写（brief §10 W7），开发阶段按已知例外记录，其余 36 条全绿。记录见详细设计 §15（已知限制见 §15.4）。
+- **v8**（落地 M5）：结构化知识库已实现——存储层 `memory-wiki.ts`（行式 front matter、台账 `.wiki.json`、索引 `index.md`、`.archive/` 只移不删）、`wiki` 工具（write / read / list / archive / stat；write / archive 只做梦轮，每轮写页与归档有硬预算）、索引拼进尾部投影（≤`wikiInjectLines` 行、逐行安检）、做梦第 5 步「建/维护知识库」与动态 allowlist（只在 `wikiEnabled` 时多一个 `wiki`）、`/memory wiki stat|list`、设置页一个开关 + 五个数字刹车；M4 的 wiki 指针闸门放开成「页存在才允许降级，旧正文仍备份进 notes/」。默认 `wikiEnabled: false`，先跑人工效果验收再考虑默认开。单测 151 → **209 条**；集成探针 37 条里第 34 条「`详见 wiki/x.md` 必拒」按新语义交给测试代理改写（brief §10 W7），开发阶段按已知例外记录，其余 36 条全绿。记录见详细设计 §15（已知限制见 §15.4）。
 
 ---
 
@@ -256,16 +256,16 @@ export interface VerifyCandidate {
 | --- | --- |
 | 指针格式 | 整行 `^详见\s+(notes\|wiki)\/([^\s/\\]+)\.md\s+——\s*(.+)$`（先 trim；`——` 是两个 U+2014）；slug 限 `[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}`；摘要 trim 后非空且 ≤ 120 字；整行 ≤ 160 字，超了按普通正文处理（不降级）。常量在 `memory-demote.ts:34-52` |
 | 存储 | `~/.dsc/memory/notes/<slug>.md`，全局一份（不分工作区）；正文是旧条目去掉类型前缀后的全文；文件不存在才原子写（同目录 tmp + rename），已有同内容幂等成功、不同内容拒绝，绝不覆盖（`memory-demote.ts:111` 的 `writeNotesBody`） |
-| 降级线 | `demoteAtPercent`（默认 90，0 = 关）；按 `cell.used / cell.limit` 算，口径与注入栏的百分比一致（`memory.ts:434-445`） |
+| 降级线 | `demoteAtPercent`（默认 90，0 = 关）；按 `cell.used / cell.limit` 算，口径与注入栏的百分比一致（`memory.ts` 的 `planOperations`） |
 | 最短正文 | 200 字：再短的话指针省不下额度，还丢了注入细节 |
-| 摘要 | 必须原样取自旧正文（子串校验）；不满足就拒（`memory.ts:451`） |
-| wiki | **M4 一律拒绝**（设计稿原打算「有页面就指过去」，brief 改为留到 M5），回执提示用 `notes/`（`memory.ts:431-433`） |
+| 摘要 | 必须原样取自旧正文（子串校验）；不满足就拒（`memory.ts` 的 `planOperations`） |
+| wiki | **M4 一律拒绝**（设计稿原打算「有页面就指过去」，brief 改为留到 M5），回执提示用 `notes/`（`memory.ts` 的 `planOperations`；M5 起改「页存在才放行」） |
 | 近失指针 | 解析不成指针、但正文以「详见」开头且提到 `notes/` 或 `wiki/` 时**整批拒收**并给正确格式（复审 R1，防「旧正文被一行假指针换掉、原文无法恢复」；正文里正常的「详见 docs/xxx」不受影响） |
-| 写入顺序 | 先写 notes、后写格子；notes 任一条失败整批不写格子，不留「指针在、正文没了」（`memory.ts:534-541`） |
-| 候选 | `verifyCandidates` 多一档 `demote`（组 0，正文越长越优先）；额度到线、正文 ≥200 字、不是指针才进；7 天冷却期同样适用（`memory-verify.ts:246`） |
-| 注入 | 指针行就是条目正文，自然进注入栏，无需另加通道；`notes/` 正文不进注入，模型用 `read` 打开（系统提示的 memory 段给出 notes 绝对路径，`index.ts:131` 的 `memorySectionText`） |
-| 顺手修的 M3 bug | `replace` 不填 `type` 时沿用**被选中那条**的类型（`entryType(list[index])`），不再取 `entryType(hits[0])`（嵌套条目按整条正文全等选中另一条时，`hits[0]` 可能是前面那条更长的条目；`memory.ts:476-479`） |
-| 可见性 | 设置页数字字段「用到多少百分比开始降级成指针」（0–100，step 5，0 = 关，`index.ts:1485-1493`）；`/memory` 输出不新增行（指针行本身在条目清单里可见） |
+| 写入顺序 | 先写 notes、后写格子；notes 任一条失败整批不写格子，不留「指针在、正文没了」（`memory.ts` 的 `applyMemoryOperations`） |
+| 候选 | `verifyCandidates` 多一档 `demote`（组 0，正文越长越优先）；额度到线、正文 ≥200 字、不是指针才进；7 天冷却期同样适用（`memory-verify.ts` 的 `verifyCandidates`） |
+| 注入 | 指针行就是条目正文，自然进注入栏，无需另加通道；`notes/` 正文不进注入，模型用 `read` 打开（系统提示的 memory 段给出 notes 绝对路径，`index.ts` 的 `memorySectionText`） |
+| 顺手修的 M3 bug | `replace` 不填 `type` 时沿用**被选中那条**的类型（`entryType(list[index])`），不再取 `entryType(hits[0])`（嵌套条目按整条正文全等选中另一条时，`hits[0]` 可能是前面那条更长的条目） |
+| 可见性 | 设置页数字字段「用到多少百分比开始降级成指针」（0–100，step 5，0 = 关，`index.ts` 的 `fields()`）；`/memory` 输出不新增行（指针行本身在条目清单里可见） |
 
 ### M5 结构化知识库（文章里的 wiki）
 
@@ -309,7 +309,7 @@ pnpm-构建口径 —— 构建与检查的先后顺序（2 个来源）
 tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 ```
 
-受 `wikiInjectLines`（默认 30 行）约束，超了按"被 `read` 过 / 被引用过"的次数排序截断，截断数与记忆栏同一套口径（`memory.ts:538` 的提示形状）。索引渲染复用 `renderMemoryPrompt` 的预算逻辑，不新写一套。
+受 `wikiInjectLines`（默认 30 行）约束，超了按"被 `read` 过 / 被引用过"的次数排序截断，截断数与记忆栏同一套口径（`memory.ts` 的提示形状）。索引渲染复用 `renderMemoryPrompt` 的预算逻辑，不新写一套。**实现改为 `readWikiIndexLines` 独立截断**：截断行数与省略行都计入 `wikiInjectLines`，不跟三格记忆共用 200 行 / 25K 字预算（M5 落地口径，见详细设计 §15.2）。
 
 #### 5.3 谁写、什么时候写
 
@@ -333,7 +333,7 @@ tsconfig-分项目 —— 为什么桌面端单独 tsconfig（3 个来源）
 | `list` | 前缀 / 全部 | 标题 + 摘要 + 大小 |
 | `archive` | slug | 只移不删 |
 
-`write` 走与 `applyMemoryOperations` 同一套安全模型：全成或全败、指纹防外部改动、失败回吐现状（`memory.ts:325-463` 的结构照搬）。写页时把索引重算并挂一次性过期提醒（`index.ts:189-199` 已有形状）。
+`write` 走与 `applyMemoryOperations` 同一套安全模型：全成或全败、指纹防外部改动、失败回吐现状（照搬 `memory.ts` 的 `planOperations` / `applyMemoryOperations` 结构）。写页时把索引重算并挂一次性过期提醒（`index.ts` 的尾部投影已有形状）。
 
 #### 5.5 三道刹车（直接对着文章的反例设计）
 
@@ -466,4 +466,4 @@ M5 额外一道效果验收（不做完不开默认）：拿本仓库 3~5 个跨
 | D5 写记忆降频 | **已完成（M2）** | 主回合直写 feedback / remove / replace / 用户明确要求记的；其余 add 入 `.pending.json`，做梦时消化；复盘默认关 |
 | D6 结构化知识库 | **已完成（M5，默认关）** | `memory-wiki.ts` 存储层 + `wiki` 工具（write/read/list/archive/stat）+ 尾部索引注入 + 做梦第 5 步与动态 allowlist + `/memory wiki stat\|list` + 设置页六项；`wikiEnabled` 默认 false，先跑 §M5 的人工效果验收再决定要不要默认开。实现口径与已知限制见详细设计 §15 |
 
-阶段进度：M1 完成（9 个提交、15 条探针）、M2 完成（4 个提交，探针扩到 20 条）、M3 完成（8 个实现/测试提交 + 复审修订与文档回写；集成探针 20 → 31 条全绿，120 条单测全过，终审 PASS / 0 条必须改）、M4 完成（6 个实现/测试提交 + 2 次文档回写，含复审 R1/R2 修订；集成探针 31 → 37 条全绿，单测 120 → 151 条全过，含 `demote.spec.ts` 31 条）、M5 完成（A 存储层 + B 接线共 8 个实现/测试提交 + 2 次文档回写；单测 151 → 203 条全过，集成探针 37 条里第 34 条按新语义改由测试代理更新、其余 36 条全绿）。分段与验收口径见 §8；实际落地清单与已知限制见详细设计 §11（M1）、§12（M2）、§13（M3，复审修订见 §13.6）、§14（M4，复审修订见 §14.7）与 §15（M5）。
+阶段进度：M1 完成（9 个提交、15 条探针）、M2 完成（4 个提交，探针扩到 20 条）、M3 完成（8 个实现/测试提交 + 复审修订与文档回写；集成探针 20 → 31 条全绿，120 条单测全过，终审 PASS / 0 条必须改）、M4 完成（6 个实现/测试提交 + 2 次文档回写，含复审 R1/R2 修订；集成探针 31 → 37 条全绿，单测 120 → 151 条全过，含 `demote.spec.ts` 31 条）、M5 完成（A 存储层 + B 接线共 9 个实现/测试提交 + 2 次文档回写；单测 151 → 209 条全过，集成探针 37 条里第 34 条按新语义改由测试代理更新、其余 36 条全绿）。分段与验收口径见 §8；实际落地清单与已知限制见详细设计 §11（M1）、§12（M2）、§13（M3，复审修订见 §13.6）、§14（M4，复审修订见 §14.7）与 §15（M5）。

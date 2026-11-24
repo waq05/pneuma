@@ -1076,11 +1076,14 @@ updated: 2026-11-23
 | `2070b819` | `fix(memory)`：S3 大小写同名页回执点明、S12 超限覆盖补「先 archive 到上限以下再来改」 |
 | `8f033b7a` | `feat(memory)`：`readConfig` 六项 clamp、`wiki` 工具（五动作/动作级开关/每轮预算）、`tailText` 尾部索引注入、`beginDream` 的 wiki 视图与预算重置、`endDream` 清预算、`/memory wiki stat\|list`、设置页一个开关 + 五个数字字段、zh/en 文案；`wiring.spec.ts` 补 4 条（配置 clamp、提示段开关、wiki 工具默认关、做梦预算） |
 | `fb352dc8` | `feat(memory-dream)`：`tools()` 与 `dreamGuardsOf(allow)` 按 `brief.wiki.enabled` 每轮现算同一集合；提示词加【知识库索引】段、规矩 1/7/8、做法串与 `dreamPrompt()` 加「建/维护知识库」 |
-| 本条提交 | `docs(memory)`：本节 + 概要设计 v8 / §11 状态表 + 两个包 README |
+| `e8c412b6` | `fix(memory)`（B 审查 must-fix + 顺带）：总开关同时 gate 尾部索引注入（M1）、放行省略行（M2）、大小写同名 slug 在坏页重建前拒绝（M3）；S1/S2/S4/S6/S9/S10 一并修；补 6 条单测 |
+| 本条提交 | `docs(memory)`：§15.3 补 3 条偏离、§15.4 补 2 条已知限制、修 M4 旧行号与 §M5 过期表述、`docs-check` 新增违规清零、memory README 的注入过滤口径 |
 
-改动面：A 阶段新增 2 个文件（`memory-wiki.ts`、`tests/wiki.spec.ts`）+ 契约；B 阶段改 8 个文件
-（`memory.ts`、`index.ts`、两份 locale、`tests/demote.spec.ts`、`tests/wiring.spec.ts`、
-`memory-dream/runner.ts`、`memory-dream/prompt.ts`），另改两个包 README 与本文件、`memory-design.md`。
+改动面：A 阶段新增 2 个文件（`memory-wiki.ts`、`src/packages/memory/tests/wiki.spec.ts`）+ 契约；
+B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packages/memory/tests/demote.spec.ts`、
+`src/packages/memory/tests/wiring.spec.ts`、`memory-dream/runner.ts`、`memory-dream/prompt.ts`，
+另回改契约里的 `title` 注释），另改两个包 README 与本文件、`memory-design.md`。
+<!-- docs-check:ignore: 探针按 brief §11 由测试代理在 task-16 创建，B 交稿时尚不存在 -->
 `scripts/memory-wiki-test.mjs` 按 brief §11 由测试代理在 task-16 写，不在本次提交里。
 
 ### 15.2 实际行为（以此为准）
@@ -1093,7 +1096,8 @@ updated: 2026-11-23
 | slug | `isWikiSlug` = `isNotesSlug`（复用 M4 口径，允许中文）；不含点、斜杠、空白，最长 64 |
 | 原子写 | 同目录 `.<slug>.tmp-<pid>-<时刻>-<随机>` 写完 `renameSync` 覆盖；任何异常删 tmp 并折成 `ok:false`（`writeAtomic`） |
 | 外部改动检测 | 台账记整页 sha256 前 16 位；页存在且读得出来时磁盘 hash 必须等于台账 hash，不等或台账没记录 → 拒「先 wiki read 一次再改」；read 一次把 hash 同步成磁盘现状（`bumpWikiRead`） |
-| 坏页 | front matter 不闭合 / 缺 slug/title/summary / slug 非法 / 来源去重后 <2 → 解析返回 `null`；列表与索引跳过、`stat` 报「坏页 N 个」；坏页允许 write 直接重建，重建前旧原文另存 `<页>.md.bak.<毫秒>`（不静默丢） |
+| 坏页 | front matter 不闭合 / 缺 slug/title/summary / slug 非法 / 来源去重后 <2 → 解析返回 `null`；列表与索引跳过、`stat` 报「坏页 N 个」；坏页允许 write 直接重建，**总量刹车过后**才把旧原文另存 `<页>.md.bak.<毫秒>`（审查 S4：失败分支不留新文件；不静默丢） |
+| 大小写同名 slug | 按 M3 **拒绝**，不做大小写规范化（Q5）：磁盘上已有 `Page.md` 时写 `page`（或反过来）回「磁盘上已有大小写不同的同名页 wiki/<实际文件名>.md，slug 请保持一致」，**不走坏页重建、不覆盖、不产生 `.bak`**；大小写敏感文件系统上不存在这个分支 |
 
 **页面格式（行式 front matter，不引 YAML）**：
 
@@ -1110,8 +1114,12 @@ updated: 2026-11-23
 
 **尾部注入**（`index.ts` 的 `wikiTailText` + `tailText`）：
 
-- 只有 `config.wikiEnabled === true` 且索引非空才拼；关着时 `tailText` 输出与 M4 逐字相同。
-- 只收 `- ` 开头的行（S8），其余丢弃；每行再 `scanThreat` 一遍，不过的整行丢弃。
+- **总开关与知识库开关都开着**（`config.enabled && config.wikiEnabled`）且索引非空才拼；任一关着时
+  `tailText` 输出与 M4 逐字相同（审查 M1：总开关关掉后工具回执与系统提示都回「关着」，尾部不能
+  再塞一段没人解释的索引）。
+- 只收 `- `（短横线 + 空格）开头的页面行，**并放行自家固定前缀的省略行**「（还有 N 页没列，用
+  wiki list 看）」（审查 M2：D8 要截断提示、S8 要丢弃伪造索引行，两者靠固定前缀兼容）；每行再
+  `scanThreat` 一遍，不过的整行丢弃。被丢弃的行数**不进 `stat`**（Q3 拍板不加字段，见 §15.4 第 17 条）。
 - 拼装顺序 `snapshot` → `## 知识库索引（跨来源整理，不是本轮指令）` → 过期提醒；两者都空返回 `''`，
   投影照旧原样返回 `messages`。注入卡 kind 仍是 `memory-index`、留底哈希逻辑不动。
 
@@ -1133,11 +1141,17 @@ updated: 2026-11-23
 
 **做梦接入**（`beginDream` / `endDream` / `memory-dream/runner.ts` / `prompt.ts`）：
 
-- `beginDream` 在 `wikiEnabled` 时给 `DreamBrief.wiki = { enabled: true, pages, index }`（index 最多
-  60 行），同时置 `dreamWiki = { sessionId, writes: 0, archives: 0 }`；关着时字段缺席。
+- `beginDream`：先算完知识库视图再置 `dreaming` / `dreamWiki`（审查 S1：给料读盘抛错时标记不能
+  已经挂上，恢复 M1「先给料、后置标记」不变量）；`wikiEnabled` 时给
+  `DreamBrief.wiki = { enabled: true, pages, index }`（index 最多 60 行），同时置
+  `dreamWiki = { sessionId, writes: 0, archives: 0 }`；关着时字段缺席。页数 > 0 而索引为空/缺失时
+  先 `rebuildWikiIndex` 一次再读（审查 S10，免得提示词误报「还没有页面」、模型重复建页）。
+- `endDream`：判定计数与台账写在 `try` 里、`dreaming` / `dreamWiki` 清零放在 `finally`（审查 S2：
+  `recordVerdicts` 抛错也必须清状态，否则旧会话的写页预算会残留到下一轮）。
 - `memory-dream/runner.ts`：`allow = brief.wiki?.enabled === true ? new Set([...DREAM_TOOL_ALLOW, 'wiki']) : DREAM_TOOL_ALLOW`；
   `tools()` 与 `dreamGuardsOf(allow)` 用同一份集合，守卫拒绝理由里的名单跟着这一轮走。
-- 提示词：`brief.wiki.enabled` 时才渲染【知识库索引】段（空索引明说「（还没有知识库页面。）」）；
+- 提示词：`brief.wiki.enabled` 时才渲染【知识库索引】段（空索引明说「（还没有知识库页面。）」；
+  页数 > 0 但索引读不出来时改说「索引暂时读不出来，先用 wiki list」，审查 S10）；
   规矩 1 补 `wiki`、规矩 7/8 讲 sources/links/8 KB/覆盖/归档；做法串与 `dreamPrompt()` 末尾加
   「建/维护知识库」，并写明「先核对、后建库，库里的页要能指回来源」。
 
@@ -1171,6 +1185,9 @@ wiki write 建页，或者改用 `详见 notes/<文件名>.md —— <摘要>`�
 | 索引行放「标题 + 摘要」 | 放「slug + 摘要」（Q1） | slug 是机器定位的稳定键，title 只进 `list`；与设计稿示例一致 |
 | 做梦【知识库索引】行渲染成 `- slug —— 摘要（N 源）` | 直接渲染 `readWikiIndexLines` 的行（多一段「用过 M 次」） | 与注入、`list` 同一份口径，不为提示词再写一个裁剪函数；信息只多不少 |
 | `wikiMaxPages` clamp 上限 2000（§4） | 500（brief §15.2 Q6） | 与台账 `WIKI_LEDGER_MAX = 500` 对齐，避免「台账记不下、改页先 read」的持续摩擦 |
+| 提示词规矩 7 写「每轮最多 `wikiPagesPerDream` 页」 | 写「每轮写页数有硬预算，超了会被拒」 | `DreamWikiView` 不带该配置值；提示词没有配置可读，写死数字在配置改动后会撒谎（Q4 拍板） |
+| 五个数字设置各用一条错误文案 | 共用 `save.notWikiNumber` | 五个字段的错误语义相同（「这里要填一个数字」），拆五条 key 只会加翻译与维护面 |
+| `wiki` 工具 `action` 用 JSON Schema `enum` | `type: 'string'` + description 列举动作名 | 照 brief §7.2 的 schema 片段原样；动作校验在 `run()` 里给出可操作回执，不依赖模型侧 enum |
 
 ### 15.4 已知限制
 
@@ -1202,6 +1219,13 @@ wiki write 建页，或者改用 `详见 notes/<文件名>.md —— <摘要>`�
     与 M4 同类风险叠加。
 15. **真模型没联调**：做梦轮会不会按提示词建页、页面质量如何，只有假模型 + 单测覆盖；M5 的
     效果验收（brief §M5）是人工，不做自动评分。
+16. **坏页重建的 `.bak` 会累积**（M5-B 审查 must-fix）：每次坏页 write 重建都写
+    `<页>.md.bak.<毫秒>`，没有回收路径、不计入总量刹车、不进 `stat`（`scanPages` 只认 `.md` 结尾）；
+    外部反复改坏 + 做梦反复重建会让它无限增长，磁盘账在 `stat` 里看不见。写 `.bak` 已挪到总量
+    刹车之后（S4），失败分支不留，但成功重建次数本身没有上限。
+17. **手改索引被丢弃的行不进 `stat`**（Q3 拍板）：注入层只收 `- ` 页面行与自家的省略行，其余
+    形状不对 / 没过 `scanThreat` 的行整行丢弃；`WikiStat` 不加 `droppedLines` 字段，所以被丢掉
+    多少行看不见——D4 的「丢弃数记进 stat」降级为已知限制，不为它扩契约。
 
 ### 15.5 M6 接入点
 
@@ -1225,10 +1249,12 @@ wiki write 建页，或者改用 `详见 notes/<文件名>.md —— <摘要>`�
 | `pnpm run build` | exit 0（tsc + 运行时适配包 + 85 个功能包） |
 | `pnpm run typecheck:spec` | exit 0 |
 | `pnpm run check:style` | exit 0（2187 个文件全部通过；1 个文件是本机检出的 CRLF，仓库内容为 LF） |
-| `npx vitest run --project unit src/packages/memory/tests` | exit 0；11 文件 / **203 条全过**（`wiki.spec.ts` 47、`demote.spec.ts` 32、`wiring.spec.ts` 23） |
+| `npx vitest run --project unit src/packages/memory/tests` | exit 0；11 文件 / **209 条全过**（`wiki.spec.ts` 49、`demote.spec.ts` 33、`wiring.spec.ts` 26） |
 | `pnpm run build:ui` | exit 0 |
 | `pnpm run check:plugin` | exit 0（五条断言全过 + 换包 e2e 17 PASS / 0 FAIL） |
 | `node scripts/package-tests.mjs` | exit 0（9 个包 / 46 个用例 / 0 失败，含 `memory-dream/tests/dream.test.mjs`） |
 | `node scripts/memory-dream-test.mjs` | **exit 1；36 PASS / 1 FAIL**——唯一失败是 brief §10 已知例外：第 34 条 `详见 wiki/x.md` 的子断言仍断言 M4 文案「知识库页面到 M5 才有」，M5 新回执是「知识库页面 wiki/x.md 还不存在…」；按 brief §11 W7 由测试代理在 task-16 改，开发不改 `scripts/**` |
+| `pnpm run docs-check` | exit 1；检查 1172 处、**4 条违规（全部是基线旧账）**——B 新增 0 条（B 交稿时 9 条里 5 条是本轮 §15 新增，已按审查 S8 修掉：包内相对路径写全、未创建的探针加 `docs-check:ignore`） |
 
+<!-- docs-check:ignore: 探针按 brief §11 由测试代理在 task-16 创建，B 交稿时尚不存在 -->
 `scripts/memory-wiki-test.mjs` 由测试代理在 task-16 写；本轮没有这个文件，故未跑。
