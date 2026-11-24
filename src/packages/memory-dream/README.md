@@ -2,6 +2,13 @@
 
 一句话：主会话空闲时，它在后台起一轮临时会话，让模型对着当前记忆条目做「回顾、纠正、抽象、补料」，写入仍由模型经 `memory` 工具完成。
 
+## 快速开始（用户）
+
+- 默认开：插件一装上就开始算空闲。最后一次用户动作 10 分钟后、没有会话在跑、距上轮满 6 小时、当天不满 4 轮、当天没连续失败 2 轮时，后台跑一轮（六个数都能手改，见下）。
+- 看它做过什么：终端 `/dream list`；立刻来一轮：`/dream now`。这两条命令只在终端可用（桌面输入框的命令白名单里没有）。
+- 想关：桌面端插件中心「官方可开关」→「做梦器」拨开关（热挂载，立即生效）；或手改 `~/.dsc/plugins.json` 里 `memory-dream` 的 `config.dreamEnabled`（包内开关，装载时读一次，改完要重启宿主）。六个键都没有设置页。
+- 完整使用说明（默认值、命令、设置、数据备份、排错）：[docs/memory-usage.md](../../../docs/memory-usage.md)。
+
 ## Model Experience（模型体验）
 
 - 一轮做梦 = 一条临时会话：文件落在 `~/.dsc/memory/dreams/<工作区名>-<时间戳>.jsonl`，跑完 `close()`，只留最近 30 条（连会话文件旁的 `.lock` 锚点与孤儿锁一起清，否则做一轮梦就永久多一个 lock）（`DREAM_SESSION_FILES_KEEP` / `trimDreamFiles`）。放在记忆目录下，所以不进会话列表、也不进 `session_search` 索引。
@@ -49,6 +56,6 @@
 
 - 行 id `memory-dream`，包名 `@pneuma/memory-dream`，`pneuma.order` 285（memory 是 280，做梦排在记忆之后）。
 - `resolution: overridable`：profile 里同名的新版本可以覆盖它。
-- 默认开、可在插件中心单独停用（`pneuma.toggleable: true`）：`cordis.patch.yml` 里没有 `disabled`；运行期的开关是 `plugins.json` 的 `dreamEnabled = false`。
+- 默认开、可在插件中心单独停用（`pneuma.toggleable: true`）：`cordis.patch.yml` 里没有 `disabled`；插件中心拨的是条目树的 `disabled`（热挂载，立即生效）。`plugins.json` 的 `dreamEnabled = false` 是包内开关，只在插件装载时读一次，改完要重启宿主才生效——两者不是一回事。
 - `inject` 六个服务：`session`、`llm`、`tools`、`memory`、`commands`、`guards`（M6 起守卫链接入）。
 - 账本 `~/.dsc/memory/.dreams.json`：`budget`（上次收尾时刻、当天日期、轮数、连续失败）与 `records`（最近 20 轮）同一个文件；写入走「跨进程锁内读改写 + 临时文件 + rename」原子替换（M6，`dream-lock.ts` / `commitDream`），记忆包的 `dreams()` 读同一份 `records`（`readLedger` / `writeLedger`）。

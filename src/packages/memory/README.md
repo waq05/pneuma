@@ -2,6 +2,13 @@
 
 一句话：memory 包把跨会话还要用的事实存成三格（全局事实、用户偏好、本工作区），再把这三种内容拼进每一轮请求里给模型看。
 
+## 快速开始（用户）
+
+- 默认开、不用配：三格记忆每轮自动附在消息末尾；模型想记时调 `memory` 工具，写入后本会话下一次请求就带上最新一份。
+- 看它记了什么：终端打 `/memory`（等于 `/memory show`）；整理陈旧条目 `/memory prune`；看排队等做梦落盘的事实 `/memory pending`。
+- 想关某个功能：终端 `/settings` →「长期记忆」，或桌面端插件中心点这张卡进详情页改同一份配置（本包没有 `pneuma.toggleable`，整包开关在内核档里是锁死的）。
+- 完整使用说明（默认值、命令表、设置项、数据备份、排错）：[docs/memory-usage.md](../../../docs/memory-usage.md)。
+
 ## Model Experience（模型体验）
 
 - 注册工具 `memory`：动作 add / replace / remove，格位 memory（全局）/ user（偏好）/ workspace（本工作区），一次可以传多条 operations（`memoryTool`）。做梦轮另有一个 `verdicts` 参数（M3）：对【核对候选】逐条给 `confirmed` / `corrected` / `dropped`，与 operations 互斥；主回合不用它。
