@@ -188,7 +188,7 @@ export const memoryDreamPlugin: Plugin.Object = {
   inject: ['session', 'llm', 'tools', 'memory', 'commands', 'guards'],
   apply(ctx, passed) {
     let config = readConfig(passed)
-    /** 有会话在跑：`dsc/agent-status`、`dsc/turn-start/end` 一起维护，非空即忙。 */
+    /** 有会话在跑：`dsc/agent-status`（主会话与后台队友）、`dsc/turn-start/end`（主会话）一起维护，非空即忙。 */
     const working = new Set<string>()
     /** 在跑的那一轮的 agent：用户开口时用它打断。 */
     let activeAgent: MiniAgent | null = null
@@ -300,10 +300,10 @@ export const memoryDreamPlugin: Plugin.Object = {
 
     // ── 节拍：用户活动重置空闲计时，回合起止维护忙集合 ────────────────────────
     // turn-start/end 记忙只覆盖**发总线事件**的 agent（agent 插件、审批、ask、plan 这些）。
-    // 后台队友（subagent 自己的 MiniAgent）的 emit 只改本地状态、转发转录，从不
-    // `ctx.emit('dsc/turn-start'/'dsc/turn-end')`，也不发 `dsc/agent-status`——所以队友干活
-    // 期间 `working` 仍为空，做梦可以和它并发烧模型。这条 M1 没修，登记在 README 的
-    // Known Limitations，M2 再接线。
+    // 后台队友（subagent 自己的 MiniAgent）不发 turn-start/end——那会在用户没回来时取消正在
+    // 做的梦；M6 起由 `subagent/index.ts` 的 `emitTeammateStatus` 在队友回合起止发
+    // `dsc/agent-status`（working / idle），stop / 移除 / 挤出名单 / 卸载时也显式补 idle。
+    // 所以队友干活期间 working 非空，做梦被忙闸拦住，不会和队友并发烧模型（审计 P1-7）。
     ctx.on('dsc/turn-start', (payload) => {
       // 载荷缺省（老式直接 emit / 探针）时按「只是用户活动」处理，别拿 undefined 去取字段。
       if (payload !== undefined) working.add(payload.sessionId)
