@@ -91,10 +91,10 @@ export interface DreamHostGuard {
 /**
  * 做梦守卫：先按白名单拒未知工具；只读工具再过宿主守卫链（沙箱 / 模式 / 钩子照常生效），
  * **显式内部写工具（memory / wiki）且 risk === 'write'** 才直接放行；白名单里其它风险档
- * （execute / net / 未标）一律 deny；`observe` 全走宿主链（遮红生效）。
+ * （exec / 未标）一律 deny；`observe` 全走宿主链（遮红生效）。
  *
  * P2-6 为什么不再用 `risk !== 'read' 就放行`：那条判据把「白名单里出现写/执行类工具」
- * 默认当成内部写直通。将来往 `DREAM_TOOL_ALLOW` 加一个 `risk: 'execute'` 的工具，就会在
+ * 默认当成内部写直通。将来往 `DREAM_TOOL_ALLOW` 加一个 `risk: 'exec'` 的工具，就会在
  * 做梦轮里绕过沙箱 / 模式 / 钩子整条宿主链——而白名单本身只是「模型看得见什么」，不是
  * 权限证明。现在只有 {@link DREAM_INTERNAL_WRITE_TOOLS} 这张显名单能直通，且要求风险档
  * 正好是 write；其它允许名但风险不对的一律拒并说明「这一轮只用只读工具与记忆写入」。
