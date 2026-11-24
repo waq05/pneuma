@@ -25,6 +25,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
 import { DEFAULT_DEMOTE_AT_PERCENT, DEMOTE_MIN_CHARS, notesFileOf, parsePointer, POINTER_VERB, writeNotesBody } from './memory-demote.js'
+import { wikiFileOf } from './memory-wiki.js'
 import type {
   MemoryCell,
   MemoryConfig,
@@ -117,6 +118,15 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   demoteAtPercent: DEFAULT_DEMOTE_AT_PERCENT,
   maxIndexLines: 200,
   maxIndexChars: 25_000,
+  // ── 知识库（M5，默认关：先证明「跨来源整理」值钱再考虑默认开）─────────────
+  // 三道刹车：页数 200 / 总量 512 KB 管住磁盘，单页 8 KB 管住一次注入的成本，
+  // 索引 30 行管住尾消息长度。数字都是 `readConfig` 夹过区间的默认值。
+  wikiEnabled: false,
+  wikiMaxPages: 200,
+  wikiTotalBytes: 524_288,
+  wikiMaxPageBytes: 8192,
+  wikiInjectLines: 30,
+  wikiPagesPerDream: 2,
 }
 
 /** 记忆目录根（`~/.dsc/memory`）。 */
@@ -361,6 +371,7 @@ function planOperations(
   cells: ReadonlyMap<MemoryTarget, MemoryCell>,
   limits: Record<MemoryTarget, number>,
   options: WriteOptions,
+  wikiPageExists: (slug: string) => boolean,
 ): { ok: true; notes: string[]; next: Map<MemoryTarget, string[]>; demoted: DemotedEntry[] } | { ok: false; error: string } {
   const next = new Map<MemoryTarget, string[]>()
   for (const [target, cell] of cells) next.set(target, [...cell.entries])
@@ -428,8 +439,15 @@ function planOperations(
     // 每条不满足都整批拒——applyMemoryOperations 的口径是「要么全成、要么全败」。
     const pointer = parsePointer(content)
     if (pointer !== null) {
-      if (pointer.kind === 'wiki') {
-        return { ok: false, error: `知识库页面到 M5 才有，别指 wiki/；用「${POINTER_VERB} notes/<文件名>.md —— <摘要>」` }
+      // M5（D7）：wiki 指针只在「这一页真的存在」时放行——指针是给 read 的线索，
+      // 指不到页就是一行死链。旧正文照样写进 notes/（不复用 wiki 页正文，安全优先）。
+      if (pointer.kind === 'wiki' && !wikiPageExists(pointer.slug)) {
+        return {
+          ok: false,
+          error:
+            `知识库页面 wiki/${pointer.slug}.md 还不存在。先在做梦轮用 wiki write 建页，` +
+            `或者改用「${POINTER_VERB} notes/<文件名>.md —— <摘要>」`,
+        }
       }
       const percent = Number.isFinite(options.demoteAtPercent)
         ? Math.min(Math.max(Math.round(options.demoteAtPercent as number), 0), 100)
@@ -463,12 +481,13 @@ function planOperations(
     // R1（M4 复审，必须）：看着**像**指针但格式没对上时，不能按普通正文落地——那会把 ≥200 字
     // 旧正文换成一行假指针，notes 不创建、replace 也不归档，原文就再也找不回来了。
     // 只在「以『详见』开头、且提到 notes/ 或 wiki/」时拒，正文里正常出现的「详见 docs/xxx」不受影响。
-    // 大写目录（`Notes/`）也算近失，所以正则带 `i`。
+    // 大写目录（`Notes/`）也算近失，所以正则带 `i`。M5 起 wiki 指针可用，回执同时给两种正确写法。
     if (content.startsWith('详见') && /(notes|wiki)[\\/]/iu.test(content)) {
       return {
         ok: false,
         error:
-          '这段看着是降级指针，但格式没对上。正确写法：`详见 notes/<文件名>.md —— <摘要>`' +
+          '这段看着是降级指针，但格式没对上。正确写法：`详见 notes/<文件名>.md —— <摘要>`，' +
+          '或（页面已经建好时）`详见 wiki/<slug>.md —— <摘要>`' +
           '（中文破折号 ——、摘要 ≤120 字、整行 ≤160 字、文件名不含点与斜杠）。' +
           '不想降级就把这条正文原样保留。',
       }
@@ -528,7 +547,15 @@ export function applyMemoryOperations(
     return { ok: false, error: problems.join('；'), notes: [], cells: [...cells.values()] }
   }
 
-  const planned = planOperations(operations, cells, limits, options)
+  const planned = planOperations(
+    operations,
+    cells,
+    limits,
+    options,
+    // M5（D7）：`planOperations` 是纯函数、拿不到 cwd，wiki 页存不存在由这里闭包传进去。
+    // 单测可以直接用 `options.wikiPageExists` 换掉它，不必真造知识库目录。
+    options.wikiPageExists ?? ((slug: string) => existsSync(wikiFileOf(cwd, slug))),
+  )
   if (!planned.ok) return { ok: false, error: planned.error, notes: [], cells: [...cells.values()] }
 
   // M4：先把要降级的旧正文落进 `notes/`，全部写成功才写格子。

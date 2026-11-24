@@ -92,9 +92,9 @@ export interface MemoryConfig {
 
   // ── 知识库（M5）────────────────────────────────────────────────────────────
   //
-  // 这六个字段写成**可选**是因为默认值只在 `DEFAULT_MEMORY_CONFIG` 里定义一次（不在这里
-  // 复制一份默认值）；读侧按 `config.wikiEnabled ?? false` 之类的口径取值即可，写侧改过
-  // 类型的形状不必再动。
+  // 六个字段与其它配置字段一样是**必填**：默认值只在 `DEFAULT_MEMORY_CONFIG` 里定义一次
+  // （`packages/memory/memory.ts`），`readConfig` 负责把配置里读到的值夹进区间。写成必填
+  // 是为了让「漏填」在 `tsc` 阶段就红，而不是让知识库静默关着。
 
   /**
    * 知识库总开关（M5，默认 false）。
@@ -102,17 +102,17 @@ export interface MemoryConfig {
    * 关着时 `wiki` 工具的 write / archive 拒收、索引不注入；read / list / stat 照常可用
    * （页面已经在盘上，读了有用）。
    */
-  wikiEnabled?: boolean
-  /** 知识库页数上限（默认 200，`readConfig` 夹 10..2000）。 */
-  wikiMaxPages?: number
+  wikiEnabled: boolean
+  /** 知识库页数上限（默认 200，`readConfig` 夹 10..500，与台账上限 500 对齐）。 */
+  wikiMaxPages: number
   /** 知识库总字节上限（默认 524288 = 512 KB，`readConfig` 夹 65536..16777216）。 */
-  wikiTotalBytes?: number
+  wikiTotalBytes: number
   /** 单页 UTF-8 字节上限（默认 8192 = 8 KB，`readConfig` 夹 1024..65536，且不超过总上限）。 */
-  wikiMaxPageBytes?: number
+  wikiMaxPageBytes: number
   /** 索引注入行数上限（默认 30，含省略行；`readConfig` 夹 5..200）。 */
-  wikiInjectLines?: number
+  wikiInjectLines: number
   /** 每轮做梦最多写几页（默认 2；`readConfig` 夹 0..10，0 = 只读不建）。 */
-  wikiPagesPerDream?: number
+  wikiPagesPerDream: number
 }
 
 /** 一批操作的结果。 */

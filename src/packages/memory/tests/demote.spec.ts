@@ -31,15 +31,18 @@ process.env.DSC_HOME = join(home.home, '.dsc')
 type MemoryModule = typeof import('../memory.js')
 type DemoteModule = typeof import('../memory-demote.js')
 type VerifyModule = typeof import('../memory-verify.js')
+type WikiModule = typeof import('../memory-wiki.js')
 
 let memory: MemoryModule
 let demote: DemoteModule
 let verify: VerifyModule
+let wiki: WikiModule
 
 beforeAll(async () => {
   memory = await import('../memory.js')
   demote = await import('../memory-demote.js')
   verify = await import('../memory-verify.js')
+  wiki = await import('../memory-wiki.js')
 })
 
 afterAll(() => {
@@ -235,19 +238,50 @@ test('摘要不在旧正文里：拒，notes 不创建', () => {
   expect(existsSync(demote.notesFileOf('bad-summary'))).toBe(false)
 })
 
-test('wiki 指针：M4 一律拒，提示用 notes/', () => {
+test('wiki 指针：页面不存在就拒，回执给「先建页」或改用 notes/', () => {
   const cwd = freshCwd()
-  const body = longBody('wiki 指向')
+  const body = longBody('wiki 缺页')
   seedCell('workspace', cwd, [body])
+  const before = readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')
   const result = memory.applyMemoryOperations(
-    [{ target: 'workspace', action: 'replace', oldText: body, content: '详见 wiki/page.md —— 摘要句子' }],
+    [{ target: 'workspace', action: 'replace', oldText: body, content: '详见 wiki/not-built.md —— 摘要句子' }],
     cwd,
     { limits: { workspace: 300 } },
   )
   expect(result.ok).toBe(false)
-  expect(result.error).toContain('wiki/')
+  expect(result.error).toContain('还不存在')
   expect(result.error).toContain('notes/')
-  expect(entriesOf('workspace', cwd)).toEqual([body])
+  expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
+  expect(existsSync(wiki.wikiFileOf(cwd, 'not-built'))).toBe(false)
+})
+
+test('wiki 指针：页面已建好时允许降级（指针落地、页面不变、旧正文进 notes/）', () => {
+  const cwd = freshCwd()
+  // 280/300 ≈ 93%，过了默认 90% 的降级线。
+  const body = '构'.repeat(280)
+  seedCell('workspace', cwd, [body])
+  const summary = body.slice(0, 20)
+  const built = wiki.writeWikiPage(
+    cwd,
+    { slug: 'built-page', title: '已建页', summary: '一句话摘要', sources: ['a.ts', 'b.ts'], body: '结论正文' },
+    { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+    NOW,
+  )
+  expect(built.ok, `建页应当成功：${built.error ?? ''}`).toBe(true)
+  const pageBefore = readFileSync(wiki.wikiFileOf(cwd, 'built-page'), 'utf8')
+  const line = `详见 wiki/built-page.md —— ${summary}`
+  const result = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: body, content: line }],
+    cwd,
+    { limits: { workspace: 300 } },
+  )
+  expect(result.ok, `页面存在时应当允许降级：${result.error ?? ''}`).toBe(true)
+  expect(entriesOf('workspace', cwd)).toEqual([line])
+  expect(demote.parsePointer(line)).toEqual({ kind: 'wiki', slug: 'built-page', summary })
+  // 旧正文仍备份进 notes/（D7：不复用 wiki 页正文，安全优先）；wiki 页一个字节都不动。
+  expect(readFileSync(demote.notesFileOf('built-page'), 'utf8')).toBe(`${body}\n`)
+  expect(readFileSync(wiki.wikiFileOf(cwd, 'built-page'), 'utf8')).toBe(pageBefore)
+  expect(result.notes.join('')).toContain('已降级成指针')
 })
 
 test('旧条目已经是指针：拒，避免指针指向指针', () => {
