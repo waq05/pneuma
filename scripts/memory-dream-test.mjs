@@ -1255,16 +1255,27 @@ await assertion(10, '当天 count 到 dreamMaxPerDay 后不再触发', async () 
 await assertion(11, 'writeApproval 开着时做梦轮只出报告、不落盘，主回合直写仍弹 1 次审批', async () => {
   clock.now += 3_600_000
   resetHome()
-  const mem = await mountMemory({ config: { writeApproval: true } })
-  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
   /** 收尾调 endDream 的次数（真服务的 endDream 外面包一层来数）。 */
   const endDreamCalls = { value: 0 }
   // 做梦轮没有候选条目会直接 skipped（runner.ts:202-205），先种一条让这一轮真跑起来。
   // 种子必须在 `beginDream` 之前落盘：M1 硬边界只认开工快照里的条目（memory/index.ts:388），
   // 而做梦轮禁 `add`，所以这一轮拿这条种子做 `replace`——M6 语义下它会停在「只出报告」。
+  //
+  // 种子写法（M6 复审修复 B 之后）：**不能**再用 `ctx.memory.write`（`service.write`）——
+  // 服务写入口在 `writeApproval=true` 时一律拒绝（`memory/index.ts` 的 `write` 实现：审批开
+  // 只留「主回合审批卡」与 `/memory pending approve` 两条用户在场路径）。这里直接按磁盘格
+  // 式写 `MEMORY.md`，等价于「上一个审批关着的会话留下的现场」，再挂审批开的插件跑断言。
   const seedText = '探针种子：构建先跑 pnpm run build'
-  const seeded = mem.service.write([{ target: 'workspace', action: 'add', content: seedText }], workspace)
-  assert.equal(seeded.ok, true, `种子条目应写入成功，实际 ${JSON.stringify(seeded)}`)
+  const seedFile = memoryLib.memoryFileOf('workspace', workspace)
+  mkdirSync(dirname(seedFile), { recursive: true })
+  writeFileSync(seedFile, memoryLib.joinEntries([memoryLib.formatEntry('fact', seedText)]), 'utf8')
+  const mem = await mountMemory({ config: { writeApproval: true } })
+  assert.ok(mem.tool !== undefined, 'memory 插件没注册 memory 工具')
+  assert.equal(
+    mem.service.write([{ target: 'workspace', action: 'add', content: '审批开着时服务写入口应拒绝' }], workspace).ok,
+    false,
+    '预检：writeApproval=true 时 service.write 必须拒绝（种子不能走这条路）',
+  )
   // 预置一条待沉淀队列：M6 的「只出报告」承诺这一轮不消化队列，条数必须原样保留。
   const queuedText = '审批开着时队列里的事实：这一轮不该被消化'
   writePendingItems([pendingItemOf('pend-11-keep', queuedText, clock.now - 1000)])
