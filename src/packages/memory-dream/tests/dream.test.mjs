@@ -526,6 +526,26 @@ test('做梦指令里带着条目原文、待沉淀队列与四步做法', () =>
   passed += 1
 })
 
+test('做梦指令（M6）：知识库开着时补「wiki missing 找缺口」与「旧页按 sources 核对」两步', () => {
+  const brief = {
+    cwd: 'D:\\dsc',
+    sessionId: 'dream-1',
+    startedAt: base,
+    cells: [{ target: 'workspace', type: 'fact', text: '构建先跑 build', chars: 7 }],
+    wiki: { enabled: true, pages: 1, index: ['- build —— 构建口径（2 源，用过 1 次）'] },
+  }
+  const system = dreamSystemPrompt(brief)
+  ok(system.includes("action:'missing'"), '建页前先查被引用但缺页的候选（依赖 M6-B 的 wiki missing 动作）')
+  ok(system.includes('先补这些缺口'), '缺口候选优先补，别凭印象新建')
+  ok(system.includes('页核对'), '要有一条旧页核对规矩')
+  ok(system.includes('按 sources 逐条复核'), '核对口径是按 sources 复核结论还成不成立')
+  ok(system.includes('整页都过时就 archive'), '整页都过时就归档（只移不删）')
+  // 知识库关着时不该出现任何 wiki 动作指引（那轮工具表里根本没有 wiki）。
+  const closed = dreamSystemPrompt({ cwd: 'D:\\dsc', sessionId: 'dream-1', startedAt: base, cells: [] })
+  ok(!closed.includes("action:'missing'") && !closed.includes('页核对'), '知识库关着时不出现这两步')
+  passed += 1
+})
+
 test('包声明：order 285、overridable、一行 insert、不带 settingsSection', () => {
   eq(pkg.name, '@pneuma/memory-dream', '包名')
   eq(pkg.pneuma.order, 285, 'order 取 285（memory 是 280，做梦要排在记忆之后）')
