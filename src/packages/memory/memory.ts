@@ -350,8 +350,12 @@ function temporaryPathOf(filePath: string): string {
  * 坏的；同目录 rename 是原子的——读侧要么看到旧全文、要么看到新全文，没有中间态。
  * 任何异常都先删临时文件再把错误抛给调用方（锁不是吞错的理由）。
  *
- * 用途（M6 复审 P1-1）：三格记忆的「新写」「清空」「整理只留 keep」「追加归档」全走这一条，
- * 不再有绕过它的直写路径。调用方都已经持有目标文件的锁，这里**不加锁**（锁不可重入）。
+ * 用途（M6 复审 P1-1）：单文件写入全走这一条——清空一格（{@link clearCell}）、整理只留
+ * keep（{@link pruneCells} 的格子与归档两份）、追加归档（{@link appendArchive}）、评估读数
+ * （{@link writeEval}）。跨格批量写要「先全部写 tmp、再逐个 rename」，由
+ * {@link applyLockedMemoryOperations} 自己循环（临时文件名同样用 {@link temporaryPathOf}），
+ * 不用这一条是因为它一次只处理一个文件、给不了「全部就绪再替换」的两阶段。调用方都已经
+ * 持有目标文件的锁，这里**不加锁**（锁不可重入）。
  */
 function writeFileAtomic(filePath: string, text: string): void {
   mkdirSync(dirname(filePath), { recursive: true })
