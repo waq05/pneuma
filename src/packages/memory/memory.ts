@@ -952,6 +952,28 @@ function applyLockedMemoryOperations(
   // 写盘之后的注释与 `removedByTarget`）。这里只把「这一批打算删哪些条目」的概念说清：
   // planOperations 的计划态（`planned.next`）与要写的那份文本同源，所以差集不会漏算/多算。
 
+  // 复审 A2（M6 二次复审）：rename 循环里的只读检查是兜底，但光靠它挡不住半批——两个格子
+  // 一起写时，第二格只读、第一格已经 rename 落地，就留下半批。所以**写 tmp 之前先把全部
+  // 目标 precheck 一遍**，任一不可写就整批不写、一个 tmp 都不留。回执点名哪几格不可写。
+  const unwritable: PendingCellWrite[] = []
+  for (const write of writes) {
+    try {
+      assertTargetWritable(write.cell.filePath)
+    } catch {
+      unwritable.push(write)
+    }
+  }
+  if (unwritable.length > 0) {
+    const first = unwritable[0] as PendingCellWrite
+    const labels = unwritable.map((write) => TARGET_LABELS[write.target]).join('、')
+    return {
+      ok: false,
+      error: `记忆没能写进磁盘（${basename(first.cell.filePath)}）：${labels}这一格是只读的，这次整批没写（一格写不进去就一个字节都不动，免得只落半批）`,
+      notes: [],
+      cells: targets.map((target) => readCell(target, cwd, limits)),
+    }
+  }
+
   let currentFile = (writes[0] as PendingCellWrite).cell.filePath
   /** 已经 rename 落地的格子。跨格半批失败时回执要按这份名单如实说「哪几格写进去了」。 */
   const replaced: MemoryTarget[] = []
@@ -969,7 +991,8 @@ function applyLockedMemoryOperations(
     for (const write of writes) {
       currentFile = write.cell.filePath
       // 与 clearCell / pruneCells 同一道门（M6 P1-1）：tmp+rename 在 POSIX 上只看目录权限，
-      // 目标文件被用户 chmod 444 也照样能换掉；这里在替换前统一挡一次。
+      // 目标文件被用户 chmod 444 也照样能换掉。上面已经整批 precheck 过（A2），这里保留作
+      // 兜底——从 precheck 到 rename 之间目标也可能被外部改成只读。
       assertTargetWritable(write.cell.filePath)
       renameSync(write.tmp, write.cell.filePath)
       write.tmp = ''
