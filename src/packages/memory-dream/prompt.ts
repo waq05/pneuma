@@ -122,7 +122,7 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
     '',
     '【待沉淀队列】',
     '这些是主回合排队、等你在做梦时落盘的事实：用 memory 的 add 一条一条写进对应格子；',
-    '写不下就留着，下一轮还会给你（队列里没写的不会丢，也不会因为额度满就跳过）。',
+    '写不下就留着，下一轮还会给（队列有 200 条上限、30 天过期，不是永久保存）。',
     renderPending(brief.pending ?? []),
     // M5：知识库只在这一轮真的开着时才渲染（`brief.wiki` 缺席 = 设置里关着，整段不出现）。
     ...(brief.wiki?.enabled === true
@@ -135,7 +135,7 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
       : []),
     '',
     '【规矩】',
-    `1. 工具只用 memory、session_search、read、grep${brief.wiki?.enabled === true ? '、wiki' : ''}（别的调用会被拒）。`,
+    `1. 工具只用 memory、session_search、read、grep${brief.wiki?.enabled === true ? '、wiki' : ''}（知识库开启时才有 wiki；别的调用会被拒）。`,
     '2. 核对：对【核对候选】里每一条用 memory 的 verdicts 给一个结论——confirmed（原样成立）、',
     '   corrected（给新正文 content 与 quote：quote 是你查到的原文片段（transcript / 代码 / 工单），',
     '   必须出现在 content 里）、dropped（不成立，删掉进归档）。',
@@ -143,13 +143,15 @@ export function dreamSystemPrompt(brief: DreamBrief): string {
     '3. 降级：候选里标「可降级成指针」的，用 verdicts 的 corrected 改写成一行',
     '   `详见 notes/<文件名>.md —— <摘要>`；<摘要> 必须原样取自这条正文（子串），quote 填同一句摘要；',
     '   旧正文会自动搬进 notes/，正文随时可以用 read 打开。别自己写文件（建知识库页只能用 wiki 的 write）。',
+    '   已有知识库页、且这一格到降级线时，指针也可以写成 `详见 wiki/<slug>.md —— <摘要>`（页必须已存在；',
+    '   摘要同样原样取自正文，quote 填同一句）；指向不存在的页会被拒。',
     '4. 落盘队列：add 只准新增上面【待沉淀队列】里的事实（一条 add 对一条，格子和类型要对）。',
     '5. 别的 replace / remove 只准动【核对候选】里的条目，越界会被拒。',
     '6. 额度写满整批拒；没有该做的事立刻收工。',
     ...(brief.wiki?.enabled === true
       ? [
           '7. 知识库：只把「跨 ≥2 个来源才拼得出的结论」建页；sources 写文件路径（≥2 个不同来源），',
-          '   links 只连已存在的页；正文 ≤8 KB、写结论与出处，别抄原文；每轮写页数有硬预算，超了会被拒。',
+          '   links 只连已存在的页；正文不超过设置里的单页上限（默认 8 KB）、写结论与出处，别抄原文；每轮写页数有硬预算，超了会被拒。',
           '8. 知识库已有同主题页就 write 覆盖更新，别建同义页；确实没用的 archive（只移不删）。',
           '   主回合不能写库，别试权限之外的调用，该收工就收工。',
         ]

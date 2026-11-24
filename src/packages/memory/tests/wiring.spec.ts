@@ -332,7 +332,7 @@ function tail(harness: Harness): string | undefined {
 interface FakeSession {
   meta: { id: string; cwd: string }
   messages: Array<{ role: string; content: string }>
-  state: () => unknown
+  state: (id: string) => unknown
   appendState: (id: string, payload: unknown) => void
 }
 
@@ -1026,6 +1026,78 @@ describe('按会话注入（B1）', () => {
     const after = tailFor(harness, fakeSession('back-session', backCwd)) ?? ''
     expect(after).toContain(`${tag}后台旧条目`)
     expect(after).not.toContain(`${tag}前台新条目`)
+  })
+})
+
+// ── 审计修复 A3 / B3：operations 别名、总开关关停做梦、做梦提示词口径 ─────────
+
+describe('operations 别名与做梦总开关（A3/B3）', () => {
+  test('operations 数组认 target 别名：memory 能写、非法值被拒并给可选值', async () => {
+    const harness = fakeCtx()
+    const tag = `批量别名${String(Date.now())}`
+    const ok = String(
+      await runTool(harness, { operations: [{ target: 'memory', action: 'add', content: `${tag}全局批量` }] }),
+    )
+    expect(ok).toContain('全局事实记忆已更新')
+    expect(readFileSync(globalFile(), 'utf8')).toContain(`${tag}全局批量`)
+
+    const bad = String(await runTool(harness, { operations: [{ target: 'nope', action: 'add', content: 'x' }] }))
+    expect(bad).toContain('operations 里每一项都得是')
+    expect(bad).toContain('memory|user|workspace')
+  })
+
+  test('总开关关掉：beginDream 返回空队列、不带知识库视图，队列不被消费（B3）', async () => {
+    const pendingLib = await import('../memory-pending.js')
+    const cwd = newWorkspace()
+    const appended = pendingLib.appendPending(cwd, [
+      {
+        id: 'p-b3-gate',
+        at: Date.now(),
+        target: 'workspace',
+        type: 'fact',
+        content: '总开关关着时排队的事实',
+        sessionId: 'mem-session',
+        reason: 'write-policy',
+      },
+    ])
+    expect(appended.ok).toBe(true)
+
+    writeConfig({ enabled: false, wikiEnabled: true })
+    const off = fakeCtx({ cwd })
+    const brief = off.service.beginDream({ sessionId: 'dream-off-gate', cwd })
+    expect(brief['cells']).toEqual([])
+    expect(brief['pending'], '关着时不该再给做梦发队列').toEqual([])
+    expect(brief['wiki'], '关着时不该带知识库视图').toBeUndefined()
+    off.service.endDream()
+    expect(pendingLib.readPending(cwd), '关着时不该消费队列').toHaveLength(1)
+
+    // 打开后行为照旧：同一条队列照样发给模型。
+    writeConfig({ enabled: true, wikiEnabled: true })
+    const on = fakeCtx({ cwd })
+    const onBrief = on.service.beginDream({ sessionId: 'dream-on-gate', cwd })
+    expect((onBrief['pending'] as unknown[]).length).toBe(1)
+    expect(onBrief['wiki']).toMatchObject({ enabled: true })
+    on.service.endDream()
+  })
+
+  test('做梦提示词口径：工具名单、队列上限、单页上限与 wiki 指针格式', async () => {
+    const { dreamPrompt, dreamSystemPrompt } = await import('../../memory-dream/prompt.js')
+    const system = dreamSystemPrompt({
+      cwd: 'D:\\dsc',
+      sessionId: 'dream-prompt',
+      startedAt: Date.now(),
+      cells: [],
+      pending: [],
+      wiki: { enabled: true, pages: 0, index: [] },
+    })
+    expect(system).toContain('知识库开启时才有 wiki')
+    expect(system).toContain('队列有 200 条上限、30 天过期，不是永久保存')
+    expect(system).toContain('正文不超过设置里的单页上限（默认 8 KB）')
+    expect(system).toContain('详见 wiki/<slug>.md —— <摘要>')
+    expect(system).toContain('页必须已存在')
+    // dream.test.mjs 钉着的字样不许丢。
+    for (const step of ['回顾', '纠正', '抽象', '补料']) expect(system).toContain(step)
+    expect(dreamPrompt()).toContain('没东西可做')
   })
 })
 

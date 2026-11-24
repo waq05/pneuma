@@ -564,7 +564,9 @@ export const memoryPlugin: Plugin.Object = {
       const parse = (item: unknown): MemoryOperation | null => {
         if (item === null || typeof item !== 'object') return null
         const raw = item as Record<string, unknown>
-        const target = String(raw.target ?? '') as MemoryTarget
+        // A3：数组项与单条同一套别名归一（`memory` / `project` / `cwd` 这些模型习惯的写法
+        // 批量里也认），否则 schema 写着 `memory | user | workspace`、批量却只认后两个。
+        const target = aliasOf(raw.target) as MemoryTarget
         const action = String(raw.action ?? '')
         if (!MEMORY_TARGETS.includes(target) || (action !== 'add' && action !== 'replace' && action !== 'remove')) return null
         const rawType = raw.type === undefined || raw.type === null ? '' : String(raw.type).trim().toLowerCase()
@@ -1514,6 +1516,14 @@ export const memoryPlugin: Plugin.Object = {
       prune: (target?: MemoryTarget) => pruneAndReport(target),
       beginDream: (input: { sessionId: string; cwd: string }): DreamBrief => {
         const startedAt = Date.now()
+        // B3：总开关关掉时与尾部注入、两个工具同一口径——不给料，让 runner 既有的
+        // 「条目与队列都空就跳过」直接生效。否则队列里的待沉淀事实会把做梦轮叫醒，可这一轮
+        // 所有写入都被「长期记忆现在是关着的」拒掉，每轮白烧请求、队列永远消化不掉。
+        if (!config.enabled) {
+          dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, snapshot: [], pending: [], candidates: [], verdicts: [] }
+          dreamWiki = { sessionId: input.sessionId, writes: 0, archives: 0 }
+          return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells: [], pending: [], candidates: [] }
+        }
         // 先给料、后置标记（2026-11 M1 复审）：给料要读盘，读盘抛错时标记不能已经挂上——
         // 否则 runner 那边根本没走到「置上了」的分支，它的 finally 不会调 endDream，
         // 标记就永久驻留到进程结束。读完再置，抛错时状态与调用前一致。
