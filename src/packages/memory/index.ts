@@ -23,6 +23,9 @@ import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plu
 import {
   appendArchive,
   applyMemoryOperations,
+  blockedEntryMarker,
+  bumpInjected,
+  bumpUsage,
   clearCell,
   DEFAULT_MEMORY_CONFIG,
   entryLabel,
@@ -36,8 +39,6 @@ import {
   pruneCells,
   readAllCells,
   readEntriesQuiet,
-  bumpInjected,
-  bumpUsage,
   readEval,
   readUsage,
   renderMemoryPrompt,
@@ -633,7 +634,7 @@ export const memoryPlugin: Plugin.Object = {
             continue
           }
           if (fuller.length > 1) {
-            const listed = fuller.slice(0, 3).map((item) => `「${item.content}」`).join('、')
+            const listed = fuller.slice(0, 3).map((item) => `「${safeText(item.content)}」`).join('、')
             return {
               block: `这条正文同时包含队列里的多条事实（${listed}），别合并着写：一次 add 只写其中一条的原文。`,
               consumed: [],
@@ -655,7 +656,7 @@ export const memoryPlugin: Plugin.Object = {
           const fragment = available.find((item) => normalizeText(item.content).includes(content))
           if (fragment !== undefined) {
             return {
-              block: `你写的是这条的片段，请照队列里的原文写全：${fragment.content}`,
+              block: `你写的是这条的片段，请照队列里的原文写全：${safeText(fragment.content)}`,
               consumed: [],
             }
           }
@@ -710,7 +711,7 @@ export const memoryPlugin: Plugin.Object = {
           hit = hits[0] as { target: MemoryTarget; entry: string; text: string; key: string }
         }
         if (!candidateKeys.has(hit.key)) {
-          const listed = candidates.map((candidate) => `- ${candidate.text}`).join('\n')
+          const listed = candidates.map((candidate) => `- ${safeText(candidate.text)}`).join('\n')
           return {
             block: [
               `「${oldText}」不在这一轮的核对候选里：这一轮只准核对下面这些条目（其它条目下一轮可能轮到）：`,
@@ -876,7 +877,7 @@ export const memoryPlugin: Plugin.Object = {
         } else {
           const hits = pool.filter(({ candidate }) => candidate.text.includes(oldText))
           if (hits.length === 0) {
-            const listed = pool.map(({ candidate }) => `- [${TARGET_LABELS[candidate.target]}] ${candidate.text}`).join('\n')
+            const listed = pool.map(({ candidate }) => `- [${TARGET_LABELS[candidate.target]}] ${safeText(candidate.text)}`).join('\n')
             return [
               `「${oldText}」不在这一轮的核对候选里${target === undefined ? '' : `（「${TARGET_LABELS[target]}」这一格）`}：这一轮只准核对下面这些条目：`,
               listed === '' ? '（这一轮没有核对候选。）' : listed,
@@ -888,7 +889,7 @@ export const memoryPlugin: Plugin.Object = {
           index = (hits[0] as { index: number }).index
         }
         if (used.has(index)) {
-          return `同一条候选在批里出现了两次（「${(candidates[index] as DreamCandidateView).text.slice(0, 40)}」），一条候选只给一个结论。`
+          return `同一条候选在批里出现了两次（「${safePreview((candidates[index] as DreamCandidateView).text)}」），一条候选只给一个结论。`
         }
         used.add(index)
         if (verdict === 'corrected') {
@@ -934,7 +935,7 @@ export const memoryPlugin: Plugin.Object = {
               ? '\n这是这一轮第三次没写进去：停下来，把没写成的判定直接说清楚，由用户决定要不要清理记忆。'
               : ''
           const current = result.cells
-            .map((cell) => `${TARGET_LABELS[cell.target]}（${String(cell.used)}/${String(cell.limit)} 字）：\n${cell.entries.map((entry, index) => entryLabel(entry, index)).join('\n') || '（空）'}`)
+            .map((cell) => `${TARGET_LABELS[cell.target]}（${String(cell.used)}/${String(cell.limit)} 字）：\n${cell.entries.map((entry, index) => safeEntryLabel(entry, index)).join('\n') || '（空）'}`)
             .join('\n')
           return `没写进去：${result.error}${extra}\n${current}`
         }
@@ -987,7 +988,7 @@ export const memoryPlugin: Plugin.Object = {
       }
       const details = plans.map((plan) => {
         const candidate = candidates[plan.index] as DreamCandidateView
-        return `- ${VERDICT_LABELS[plan.verdict]}：${candidate.text.replace(/\s+/gu, ' ').slice(0, 40)}`
+        return `- ${VERDICT_LABELS[plan.verdict]}：${safePreview(candidate.text)}`
       })
       return [
         `核对完成：确认 ${String(tally.confirmed)} 条、纠正 ${String(tally.corrected)} 条、删除 ${String(tally.dropped)} 条`,
@@ -995,11 +996,36 @@ export const memoryPlugin: Plugin.Object = {
       ].join('\n')
     }
 
+    /**
+     * 把磁盘/队列里的一段正文交给模型前的安检替身（E3）：过安检的原样，不过的换成
+     * `[BLOCKED…]` 标记。只替**呈现**，磁盘上的原文一个字节都不动。
+     *
+     * 为什么每个出口都要过一遍：条目可能被手改、别的进程写进来，或在做梦队列里躺着；
+     * 只在注入栏做替身的话，工具回执、做梦提示与 `wiki read` 会把这些内容原样交回模型，
+     * 等于绕开安检（审查 E3）。
+     */
+    function safeText(text: string): string {
+      const reason = scanThreat(text)
+      return reason === '' ? text : blockedEntryMarker(reason)
+    }
+
+    /** 回执里逐条呈现条目：过安检的用编号+类型，不过的只给编号与 BLOCKED 标记。 */
+    function safeEntryLabel(entry: string, index: number): string {
+      const reason = scanThreat(entry)
+      return reason === '' ? entryLabel(entry, index) : `#${String(index + 1).padStart(2, '0')} ${blockedEntryMarker(reason)}`
+    }
+
+    /** 回执里的一段正文（候选/明细用）：过长截断，没过安检换标记。 */
+    function safePreview(text: string): string {
+      const reason = scanThreat(text)
+      return reason === '' ? text.replace(/\s+/gu, ' ').slice(0, 40) : blockedEntryMarker(reason)
+    }
+
     /** 写完回给模型的话：额度现状 + 这一格现在的条目。 */
     function reportOf(target: MemoryTarget, cell: MemoryCell, notes: string[]): string {
       const head = `${TARGET_LABELS[target]}记忆已更新，额度 ${String(cell.used)}/${String(cell.limit)} 字`
       if (cell.entries.length === 0) return `${head}（这一格现在空着）`
-      return `${head}\n${cell.entries.map((entry, index) => entryLabel(entry, index)).join('\n')}${notes.length > 0 ? `\n注意：${notes.join('；')}` : ''}`
+      return `${head}\n${cell.entries.map((entry, index) => safeEntryLabel(entry, index)).join('\n')}${notes.length > 0 ? `\n注意：${notes.join('；')}` : ''}`
     }
 
     /**
@@ -1209,7 +1235,7 @@ export const memoryPlugin: Plugin.Object = {
               ? '\n这是这一轮第三次没写进去：停下来，把这些事实写在回话里告诉用户，由他决定要不要清理记忆。'
               : ''
           const current = result.cells
-            .map((cell) => `${TARGET_LABELS[cell.target]}（${String(cell.used)}/${String(cell.limit)} 字）：\n${cell.entries.map((entry, index) => entryLabel(entry, index)).join('\n') || '（空）'}`)
+            .map((cell) => `${TARGET_LABELS[cell.target]}（${String(cell.used)}/${String(cell.limit)} 字）：\n${cell.entries.map((entry, index) => safeEntryLabel(entry, index)).join('\n') || '（空）'}`)
             .join('\n')
           return `没写进去：${result.error}${extra}\n${current}`
         }
@@ -1382,7 +1408,12 @@ export const memoryPlugin: Plugin.Object = {
           const counted = bumpWikiRead(cwdNow, slug, Date.now())
           const reads = page.meta.reads + (counted ? 1 : 0)
           const countNote = counted ? '' : '；这次读计数没写进台账'
-          return `${page.raw.trimEnd()}\n\n（${String(page.meta.sources.length)} 源；读过 ${String(reads)} 次${countNote}）`
+          const meta = `${String(page.meta.sources.length)} 源；读过 ${String(reads)} 次${countNote}`
+          // E3：整页原文不过安检就不回原文——手改/外部写进来的页不能借 `wiki read` 绕开
+          // 注入安检。只给 BLOCKED 回执与元信息（slug、来源数、读次数）。
+          const threat = scanThreat(page.raw)
+          if (threat !== '') return `[BLOCKED: 这一页没通过安检：${threat}]\n（wiki/${slug}.md；${meta}）`
+          return `${page.raw.trimEnd()}\n\n（${meta}）`
         }
 
         if (action === 'list') {
@@ -1455,17 +1486,26 @@ export const memoryPlugin: Plugin.Object = {
         for (const cell of cellList) {
           for (const entry of cell.entries) {
             const text = entryText(entry)
-            cells.push({ target: cell.target, type: entryType(entry), text, chars: text.length })
+            // E3：给模型的条目视图过安检（不过的换标记）；内部边界仍用原始条目（snapshot）。
+            cells.push({ target: cell.target, type: entryType(entry), text: safeText(text), chars: text.length })
             snapshot.push({ target: cell.target, entry, text, key: entryUsageKey(cell.target, entry) })
           }
         }
         // 待沉淀队列一次最多给 20 条（新的在前）：给多了这一轮写不完，模型还容易挑着跳着写。
         // 内部 id 只用来在落盘后从队列里删条目，提示词里不给模型看（见 memory-dream/prompt.ts）。
-        const pending: DreamPendingView[] = readPending(input.cwd, DREAM_PENDING_LIMIT).map((item) => ({
+        // E3：给模型的视图过安检，内部边界判定（dreaming.pending）仍用原始正文。
+        const rawPending = readPending(input.cwd, DREAM_PENDING_LIMIT)
+        const pending: DreamPendingView[] = rawPending.map((item) => ({
           id: item.id,
           target: item.target,
           type: item.type,
           content: item.content,
+        }))
+        const pendingView: DreamPendingView[] = rawPending.map((item) => ({
+          id: item.id,
+          target: item.target,
+          type: item.type,
+          content: safeText(item.content),
         }))
         // M3 核对候选：纯函数算「这一轮该核对哪几条」（最多 5 条，核对过 7 天内不再给）。
         const candidates = verifyCandidates({
@@ -1477,6 +1517,8 @@ export const memoryPlugin: Plugin.Object = {
           demoteAtPercent: config.demoteAtPercent,
           now: startedAt,
         })
+        // E3：候选正文也要替身——做梦提示直接渲染这份视图，原文不能漏回模型。
+        const candidatesView = candidates.map((candidate) => ({ ...candidate, text: safeText(candidate.text) }))
         // M5（审查 S1）：知识库视图也在「置标记」之前算完——它同样要读盘，读盘抛错时不能让
         // `dreaming` 已经挂上（M1 复审的不变量）。S10：页在盘上但索引缺失/为空时先重算一次，
         // 免得提示词误报「还没有知识库页面」、模型重复建已有的页。
@@ -1488,12 +1530,21 @@ export const memoryPlugin: Plugin.Object = {
             rebuildWikiIndex(input.cwd)
             index = readWikiIndexLines(input.cwd, 60)
           }
-          wiki = { enabled: true, pages, index }
+          // E3：索引行会原样进做梦提示；手改出来的危险行换成标记（与尾部注入同一口径）。
+          wiki = { enabled: true, pages, index: index.map((line) => safeText(line)) }
         }
         dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, snapshot, pending, candidates, verdicts: [] }
         // M5：每轮写页/归档预算从这里归零；关着知识库时不带 `wiki` 字段（旧调用方零改动）。
         dreamWiki = { sessionId: input.sessionId, writes: 0, archives: 0 }
-        return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells, pending, candidates, ...(wiki === undefined ? {} : { wiki }) }
+        return {
+          cwd: input.cwd,
+          sessionId: input.sessionId,
+          startedAt,
+          cells,
+          pending: pendingView,
+          candidates: candidatesView,
+          ...(wiki === undefined ? {} : { wiki }),
+        }
       },
       endDream: (): DreamVerdictTally => {
         // 做梦会话收工：先把这一轮被接受的判定落进核对台账，再清它自己的过期提醒键与本轮计数。
