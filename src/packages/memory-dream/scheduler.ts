@@ -68,9 +68,10 @@ export interface DreamSchedulerOptions {
   /**
    * 写预算。
    *
-   * @deprecated 生产装配里传的是空写（`memory-dream/index.ts:212`）：真正的「追记录 + 更新
-   *   预算」由 `commitDream` 在一次跨进程锁内完成（M6），走 `settle()` 就成了锁外读改写。
-   *   这个注入只为包级测试保留（假 read/write 世界验预算语义），**不要接真实落盘**。
+   * @deprecated 生产装配里 `memory-dream/index.ts` 传入的是空写（注释「`write` 是空写死路径」处）：
+   *   真正的「追记录 + 更新预算」由 `commitDream` 在一次跨进程锁内完成（M6），走 `settle()`
+   *   就成了锁外读改写。这个注入只为包级测试保留（假 read/write 世界验预算语义），
+   *   **不要接真实落盘**。
    */
   write(budget: DreamBudget): void
   /** 到点、过闸之后真跑一轮。实现方自己负责「进程内不并发」。 */
