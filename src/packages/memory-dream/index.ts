@@ -156,7 +156,9 @@ function describeRecord(record: DreamRecord): string {
 
 export const memoryDreamPlugin: Plugin.Object = {
   name: 'memory-dream',
-  inject: ['session', 'llm', 'tools', 'memory', 'commands'],
+  // `guards`（M6）：做梦轮的工具调用也要过宿主守卫链——只读工具问沙箱 / 模式 / 钩子，
+  // 结果过遮红；不给的话 dream 会话是一条绕过整条链的独立通道。
+  inject: ['session', 'llm', 'tools', 'memory', 'commands', 'guards'],
   apply(ctx, passed) {
     let config = readConfig(passed)
     /** 有会话在跑：`dsc/agent-status`、`dsc/turn-start/end` 一起维护，非空即忙。 */
@@ -215,9 +217,23 @@ export const memoryDreamPlugin: Plugin.Object = {
       }
       running = true
       if (manual) ctx.emit('dsc/notice', '开始了一轮做梦；做完会记进 ~/.dsc/memory/.dreams.json（/dream list 可查）')
+      // 冻结宿主会话身份（M6）：守卫链按会话查沙箱 / 模式 / 审批档位，而 dream 会话是临时
+      // 新开的、不在宿主名册里，沙箱会按「归属会话已经结束」直接拒。所以现在记下触发这一
+      // 轮的会话（id + jsonl 路径），dream 的只读工具按它改写守卫入参（先例：
+      // `subagent/index.ts:1017-1030` 的会话别名解析）。不写成全局 resolver：那是所有会话
+      // 共用的表，dream 之外没人需要，注册错还会影响正常会话的归属判定。
+      // 缺 guards 服务或会话身份（包级探针 / 假宿主）时退回纯白名单旧行为，不硬造一条空链。
+      const host = ctx.session.current()
+      const hostId = typeof host.meta.id === 'string' ? host.meta.id : ''
+      const hostPath = typeof host.filePath === 'string' ? host.filePath : ''
+      const hostGuard =
+        ctx.guards !== undefined && hostId !== '' && hostPath !== ''
+          ? { chain: ctx.guards, sessionId: hostId, sessionPath: hostPath }
+          : undefined
       void runDream({
-        cwd: ctx.session.current().meta.cwd,
+        cwd: host.meta.cwd,
         services: { llm: ctx.llm, tools: ctx.tools, memory: ctx.memory },
+        ...(hostGuard === undefined ? {} : { hostGuard }),
         maxTurns: config.dreamMaxTurns,
         maxMs: config.dreamSeconds * 1000,
         onAgent: (agent) => {

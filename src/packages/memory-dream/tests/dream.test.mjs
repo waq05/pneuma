@@ -25,7 +25,7 @@ import { after, test } from 'node:test'
 const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey } = await import(
   '../../../../lib/packages/memory-dream/scheduler.js'
 )
-const { budgetStep, settleOutcome } = await import('../../../../lib/packages/memory-dream/runner.js')
+const { budgetStep, settleOutcome, dreamGuardsOf } = await import('../../../../lib/packages/memory-dream/runner.js')
 const { dreamPrompt, dreamSystemPrompt } = await import('../../../../lib/packages/memory-dream/prompt.js')
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -327,6 +327,93 @@ test('记账：skipped 只把间隔往后推，不占当日轮次', () => {
   world.scheduler.settle('skipped')
   eq(world.budget.lastAt, world.now, 'skipped：上次跑完的时刻要更新（否则空闲时反复重试）')
   eq(world.budget.count, 1, 'skipped：不占当日轮次')
+  passed += 1
+})
+
+/**
+ * 假宿主守卫链：模拟沙箱「按会话归属判」的口径（`sandbox/index.ts:298-308`）——
+ * 认不出归属会话直接拒；read 放行；write 越界拒；observe 做遮红。
+ */
+function fakeHostChain() {
+  const gates = []
+  const observed = []
+  const host = {
+    sessionId: 'host-session',
+    sessionPath: 'C:/dsc/sessions/host.jsonl',
+    chain: {
+      async gate(input) {
+        gates.push(input)
+        if (input.sessionId !== 'host-session') {
+          return { action: 'deny', reason: '沙箱拒绝：这次调用归属的会话已经结束' }
+        }
+        if (input.risk === 'read') return { action: 'defer' }
+        return { action: 'deny', reason: '沙箱拒绝：写目标不在可写根里' }
+      },
+      observe(_toolName, text) {
+        observed.push(text)
+        return text.replace(/sk-[A-Za-z0-9]+/g, '[已遮红]')
+      },
+    },
+  }
+  return { host, gates, observed }
+}
+
+/** 一次工具调用的守卫入参：会话身份故意写 dream 会话（不是宿主会话）。 */
+function gateInput(toolName, risk, extra = {}) {
+  return {
+    toolName,
+    risk,
+    cwd: 'C:\\dsc',
+    args: {},
+    signal: new AbortController().signal,
+    sessionId: 'dream-1',
+    sessionPath: 'C:/dsc/memory/dreams/dream-1.jsonl',
+    ...extra,
+  }
+}
+
+test('守卫组合（M6）：先白名单拒未知工具，读工具带宿主身份过宿主链', async () => {
+  const { host, gates } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['memory', 'read', 'grep', 'session_search']), host)
+
+  const unknown = await guards.gate(gateInput('bash', 'exec'))
+  eq(unknown.action, 'deny', '白名单外的工具当场拒')
+  ok(unknown.reason.includes('做梦轮只用'), '拒绝理由要列出这一轮可用的工具')
+  eq(gates.length, 0, '未知工具不需要问宿主链（先便宜后贵）')
+
+  const read = await guards.gate(gateInput('read', 'read', { args: { path: 'C:\\outside\\x.txt' } }))
+  eq(read.action, 'defer', '读工具问过宿主链后放行（宿主对只读不设围栏）')
+  eq(gates.length, 1, '读工具确实问了宿主链')
+  eq(gates[0].sessionId, 'host-session', '守卫看到的是冻结的宿主会话 id，不是 dream 会话 id')
+  eq(gates[0].sessionPath, 'C:/dsc/sessions/host.jsonl', '会话路径也改写成宿主会话')
+  passed += 1
+})
+
+test('守卫组合（M6）：写插件内部数据的工具直接放行，不进宿主链（否则沙箱按越界写拒）', async () => {
+  const { host, gates } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['memory', 'read', 'wiki']), host)
+  for (const [toolName, risk] of [
+    ['memory', 'write'],
+    ['wiki', 'write'],
+  ]) {
+    const verdict = await guards.gate(gateInput(toolName, risk))
+    eq(verdict.action, 'pass', `${toolName} 直接放行（做梦写记忆 / 建页是插件内部数据）`)
+  }
+  eq(gates.length, 0, '写内部数据的工具不该问宿主链（沙箱按 write 判会拒、审批会挂一张等不到的卡）')
+  passed += 1
+})
+
+test('守卫组合（M6）：observe 全走宿主链（遮红生效），缺省 host 时保持旧的白名单行为', async () => {
+  const { host, observed } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['read']), host)
+  const redacted = guards.observe('read', 'token=sk-abc123')
+  eq(redacted, 'token=[已遮红]', '做梦轮的只读结果也要过遮红观察者')
+  eq(observed.length, 1, '宿主链的 observe 被调用一次')
+
+  const bare = dreamGuardsOf(new Set(['read']))
+  eq((await bare.gate(gateInput('read', 'read'))).action, 'pass', '没接宿主链时读工具照旧放行（旧行为）')
+  eq(bare.observe('read', 'token=sk-abc123'), 'token=sk-abc123', '没接宿主链时不加工结果')
+  eq((await bare.gate(gateInput('bash', 'exec'))).action, 'deny', '白名单仍然生效')
   passed += 1
 })
 

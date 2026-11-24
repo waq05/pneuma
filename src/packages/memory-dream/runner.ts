@@ -33,7 +33,7 @@ import { join } from 'node:path'
 import type { DreamBrief, DreamRecord, DreamVerdictTally } from '@pneuma/runtime/contract.js'
 import type { CoreEvent } from '@pneuma/runtime/core/events.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
-import type { ToolGuardChain } from '@pneuma/runtime/core/tool-guards.js'
+import type { ToolGuardChain, ToolGuardVerdict } from '@pneuma/runtime/core/tool-guards.js'
 import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 import { dscPath } from '@pneuma/runtime/core/path-policy.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
@@ -58,23 +58,68 @@ const LOCK_SUFFIX = '.lock'
 const DREAM_TOOL_ALLOW = new Set(['memory', 'session_search', 'read', 'grep'])
 
 /**
- * 做梦守卫：只放行 `allow` 里的工具，其余当场拒。
+ * 做梦轮**直接放行**、不过宿主守卫链的工具：它们只写插件内部数据（记忆三格、知识库页），
+ * 目标是 `~/.dsc/memory/` 下的文件，不在宿主工作区里。
+ *
+ * 为什么不能过宿主链：沙箱按 `risk: 'write'` 判写目标，`~/.dsc` 天然在「可写根」之外，
+ * 会把做梦轮正常写记忆判成越界写拒掉；退一步让它 defer 给审批，做梦轮没有用户界面，
+ * 卡片必然超时——这正是任务书要求「绝不弹审批卡」的那条底线。改写边界不靠沙箱，靠
+ * 记忆包自己的做梦边界（`dreamBoundaryOf`）与每轮额度硬拒。
+ */
+const DREAM_INTERNAL_WRITE_TOOLS: ReadonlySet<string> = new Set(['memory', 'wiki'])
+
+/**
+ * 宿主守卫链 + 冻结的宿主会话身份（M6）。
+ *
+ * `chain` 是宿主那条共享链（`ctx.guards`，沙箱 8 / 模式 10 / 钩子 20/25 / 审批 30 都在
+ * 上面）。`sessionId` / `sessionPath` 是**触发这一轮的宿主会话**：dream 会话是临时新开的，
+ * 不在宿主名册里，沙箱会按「归属会话已经结束」直接 deny（`sandbox/index.ts:298-308` →
+ * `core/guard-session.ts:57-76`），所以 gate 前把入参身份改写成它。
+ */
+export interface DreamHostGuard {
+  chain: ToolGuardChain
+  sessionId: string
+  sessionPath: string
+}
+
+/**
+ * 做梦守卫：先按白名单拒未知工具；只读工具再过宿主守卫链（沙箱 / 模式 / 钩子照常生效），
+ * 写插件内部数据的工具直接放行；`observe` 全走宿主链（遮红生效）。
  *
  * 为什么在守卫里再拦一道、而 `tools()` 已经过滤过：模型可以凭空喊一个没给它的工具名
- * （照历史习惯），不拦就会真的去执行。`observe` 原样返回——做梦结果不回显给用户，
- * 没有遮红的需要。
+ * （照历史习惯），不拦就会真的去执行。
  *
  * 为什么做成工厂：M5 的白名单每轮现算（知识库开着才多一个 `wiki`），守卫必须与
  * `tools()` 用同一份集合，拒绝理由里的名单也跟着这一轮实际可用工具走。
+ *
+ * `host` 缺省时退回 M1 的纯白名单行为（包级测试与独立调用不要求宿主在场）。
  */
-export function dreamGuardsOf(allow: ReadonlySet<string>): ToolGuardChain {
+export function dreamGuardsOf(allow: ReadonlySet<string>, host?: DreamHostGuard): ToolGuardChain {
+  const deniedOf = (toolName: string): Extract<ToolGuardVerdict, { action: 'deny' }> | null =>
+    allow.has(toolName) ? null : { action: 'deny', reason: `做梦轮只用 ${[...allow].join('、')}，不用 ${toolName}` }
+  if (host === undefined) {
+    return {
+      async gate({ toolName }) {
+        return deniedOf(toolName) ?? { action: 'pass' }
+      },
+      observe(_toolName, text) {
+        return text
+      },
+    }
+  }
   return {
-    async gate({ toolName }) {
-      if (allow.has(toolName)) return { action: 'pass' }
-      return { action: 'deny', reason: `做梦轮只用 ${[...allow].join('、')}，不用 ${toolName}` }
+    async gate(input) {
+      const denied = deniedOf(input.toolName)
+      if (denied !== null) return denied
+      // 写内部数据的那几件直接放行——过宿主链会被沙箱当越界写拒，或挂一张等不到的审批卡。
+      if (DREAM_INTERNAL_WRITE_TOOLS.has(input.toolName) || input.risk !== 'read') return { action: 'pass' }
+      // 只读工具照常问宿主链：会话身份改成冻结的宿主会话，守卫按它的沙箱 / 模式档位判。
+      return host.chain.gate({ ...input, sessionId: host.sessionId, sessionPath: host.sessionPath })
     },
-    observe(_toolName, text) {
-      return text
+    observe(toolName, text) {
+      // 遮红观察者全在宿主链上：dream 的工具结果也要过一遍，否则密钥形状的字符串会进
+      // dream 会话日志（与主会话同一条缝）。
+      return host.chain.observe(toolName, text)
     },
   }
 }
@@ -101,6 +146,12 @@ export interface DreamRunDeps {
   onAgent?(agent: MiniAgent | null): void
   /** dream 会话文件目录；缺省 `~/.dsc/memory/dreams`。 */
   dreamsDir?(): string
+  /**
+   * 宿主守卫链与冻结的宿主会话身份；缺省只走白名单（旧行为）。
+   * 插件接线见 `index.ts` 的 `startDream`：冻结 `ctx.session.current()`，别在 dream 会话上
+   * 注册会话归属解析器（那是全局表，会波及正常会话的判定）。
+   */
+  hostGuard?: DreamHostGuard
 }
 
 /** 一个能从外面 resolve 的 Promise（这一轮到底算收了没有，见模块头的三条结算路径）。 */
@@ -312,7 +363,7 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
         systemPrompt: () => ({ text: dreamSystemPrompt(brief), sections: [] }),
         // 只看白名单：`tools.list()` 是全量注册表，这里手动投影（不走 visible()）。
         tools,
-        guards: dreamGuardsOf(allow),
+        guards: dreamGuardsOf(allow, deps.hostGuard),
         emit: (event: CoreEvent) => {
           if (event.type === 'usage') {
             record.requests += 1
