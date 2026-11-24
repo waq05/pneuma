@@ -103,6 +103,41 @@ function describeSpan(ms: number): string {
   return `${String(Math.max(1, Math.round(ms / 60_000)))} 分钟`
 }
 
+/**
+ * 一轮收尾后的预算**纯计算**（不做 IO、不认识锁）。
+ *
+ * 为什么抽成纯函数（M6）：账本要跨进程加锁，而 scheduler 的两个注入（read/write）之间隔着
+ * 「锁外」的时间窗——真正落盘要由插件在**一次锁内**完成「追记录 + 按它更新预算」。这里只
+ * 负责算，插件 `commitDream` 与 {@link DreamScheduler.settle} 共用同一份口径，不会两处
+ * 各算一套。
+ *
+ * - `done`：轮数 +1、连续失败清零；
+ * - `skipped`：没料可做，只把「上次跑完」的时刻往后推，不占当日轮次；
+ * - `failed`：连续失败 +1（到 {@link DREAM_FUSE_FAILURES} 当天熔断）；
+ * - `aborted`：用户回来打断，只推进 `lastAt`，不计轮次、不算失败；
+ * - 跨天：先把当天的轮数与失败数清零再记（账本里存的就是新一天的数）。
+ *
+ * @param budget - 旧预算。
+ * @param outcome - 这一轮的结局。
+ * @param at - 收尾时刻（毫秒）。
+ */
+export function nextBudget(budget: DreamBudget, outcome: DreamRecord['outcome'], at: number): DreamBudget {
+  const today = localDayKey(at)
+  const sameDay = budget.day === today
+  const next: DreamBudget = { ...budget, lastAt: at, day: today }
+  if (!sameDay) {
+    next.count = 0
+    next.failures = 0
+  }
+  if (outcome === 'done') {
+    next.count += 1
+    next.failures = 0
+  } else if (outcome === 'failed') {
+    next.failures += 1
+  }
+  return next
+}
+
 /** 做梦节拍器。 */
 export class DreamScheduler {
   private readonly setTimer: (callback: () => void, ms: number) => unknown
@@ -177,30 +212,15 @@ export class DreamScheduler {
   }
 
   /**
-   * 一轮收尾后记账：更新预算，下一次节拍按新数判。
+   * 一轮收尾后记账：更新预算，下一次节拍按新数判（语义见 {@link nextBudget}）。
    *
-   * - `done`：轮数 +1、连续失败清零；
-   * - `skipped`：没料可做，只把「上次跑完」的时刻往后推，不占当日轮次；
-   * - `failed`：连续失败 +1（到 {@link DREAM_FUSE_FAILURES} 当天熔断）；
-   * - `aborted`：用户回来打断，只把「上次跑完」的时刻往后推，不计轮次、不算失败——
-   *   不推进的话，用户一活动就能再跑，6 小时间隔与当日上限对被打断的轮次全失效。
-   *
-   * 所有结局都推进 `lastAt`：间隔闸门是「距上一次真跑过多久」，不是「距上一次成功多久」。
+   * `write` 注入在这里只是「把算好的预算交出去」。插件装配里这个回调是**空写**：真正的
+   * 落盘由 `index.ts` 的 `commitDream` 在一次跨进程锁内连记录一起写（M6，见 dream-lock.ts）。
+   * 包级测试仍用真实的 read/write 假世界，所以这里的读改写语义照旧可验。
    */
   settle(outcome: DreamRecord['outcome'], at: number = this.opts.now()): void {
-    const budget = this.readBudget(at)
-    budget.lastAt = at
-    if (outcome === 'done') {
-      budget.count += 1
-      budget.failures = 0
-    } else if (outcome === 'failed') {
-      budget.failures += 1
-    }
-    // `skipped` / `aborted`：只推进 lastAt，轮数与失败数都不动。
-    // 跨天重置本身也要落盘：否则新一天第一次读到的还是昨天的 day，累计判断全乱。
-    this.opts.write(budget)
+    this.opts.write(nextBudget(this.opts.read(), outcome, at))
   }
-
   /** 起一个空闲计时器（已有的先取消）。 */
   private arm(): void {
     this.disarm()

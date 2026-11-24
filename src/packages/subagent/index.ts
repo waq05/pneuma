@@ -879,6 +879,27 @@ export const subagentPlugin: Plugin.Object = {
       }
     }
 
+    /**
+     * 队友回合状态广播（M6，审计 P1-7）：`dsc/agent-status` 是跨会话运行状态的公共面
+     * （侧栏状态点、`memory-dream` 的忙集合都听它）。以前只有 agent 插件替主会话发，
+     * 队友自己的 MiniAgent 不发，于是「队友在烧模型」这件事做梦器看不见，做梦会和队友并发。
+     * 这里在队友回合真正起止处补发，状态只有 working / idle 两档（队友不弹审批卡）。
+     *
+     * 为什么只补 `dsc/agent-status`、不补 `dsc/turn-start` / `dsc/turn-end`：
+     * `memory-dream/index.ts` 的 turn-start 处理器会立刻取消正在做的梦（语义是「用户回来了」），
+     * 队友每起一轮就会打断一轮梦，做梦等于永远做不成。忙集合只认状态点就够了。
+     *
+     * 收尾必须成对：turn/end 之外，stop / 移除 / 挤出名单 / 插件卸载这些「回合外收摊」的
+     * 路径也要显式还 idle，否则忙集合留一个永远不会再收尾的会话 id，做梦永久被拒。
+     */
+    const emitTeammateStatus = (teammate: Teammate, state: 'working' | 'idle'): void => {
+      try {
+        ctx.emit('dsc/agent-status', { sessionId: teammate.session.meta.id, path: teammate.session.filePath, state })
+      } catch {
+        // 插件卸载期间总线可能已经拆了：少一个状态点不该把队友收尾带崩
+      }
+    }
+
     const settle = (teammate: Teammate, reason: 'completed' | 'aborted' | 'error', error?: string): void => {
       // 已经不在队里（被移除、或被挤出名单）：这一拍是上一轮迟到的收尾，不能再往名册写回一行
       // （2026-11-19 探针抓到：移除之后紧接着的 turn/end 会把刚删掉的那位重新写进 roster.json）
@@ -1275,6 +1296,8 @@ ${teamCollabText()}
               // 被传话叫醒的队友从「已停止」回到干活中：状态不翻，界面会一直挂着停着的字样
               teammate.state = 'working'
               delete teammate.finishedAt
+              // M6：队友开始烧模型了，把状态点发出去（做梦器的忙集合靠它拦住并发做梦）。
+              emitTeammateStatus(teammate, 'working')
               ctx.transcript.touch()
             } else if (event.type === 'message') {
               teammate.rounds += 1
@@ -1324,6 +1347,9 @@ ${teamCollabText()}
               if (lineBuffer.trim() !== '') pushLines(teammate.outputLines, lineBuffer)
               lineBuffer = ''
               settle(teammate, event.reason, lastError.get(teammate.name))
+              // 无论 settle 走哪条分支（含 finalRoundPending 提前返回、一次性队友当场出队），
+              // 这一刻都没有在飞的模型请求：状态点必须还回 idle，忙集合不泄漏。
+              emitTeammateStatus(teammate, 'idle')
             } else if (event.type === 'error') {
               lastError.set(teammate.name, event.message)
             }
@@ -1733,6 +1759,9 @@ ${body}
         }
         const record = readRoster().find((entry) => entry.name === name)
         if (live === undefined && record === undefined) return `名册里没有叫「${name}」的队友。`
+        // 收摊前显式还一次状态点（M6）：移除只允许发生在非 working 时，但迟到事件可能还把它
+        // 挂在忙集合里，兜一下，别让做梦因此永久被拒。
+        if (live !== undefined) emitTeammateStatus(live, 'idle')
         // 真正收掉这一位：会话文件要关（释放写租约），再从名单里摘
         live?.agent.dispose()
         if (live !== undefined) ctx.agent.detach(live.session.meta.id)
@@ -1881,6 +1910,9 @@ ${body}
         return `没有叫 ${name} 的队友（subagent list 看现役名单）`
       }
       teammate.agent.cancel()
+      // M6：cancel 只在「回合在跑」时才会产生 turn/end；已经闲下来的队友要手动还状态点，
+      // 否则忙集合留一个永远不会再收尾的会话 id，做梦会被永久拒。
+      emitTeammateStatus(teammate, 'idle')
       // 两种叫停都**保留**这个队友：dsh 的 interrupt_agent 就是这个口径——停当前这一轮，
       // 之后还能用 send_message 接着聊。以前 stop 直接把它从名单里删掉，于是「中断之后
       // 还能不能继续」的答案是「不能」，信箱里的话也没人读（2026-10-27 查账）。
@@ -1981,6 +2013,8 @@ ${body}
           // 挤出名单不能只删 Map 项：队友会话还握着写租约，不 close 会一直占着，
           // 下次同路径会话可能被当成「另一个进程正在写」。取消是幂等的（收工后再调是空操作）。
           entry.agent.cancel()
+          // M6：挤出名单的队友不会再产生 turn/end，状态点在这里还回去，忙集合不泄漏。
+          emitTeammateStatus(entry, 'idle')
           entry.session.close()
           teammates.delete(entry.name)
         }
@@ -2830,6 +2864,9 @@ ${rules.map((rule, index) => `${index + 1}. ${rule}`).join('\n')}`
       for (const off of disposers) off()
       disposers = []
       for (const teammate of teammates.values()) teammate.agent.cancel()
+      // M6：卸载时 cancel 可能不再产生 turn/end（循环已经停了），状态点在这里统一还回 idle，
+      // 免得热插拔之后忙集合留着旧会话 id、做梦永久被拒。
+      for (const teammate of teammates.values()) emitTeammateStatus(teammate, 'idle')
       for (const teammate of teammates.values()) teammate.session.close()
       teammates.clear()
     }

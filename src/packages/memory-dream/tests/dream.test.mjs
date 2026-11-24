@@ -19,13 +19,17 @@
  * @module @pneuma/memory-dream/tests
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { after, test } from 'node:test'
 
-const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey } = await import(
+const { DreamScheduler, DREAM_FUSE_FAILURES, localDayKey, nextBudget } = await import(
   '../../../../lib/packages/memory-dream/scheduler.js'
 )
-const { budgetStep, settleOutcome } = await import('../../../../lib/packages/memory-dream/runner.js')
+const { DREAMS_LOCK_BUSY, withDreamsLock } = await import('../../../../lib/packages/memory-dream/dream-lock.js')
+const { tryOsLock } = await import('../../../../lib/core/os-lock.js')
+const { budgetStep, settleOutcome, dreamGuardsOf } = await import('../../../../lib/packages/memory-dream/runner.js')
 const { dreamPrompt, dreamSystemPrompt } = await import('../../../../lib/packages/memory-dream/prompt.js')
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -330,6 +334,160 @@ test('记账：skipped 只把间隔往后推，不占当日轮次', () => {
   passed += 1
 })
 
+test('预算纯函数 nextBudget（M6）：跨天重置 + 四种结局与 settle 同口径', () => {
+  const today = localDayKey(base)
+  const done = nextBudget({ lastAt: 0, day: today, count: 2, failures: 1 }, 'done', base)
+  eq(done.count, 3, 'done：轮数 +1')
+  eq(done.failures, 0, 'done：连续失败清零')
+  eq(done.lastAt, base, 'done：上次收尾时刻更新')
+  const failed = nextBudget({ lastAt: 0, day: today, count: 2, failures: 1 }, 'failed', base)
+  eq(failed.count, 2, 'failed：不占当日轮次')
+  eq(failed.failures, 2, 'failed：连续失败 +1')
+  const aborted = nextBudget({ lastAt: 0, day: today, count: 2, failures: 1 }, 'aborted', base)
+  eq(aborted.count, 2, 'aborted：不计轮次')
+  eq(aborted.failures, 1, 'aborted：不算失败')
+  eq(aborted.lastAt, base, 'aborted：仍推进 lastAt')
+  const crossed = nextBudget({ lastAt: 0, day: '2020-01-01', count: 4, failures: 2 }, 'skipped', base)
+  eq(crossed.day, today, '跨天：日期写成今天')
+  eq(crossed.count, 0, '跨天：轮数清零')
+  eq(crossed.failures, 0, '跨天：失败数清零')
+
+  // 与 scheduler.settle 同一口径：两处各算一套就是「后写覆盖先写」的根因之一。
+  const world = fakeWorld()
+  world.budget = { lastAt: 0, day: today, count: 2, failures: 1 }
+  world.scheduler.settle('done')
+  eq(world.budget.count, done.count, 'settle 与 nextBudget 算出的轮数必须一致')
+  eq(world.budget.failures, done.failures, 'settle 与 nextBudget 算出的失败数必须一致')
+  passed += 1
+})
+
+test('账本跨进程锁（M6）：锁内跑读改写；被占时如实超时失败、锁内写不执行', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsc-dream-lock-'))
+  const file = join(dir, '.dreams.json')
+  let ran = 0
+  const first = withDreamsLock(file, () => {
+    ran += 1
+    return 'ok'
+  })
+  eq(first.ok, true, '没别人持锁时能拿到')
+  eq(first.value, 'ok', '回调的返回值原样带出')
+  eq(ran, 1, '锁内逻辑真的跑了')
+
+  // 同一个目标再拿一把：Windows 命名互斥量对同进程同名 mutex 也报 ALREADY_EXISTS（busy），
+  // 拿来钉「拿不到锁不许静默继续写」。其他平台 flock 的进程内语义不保证一致，只验成功路径。
+  const held = tryOsLock(file)
+  if (process.platform === 'win32' && held.kind === 'ok') {
+    let inner = 0
+    const busy = withDreamsLock(
+      file,
+      () => {
+        inner += 1
+        return true
+      },
+      { timeoutMs: 60, pollMs: 5 },
+    )
+    eq(busy.ok, false, '锁被占时如实失败')
+    eq(busy.error, DREAMS_LOCK_BUSY, '失败原因写明是另一个进程在写')
+    eq(inner, 0, '拿不到锁时锁内写一次都不许跑（不许静默覆盖）')
+    held.lock.release()
+  } else if (held.kind === 'ok') {
+    held.lock.release()
+  }
+
+  const again = withDreamsLock(file, () => 42)
+  eq(again.ok, true, '释放之后还能再拿')
+  eq(again.value, 42, '第二次回调照常跑')
+  rmSync(dir, { recursive: true, force: true })
+  passed += 1
+})
+
+/**
+ * 假宿主守卫链：模拟沙箱「按会话归属判」的口径（`sandbox/index.ts:298-308`）——
+ * 认不出归属会话直接拒；read 放行；write 越界拒；observe 做遮红。
+ */
+function fakeHostChain() {
+  const gates = []
+  const observed = []
+  const host = {
+    sessionId: 'host-session',
+    sessionPath: 'C:/dsc/sessions/host.jsonl',
+    chain: {
+      async gate(input) {
+        gates.push(input)
+        if (input.sessionId !== 'host-session') {
+          return { action: 'deny', reason: '沙箱拒绝：这次调用归属的会话已经结束' }
+        }
+        if (input.risk === 'read') return { action: 'defer' }
+        return { action: 'deny', reason: '沙箱拒绝：写目标不在可写根里' }
+      },
+      observe(_toolName, text) {
+        observed.push(text)
+        return text.replace(/sk-[A-Za-z0-9]+/g, '[已遮红]')
+      },
+    },
+  }
+  return { host, gates, observed }
+}
+
+/** 一次工具调用的守卫入参：会话身份故意写 dream 会话（不是宿主会话）。 */
+function gateInput(toolName, risk, extra = {}) {
+  return {
+    toolName,
+    risk,
+    cwd: 'C:\\dsc',
+    args: {},
+    signal: new AbortController().signal,
+    sessionId: 'dream-1',
+    sessionPath: 'C:/dsc/memory/dreams/dream-1.jsonl',
+    ...extra,
+  }
+}
+
+test('守卫组合（M6）：先白名单拒未知工具，读工具带宿主身份过宿主链', async () => {
+  const { host, gates } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['memory', 'read', 'grep', 'session_search']), host)
+
+  const unknown = await guards.gate(gateInput('bash', 'exec'))
+  eq(unknown.action, 'deny', '白名单外的工具当场拒')
+  ok(unknown.reason.includes('做梦轮只用'), '拒绝理由要列出这一轮可用的工具')
+  eq(gates.length, 0, '未知工具不需要问宿主链（先便宜后贵）')
+
+  const read = await guards.gate(gateInput('read', 'read', { args: { path: 'C:\\outside\\x.txt' } }))
+  eq(read.action, 'defer', '读工具问过宿主链后放行（宿主对只读不设围栏）')
+  eq(gates.length, 1, '读工具确实问了宿主链')
+  eq(gates[0].sessionId, 'host-session', '守卫看到的是冻结的宿主会话 id，不是 dream 会话 id')
+  eq(gates[0].sessionPath, 'C:/dsc/sessions/host.jsonl', '会话路径也改写成宿主会话')
+  passed += 1
+})
+
+test('守卫组合（M6）：写插件内部数据的工具直接放行，不进宿主链（否则沙箱按越界写拒）', async () => {
+  const { host, gates } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['memory', 'read', 'wiki']), host)
+  for (const [toolName, risk] of [
+    ['memory', 'write'],
+    ['wiki', 'write'],
+  ]) {
+    const verdict = await guards.gate(gateInput(toolName, risk))
+    eq(verdict.action, 'pass', `${toolName} 直接放行（做梦写记忆 / 建页是插件内部数据）`)
+  }
+  eq(gates.length, 0, '写内部数据的工具不该问宿主链（沙箱按 write 判会拒、审批会挂一张等不到的卡）')
+  passed += 1
+})
+
+test('守卫组合（M6）：observe 全走宿主链（遮红生效），缺省 host 时保持旧的白名单行为', async () => {
+  const { host, observed } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['read']), host)
+  const redacted = guards.observe('read', 'token=sk-abc123')
+  eq(redacted, 'token=[已遮红]', '做梦轮的只读结果也要过遮红观察者')
+  eq(observed.length, 1, '宿主链的 observe 被调用一次')
+
+  const bare = dreamGuardsOf(new Set(['read']))
+  eq((await bare.gate(gateInput('read', 'read'))).action, 'pass', '没接宿主链时读工具照旧放行（旧行为）')
+  eq(bare.observe('read', 'token=sk-abc123'), 'token=sk-abc123', '没接宿主链时不加工结果')
+  eq((await bare.gate(gateInput('bash', 'exec'))).action, 'deny', '白名单仍然生效')
+  passed += 1
+})
+
 test('做梦指令里带着条目原文、待沉淀队列与四步做法', () => {
   const brief = {
     cwd: 'D:\\dsc',
@@ -365,6 +523,26 @@ test('做梦指令里带着条目原文、待沉淀队列与四步做法', () =>
   ok(empty.includes('一条记忆都没有'), '没有条目时要明说，而不是留一段空白')
   ok(empty.includes('没有排队等你落盘的事实'), '队列空时也要明说')
   ok(dreamPrompt().includes('没东西可做'), '开工口令要给出「没东西可做就收工」的出口')
+  passed += 1
+})
+
+test('做梦指令（M6）：知识库开着时补「wiki missing 找缺口」与「旧页按 sources 核对」两步', () => {
+  const brief = {
+    cwd: 'D:\\dsc',
+    sessionId: 'dream-1',
+    startedAt: base,
+    cells: [{ target: 'workspace', type: 'fact', text: '构建先跑 build', chars: 7 }],
+    wiki: { enabled: true, pages: 1, index: ['- build —— 构建口径（2 源，用过 1 次）'] },
+  }
+  const system = dreamSystemPrompt(brief)
+  ok(system.includes("action:'missing'"), '建页前先查被引用但缺页的候选（依赖 M6-B 的 wiki missing 动作）')
+  ok(system.includes('先补这些缺口'), '缺口候选优先补，别凭印象新建')
+  ok(system.includes('页核对'), '要有一条旧页核对规矩')
+  ok(system.includes('按 sources 逐条复核'), '核对口径是按 sources 复核结论还成不成立')
+  ok(system.includes('整页都过时就 archive'), '整页都过时就归档（只移不删）')
+  // 知识库关着时不该出现任何 wiki 动作指引（那轮工具表里根本没有 wiki）。
+  const closed = dreamSystemPrompt({ cwd: 'D:\\dsc', sessionId: 'dream-1', startedAt: base, cells: [] })
+  ok(!closed.includes("action:'missing'") && !closed.includes('页核对'), '知识库关着时不出现这两步')
   passed += 1
 })
 

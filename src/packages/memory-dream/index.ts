@@ -20,7 +20,8 @@ import { clampInt as clamp } from '@pneuma/runtime/core/clamp.js'
 import { dscPath } from '@pneuma/runtime/core/path-policy.js'
 import type { MiniAgent } from '@pneuma/session-core/loop.js'
 import type { AgentStatusPayload } from '@pneuma/runtime/services/types.js'
-import { DreamScheduler, type DreamBudget } from './scheduler.js'
+import { DreamScheduler, nextBudget, type DreamBudget } from './scheduler.js'
+import { withDreamsLock } from './dream-lock.js'
 import { runDream } from './runner.js'
 
 /** 配置键（`~/.dsc/plugins.json` 里 `file` 等于这个名字那一项的 `config`）。 */
@@ -105,8 +106,12 @@ function readLedger(): DreamLedger {
   return { version: 1, budget, records }
 }
 
-/** 写账本：先写临时文件再 rename 覆盖，写不进去也不抛。 */
-function writeLedger(ledger: DreamLedger): void {
+/**
+ * 写账本：先写临时文件再 rename 覆盖。
+ *
+ * @returns true = 落盘成功；false = 写不进去（磁盘满 / 目录被占），由调用方如实回报。
+ */
+function writeLedger(ledger: DreamLedger): boolean {
   const target = dreamsFile()
   let tmp: string | null = null
   try {
@@ -120,8 +125,8 @@ function writeLedger(ledger: DreamLedger): void {
     writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8')
     renameSync(tmp, target)
     tmp = null
+    return true
   } catch {
-    // 磁盘满 / 目录被占：吞掉，别把一轮已经做完的梦变成失败
     if (tmp !== null) {
       try {
         rmSync(tmp, { force: true })
@@ -129,7 +134,29 @@ function writeLedger(ledger: DreamLedger): void {
         // 删不掉就留着：只是一份临时垃圾，不影响账本读取
       }
     }
+    return false
   }
+}
+
+/**
+ * 把一轮的账与预算在**一次跨进程锁内**写回（M6）。
+ *
+ * 为什么要连记录与预算一次写完：原先「追记录」与「scheduler.settle 改预算」各做一次
+ * 「读 → 改 → 写」，两次之间隔着锁外的时间窗；两个宿主同时做梦时后写覆盖先写，会丢记录、
+ * 还可能把当日预算改回去（审计 §16.4 第 1/6 条）。现在锁内一次完成：读旧账 → 追记录并裁到
+ * 最近 {@link DREAM_RECORDS_KEEP} 条 → 用同一份旧预算算 {@link nextBudget} → 写回。
+ *
+ * 拿不到锁 / 写不进去都返回失败，由调用方发 `dsc/notice` 如实说明——预算与记录不静默丢。
+ */
+function commitDream(record: DreamRecord, at: number): { ok: true } | { ok: false; error: string } {
+  const locked = withDreamsLock(dreamsFile(), () => {
+    const ledger = readLedger()
+    ledger.records = [...ledger.records, record].slice(-DREAM_RECORDS_KEEP)
+    ledger.budget = nextBudget(ledger.budget, record.outcome, at)
+    return writeLedger(ledger)
+  })
+  if (!locked.ok) return locked
+  return locked.value ? { ok: true } : { ok: false, error: '账本写不进去（磁盘满或目录不可写）' }
 }
 
 /** 一轮的账里给人看的那几行（`/dream list`）。 */
@@ -156,10 +183,12 @@ function describeRecord(record: DreamRecord): string {
 
 export const memoryDreamPlugin: Plugin.Object = {
   name: 'memory-dream',
-  inject: ['session', 'llm', 'tools', 'memory', 'commands'],
+  // `guards`（M6）：做梦轮的工具调用也要过宿主守卫链——只读工具问沙箱 / 模式 / 钩子，
+  // 结果过遮红；不给的话 dream 会话是一条绕过整条链的独立通道。
+  inject: ['session', 'llm', 'tools', 'memory', 'commands', 'guards'],
   apply(ctx, passed) {
     let config = readConfig(passed)
-    /** 有会话在跑：`dsc/agent-status`、`dsc/turn-start/end` 一起维护，非空即忙。 */
+    /** 有会话在跑：`dsc/agent-status`（主会话与后台队友）、`dsc/turn-start/end`（主会话）一起维护，非空即忙。 */
     const working = new Set<string>()
     /** 在跑的那一轮的 agent：用户开口时用它打断。 */
     let activeAgent: MiniAgent | null = null
@@ -178,20 +207,14 @@ export const memoryDreamPlugin: Plugin.Object = {
       maxPerDay: () => config.dreamMaxPerDay,
       now: () => Date.now(),
       read: () => readLedger().budget,
-      // 只改预算，records 原样保留：两个写入方（记账 + 预算）都读旧账再写回。
-      write: (budget) => writeLedger({ ...readLedger(), budget }),
+      // 空写：真正的落盘在 `commitDream` 里、一次跨进程锁内连记录与预算一起写（M6）。
+      // 在这里再写一遍就是「锁外读改写」，两个宿主同时做梦会互相覆盖（审计 §16.4 第 1 条）。
+      write: () => undefined,
       isBusy,
       onFire: () => {
         startDream(false)
       },
     })
-
-    /** 把一轮的账写进账本（最新的在后面，超上限从最老的开始丢）。 */
-    const recordDream = (record: DreamRecord): void => {
-      const ledger = readLedger()
-      ledger.records = [...ledger.records, record].slice(-DREAM_RECORDS_KEEP)
-      writeLedger(ledger)
-    }
 
     /**
      * 起一轮做梦。
@@ -215,9 +238,23 @@ export const memoryDreamPlugin: Plugin.Object = {
       }
       running = true
       if (manual) ctx.emit('dsc/notice', '开始了一轮做梦；做完会记进 ~/.dsc/memory/.dreams.json（/dream list 可查）')
+      // 冻结宿主会话身份（M6）：守卫链按会话查沙箱 / 模式 / 审批档位，而 dream 会话是临时
+      // 新开的、不在宿主名册里，沙箱会按「归属会话已经结束」直接拒。所以现在记下触发这一
+      // 轮的会话（id + jsonl 路径），dream 的只读工具按它改写守卫入参（先例：
+      // `subagent/index.ts:1017-1030` 的会话别名解析）。不写成全局 resolver：那是所有会话
+      // 共用的表，dream 之外没人需要，注册错还会影响正常会话的归属判定。
+      // 缺 guards 服务或会话身份（包级探针 / 假宿主）时退回纯白名单旧行为，不硬造一条空链。
+      const host = ctx.session.current()
+      const hostId = typeof host.meta.id === 'string' ? host.meta.id : ''
+      const hostPath = typeof host.filePath === 'string' ? host.filePath : ''
+      const hostGuard =
+        ctx.guards !== undefined && hostId !== '' && hostPath !== ''
+          ? { chain: ctx.guards, sessionId: hostId, sessionPath: hostPath }
+          : undefined
       void runDream({
-        cwd: ctx.session.current().meta.cwd,
+        cwd: host.meta.cwd,
         services: { llm: ctx.llm, tools: ctx.tools, memory: ctx.memory },
+        ...(hostGuard === undefined ? {} : { hostGuard }),
         maxTurns: config.dreamMaxTurns,
         maxMs: config.dreamSeconds * 1000,
         onAgent: (agent) => {
@@ -236,9 +273,12 @@ export const memoryDreamPlugin: Plugin.Object = {
         .then((record) => {
           // 插件已经卸载：这一轮不做梦的账了，也不再往对话流里发话。
           if (disposed) return
-          recordDream(record)
-          // 预算记账在账本写完之后：`settle` 的写回会先读旧账（含刚写的记录）再改预算。
-          scheduler.settle(record.outcome)
+          // 记录与预算一次锁内写完（M6）：两个宿主同时做梦也不会互相覆盖、预算不会被改回去。
+          const committed = commitDream(record, Date.now())
+          if (!committed.ok) {
+            // 不静默丢账：告诉用户这一轮的记录与预算都没写进去，下一轮按旧账判。
+            ctx.emit('dsc/notice', `这一轮做梦的账没记上（${committed.error}）：预算与记录都按没写算`)
+          }
           if (record.outcome === 'failed') {
             ctx.emit('dsc/notice', `做梦失败：${record.error ?? '未知原因'}`)
           } else if (manual) {
@@ -260,10 +300,10 @@ export const memoryDreamPlugin: Plugin.Object = {
 
     // ── 节拍：用户活动重置空闲计时，回合起止维护忙集合 ────────────────────────
     // turn-start/end 记忙只覆盖**发总线事件**的 agent（agent 插件、审批、ask、plan 这些）。
-    // 后台队友（subagent 自己的 MiniAgent）的 emit 只改本地状态、转发转录，从不
-    // `ctx.emit('dsc/turn-start'/'dsc/turn-end')`，也不发 `dsc/agent-status`——所以队友干活
-    // 期间 `working` 仍为空，做梦可以和它并发烧模型。这条 M1 没修，登记在 README 的
-    // Known Limitations，M2 再接线。
+    // 后台队友（subagent 自己的 MiniAgent）不发 turn-start/end——那会在用户没回来时取消正在
+    // 做的梦；M6 起由 `subagent/index.ts` 的 `emitTeammateStatus` 在队友回合起止发
+    // `dsc/agent-status`（working / idle），stop / 移除 / 挤出名单 / 卸载时也显式补 idle。
+    // 所以队友干活期间 working 非空，做梦被忙闸拦住，不会和队友并发烧模型（审计 P1-7）。
     ctx.on('dsc/turn-start', (payload) => {
       // 载荷缺省（老式直接 emit / 探针）时按「只是用户活动」处理，别拿 undefined 去取字段。
       if (payload !== undefined) working.add(payload.sessionId)
