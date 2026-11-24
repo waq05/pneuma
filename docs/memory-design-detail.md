@@ -561,13 +561,13 @@ updated: 2026-11-23
 | 白名单 5 个（含 `wiki`） | M1 是 4 个（memory / session_search / read / grep） | `wiki` 工具要到 M5 才存在；先不给模型看一个不存在的名字 |
 | 账本 `~/.dsc/memory/.dreams.json` | 同路径；**写方在 memory-dream 包，读方在 memory 包** | 功能包之间禁止互相 import，服务契约又只加读入口；代价是形状在两处各有一份文档化说明 |
 | dream 会话落在「工作区记忆目录」 | 全局 `~/.dsc/memory/dreams/` | 可能在别的会话里触发；一致性优先。天然不进会话列表与 `session_search` 索引 |
-| 做梦写入走正常审批 | **做梦轮跳过审批卡** | 那张卡只渲染「当前查看会话」，做梦会话的卡用户看不见、必然 180 秒超时，还会把做梦节拍占死。补偿见 §11.3 第 3 条的硬边界 |
+| 做梦写入走正常审批 | **做梦轮跳过审批卡** | 那张卡只渲染「当前查看会话」，做梦会话的卡用户看不见、必然 180 秒超时，还会把做梦节拍占死。补偿见 §11.3 第 3 条的硬边界。**M6 起口径已改**：不是「跳过审批照写」，而是「审批开着时这一轮一条都不写、只出报告」，见 §17.2.2 |
 | 包没有 `toggleable` 声明 | `package.json` 加 `"toggleable": true` | 设计本意是「插件中心能单独关掉做梦器」，不声明就拨不动 |
 
 ### 11.3 六个关键实现点（改之前先看这几处）
 
 1. **收尾结算**（`memory-dream/runner.ts`）：`turn/end` 只记原因；`onIdle` 结算；墙钟到点 `cancel()` 后按 `endReason ?? 'aborted'` 立即结算；再挂 `maxMs + 15s` 宽限兜底。三条路谁先到算谁，`finally` 必跑（`endDream` → `session.close()` → 清旧文件）。
-2. **审批**（`memory/index.ts`）：`writeApproval && !isDreaming(scope.sessionId)`。做梦会话的审批卡没人看得见，跳过。
+2. **审批**（`memory/index.ts`）：`writeApproval && !isDreaming(scope.sessionId)`。做梦会话的审批卡没人看得见，跳过。**这是 M1 口径**；M6 改成「审批开着时做梦轮整轮只出报告、不落盘」，待沉淀队列留给 `/memory pending approve`，见 §17.2.2。
 3. **M1 硬边界**（`memory/index.ts` 的工具入口）：做梦轮禁止 `add`；`replace`/`remove` 的 `old_text` 必须在开工快照里唯一命中，否则整批拒。**它只管「范围」不管「数量与内容」**：批量 `operations` 仍可把快照里的条目逐条 `remove`，`replace` 的新内容也不受约束；这两样由 M2 的候选集（最多 5 条）与策略闸门收紧。这是 M2 候选集的收紧前身。
 4. **按会话的状态**：`staleNotes: Map`（过期提醒）、`failedWrites: Map`（连续失败熔断）、`wroteThisTurn: Set`（复盘跳过）。三样都只影响发起写入的那条会话。
 5. **锁锚点回收**（`runner.ts`）：日志截到 30 条时，连 `<名字>.jsonl.lock` 一起删，并清「日志已不在」的孤儿锁。
@@ -1470,4 +1470,17 @@ M6 探针覆盖的 20 条断言（文件头原话摘要）：原子写与 `.tmp-
 15. **notes 回收只在显式动作里执行**（`/memory prune`、设置页「现在整理一次」）；`dsc/session-open` 的自动整理与 `MemoryService.prune` 不回收。用户从不清理时 notes 会长期增长——这是有意的取舍，换来「不悄悄搬走正文」。
 16. **知识库互链的旧页会互相保护**：自动归档跳过被任何可解析页 `links` 引用的页，两个 90 天旧页互相 `links` 时会各自拖住对方、都不被自动归档。偏保守、不丢数据；要收掉得先手工改掉其中一页的 `links` 或手动 `archive`。
 17. **知识库仍无跨进程锁**：`.wiki.json`、页面文件与 `index.md` 只有单文件原子写（`memory-wiki.ts` 的 `writeAtomic`），没有跨进程锁；同一 slug 两个宿主同时写仍后写覆盖（单进程内会拒）。这是 M6 未动的旧账——memory 包自己的三格 / 四份台账 / `notes/` / `.eval.json` 与做梦账本 `.dreams.json` 都已加锁，只有知识库这一层没有。
+
+### 17.5 插件化结构与使用入口
+
+本功能由两个标准 cordis 功能包提供，**都不改内核**：各自在 `src/packages/<id>/package.json` 的 `pneuma.bundle.patch` 声明自己的 `cordis.patch.yml`，构建时按 `pneuma.order` 把各包的 `insert` 行合成 `@pneuma/base` 的行清单，宿主装载器再按行解析入口、取插件对象、挂成独立 Fiber。`cordis.patch.yml` 的作用就是「在装配清单里占一行」（行 id / 包名 / 默认开关 / 行级配置），包目录名、包名与行 id 三者不必相同；这里两个包刚好同形。装配链条：`scripts/build-packages.mjs:244-284`（合成行）→ `src/core/plugin-loader.ts:1399-1454`（读应用自带行并挂载）→ `src/core/plugin-loader.ts:334-352`（取插件对象的优先级：默认导出带 `apply` > 恰好一个命名导出带 `apply` > 模块自带 `apply`）。两个包 `package.json` 里都没有对方，做梦器单向 `inject: ['memory']` 调记忆服务。
+
+插件配置统一落在 `~/.dsc/plugins.json` 的条目树 `{ version, entries: [{ file, disabled, config }] }`，`file` = 行 id（`src/core/plugin-registry.ts:1-7`、`:102-110`）。取配置的顺序是「宿主直给 > patch 行 config > `plugins.json` 的 config」，磁盘每次现读（`resolvePluginConfig`，`src/core/plugin-registry.ts:411-427`）；设置页保存走 `writePluginConfig` 合并写回（`:362-379`）。**注意两档生效时机不同**：设置页保存后插件会立刻重读，手工改 `plugins.json` 没有监听者、要重启宿主（两个插件都在 `apply` 时把配置读成快照：`src/packages/memory/index.ts:235-236`、`src/packages/memory-dream/index.ts:190`）。
+
+| 包 | 插件名 | `inject` | `provide` | 对外贡献 | 默认状态 |
+| --- | --- | --- | --- | --- | --- |
+| `@pneuma/memory` | `memory` | session、tools、prompt、approval、agent、commands、transcript、settings（八） | `memory` 服务（`MemoryService`：`cells` / `config` / `write` / `snapshot` / `refresh` / `prune` / `beginDream` / `endDream` / `dreams`） | 工具 `memory`（`index.ts:1814`）、工具 `wiki`（`:1817`）、斜杠命令 `/memory`（`:1981`）、系统提示段 `memory`（order 60，`:1821`）、尾部投影 `memory-index`（order 610，`:585-612`）、设置分区 `memory`（order 35，`:2368-2372`） | 开；**没有** `pneuma.toggleable`，插件中心归「运行内核」组、整包开关锁死；功能开关是设置里的 `enabled`（默认 true） |
+| `@pneuma/memory-dream` | `memory-dream` | session、llm、tools、memory、commands、guards（六） | 无 | 斜杠命令 `/dream`（`memory-dream/index.ts:335-358`）；监听 `dsc/turn-start` / `dsc/turn-end` / `dsc/agent-status` 维护空闲计时与忙集合（`:310-332`）；写做梦账本 `.dreams.json` 与 dreaming 会话文件；不注册工具、不注册提示词、没有设置分区 | 开；`pneuma.toggleable: true`，插件中心「官方可开关」组可整包停用；6 个可调键只在 `plugins.json` 的 `config` 里 |
+
+两个包的开关语义见 `src/core/plugin-registry.ts:458-481`（`canTogglePlugin` / `writePluginEnabled`）与 `src/packages/ui-plugins/ui/ui.tsx:333-338`（插件中心分档）、`:689-705`（内核行开关锁死）。**面向用户的使用说明、默认值表、命令表与排错步骤见 [memory-usage.md](memory-usage.md)**；本节只留结构对照，不重复操作步骤。
 

@@ -44,6 +44,8 @@
 
 ## 2 目标与非目标
 
+> 交付形态：本功能由两个 cordis 功能包提供（`@pneuma/memory` 记忆包、`@pneuma/memory-dream` 做梦器包，均默认开），**面向使用者的操作说明、默认值表、命令表与排错见 [memory-usage.md](memory-usage.md)**；本文只记设计与决策，不重复操作步骤。
+
 ### 2.1 目标
 
 | 编号 | 目标 | 对应文章组件 | 量化判据 |
@@ -104,7 +106,7 @@
 - **核对候选（C1）**：这一轮有资格被核对的条目。三个来源：死重（注入 ≥ 3 轮、引用 0 次）、陈旧（prune 判定过但还没移走）、刚写入 1 轮内的新条目。
 - **出处台账 `.origin.json`**：条目指纹 → `{ target, text, source: 'dream' | 'agent' | 'user', sessionId, file, at }`（实现形状；没有 `line`）。
 - **核对结论 `.verify.json`**：`entries`（条目指纹 → `{ at, verdict, sessionId, target }`，冷却用）+ `history`（最近 200 条判定流水，带 `text` / `quote` / 可选 `newKey`）。
-- **dream 会话**：`~/.dsc/memory/dreams/<workspaceKey>-<时间戳>.jsonl`，**每轮做梦一条**，保留最近 30 条。不在 `sessionsRoot` 下，因此不进侧栏、不进 `session_search` 索引。为什么每轮一条：请求体是整个会话消息，复用会无限增长、最终爆窗（详细设计 §0）。
+- **dream 会话**：`~/.dsc/memory/dreams/<工作区名>-<时间戳>.jsonl`，**每轮做梦一条**，保留最近 30 条。工作区名由做梦器包自己的 `workspaceSlug` 折出（与记忆目录的 `workspaceKey` 是两套算法，不保证逐字相同）。不在 `sessionsRoot` 下，因此不进侧栏、不进 `session_search` 索引。为什么每轮一条：请求体是整个会话消息，复用会无限增长、最终爆窗（详细设计 §0）。
 
 ---
 
@@ -139,15 +141,15 @@
 
 ### 4.4 空闲怎么判
 
-- 起表：`dsc/turn-end` 之后挂一个 `setTimeout(idleMinutes)`。
-- 停表：`dsc/turn-start`、`dsc/session-open`、进程退出（`dsc/exit`）任一到达就清掉重来。
+- 起表：插件一被装载就起表（`scheduler.start()`），不等用户先说话。`dsc/turn-start` / `dsc/turn-end` 到达时只 `touch()` 重置空闲计时（`touch` = 取消旧计时器、按 `idleMinutes` 重新挂一个）。
+- 停表：只在插件卸载时（`scheduler.stop()`），计时器不取消的话插件都卸了还会再触发一轮。**没有** `dsc/session-open`、`dsc/exit` 这类停表监听。
 - "有没有回合在跑"不看单个会话：订阅 `dsc/agent-status`（`packages/agent/index.ts` 发出的跨会话状态点）维护一个 `working` 集合，集合为空才算闲。只看当前会话的 `isRunning` 会漏掉后台队友在跑的情况。**M6 起队友也发这个状态点**（`subagent/index.ts` 的 `emitTeammateStatus`：队友回合起止发 `working` / `idle`，stop / 移除 / 挤出名单 / 卸载也补 idle），忙集合能看见后台队友；残余缺口见详细设计 §17.4 第 12 条。
 - 到点再核四道闸门：① `working` 集合为空；② 距上次收尾 ≥ `dreamEveryHours`（任何结局都推进 `lastAt`）；③ 当天轮数未超 `dreamMaxPerDay`；④ 当天连续失败 < 2 次。
 - 计时器 `timer.unref?.()`（先例：`packages/tools-default/index.ts` 的 800ms 合并桶），不阻止进程退出；计时本身不落盘，但 `.dreams.json` 里的当天轮数与上次时刻落盘，重启不会把配额刷回去。
 
 ### 4.5 成本
 
-一轮做梦 ≈ 1 个会话 + 3~6 次模型请求（消化队列、核对 5 条候选、必要时检索）。每天最多 4 轮。用户可随时把 `dreamEnabled` 关掉，退回合末复盘那一套（把 `reviewEnabled` 打开即可）。
+一轮做梦 ≈ 1 个会话 + 3~6 次模型请求（消化队列、核对 5 条候选、必要时检索）。每天最多 4 轮。用户可以在插件中心把「做梦器」整包停用（立即生效），或手改 `~/.dsc/plugins.json` 的 `dreamEnabled`（要重启宿主才生效）；关掉后「空闲自动整理」不再发生，记忆的读写不受影响。如果因此退回「回合末复盘」，除了打开 `reviewEnabled`，还要把 `feedbackOnly` 关掉——否则主回合排队的事实没人消化，会一直躺在待沉淀队列里（设置页该字段的说明也写了这条依赖）。
 
 ---
 
