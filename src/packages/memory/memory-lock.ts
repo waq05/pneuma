@@ -29,7 +29,8 @@
  *   因此同一进程内不可能自己跟自己抢锁。
  * - 锁目录所在目录本身就建不出来（`DSC_HOME` 被一个文件占着这类坏路径）时返回
  *   `degraded` 句柄：不加锁继续，让后面真正的写盘把「目录建不出来」如实报错。
- *   这种情况写盘必然失败，不会留下未加锁的成功写入。
+ *   这种情况写盘必然失败，不会留下未加锁的成功写入。父路径被非目录占着时递归 mkdir
+ *   抛的是 `EEXIST`（不是 `ENOTDIR`），同样按坏路径降级，不能当成「别人拿着锁」白等。
  * - 10 秒判陈旧的前提是「一次读改写是毫秒级的」。本模块包住的都是读几个 KB + 写几个
  *   KB 的同步操作；真有人把锁持有超过 10 秒，第二个进程会夺锁——这是取舍，不是漏洞。
  *
@@ -144,6 +145,18 @@ export function acquireFileLock(filePath: string, options: FileLockOptions = {})
     // 拿它当锁会把「别人持有」误判成「我拿到了」。
     try {
       mkdirSync(dirname(lockDir), { recursive: true })
+    } catch (error) {
+      // 父路径被一个非目录占着（`notes/` 被同名文件占住、`DSC_HOME` 被文件占住）时，
+      // 递归 mkdir 抛的是 EEXIST 而不是 ENOTDIR。这不是「别人拿着锁」：白等 2 秒再回
+      // 「另一个进程正在写」会把坏路径说成并发。锁建不出来，写盘同样建不出来，降级为
+      // 不加锁，让真正的写盘错误如实冒出来（与下面的 ENOTDIR/ENOENT 同一处理）。
+      const code = errorCodeOf(error)
+      if (code === 'EEXIST' || code === 'ENOTDIR' || code === 'ENOENT') {
+        return { ok: true, degraded: true, release: () => undefined }
+      }
+      return { ok: false, error: `没能给这份记忆文件加锁：${errorMessageOf(error)}`, busy: false }
+    }
+    try {
       mkdirSync(lockDir)
       return { ok: true, degraded: false, release: () => removeLockDir(lockDir) }
     } catch (error) {
