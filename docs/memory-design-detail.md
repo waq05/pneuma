@@ -1078,14 +1078,18 @@ updated: 2026-11-23
 | `fb352dc8` | `feat(memory-dream)`：`tools()` 与 `dreamGuardsOf(allow)` 按 `brief.wiki.enabled` 每轮现算同一集合；提示词加【知识库索引】段、规矩 1/7/8、做法串与 `dreamPrompt()` 加「建/维护知识库」 |
 | `e8c412b6` | `fix(memory)`（B 审查 must-fix + 顺带）：总开关同时 gate 尾部索引注入（M1）、放行省略行（M2）、大小写同名 slug 在坏页重建前拒绝（M3）；S1/S2/S4/S6/S9/S10 一并修；补 6 条单测 |
 | `d8a77558` | `docs(memory)`：§15.3 补 3 条偏离、§15.4 补 2 条已知限制、修 M4 旧行号与 §M5 过期表述、`docs-check` 新增违规清零、memory README 的注入过滤口径 |
-| 本条提交 | `fix(memory)`（测试 P3）：新增 `hasWikiPage`（= `readWikiPage !== null`，文件名与页内 slug 精确一致）替代 `existsSync` 做 wiki 指针闸门，大小写不一致的指针不再放行；S5 `bumpWikiRead` 返回布尔、read 回执按台账实际值；S11 `rebuildWikiIndex` 返回 `written`、write 回执区分「索引已重算/没写成」；补 4 条单测 |
+| `3c58f1d5` | `fix(memory)`（测试 P3 + S5/S11）：新增 `hasWikiPage`（= `readWikiPage !== null`，文件名与页内 slug 精确一致）替代 `existsSync` 做 wiki 指针闸门，大小写不一致的指针不再放行；S5 `bumpWikiRead` 返回布尔、read 回执按台账实际值；S11 `rebuildWikiIndex` 返回 `written`、write 回执区分「索引已重算/没写成」；补 4 条单测 |
+| `868074a7` | `test(memory)`（测试代理）：新增 `scripts/memory-wiki-test.mjs` 14 条（W1–W7 + 4 条评审回归），并按 brief §11 W7 把 `memory-dream-test.mjs` 第 34 条改成 M5 语义（页不存在仍拒、页存在放行） |
+| `e98d2c66` | `test(memory)`（测试代理）：W6 补「大小写不一致的 wiki 指针」回归（测试 P3） |
+| 本条提交 | `docs(memory)`：回写 M5 终验数字与探针提交（终验由 lead 在 `e98d2c66` 上跑） |
 
 改动面：A 阶段新增 2 个文件（`memory-wiki.ts`、`src/packages/memory/tests/wiki.spec.ts`）+ 契约；
 B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packages/memory/tests/demote.spec.ts`、
 `src/packages/memory/tests/wiring.spec.ts`、`memory-dream/runner.ts`、`memory-dream/prompt.ts`，
-另回改契约里的 `title` 注释），另改两个包 README 与本文件、`memory-design.md`。
-<!-- docs-check:ignore: 探针按 brief §11 由测试代理在 task-16 创建，B 交稿时尚不存在 -->
-`scripts/memory-wiki-test.mjs` 按 brief §11 由测试代理在 task-16 写，不在本次提交里。
+另回改契约里的 `title` 注释），另改两个包 README 与本文件、`memory-design.md`；测试代理另有 2 个
+提交（`868074a7` 探针、`e98d2c66` 回归）。
+`scripts/memory-wiki-test.mjs` 已由测试代理在 task-16 创建（`868074a7`）：`-test.mjs` 命名被
+`scripts/check-core.mjs` 自动发现、自动进门禁，不需要手工登记。
 
 ### 15.2 实际行为（以此为准）
 
@@ -1249,19 +1253,21 @@ B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packag
   `memory-eval.ts` 的 Input/Report 加 `wiki?: { pages, bytes, indexLines, readHits }`。
 - **空记忆自由建库（`dreamBrowse`）**：放开了跳过条件之后才谈，成本高、未验证。
 
-### 15.6 自证（本机实测）
+### 15.6 自证（终验：lead 在 `e98d2c66` 上跑）
 
 | 门禁 | 结果 |
 | --- | --- |
 | `pnpm run build` | exit 0（tsc + 运行时适配包 + 85 个功能包） |
 | `pnpm run typecheck:spec` | exit 0 |
-| `pnpm run check:style` | exit 0（2187 个文件全部通过；1 个文件是本机检出的 CRLF，仓库内容为 LF） |
+| `pnpm run check:style` | exit 0（**2188** 个文件全部通过，含新探针；1 个文件是本机检出的 CRLF，仓库内容为 LF） |
 | `npx vitest run --project unit src/packages/memory/tests` | exit 0；11 文件 / **213 条全过**（`wiki.spec.ts` 50、`demote.spec.ts` 34、`wiring.spec.ts` 28） |
+| `node scripts/memory-wiki-test.mjs` | exit 0；**14 PASS / 0 FAIL**（测试代理新探针，由 `check-core` 自动发现） |
+| `node scripts/memory-dream-test.mjs` | exit 0；**37 PASS / 0 FAIL**（第 34 条已由测试代理按 M5 新语义改写：页不存在仍拒、页存在放行） |
+| `node scripts/readme-test.mjs` | exit 0（26 条） |
+| `node scripts/plugin-inventory-check.mjs` / `probe-inventory-check.mjs` | exit 0（快照一致 / 探针全部归类） |
+| `node scripts/package-tests.mjs` | exit 0（9 个包 / 46 个用例 / **1180 条断言**，含 `memory-dream/tests/dream.test.mjs`） |
 | `pnpm run build:ui` | exit 0 |
 | `pnpm run check:plugin` | exit 0（五条断言全过 + 换包 e2e 17 PASS / 0 FAIL） |
-| `node scripts/package-tests.mjs` | exit 0（9 个包 / 46 个用例 / 0 失败，含 `memory-dream/tests/dream.test.mjs`） |
-| `node scripts/memory-dream-test.mjs` | **exit 1；36 PASS / 1 FAIL**——唯一失败是 brief §10 已知例外：第 34 条 `详见 wiki/x.md` 的子断言仍断言 M4 文案「知识库页面到 M5 才有」，M5 新回执是「知识库页面 wiki/x.md 还不存在…」；按 brief §11 W7 由测试代理在 task-16 改，开发不改 `scripts/**` |
-| `pnpm run docs-check` | exit 1；检查 1172 处、**4 条违规（全部是基线旧账）**——B 新增 0 条（B 交稿时 9 条里 5 条是本轮 §15 新增，已按审查 S8 修掉：包内相对路径写全、未创建的探针加 `docs-check:ignore`） |
-
-<!-- docs-check:ignore: 探针按 brief §11 由测试代理在 task-16 创建，B 交稿时尚不存在 -->
-`scripts/memory-wiki-test.mjs` 由测试代理在 task-16 写；本轮没有这个文件，故未跑。
+| `node scripts/ui-locale-test.mjs` | exit 0 |
+| `node scripts/check-core.mjs` | exit 0；**19/19 通过**（合计 109.9 秒）——本轮新增的 `memory-wiki-test.mjs` 也在这条门禁里 |
+| `pnpm run docs-check` | exit 1；检查 1178 处、**2 条违规（全是基线旧账，本轮新增 0）**——`docs/memory-design-detail.md` 第 72 行引用的 tests/dream.test.mjs、`docs/memory-design.md` 第 410 行引用的 scripts/memory-parity-test.mjs，两处都是历史路径 |
