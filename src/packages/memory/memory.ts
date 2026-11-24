@@ -23,7 +23,7 @@
  * @module dsc/core/memory
  */
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
@@ -665,6 +665,10 @@ function planOperations(
  * 全部锁上（最多三把），读、校验、写、`lastKnown` 更新全在锁内；拿不到锁就回
  * `ok:false` 并说清，绝不静默覆盖另一个进程刚写的内容。
  *
+ * 原子写（M6）：锁只防并发、不防进程崩在写一半。真正落盘是「每格先写同目录临时文件，
+ * 全部写成功再逐个 rename 覆盖」——读侧要么看到旧全文、要么看到新全文，不会读到半截
+ * Markdown。剩余窗口见 {@link applyLockedMemoryOperations} 里的注释。
+ *
  * @param operations - 要执行的操作（只有一条也算一批）。
  * @param cwd - 当前会话的工作目录。
  * @param options - 上限与模式开关。
@@ -691,6 +695,18 @@ export function applyMemoryOperations(
   } finally {
     locks.release()
   }
+}
+
+/** 一批格子里要落盘的一格：最终文本先写进同目录临时文件，全部就绪再逐个 rename。 */
+interface PendingCellWrite {
+  /** 哪一格。 */
+  target: MemoryTarget
+  /** 这一格读时的现状（漂移复检与 `lastKnown` 都用它）。 */
+  cell: MemoryCell
+  /** 落盘后的完整文本。 */
+  text: string
+  /** 临时文件路径；空串 = 已 rename 落地（失败清理时跳过）。 */
+  tmp: string
 }
 
 /** {@link applyMemoryOperations} 的锁内部分：调用方已经拿到这批格子文件的锁。 */
@@ -732,31 +748,74 @@ function applyLockedMemoryOperations(
     }
   }
 
-  try {
-    for (const [target, list] of planned.next) {
-      const cell = cells.get(target)
-      if (cell === undefined) continue
-      const text = joinEntries(list)
-      if (joinEntries(cell.entries) === text) continue
-      mkdirSync(dirname(cell.filePath), { recursive: true })
-      if (guardDrift) {
-        // 落盘之前再看一眼磁盘：读的时候没改，不代表写这一瞬也没改
-        const now = existsSync(cell.filePath) ? fingerprint(readFileSync(cell.filePath, 'utf8')) : MISSING
-        if (now !== (lastKnown.get(cell.filePath) ?? MISSING)) {
-          const backup = backupFile(cell.filePath, text)
-          return {
-            ok: false,
-            error: `写之前发现这份文件又被外面改过了${backup === '' ? '' : `，现状留了副本 ${backup}`}，这次没写`,
-            notes: [],
-            cells: targets.map((item) => readCell(item, cwd, limits)),
-          }
+  // M6：先把这一批「要改哪几格、各写成什么」算出来，再分三段做：
+  //   1) 漂移复检全部前置——读的时候没改，不代表写这一瞬也没改，被外面改过就整批不写；
+  //   2) 归档（A2，见下方）；
+  //   3) 原子写：每格先写同目录临时文件，全部写成功后逐个 rename 覆盖。
+  // 「先全部 tmp 再逐个 rename」把跨格半批的窗口压到只剩 rename 那几步——同目录 rename
+  // 近似不会失败；但它仍不是事务：rename 之间进程被杀，前面几格已经落地，回不去。
+  // 这一点写在注释里，不假装是事务。
+  const writes: PendingCellWrite[] = []
+  for (const [target, list] of planned.next) {
+    const cell = cells.get(target)
+    if (cell === undefined) continue
+    const text = joinEntries(list)
+    if (joinEntries(cell.entries) === text) continue
+    writes.push({ target, cell, text, tmp: '' })
+  }
+  if (writes.length === 0) {
+    return { ok: true, error: '', notes: planned.notes, cells: targets.map((target) => readCell(target, cwd, limits)) }
+  }
+
+  if (guardDrift) {
+    for (const write of writes) {
+      // 落盘之前再看一眼磁盘：读的时候没改，不代表写这一瞬也没改
+      const now = existsSync(write.cell.filePath) ? fingerprint(readFileSync(write.cell.filePath, 'utf8')) : MISSING
+      if (now !== (lastKnown.get(write.cell.filePath) ?? MISSING)) {
+        const backup = backupFile(write.cell.filePath, write.text)
+        return {
+          ok: false,
+          error: `写之前发现这份文件又被外面改过了${backup === '' ? '' : `，现状留了副本 ${backup}`}，这次没写`,
+          notes: [],
+          cells: targets.map((item) => readCell(item, cwd, limits)),
         }
       }
-      writeFileSync(cell.filePath, text, 'utf8')
-      lastKnown.set(cell.filePath, fingerprint(text))
+    }
+  }
+
+  let currentFile = (writes[0] as PendingCellWrite).cell.filePath
+  try {
+    for (const write of writes) {
+      currentFile = write.cell.filePath
+      mkdirSync(dirname(write.cell.filePath), { recursive: true })
+      // 临时文件带 pid + 毫秒 + 随机后缀：与目标同目录、同卷，rename 才是原子替换
+      // （Windows 上 rename 到已存在文件是覆盖语义）。
+      const tmp = `${write.cell.filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
+      writeFileSync(tmp, write.text, 'utf8')
+      write.tmp = tmp
+    }
+    for (const write of writes) {
+      currentFile = write.cell.filePath
+      renameSync(write.tmp, write.cell.filePath)
+      write.tmp = ''
+      lastKnown.set(write.cell.filePath, fingerprint(write.text))
     }
   } catch (error) {
-    return { ok: false, error: `记忆没能写进磁盘：${error instanceof Error ? error.message : String(error)}`, notes: [], cells: [] }
+    // 失败清理：还没 rename 的临时文件全部删掉；已经 rename 的格子回不去（见上面注释）。
+    for (const write of writes) {
+      if (write.tmp === '') continue
+      try {
+        rmSync(write.tmp, { force: true })
+      } catch {
+        // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
+      }
+    }
+    return {
+      ok: false,
+      error: `记忆没能写进磁盘（${basename(currentFile)}）：${error instanceof Error ? error.message : String(error)}`,
+      notes: [],
+      cells: [],
+    }
   }
 
   return { ok: true, error: '', notes: planned.notes, cells: targets.map((target) => readCell(target, cwd, limits)) }
