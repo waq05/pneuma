@@ -25,6 +25,9 @@
  *   - 读坏了当空表（文件不存在 / 半截 JSON / 字段坏）；
  *   - 历史上限 200 条、条目上限 500 条，按 `at` 留最新。
  *
+ * 跨进程（M5 审计 E2）：写路径整段读改写放在 `.verify.json` 的文件锁里（见
+ * `memory-lock.ts`）；锁粒度是单文件，拿不到锁返回 `false`，不覆盖别人的判定。
+ *
  * @module dsc/plugins/memory/memory-verify
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,6 +36,7 @@ import type { DreamCandidateView, MemoryCell, MemoryTarget, VerifyVerdict } from
 import { entryText, entryType, entryUsageKey, memoryRoot } from './memory.js'
 import type { MemoryUsage } from './memory.js'
 import { DEMOTE_MIN_CHARS, parsePointer } from './memory-demote.js'
+import { withFileLock } from './memory-lock.js'
 import type { OriginLedger } from './memory-origin.js'
 
 /** 核对过的条目多久内不再进候选：7 天。太短会反复核对同一条，太长会漏掉新变化。 */
@@ -187,28 +191,34 @@ function trimEntries(entries: Record<string, VerifyEntryRecord>): Record<string,
  * 其余按 `entryUsageKey(target, text)` 现算——`entryUsageKey` 会剥掉类型前缀，所以
  * 传候选原文或去前缀正文都得到同一个 key。
  *
+ * 跨进程（M5 审计 E2）：`.verify.json` 同样是「读全量 → 合并 → 写回」，整段放在台账
+ * 文件锁里。拿不到锁返回 `false`（下一轮少了冷却依据，但不会覆盖别人的判定）。
+ *
  * @param records - 这一轮被接受的判定（`text` / `quote` 由调用方按判定语义填好）。
  * @param now - 记录里缺 `at` 时的兜底时刻（测试可传假钟）。
  */
 export function recordVerdicts(records: readonly (VerifyHistoryRecord & { newKey?: string })[], now: number = Date.now()): boolean {
   if (records.length === 0) return true
-  const ledger = readRaw()
-  const added: VerifyHistoryRecord[] = []
-  for (const record of records) {
-    const at = Number.isFinite(record.at) ? record.at : now
-    added.push({
-      at,
-      verdict: record.verdict,
-      sessionId: record.sessionId,
-      target: record.target,
-      text: record.text,
-      ...(record.quote === undefined ? {} : { quote: record.quote }),
-    })
-    const key = record.newKey ?? entryUsageKey(record.target, record.text)
-    if (key !== '') ledger.entries[key] = { at, verdict: record.verdict, sessionId: record.sessionId, target: record.target }
-  }
-  const history = [...ledger.history, ...added].sort((a, b) => a.at - b.at).slice(-VERIFY_HISTORY_KEEP)
-  return writeAll({ entries: trimEntries(ledger.entries), history })
+  const locked = withFileLock(verifyFile(), () => {
+    const ledger = readRaw()
+    const added: VerifyHistoryRecord[] = []
+    for (const record of records) {
+      const at = Number.isFinite(record.at) ? record.at : now
+      added.push({
+        at,
+        verdict: record.verdict,
+        sessionId: record.sessionId,
+        target: record.target,
+        text: record.text,
+        ...(record.quote === undefined ? {} : { quote: record.quote }),
+      })
+      const key = record.newKey ?? entryUsageKey(record.target, record.text)
+      if (key !== '') ledger.entries[key] = { at, verdict: record.verdict, sessionId: record.sessionId, target: record.target }
+    }
+    const history = [...ledger.history, ...added].sort((a, b) => a.at - b.at).slice(-VERIFY_HISTORY_KEEP)
+    return writeAll({ entries: trimEntries(ledger.entries), history })
+  })
+  return locked.ok ? locked.value : false
 }
 
 /** 一条候选的内部排序键：先分组，再组内口径，最后按指纹定序。 */

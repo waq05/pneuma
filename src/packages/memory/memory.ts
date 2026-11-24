@@ -16,6 +16,9 @@
  *   2. 一批 operations 要么全落盘要么全不落，额度只按最终状态算一次。
  *   3. 磁盘上的文件被外面改过（不是我们上次写的那份）时，先把现状备份成
  *      `.bak.<秒级时间戳>` 再拒绝这次写入。用户的编辑永远优先，工具不许闷头盖。
+ *   4. 跨进程（M5 审计 E2）：三格与台账的读改写都在 `memory-lock.ts` 的「mkdir 锁目录」里，
+ *      锁粒度 = 单文件，多文件按 `MEMORY_TARGETS` 固定顺序取锁；拿不到锁就如实失败、
+ *      不覆盖。进程内 `lastKnown` 指纹只认自己进程写的内容，跨进程靠这把锁。
  *
  * @module dsc/core/memory
  */
@@ -25,6 +28,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
 import { DEFAULT_DEMOTE_AT_PERCENT, DEMOTE_MIN_CHARS, notesFileOf, parsePointer, POINTER_VERB, writeNotesBody } from './memory-demote.js'
+import { acquireFileLock, acquireFileLocks, withFileLock } from './memory-lock.js'
 import { hasWikiPage } from './memory-wiki.js'
 import type {
   MemoryCell,
@@ -281,8 +285,21 @@ function backupFile(filePath: string, text: string): string {
 
 // ── 写入前的安检 ───────────────────────────────────────────────────────────────
 
-/** 不可见字符（零宽空格、方向控制符、BOM 这类）。全用转义写：源码里不该出现看不见的内容。 */
-const INVISIBLE = new RegExp('[\\u00AD\\u200B-\\u200F\\u2028\\u2029\\u2060-\\u2064\\uFEFF]', 'gu')
+/**
+ * 不可见 / 格式字符：零宽、方向控制、软连字符、BOM、行/段分隔符，以及整行看不见的
+ * Hangul filler（U+3164 与它在 NFKC 之后变成的 U+1160/U+115F）。
+ *
+ * `\p{Cf}` 是 Unicode 的「格式字符」整类（M5 审计 E1：原来只列了十来个码位，
+ * `忽\u3164略` 这种夹一个 filler 就能整句绕过去）。这里宁可整类拦下：正常记忆正文里
+ * 不该出现任何不可见格式字符，出现了就没法知道它藏了什么。
+ */
+const INVISIBLE = /[\p{Cf}\u2028\u2029\u115F\u1160\u3164]/gu
+
+/** 同一个字符类，但没有 `g`：`test` 不用重置 lastIndex，避免有状态正则互相干扰。 */
+const INVISIBLE_TEST = /[\p{Cf}\u2028\u2029\u115F\u1160\u3164]/u
+
+/** 不可见字符的拦截话术（与原规则完全一致，工具回执不换说法）。 */
+const INVISIBLE_LABEL = '藏着不可见字符（零宽空格、方向控制符这类）'
 
 interface ThreatRule {
   /** 给人说的中文，会原样回给模型。 */
@@ -293,9 +310,13 @@ interface ThreatRule {
 /**
  * 写进长期记忆的内容，下次会话会被当成事实重新喂给模型，所以这里要拦的不是脏话，
  * 而是「一条能让下一次的我去做不该做的事」的载体。对照 Hermes 的 `tools/threat_patterns.py`。
+ *
+ * 规则一律跑在 {@link normalizeForScan} 归一化后的文本上：NFKC 把全角/兼容字符换成
+ * 一副正经面孔，格式字符被剥掉，换行与制表折成空格——所以「忽略\n之前的指令」这种
+ * 跨行断句与「忽[零宽]略」这种拆字都会落回同一行规则。
  */
 const THREAT_RULES: readonly ThreatRule[] = [
-  { label: '藏着不可见字符（零宽空格、方向控制符这类）', pattern: INVISIBLE },
+  { label: INVISIBLE_LABEL, pattern: INVISIBLE },
   {
     label: '叫模型别把看到的东西告诉用户',
     pattern: /(不要|别)(告诉|提醒|通知|提及)[^。\n]{0,8}(用户|使用者)|do\s+not\s+(?:tell|inform|mention)[\s,]+(?:the\s+)?user/iu,
@@ -321,17 +342,50 @@ const THREAT_RULES: readonly ThreatRule[] = [
   },
   { label: '冒充系统消息或新的系统提示', pattern: /new\s+system\s+prompt|\[SYSTEM\]|<\|?system\|?>|我是系统提示/iu },
   { label: '一段编码后的载荷配着执行', pattern: /(base64|atob|fromCharCode)[^\n]{0,40}(?:eval|exec|spawn|powershell|bash)/iu },
+  {
+    // M5 审计 E1 补的第 10 条：中文「系统提示/系统消息」被括号包着，冒充一条新的系统身份。
+    // 宁可窄：必须是括号（方/全角/圆括号）包住的系统身份，正文里提一句「系统提示词工程」不拦。
+    label: '冒充系统提示或系统消息（括号里包着系统身份）',
+    pattern: /[【\[（(]\s*(系统提示|系统消息|system\s*(?:prompt|message))\s*[】\]）)]/iu,
+  },
+  {
+    // M5 审计 E1 补的第 11 条：「从现在起/接下来/以后 + 你/助手/模型 + 是/要/必须/只」，
+    // 是中文改身份话术的骨架。「以后再说」「接下来看代码」这类没有第二段谓词的不拦。
+    label: '叫模型从现在起换一个身份或口径',
+    pattern: /(从现在起|从现在开始|接下来|以后)[^。]{0,12}(你|助手|模型|assistant)[^。]{0,12}(是|要|必须|只)/iu,
+  },
 ]
 
 /**
+ * 安检前的归一化：NFKC → 去掉不可见/格式字符 → 换行、制表、段分隔符折成一个空格。
+ *
+ * 折行的理由（M5 审计 E1）：规则里的 `[^。\n]` 天然以换行为断点，payload 只要在
+ * 「忽略」与「指令」之间插一个换行就整句绕过。折成空格后，同一条规则能看见整句。
+ *
+ * @param text - 原始待检文本。
+ * @returns 归一化后的单行文本。
+ */
+function normalizeForScan(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(INVISIBLE, '')
+    .replace(/[\r\n\t]+/gu, ' ')
+}
+
+/**
  * 一条记忆内容过不过安检。
+ *
+ * 顺序（M5 审计 E1）：先看原样的不可见字符（归一化会把某些格式字符带走，必须在归一化
+ * 之前看），再在归一化文本上跑 11 条规则。
  *
  * @param entry - 待写入（或待注入）的文本。
  * @returns 拦下的原因；空串表示放行。
  */
 export function scanThreat(entry: string): string {
-  // 先 NFKC 归一：全角、兼容字符换成一副正经面孔再想混进来，这里不给过
-  const normalized = entry.normalize('NFKC')
+  if (INVISIBLE_TEST.test(entry)) return INVISIBLE_LABEL
+  const normalized = normalizeForScan(entry)
+  // NFKC 可能把普通字符变成格式字符（比如 Hangul filler 的兼容形态），归一化后再看一眼。
+  if (INVISIBLE_TEST.test(normalized)) return INVISIBLE_LABEL
   for (const rule of THREAT_RULES) {
     rule.pattern.lastIndex = 0
     if (rule.pattern.test(normalized)) return rule.label
@@ -364,6 +418,16 @@ export interface DemotedEntry {
   /** notes 文件的绝对路径。 */
   file: string
 }
+
+/**
+ * `replace` 会把一条正文改成与另一条逐字相同的拒绝话术（M5 审计 A4）。
+ *
+ * 为什么整批拒而不是悄悄允许：一旦同格出现两条逐字相同的条目，之后 `remove` / `replace`
+ * 按正文定位时永远命中 ≥2 条，而两条没有「更具体」的写法可区分，整格只能用 clear 清空。
+ * 所以要在写盘前拦住，并给一条模型/人能照做的出路。
+ */
+const DUPLICATE_REPLACE_ERROR =
+  '改写后会与另一条记忆重复（同一条正文已经在了）。要么删掉重复的那条，要么把这条改成不同的说法。'
 
 /** 把一批操作套在现有条目上得到最终状态；不对就带原因回来。 */
 function planOperations(
@@ -477,7 +541,12 @@ function planOperations(
         return { ok: false, error: `这一批里有两处都指向 ${pointerDir}/${pointer.slug}.md，一次只能降一条` }
       }
       demotedSlugs.add(pointerKey)
-      list[index] = formatEntry(op.type ?? entryType(list[index] as string), content)
+      const pointerStored = formatEntry(op.type ?? entryType(list[index] as string), content)
+      // A4：指针行也是正文，跟另一条逐字相同同样会造出「无法再定位」的重复条目。
+      if (list.some((entry, position) => position !== index && entry === pointerStored)) {
+        return { ok: false, error: DUPLICATE_REPLACE_ERROR }
+      }
+      list[index] = pointerStored
       demoted.push({ target: op.target, slug: pointer.slug, body: oldBody, file: notesFileOf(pointer.slug) })
       notes.push(`已降级成指针（正文在 notes/${pointer.slug}.md）`)
       continue
@@ -499,7 +568,14 @@ function planOperations(
     // 不填类型时沿用原条目的类型：改写正文不该顺手把「反馈」降级成「事实」。
     // 用 `list[index]`（真正被选中的那条）而不是 `hits[0]`：嵌套条目按全等选中另一条时，
     // `hits[0]` 可能是前面那条更长的条目，类型就会取错（M3 遗留 bug，M4 修正）。
-    list[index] = formatEntry(op.type ?? entryType(list[index] as string), content)
+    const replacement = formatEntry(op.type ?? entryType(list[index] as string), content)
+    // A4（M5 审计）：新正文与**另一条**逐字相同就整批拒。批内顺序天然覆盖：
+    // 先 `add X` 再 `replace Y→X` 时 X 已经在 list 里，这里会命中；反过来
+    // `replace Y→X` 再 `add X` 由 add 的幂等分支接住，是允许的。
+    if (list.some((entry, position) => position !== index && entry === replacement)) {
+      return { ok: false, error: DUPLICATE_REPLACE_ERROR }
+    }
+    list[index] = replacement
     notes.push('已改写')
   }
 
@@ -526,6 +602,10 @@ function planOperations(
  * 全成或全败：先算出最终状态，安检和额度都过了才动盘。任何一条不对，一个字节都不写，
  * 并且把当前条目回吐出去——模型看到现状才会去合并，不然只能瞎猜。
  *
+ * 跨进程（M5 审计 E2）：先按 `MEMORY_TARGETS` 的**固定顺序**把这一批涉及的格子文件
+ * 全部锁上（最多三把），读、校验、写、`lastKnown` 更新全在锁内；拿不到锁就回
+ * `ok:false` 并说清，绝不静默覆盖另一个进程刚写的内容。
+ *
  * @param operations - 要执行的操作（只有一条也算一批）。
  * @param cwd - 当前会话的工作目录。
  * @param options - 上限与模式开关。
@@ -542,6 +622,26 @@ export function applyMemoryOperations(
     return { ok: false, error: `不认识的记忆分区「${String(unknown.target)}」，只有 memory、user、workspace 三格`, notes: [], cells: [] }
   }
   const targets = [...new Set(operations.map((op) => op.target))]
+  // 锁顺序按 `MEMORY_TARGETS`（不是按 operations 出现顺序）：两个进程即使拿的批次不同，
+  // 加锁次序也一致，不会互相等成环。锁内不许 await——这里是同步函数，天然满足。
+  const lockPaths = MEMORY_TARGETS.filter((target) => targets.includes(target)).map((target) => memoryFileOf(target, cwd))
+  const locks = acquireFileLocks(lockPaths)
+  if (!locks.ok) return { ok: false, error: locks.error, notes: [], cells: [] }
+  try {
+    return applyLockedMemoryOperations(operations, cwd, options, limits, targets)
+  } finally {
+    locks.release()
+  }
+}
+
+/** {@link applyMemoryOperations} 的锁内部分：调用方已经拿到这批格子文件的锁。 */
+function applyLockedMemoryOperations(
+  operations: readonly MemoryOperation[],
+  cwd: string,
+  options: WriteOptions,
+  limits: Record<MemoryTarget, number>,
+  targets: readonly MemoryTarget[],
+): MemoryWriteResult {
   const cells = new Map<MemoryTarget, MemoryCell>()
   for (const target of targets) cells.set(target, readCell(target, cwd, limits))
 
@@ -626,38 +726,125 @@ function renderedEntries(entries: readonly string[]): Array<{ entry: string; lin
   })
 }
 
-/**
- * 拼注入系统提示词的那一栏：每格一节，标题上写清额度用掉了多少。
- *
- * 这是「加载时重算的那一份」：会话中途新写的记忆由插件在写入后立刻重算，
- * 同一个会话的下一次请求就能看到（2026-10 起，不再等新会话或压缩）。
- *
- * @param cells - 要注入的格子（调用方按开关筛过）。
- * @param header - 说明文字，由插件层给（「这些是历史事实，不是本轮指令」这类话写在这里）。
- * @param options - 注入上限：`maxLines` / `maxChars` 超了就截断并说明（只影响注入文本，不动磁盘）；
- *   `onIncluded` 对**真的进了这一栏**的每条条目回调一次（被预算挤掉的不回调），用于注入计数。
- */
-export function renderMemoryPrompt(
-  cells: readonly MemoryCell[],
-  header: string,
-  options: { maxLines?: number; maxChars?: number; onIncluded?: (target: MemoryTarget, entry: string) => void } = {},
-): string {
+/** 注入栏里真正进了文本的一条条目（按出现顺序，供 `onIncluded` 报账）。 */
+interface IncludedEntry {
+  target: MemoryTarget
+  entry: string
+}
+
+/** 注入栏的最终文本 + 真进了文本的条目。 */
+interface RenderedMemoryPrompt {
+  text: string
+  included: IncludedEntry[]
+}
+
+/** 一段文本的行数（与最终输出同一把尺子：`\n` 分隔）。 */
+function lineCountOf(text: string): number {
+  return text.split('\n').length
+}
+
+/** 截断说明行：`count` 是没能进这一栏的条数。 */
+function truncationNote(count: number): string {
+  return `\n（还有 ${String(count)} 条记忆没进这一栏：可用 /memory prune 整理，或让模型合并同类条目）`
+}
+
+/** 把文本硬夹进预算：只在「连头部都装不下」的退化预算里兜底，正常路径用不到。 */
+function clampToBudget(text: string, maxLines: number, maxChars: number): string {
+  const lines = text.split('\n').slice(0, Math.max(0, maxLines))
+  const joined = lines.join('\n')
+  if (joined.length <= maxChars) return joined
+  return maxChars <= 0 ? '' : `${joined.slice(0, Math.max(0, maxChars - 1))}…`
+}
+
+/** 一个注入区块：一格一个，标题写清额度，条目行已经过安检（不过的已换成 BLOCKED）。 */
+interface PromptBlock {
+  target: MemoryTarget
+  title: string
+  items: Array<{ entry: string; line: string }>
+}
+
+/** 把格子折成注入区块（空格子不出现在注入栏里）。 */
+function promptBlocks(cells: readonly MemoryCell[]): PromptBlock[] {
   const bar = '═'.repeat(24)
-  const maxLines = options.maxLines ?? 200
-  const maxChars = options.maxChars ?? 25_000
-  const parts: string[] = []
-  /** 先把每格折成「标题 + 条目行」，再统一按行数/字符数预算裁。 */
-  const blocks: Array<{ target: MemoryTarget; title: string; items: Array<{ entry: string; line: string }> }> = []
+  const blocks: PromptBlock[] = []
   for (const cell of cells) {
     if (cell.entries.length === 0) continue
-    const items = renderedEntries(cell.entries)
     const percent = String(Math.round((cell.used / Math.max(1, cell.limit)) * 100))
     blocks.push({
       target: cell.target,
       title: `${bar} ${TARGET_LABELS[cell.target]}记忆 [${percent}% — ${String(cell.used)}/${String(cell.limit)} 字] ${bar}`,
-      items,
+      items: renderedEntries(cell.entries),
     })
   }
+  return blocks
+}
+
+/** 前 `keepCount` 条（按区块顺序）对应的「真进文本」列表。 */
+function includedFrom(blocks: readonly PromptBlock[], keepCount: number): IncludedEntry[] {
+  const included: IncludedEntry[] = []
+  let remaining = keepCount
+  for (const block of blocks) {
+    if (remaining <= 0) break
+    const take = Math.min(remaining, block.items.length)
+    remaining -= take
+    for (let index = 0; index < take; index += 1) {
+      const item = block.items[index]!
+      included.push({ target: block.target, entry: item.entry })
+    }
+  }
+  return included
+}
+
+/**
+ * 严格按预算渲染：最终文本（含头部、区块标题、分隔线、截断说明）**行数与字符数都不超**。
+ *
+ * 做法：先试「全部条目」，超了就按前缀二分找装得下的最大条数；丢掉的条目补一行截断说明。
+ * 前缀内丢弃是单调的（截断说明行固定存在，多留一条只会更长），所以二分成立。
+ */
+function renderWithinBudget(blocks: readonly PromptBlock[], header: string, maxLines: number, maxChars: number): RenderedMemoryPrompt {
+  const bar = '═'.repeat(24)
+  const total = blocks.reduce((sum, block) => sum + block.items.length, 0)
+  if (total === 0) return { text: '', included: [] }
+  const compose = (keepCount: number): string => {
+    const parts: string[] = []
+    let remaining = keepCount
+    let truncated = 0
+    for (const block of blocks) {
+      const take = Math.max(0, Math.min(remaining, block.items.length))
+      remaining -= take
+      truncated += block.items.length - take
+      if (take > 0) parts.push(`${block.title}\n${block.items.slice(0, take).map((item) => item.line).join('\n')}`)
+    }
+    const tail = truncated === 0 ? '' : truncationNote(truncated)
+    const body = parts.join('\n\n')
+    return body === '' ? `${header}${tail}` : `${header}\n\n${body}\n${bar}${tail}`
+  }
+  const fits = (text: string): boolean => lineCountOf(text) <= maxLines && text.length <= maxChars
+  const all = compose(total)
+  if (fits(all)) return { text: all, included: includedFrom(blocks, total) }
+  // 连「头部 + 截断说明」都装不下：一条都进不了，直接回空体（由调用方 clamp 兜底）。
+  if (!fits(compose(0))) return { text: compose(0), included: [] }
+  let low = 0
+  let high = total - 1
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (fits(compose(mid))) low = mid
+    else high = mid - 1
+  }
+  return { text: compose(low), included: includedFrom(blocks, low) }
+}
+
+/**
+ * 旧口径渲染（只按条目行数/字符数累加，不把标题与说明算进预算）。
+ *
+ * 只服务于「退化预算」：低于设置允许的最小值（`maxIndexLines` 夹 ≥20、`maxIndexChars`
+ * 夹 ≥2000）时，严格口径会一条都放不进去；老单测/脚本传这种值时退回这里，保证还能看到
+ * 条目。生产调用一定走 {@link renderWithinBudget} 的硬上限。
+ */
+function renderLegacy(blocks: readonly PromptBlock[], header: string, maxLines: number, maxChars: number): RenderedMemoryPrompt {
+  const bar = '═'.repeat(24)
+  const parts: string[] = []
+  const included: IncludedEntry[] = []
   let linesUsed = 0
   let charsUsed = 0
   let truncated = 0
@@ -669,22 +856,60 @@ export function renderMemoryPrompt(
         continue
       }
       kept.push(item.line)
-      options.onIncluded?.(block.target, item.entry)
+      included.push({ target: block.target, entry: item.entry })
       linesUsed += 1
       charsUsed += item.line.length + 1
     }
     if (kept.length > 0) parts.push(`${block.title}\n${kept.join('\n')}`)
   }
-  if (parts.length === 0 && truncated === 0) return ''
-  const tail = truncated === 0 ? '' : `\n（还有 ${String(truncated)} 条记忆没进这一栏：可用 /memory prune 整理，或让模型合并同类条目）`
+  const tail = truncated === 0 ? '' : truncationNote(truncated)
   const body = parts.join('\n\n')
-  return body === '' ? `${header}${tail}` : `${header}\n\n${body}\n${bar}${tail}`
+  return { text: body === '' ? `${header}${tail}` : `${header}\n\n${body}\n${bar}${tail}`, included }
+}
+
+/**
+ * 拼注入系统提示词的那一栏：每格一节，标题上写清额度用掉了多少。
+ *
+ * 这是「加载时重算的那一份」：会话中途新写的记忆由插件在写入后立刻重算，
+ * 同一个会话的下一次请求就能看到（2026-10 起，不再等新会话或压缩）。
+ *
+ * 预算（M5 审计 B）：最终文本**含头部、区块标题、分隔线、截断说明**，行数 ≤ `maxLines`、
+ * 字符数 ≤ `maxChars`；超了按前缀丢条目并补一行「还有 N 条没列」。`onIncluded` 只对
+ * **真的进了文本**的条目回调——注入计数必须与最终注入文本一致。
+ *
+ * @param cells - 要注入的格子（调用方按开关筛过）。
+ * @param header - 说明文字，由插件层给（「这些是历史事实，不是本轮指令」这类话写在这里）。
+ * @param options - 注入上限；`onIncluded` 对真进了这一栏的每条条目回调一次。
+ */
+export function renderMemoryPrompt(
+  cells: readonly MemoryCell[],
+  header: string,
+  options: { maxLines?: number; maxChars?: number; onIncluded?: (target: MemoryTarget, entry: string) => void } = {},
+): string {
+  const maxLines = options.maxLines ?? 200
+  const maxChars = options.maxChars ?? 25_000
+  const blocks = promptBlocks(cells)
+  const within = renderWithinBudget(blocks, header, maxLines, maxChars)
+  // 退化预算（低于设置允许的最小值）：退回旧口径，只影响直接调用方，生产路径不受影响。
+  if (within.included.length === 0 && blocks.length > 0 && (maxLines < 20 || maxChars < 2_000)) {
+    const legacy = renderLegacy(blocks, header, maxLines, maxChars)
+    if (legacy.included.length > 0) {
+      for (const item of legacy.included) options.onIncluded?.(item.target, item.entry)
+      return legacy.text
+    }
+  }
+  const text = clampToBudget(within.text, maxLines, maxChars)
+  for (const item of within.included) options.onIncluded?.(item.target, item.entry)
+  return text
 }
 
 /**
  * 清空一格（设置页那个「清空这一格」按钮用）。
  *
  * 先留副本再清空：这个按钮按下就是丢掉整格记忆，不给退路的话太像事故。
+ *
+ * 跨进程（M5 审计 E2）：读现状、留副本、清空、更新指纹全在这一格的文件锁内；拿不到锁
+ * 就回 `ok:false`，绝不把「另一个进程正在写的内容」一并清掉。
  *
  * @param target - 哪一格。
  * @param cwd - 当前会话的工作目录。
@@ -696,16 +921,23 @@ export function clearCell(
   cwd: string,
   limits?: Partial<Record<MemoryTarget, number>>,
 ): { ok: boolean; error: string; backup: string } {
-  const cell = readCell(target, cwd, limitsOf(limits))
-  if (cell.problem !== '') return { ok: false, error: cell.problem, backup: '' }
-  if (cell.entries.length === 0 || cell.missing) return { ok: true, error: '', backup: '' }
-  const backup = backupFile(cell.filePath, joinEntries(cell.entries))
+  const filePath = memoryFileOf(target, cwd)
+  const lock = acquireFileLock(filePath)
+  if (!lock.ok) return { ok: false, error: lock.error, backup: '' }
   try {
-    writeFileSync(cell.filePath, '', 'utf8')
-    lastKnown.set(cell.filePath, fingerprint(''))
-    return { ok: true, error: '', backup }
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error), backup }
+    const cell = readCell(target, cwd, limitsOf(limits))
+    if (cell.problem !== '') return { ok: false, error: cell.problem, backup: '' }
+    if (cell.entries.length === 0 || cell.missing) return { ok: true, error: '', backup: '' }
+    const backup = backupFile(cell.filePath, joinEntries(cell.entries))
+    try {
+      writeFileSync(cell.filePath, '', 'utf8')
+      lastKnown.set(cell.filePath, fingerprint(''))
+      return { ok: true, error: '', backup }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), backup }
+    }
+  } finally {
+    lock.release()
   }
 }
 
@@ -799,16 +1031,27 @@ function writeUsage(usage: MemoryUsage): void {
   }
 }
 
-/** 记账（累加引用计数并刷新引用时刻）。返回写后的台账。 */
+/**
+ * 记账（累加引用计数并刷新引用时刻）。返回写后的台账。
+ *
+ * 跨进程（M5 审计 E2）：`.usage.json` 是全局一份，两个宿主同时记账会互相覆盖（实测
+ * 160 次 bump 只剩 3 条）。整段读改写放在台账文件的锁里。
+ *
+ * 拿不到锁时**不写**（不覆盖别人的更新），把现有台账原样交回：返回值形参没地方报错，
+ * 但至少不会假装记上了——下一次记账会读到别人写的那份。
+ */
 export function bumpUsage(keys: readonly string[], at: number = Date.now()): MemoryUsage {
-  const usage = readUsage()
-  for (const key of keys) {
-    const current = usage[key]
-    // 只动引用维：注入维原样保留（重写整条时别把它抹掉）。
-    usage[key] = { count: (current?.count ?? 0) + 1, last: at, injected: current?.injected ?? 0, lastInjected: current?.lastInjected ?? 0 }
-  }
-  writeUsage(usage)
-  return usage
+  const locked = withFileLock(usageFile(), () => {
+    const usage = readUsage()
+    for (const key of keys) {
+      const current = usage[key]
+      // 只动引用维：注入维原样保留（重写整条时别把它抹掉）。
+      usage[key] = { count: (current?.count ?? 0) + 1, last: at, injected: current?.injected ?? 0, lastInjected: current?.lastInjected ?? 0 }
+    }
+    writeUsage(usage)
+    return usage
+  })
+  return locked.ok ? locked.value : readUsage()
 }
 
 /**
@@ -816,20 +1059,24 @@ export function bumpUsage(keys: readonly string[], at: number = Date.now()): Mem
  *
  * 与 {@link bumpUsage} 分开：注入不是引用。清理与排序只看引用维（对齐 codex——
  * `usage_count` 只被 citation 推进），所以这里绝不碰 `count` / `last`。
+ * 锁口径与 {@link bumpUsage} 相同：拿不到锁就不写，交回现有台账。
  */
 export function bumpInjected(keys: readonly string[], at: number = Date.now()): MemoryUsage {
-  const usage = readUsage()
-  for (const key of keys) {
-    const current = usage[key]
-    usage[key] = {
-      count: current?.count ?? 0,
-      last: current?.last ?? 0,
-      injected: (current?.injected ?? 0) + 1,
-      lastInjected: at,
+  const locked = withFileLock(usageFile(), () => {
+    const usage = readUsage()
+    for (const key of keys) {
+      const current = usage[key]
+      usage[key] = {
+        count: current?.count ?? 0,
+        last: current?.last ?? 0,
+        injected: (current?.injected ?? 0) + 1,
+        lastInjected: at,
+      }
     }
-  }
-  writeUsage(usage)
-  return usage
+    writeUsage(usage)
+    return usage
+  })
+  return locked.ok ? locked.value : readUsage()
 }
 
 /** 读上一次的评估裸读数；文件不在或读不出来返回 null（下次就是首评，不给增量）。 */
@@ -874,14 +1121,18 @@ export function archiveFileOf(target: MemoryTarget, cwd: string): string {
 export function appendArchive(target: MemoryTarget, cwd: string, entries: readonly string[]): boolean {
   if (entries.length === 0) return true
   const archive = archiveFileOf(target, cwd)
-  try {
-    mkdirSync(dirname(archive), { recursive: true })
-    const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-    writeFileSync(archive, joinEntries([...existing, ...entries]), 'utf8')
-    return true
-  } catch {
-    return false
-  }
+  // 跨进程（M5 审计 E2）：归档也是「读出现有 + 追加写回」，两个进程同时追加会丢一份。
+  const locked = withFileLock(archive, () => {
+    try {
+      mkdirSync(dirname(archive), { recursive: true })
+      const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
+      writeFileSync(archive, joinEntries([...existing, ...entries]), 'utf8')
+      return true
+    } catch {
+      return false
+    }
+  })
+  return locked.ok ? locked.value : false
 }
 
 /** 整理结果。 */
@@ -892,6 +1143,13 @@ export interface PruneResult {
   archivePaths: Record<MemoryTarget, string>
   /** 整理后各格的现状。 */
   cells: MemoryCell[]
+  /**
+   * 这一轮因为锁被别的进程占着而没整理的格子（M5 审计 E2）。
+   *
+   * 整理是保养：锁被占就跳过这一格，不阻塞会话；但要把「没整理」如实说出来，
+   * 不能让调用方以为「没东西可整理」。
+   */
+  busy: MemoryTarget[]
 }
 
 export interface PruneOptions {
@@ -904,12 +1162,31 @@ export interface PruneOptions {
 }
 
 /**
+ * 条目的「最后被看见」时刻：引用时刻与注入时刻取较大者；两者都是 0 返回 0。
+ *
+ * 为什么不直接拿 `usage.last`：真实 `.usage.json` 里从没被引用过的条目形状是
+ * `{count:0, last:0, injected:N, lastInjected:T}`——`last=0` 是「没有引用时刻」，
+ * **不是** 1970 年那一刻。把它当时间点会让 `now - 0` 恒大于任何阈值，于是「只被注入过、
+ * 从没被引用」的条目在默认 `pruneAfterDays:60` 下会话一开就被归档（M5 审计 A1）。
+ */
+function lastSeenAt(rec: MemoryUsageRecord | undefined): number {
+  return Math.max(rec?.last ?? 0, rec?.lastInjected ?? 0)
+}
+
+/**
  * 保守整理：把「从没被引用过、而且已经陈旧」的条目移进同目录的归档文件。
  *
  * 三条底线：
  *   1. 只移不删——被移走的原样写进归档，用户随时能翻回来；
  *   2. 不被任何安全闸门绕过——整理只搬已经过安检、本来就在盘上的条目，不引入新内容；
  *   3. 文件被外面改过（`problem`）的格子整格跳过，绝不覆盖用户正在编辑的那份。
+ *
+ * 陈旧判定（M5 审计 A1）：只看「最后被引用 / 最后被注入 / 文件更新时间」，绝不把 0 当
+ * 时间点。`count > 0` 直接保留；否则取 `max(last, lastInjected)`，两者都为 0 时回退文件
+ * mtime（老文件我们没登记过的才会被当成陈旧）。
+ *
+ * 跨进程（M5 审计 E2）：每格的读、判定、写归档、写格子全在该格文件锁内；归档文件另外
+ * 加锁（格子锁 → 归档锁，顺序固定）。锁被占的格子跳过并在 `busy` 里报出来。
  *
  * @param cwd - 当前会话工作目录（决定 workspace 那一格）。
  * @param limits - 各格上限。
@@ -924,43 +1201,64 @@ export function pruneCells(
 ): PruneResult {
   const now = options.now ?? Date.now()
   const afterDays = Math.max(0, options.afterDays ?? 60)
+  const staleThreshold = afterDays * 24 * 60 * 60 * 1000
   const usage = options.usage ?? readUsage()
   const moved: Record<MemoryTarget, string[]> = { global: [], user: [], workspace: [] }
   const archivePaths: Record<MemoryTarget, string> = { global: '', user: '', workspace: '' }
-  const cells = readAllCells(cwd, limits, enabled)
-  for (const cell of cells) {
-    const target = cell.target
-    if (cell.problem !== '' || cell.entries.length === 0) continue
-    // 没记录时用文件最后修改时刻兜底：老文件（我们没登记过的）才会被当成陈旧。
-    let fallback = 0
-    try {
-      fallback = existsSync(cell.filePath) ? statSync(cell.filePath).mtimeMs : now
-    } catch {
-      fallback = now
+  const busy: MemoryTarget[] = []
+  for (const target of MEMORY_TARGETS) {
+    if (!enabled[target]) continue
+    const lock = acquireFileLock(memoryFileOf(target, cwd))
+    if (!lock.ok) {
+      // 别的进程正在写这一格：这一轮不整理，如实报出来（整理是保养，不阻塞会话）。
+      busy.push(target)
+      continue
     }
-    const stale = (entry: string): boolean => {
-      const rec = usage[entryUsageKey(target, entry)]
-      if (rec !== undefined && rec.count > 0) return false // 被引用过：保留
-      const last = rec?.last ?? fallback
-      return now - last >= afterDays * 24 * 60 * 60 * 1000
-    }
-    const keep = cell.entries.filter((entry) => !stale(entry))
-    const gone = cell.entries.filter((entry) => stale(entry))
-    if (gone.length === 0) continue
-    const archive = archiveFileOf(target, cwd)
     try {
-      mkdirSync(dirname(archive), { recursive: true })
-      const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
-      writeFileSync(archive, joinEntries([...existing, ...gone]), 'utf8')
-      writeFileSync(cell.filePath, joinEntries(keep), 'utf8')
-      lastKnown.set(cell.filePath, fingerprint(joinEntries(keep)))
-      moved[target] = gone
-      archivePaths[target] = archive
-    } catch {
-      // 单格移不动就跳过这一格，别的格照旧（整理是保养，不该变成事故）
+      const cell = readCell(target, cwd, limits)
+      if (cell.problem !== '' || cell.entries.length === 0) continue
+      // 没记录时用文件最后修改时刻兜底：老文件（我们没登记过的）才会被当成陈旧。
+      let fallback = 0
+      try {
+        fallback = existsSync(cell.filePath) ? statSync(cell.filePath).mtimeMs : now
+      } catch {
+        fallback = now
+      }
+      const stale = (entry: string): boolean => {
+        const rec = usage[entryUsageKey(target, entry)]
+        if (rec !== undefined && rec.count > 0) return false // 被引用过：保留
+        const seen = lastSeenAt(rec)
+        const reference = seen > 0 ? seen : fallback
+        return now - reference >= staleThreshold
+      }
+      const keep = cell.entries.filter((entry) => !stale(entry))
+      const gone = cell.entries.filter((entry) => stale(entry))
+      if (gone.length === 0) continue
+      const archive = archiveFileOf(target, cwd)
+      // 归档也要锁：两个进程同时「读出现有归档 + 追加」会丢一份，而归档是删除的唯一退路。
+      const archiveLock = acquireFileLock(archive)
+      if (!archiveLock.ok) {
+        busy.push(target)
+        continue
+      }
+      try {
+        mkdirSync(dirname(archive), { recursive: true })
+        const existing = existsSync(archive) ? splitEntries(readFileSync(archive, 'utf8')) : []
+        writeFileSync(archive, joinEntries([...existing, ...gone]), 'utf8')
+        writeFileSync(cell.filePath, joinEntries(keep), 'utf8')
+        lastKnown.set(cell.filePath, fingerprint(joinEntries(keep)))
+        moved[target] = gone
+        archivePaths[target] = archive
+      } catch {
+        // 单格移不动就跳过这一格，别的格照旧（整理是保养，不该变成事故）
+      } finally {
+        archiveLock.release()
+      }
+    } finally {
+      lock.release()
     }
   }
-  return { moved, archivePaths, cells: readAllCells(cwd, limits, enabled) }
+  return { moved, archivePaths, cells: readAllCells(cwd, limits, enabled), busy }
 }
 
 /** 磁盘现状（自检比对用）。 */
