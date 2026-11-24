@@ -36,6 +36,7 @@ import {
   MEMORY_TYPES,
   MEMORY_TYPE_LABELS,
   memoryFileOf,
+  memoryRoot,
   pruneCells,
   readAllCells,
   readEntriesQuiet,
@@ -43,18 +44,21 @@ import {
   readUsage,
   renderMemoryPrompt,
   scanThreat,
+  splitEntries,
   TARGET_LABELS,
   usedChars,
   writeEval,
 } from './memory.js'
 import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, DreamRecord, DreamVerdictTally, DreamWikiView, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem, VerifyVerdict, WikiPageInput, WikiPageView, WriteOrigin } from '@pneuma/runtime/contract.js'
 import { readDreams } from './dreams.js'
-import { notesDir } from './memory-demote.js'
+import { isNotesSlug, notesDir, parsePointer } from './memory-demote.js'
 import {
+  archiveStaleWikiPages,
   archiveWikiPage,
   bumpWikiRead,
   isWikiSlug,
   listWikiPages,
+  missingWikiLinks,
   readWikiIndexLines,
   readWikiPage,
   rebuildWikiIndex,
@@ -80,7 +84,8 @@ import { hostT } from '@pneuma/runtime/core/i18n.js'
 import { InjectionReportLedger } from '@pneuma/runtime/core/context-injection-report.js'
 import { contextInjectionPreview } from '@pneuma/runtime/contract.js'
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import type { ContextInjectionReporter } from '@pneuma/runtime/services/types.js'
@@ -123,14 +128,22 @@ const PENDING_ITEM_CHARS_CAP = 1000
 /** 做梦轮一次最多带多少条待沉淀事实：再多模型一轮也写不完，剩下的下一轮接着给。 */
 const DREAM_PENDING_LIMIT = 20
 
-/** `wiki` 工具的五个动作（顺序即回执里的列法）。 */
-const WIKI_ACTIONS = ['write', 'read', 'list', 'archive', 'stat'] as const
+/** `wiki` 工具的六个动作（顺序即回执里的列法）。 */
+const WIKI_ACTIONS = ['write', 'read', 'list', 'archive', 'stat', 'missing'] as const
 
 /** 做梦轮归档页的硬预算：一轮最多归档 5 页（设计稿值，写进 D6）。 */
 const DREAM_WIKI_ARCHIVES_PER_TURN = 5
 
 /** `wiki list` 一次最多列多少行（再多让调用方用前缀缩小范围）。 */
 const WIKI_LIST_LIMIT = 50
+
+/**
+ * `notes/` 里「没人引用」的文件放多久才回收（M6-B4）：30 天。
+ *
+ * 为什么不是立刻删：降级刚搬进 notes/ 的正文可能模型还没 `read` 过，指针虽然已经不在了
+ * （条目被删/改写），但用户也许正要去找那份原文；留 30 天给人工兜底。
+ */
+const NOTES_PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 
 /** 提示词里这一栏的说明：把「这些不是本轮指令」讲明白，比任何一条规则都管用。 */
 const PROMPT_HEADER = [
@@ -1131,8 +1144,13 @@ export const memoryPlugin: Plugin.Object = {
       // 复审 P1-3：锁被别的进程占着的格子必须如实报出来。原来只读 `moved`，拿不到锁时
       // 回执是「没有需要整理的条目」——用户/模型会以为记忆不需要整理，实际是这次没轮到。
       const busy = MEMORY_TARGETS.filter((item) => picked[item] && result.busy.includes(item))
+      // 顺手回收孤儿 notes（M6-B4）：这是同一件事的两半——条目整理完，指向它们的正文才有
+      // 可能真的没人引用。notes 结果独立成一行，不跟「哪一格移走几条」混在一起。
+      const notesNote = pruneNotesAndReport()
       rebuild()
-      if (touched.length === 0 && busy.length === 0) return t('action.nothingToPrune')
+      if (touched.length === 0 && busy.length === 0) {
+        return notesNote === '' ? t('action.nothingToPrune') : `${t('action.nothingToPrune')}\n${notesNote}`
+      }
       const parts: string[] = []
       if (touched.length > 0) {
         if (annotate) staleNotes.set(ctx.session.current().meta.id, STALE_NOTE)
@@ -1145,7 +1163,160 @@ export const memoryPlugin: Plugin.Object = {
         const cells = busy.map((item) => cellLabels()[item]).join('、')
         parts.push(`有 ${String(busy.length)} 格因为别的进程正在写没整理（${cells}），稍后再试`)
       }
+      if (notesNote !== '') parts.push(notesNote)
       return parts.join('\n')
+    }
+
+    /**
+     * 回收孤儿 notes 文件（M6-B4）：`notes/*.md` 里「没有任何记忆条目指针引用、且文件
+     * mtime 超过 30 天」的那些直接删掉。
+     *
+     * 为什么先反查**所有**格子再删：`notes/` 是全局目录，指针可能写在任何工作区的
+     * `MEMORY.md`、也可能在 global / user 两格里。只看当前工作区会把「别的仓库还指着的
+     * 正文」删掉，指针立刻变成死链。工作区目录名是 `workspaceKey(cwd)`，反查不需要 cwd
+     * 本身，所以直接扫 `memoryRoot()/workspaces/<工作区>/MEMORY.md`。
+     *
+     * 只删不被引用且超过 30 天的：刚降级还没来得及被模型 `read` 的正文要留着。
+     * 删不掉的只记数不炸（回收是维护动作，不该让 `/memory prune` 失败）。
+     *
+     * @returns 给人看的一句话；没有 notes 目录 / 一个文件都没有时返回空串（不打扰回执）。
+     */
+    function pruneNotesAndReport(): string {
+      let names: string[]
+      try {
+        names = readdirSync(notesDir())
+      } catch {
+        return ''
+      }
+      const files = names.filter((name) => name.endsWith('.md'))
+      if (files.length === 0) return ''
+      const referenced = referencedNoteSlugs()
+      const now = Date.now()
+      let deleted = 0
+      let skipped = 0
+      let failed = 0
+      for (const name of files) {
+        const slug = name.slice(0, -'.md'.length)
+        // 文件名不是合法 slug 的多半是手放进来的别的东西：不认、更不删。
+        if (!isNotesSlug(slug)) {
+          skipped += 1
+          continue
+        }
+        if (referenced.has(slug)) {
+          skipped += 1
+          continue
+        }
+        const file = join(notesDir(), name)
+        let mtime: number
+        try {
+          mtime = statSync(file).mtimeMs
+        } catch {
+          skipped += 1
+          continue
+        }
+        if (now - mtime <= NOTES_PRUNE_AFTER_MS) {
+          skipped += 1
+          continue
+        }
+        try {
+          rmSync(file, { force: true })
+          deleted += 1
+        } catch {
+          failed += 1
+        }
+      }
+      const head = `notes 回收：删 ${String(deleted)} 个、跳过 ${String(skipped)} 个（仍被引用或不到 30 天）`
+      return failed === 0 ? head : `${head}，${String(failed)} 个删失败`
+    }
+
+    /**
+     * 反查所有记忆条目里指向 `notes/<slug>.md` 的指针（`pruneNotesAndReport` 的判据）。
+     *
+     * 读失败一律当「读不到就不知道有没有引用」——宁可少删（跳过），也不因为一个坏文件
+     * 把还有用的正文删掉。
+     */
+    function referencedNoteSlugs(): Set<string> {
+      const slugs = new Set<string>()
+      const collect = (entries: readonly string[]): void => {
+        for (const entry of entries) {
+          const pointer = parsePointer(entryText(entry))
+          if (pointer !== null && pointer.kind === 'notes') slugs.add(pointer.slug)
+        }
+      }
+      // global / user 两格与 cwd 无关；workspace 那格需要遍历每个工作区目录。
+      for (const target of ['global', 'user'] as const) {
+        try {
+          collect(readEntriesQuiet(target, cwd()))
+        } catch {
+          // 读不出来就当这格没有引用
+        }
+      }
+      let keys: string[]
+      try {
+        keys = readdirSync(join(memoryRoot(), 'workspaces'))
+      } catch {
+        return slugs
+      }
+      for (const key of keys) {
+        try {
+          collect(splitEntries(readFileSync(join(memoryRoot(), 'workspaces', key, 'MEMORY.md'), 'utf8')))
+        } catch {
+          // 没有 MEMORY.md / 读不出来：这个工作区没有引用
+        }
+      }
+      return slugs
+    }
+
+    /**
+     * 把用户批准过的待沉淀条目落盘（M6-B2，`/memory pending approve <序号>|all`）。
+     *
+     * 为什么可以整批走 `applyMemoryOperations`：它是「要么全成、要么全败」的语义，正好让
+     * 「批准」这件事有唯一结论——失败时一条都不动、队列原样留着，用户修好额度/安检问题
+     * 后可以再批一次；成功后才按 id 从队列删。
+     *
+     * 出处台账记 `source: 'user'`（这是用户点头的那条路）；归档不用管——批准只做 add，
+     * 不会让任何条目消失。
+     */
+    function approvePending(which: string): string {
+      const all = readPending(cwd())
+      if (all.length === 0) return '待沉淀队列本来是空的，没有要批准的。'
+      let picked: PendingItem[]
+      if (which.toLowerCase() === 'all') {
+        picked = all
+      } else {
+        const index = Number(which)
+        if (!Number.isInteger(index) || index < 1 || index > all.length) {
+          return `序号不对：队列现在 ${String(all.length)} 条，序号从 1 起。用法：/memory pending approve <序号> 或 /memory pending approve all`
+        }
+        picked = [all[index - 1] as PendingItem]
+      }
+      const enabled = enabledCells()
+      const disabledCells = [...new Set(picked.filter((item) => !enabled[item.target]).map((item) => TARGET_LABELS[item.target]))]
+      if (disabledCells.length > 0) {
+        return `这些记忆分区在设置里是关着的：${disabledCells.join('、')}；先把分区打开再批准。`
+      }
+      const pre = entriesSnapshot(cwd())
+      const ops: MemoryOperation[] = picked.map((item) => ({
+        target: item.target,
+        action: 'add',
+        content: item.content,
+        type: item.type,
+      }))
+      const result = applyMemoryOperations(ops, cwd(), { limits: config.limits, demoteAtPercent: config.demoteAtPercent })
+      if (!result.ok) {
+        return `批准没落盘：${result.error}\n队列一条没动（共 ${String(all.length)} 条），处理好之后可以再批一次。`
+      }
+      recordOriginDiff(pre, cwd(), { sessionId: '', file: '', at: Date.now(), source: 'user' })
+      const removed = removePending(
+        cwd(),
+        picked.map((item) => item.id),
+      )
+      rebuild()
+      const head = `已批准落盘 ${String(picked.length)} 条（队列还剩 ${String(removed.ok ? removed.total : all.length - picked.length)} 条）`
+      if (!removed.ok) {
+        return `${head}；但队列写盘失败，这些条目下次可能再出现（同一条重复写入是幂等的，不会多占额度）。`
+      }
+      return head
     }
 
     const memoryTool: ToolEntry = {
@@ -1162,6 +1333,7 @@ export const memoryPlugin: Plugin.Object = {
         '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
         '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
         '做梦轮核对：用 verdicts 参数对【核对候选】逐条给 confirmed / corrected / dropped（与 operations 二选一）；主回合不用它。',
+        '审批（writeApproval）开着时：主回合直写（feedback / remove / replace）会弹审批卡；入队等做梦落盘的 add 不弹卡（它本来就不落盘）；做梦轮一条都不写、只出报告，待沉淀队列留给用户用 /memory pending approve <序号>|all 批准。看到「写审批开着：这一轮只出报告」就不要再重试写入。',
         '每格有字数上限（含分隔符）。写满会被整次拒绝并把现状回吐给你，这时先把同类条目合并成一条，别硬塞。',
         '这里的内容下次会作为事实重新注入，所以不要写会让下一次的你做错事的话。',
       ].join(''),
@@ -1212,10 +1384,31 @@ export const memoryPlugin: Plugin.Object = {
         if (failures >= FAILED_WRITES_PER_TURN) {
           return '这一轮已经连着几次写不进记忆了，先别再试：把你想记的东西直接写在回话里告诉用户，让他决定要不要腾额度。'
         }
+        /**
+         * 审批开着的做梦轮「只出报告、不落盘」（M6-B2）。
+         *
+         * 旧口径是「做梦轮恒跳过审批」（卡挂在 `~/.dsc/memory/dreams/` 的临时会话上，用户
+         * 界面的待办列表只渲染当前查看的会话，必然等满超时），等于 writeApproval 对后台写入
+         * 完全失效：用户打开「每次写入都要我点头」，做梦轮照样每天自己搬条目。M6 改成这一轮
+         * 一条都不写——待沉淀队列原样留着（`dreamConsumed` 根本没机会被删），由用户
+         * `/memory pending approve <序号>|all` 批准；判定结论这一轮只写进回话/记录。
+         *
+         * 边界校验（`dreamBoundaryOf`）仍排在它前面：边界是纯校验、不写盘，先把「这轮到底
+         * 允许动哪些」说清楚，回执才可操作（越界的 add 仍然报「不在队列里」而不是统一报审批）。
+         */
+        const approvalReports = (): string => {
+          const queue = readPending(scope.cwd).length
+          return (
+            '写审批开着：这一轮只出报告，不落盘。' +
+            `待沉淀队列的 ${String(queue)} 条已保留，可用 /memory pending 查看、用 /memory pending approve <序号>|all 批准落盘；` +
+            '核对结论先写进回话，不要重试写入。'
+          )
+        }
         // M3：判定分支排在 operations 之前，且两者互斥。一次只接受一种语义——既难校验
         // 「一半判定、一半普通操作」哪个先落，也没必要为它留半批状态。
         if (args.verdicts !== undefined) {
           if (args.operations !== undefined || args.action !== undefined) return '一次只做一种：要么 operations，要么 verdicts。'
+          if (isDreaming(scope.sessionId) && config.writeApproval) return approvalReports()
           return runVerdicts(args.verdicts, scope)
         }
         const parsed = operationsOf(args)
@@ -1233,6 +1426,9 @@ export const memoryPlugin: Plugin.Object = {
         if (isDreaming(scope.sessionId)) {
           const boundary = dreamBoundaryOf(parsed.ops)
           if (boundary.block !== '') return boundary.block
+          // 边界过了、但审批开着：这一轮只出报告。放在这里而不是最前面，是为了让「越界」
+          // 先得到可操作的回执（见 approvalReports 的注释）；`dreamConsumed` 不消费队列。
+          if (config.writeApproval) return approvalReports()
           dreamConsumed = boundary.consumed
         }
         // M2 主回合写记忆降频：非做梦轮只直写「删除」「feedback」「用户明确要求记的」，
@@ -1286,11 +1482,9 @@ export const memoryPlugin: Plugin.Object = {
           // 放行堆照原路走（审批 → 原子落盘）；入队堆等落盘成功后再进队列。
           parsed.ops = direct
         }
-        // 做梦轮不弹审批卡：这张卡挂在 dream 会话上（`~/.dsc/memory/dreams/`），
-        // 用户界面的待办列表只渲染当前查看的会话，他根本看不见，必然等满 180 秒超时；
-        // 等卡期间梦境还把这条会话占成「等审批」，做梦节拍跟着停摆。做梦写入的边界由
-        // 上面的 dreamBoundaryOf 与额度硬拒兜底，不靠一张没人签的卡——这正是「授权只给
-        // 看得见的人」；M2 再把边界收紧成「只准动核对候选」。
+        // 审批卡只给**主回合直写**的那几条（M6-B2 口径；做梦轮在上面被整轮拦成「只出报告」）：
+        // 入队等做梦落盘的 add 本来就不落盘、不弹卡；后台会话的卡跟发起调用的会话走。
+        // 卡挂在 dream 会话上用户看不见，所以做梦轮不再走这张卡，也不许静默落盘。
         if (config.writeApproval && !isDreaming(scope.sessionId)) {
           // R4（2026-11 审查）：卡上显示的入参必须与**真要落盘**的一致。降频后
           // `parsed.ops` 已收窄成直写那几条，原始 `args` 里还带着只会入队的操作，
@@ -1405,15 +1599,16 @@ export const memoryPlugin: Plugin.Object = {
     const wikiTool: ToolEntry = {
       name: 'wiki',
       description: [
-        '跨来源整理的知识库：write 建/改页（只做梦轮）、read 读页、list 列页、archive 归档、stat 看读数。',
+        '跨来源整理的知识库：write 建/改页（只做梦轮）、read 读页、list 列页、archive 归档、stat 看读数、missing 看死链。',
         '页面有 sources（≥2 个不同文件来源）与 links（页间链接，目标页必须已存在）；索引会自动附在消息末尾。',
         '建页规矩：只把「跨 ≥2 个来源才拼得出的结论」写成一页，正文写结论与出处、别抄原文；已有同主题页就 write 覆盖更新，别建同义页。',
         '想不起某个 slug 有什么页，先用 list 看；read 不到时回执会给最像的几页。',
+        'missing 是只读动作：列出「被别的页 links 引用、但页还不存在」的 slug 与谁在引用（按引用次数降序）。写页前先用它看看哪些死链该补、哪些 links 该删。',
       ].join(''),
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', description: 'write | read | list | archive | stat' },
+          action: { type: 'string', description: 'write | read | list | archive | stat | missing' },
           slug: { type: 'string', description: '页面文件名（不含 .md）：字母、数字、中文、下划线、短横线，最长 64' },
           title: { type: 'string', description: 'write 用：页标题（一行）' },
           summary: { type: 'string', description: 'write 用：一句话摘要（索引每页只占这一行）' },
@@ -1452,6 +1647,18 @@ export const memoryPlugin: Plugin.Object = {
           }
         }
         const cwdNow = scope.cwd
+
+        // M6-B3：死链清单（只读，任何时候可用——包括 wikiEnabled=false、主回合与做梦轮）。
+        // 页与记忆条目没有稳定映射，所以不做成候选档，只给模型一张「谁引用了还不存在的页」
+        // 的待补清单：要补的补、过期的 links 删掉。
+        if (action === 'missing') {
+          const missing = missingWikiLinks(cwdNow)
+          if (missing.length === 0) return '知识库没有死链：所有被 links 引用的页都存在。'
+          return [
+            `被 links 引用但不存在的页 ${String(missing.length)} 个（按引用次数降序；补页或把过期的 links 删掉）：`,
+            ...missing.map((item) => `- ${item.slug} ← ${item.referencedBy.join('、')}（${String(item.referencedBy.length)} 处引用）`),
+          ].join('\n')
+        }
 
         if (action === 'write') {
           const rawSources = Array.isArray(args.sources) ? args.sources : []
@@ -1634,6 +1841,10 @@ export const memoryPlugin: Plugin.Object = {
         // 免得提示词误报「还没有知识库页面」、模型重复建已有的页。
         let wiki: DreamWikiView | undefined
         if (config.wikiEnabled) {
+          // M6-B3：做梦开始先做一次 90 天未读自动归档（单次最多 3 页、失败只记不炸）。
+          // 放在读索引之前：这一轮的【知识库索引】与页数应当反映归档后的现状，免得模型
+          // 还被提示去维护早就该收起来的旧页。函数内部逐条吞错，这里不 try。
+          archiveStaleWikiPages(input.cwd, startedAt)
           const pages = listWikiPages(input.cwd).length
           let index = readWikiIndexLines(input.cwd, 60)
           if (pages > 0 && index.length === 0) {
@@ -1691,7 +1902,7 @@ export const memoryPlugin: Plugin.Object = {
     }
 
     ctx.effect(() => ctx.commands.register(
-      { name: 'memory', args: '[show | eval | refresh | prune [global|user|workspace] | pending [drop <序号> | drop all] | wiki stat|list [前缀] | clear <global|user|workspace>]', description: '看长期记忆：额度、条目、文件位置、使用评估、待沉淀队列、知识库读数' },
+      { name: 'memory', args: '[show | eval | refresh | prune [global|user|workspace] | pending [approve <序号>|all | drop <序号> | drop all] | wiki stat|list|missing [前缀] | clear <global|user|workspace>]', description: '看长期记忆：额度、条目、文件位置、使用评估、待沉淀队列（可批准落盘）、知识库读数与死链' },
       ({ args, ui }) => {
         const sub = (args[0] ?? 'show').toLowerCase()
         if (sub === 'pending') {
@@ -1705,12 +1916,22 @@ export const memoryPlugin: Plugin.Object = {
               return
             }
             ui.notice(
-              `待沉淀队列 ${String(all.length)} 条（做梦时落盘）：\n${all.map(pendingLine).join('\n')}\n丢弃某条：/memory pending drop <序号>；清空：/memory pending drop all`,
+              `待沉淀队列 ${String(all.length)} 条（做梦时落盘）：\n${all.map(pendingLine).join('\n')}\n批准某条：/memory pending approve <序号>；全部批准：/memory pending approve all；丢弃某条：/memory pending drop <序号>；清空：/memory pending drop all`,
             )
             return
           }
+          // M6-B2：审批开着时做梦轮不落盘，用户在这里点头把队列条目写进记忆。
+          if (action === 'approve') {
+            const which = args[2]
+            if (which === undefined || which === '') {
+              ui.notice('要说明批准哪一条：/memory pending approve <序号>（从 1 起）或 /memory pending approve all')
+              return
+            }
+            ui.notice(approvePending(which))
+            return
+          }
           if (action !== 'drop') {
-            ui.notice('用法：/memory pending 看待落盘队列；/memory pending drop <序号> 丢弃一条；/memory pending drop all 清空')
+            ui.notice('用法：/memory pending 看待落盘队列；/memory pending approve <序号>|all 批准落盘；/memory pending drop <序号> 丢弃一条；/memory pending drop all 清空')
             return
           }
           const which = args[2]
@@ -1746,12 +1967,18 @@ export const memoryPlugin: Plugin.Object = {
           return
         }
         if (sub === 'wiki') {
-          // 人工查看知识库（M5，D5）：stat 看读数、list 列页面。写页仍只走做梦轮。
+          // 人工查看知识库（M5，D5）：stat 看读数、list 列页面、missing 看死链。写页仍只走做梦轮。
           const action = (args[1] ?? '').toLowerCase()
           if (action === 'stat') {
+            // M6-B3：人工看读数时顺手做一次 90 天未读自动归档（单次最多 3 页，失败只记不炸）。
+            const archived = archiveStaleWikiPages(cwd(), Date.now())
             const stat = wikiStatOf(cwd(), config.wikiEnabled)
+            const archivedNote =
+              archived.archived.length === 0
+                ? ''
+                : `\n这次自动归档了 ${String(archived.archived.length)} 页（90 天没被读过）：${archived.archived.join('、')}${archived.failed > 0 ? `；${String(archived.failed)} 页没归档成功` : ''}`
             ui.notice(
-              `知识库（${stat.enabled ? '开着' : '关着：wikiEnabled = false'}）：${String(stat.pages)} 页 · ${String(stat.bytes)} 字节 · 索引 ${String(stat.indexLines)} 行 / ${String(stat.indexBytes)} 字节 · 坏页 ${String(stat.brokenPages)} · 归档 ${String(stat.archived)}\n目录：${wikiDirOf(cwd())}`,
+              `知识库（${stat.enabled ? '开着' : '关着：wikiEnabled = false'}）：${String(stat.pages)} 页 · ${String(stat.bytes)} 字节 · 索引 ${String(stat.indexLines)} 行 / ${String(stat.indexBytes)} 字节 · 坏页 ${String(stat.brokenPages)} · 归档 ${String(stat.archived)}\n目录：${wikiDirOf(cwd())}${archivedNote}`,
             )
             return
           }
@@ -1768,7 +1995,17 @@ export const memoryPlugin: Plugin.Object = {
             ui.notice(`知识库 ${String(pages.length)} 页：\n${shown}${more}`)
             return
           }
-          ui.notice('用法：/memory wiki stat 看读数；/memory wiki list [前缀] 列页面')
+          if (action === 'missing') {
+            const missing = missingWikiLinks(cwd())
+            if (missing.length === 0) {
+              ui.notice('知识库没有死链：所有被 links 引用的页都在。')
+              return
+            }
+            const shown = missing.map((item) => `- ${item.slug} ← ${item.referencedBy.join('、')}（${String(item.referencedBy.length)} 处引用）`)
+            ui.notice(`被 links 引用但不存在的页 ${String(missing.length)} 个（按引用次数）：\n${shown.join('\n')}`)
+            return
+          }
+          ui.notice('用法：/memory wiki stat 看读数；/memory wiki list [前缀] 列页面；/memory wiki missing 看死链')
           return
         }
         if (sub === 'eval') {
