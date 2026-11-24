@@ -332,7 +332,7 @@ export interface DreamRecord {
 export interface WikiPageInput {
   /** 页面文件名（不含 `.md`），字符集与 M4 指针一致：字母 / 数字 / 中文 / 下划线 / 短横线。 */
   slug: string
-  /** 页标题（一行，进索引）。 */
+  /** 页标题（一行，进 `list`；注入索引只用 slug + summary，见 Q1 口径）。 */
   title: string
   /** 一句话摘要（一行，进索引；正文首行不稳，所以显式要求）。 */
   summary: string

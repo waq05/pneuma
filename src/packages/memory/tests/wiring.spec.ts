@@ -849,4 +849,71 @@ describe('M5 知识库接线', () => {
     expect(next['wiki']).toMatchObject({ enabled: true, pages: 2 })
     expect((next['wiki'] as { index: string[] }).index.join('\n')).toContain('m5-page-1')
   })
+
+  test('总开关关掉时知识库索引不注入（即使 wikiEnabled 仍为 true，审查 M1）', async () => {
+    const cwd = newWorkspace()
+    const wiki = await import('../memory-wiki.js')
+    const wrote = wiki.writeWikiPage(
+      cwd,
+      { slug: 'gate-page', title: '闸门页', summary: '一句话摘要', sources: ['a.ts', 'b.ts'], body: '正文' },
+      { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+      Date.now(),
+    )
+    expect(wrote.ok, wrote.error ?? '').toBe(true)
+
+    writeConfig({ feedbackOnly: false, wikiEnabled: true })
+    const on = fakeCtx({ cwd })
+    expect(tail(on)).toContain('知识库索引')
+
+    writeConfig({ enabled: false, wikiEnabled: true })
+    const off = fakeCtx({ cwd })
+    expect(tail(off), '总开关关掉时尾部投影不该出现知识库索引').toBeUndefined()
+  })
+
+  test('索引超 wikiInjectLines 时注入保留省略行（29 条页面行 + 1 条提示 = 30 行，审查 M2）', async () => {
+    const cwd = newWorkspace()
+    const wiki = await import('../memory-wiki.js')
+    for (let index = 1; index <= 35; index += 1) {
+      const wrote = wiki.writeWikiPage(
+        cwd,
+        {
+          slug: `bulk-${String(index)}`,
+          title: `批量页 ${String(index)}`,
+          summary: '一句话摘要',
+          sources: ['a.ts', 'b.ts'],
+          body: '正文',
+        },
+        { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+        Date.now(),
+      )
+      expect(wrote.ok, `第 ${String(index)} 页：${wrote.error ?? ''}`).toBe(true)
+    }
+    // 默认 wikiInjectLines = 30。
+    writeConfig({ feedbackOnly: false, wikiEnabled: true })
+    const harness = fakeCtx({ cwd })
+    const text = tail(harness) ?? ''
+    const lines = text.split('\n').filter((line) => line.startsWith('- ') || line.startsWith('（还有 '))
+    expect(lines).toHaveLength(30)
+    expect(lines.filter((line) => line.startsWith('- '))).toHaveLength(29)
+    expect(lines.at(-1)).toContain('（还有 6 页没列')
+  })
+
+  test('beginDream：页在盘上但索引缺失时先重算，不误报空库（审查 S10）', async () => {
+    const cwd = newWorkspace()
+    const wiki = await import('../memory-wiki.js')
+    const wrote = wiki.writeWikiPage(
+      cwd,
+      { slug: 'idx-page', title: '索引页', summary: '一句话摘要', sources: ['a.ts', 'b.ts'], body: '正文' },
+      { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+      Date.now(),
+    )
+    expect(wrote.ok, wrote.error ?? '').toBe(true)
+    rmSync(wiki.wikiIndexFileOf(cwd), { force: true })
+
+    writeConfig({ feedbackOnly: false, wikiEnabled: true })
+    const harness = fakeCtx({ cwd })
+    const brief = harness.service.beginDream({ sessionId: 'dream-idx', cwd })
+    expect(brief['wiki']).toMatchObject({ enabled: true, pages: 1 })
+    expect((brief['wiki'] as { index: string[] }).index).toHaveLength(1)
+  })
 })

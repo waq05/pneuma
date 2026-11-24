@@ -849,6 +849,8 @@ export function writeWikiPage(
   const file = wikiFileOf(cwd, page.slug)
   const ledger = readWikiLedger(cwd)
   let backupPath = ''
+  /** 坏页重建要留的旧原文：先记住，等总量刹车过了再落 `.bak`（审查 S4：失败分支不留新文件）。 */
+  let brokenRaw: string | null = null
   if (existsSync(file)) {
     let raw: string
     try {
@@ -859,16 +861,28 @@ export function writeWikiPage(
     const parsedDisk = parseWikiPage(raw)
     const readable = parsedDisk !== null && parsedDisk.meta.slug === page.slug
     if (!readable) {
-      // 坏页例外（M2）：readWikiPage 返回 null、bumpWikiRead 也不同步 hash，走「先 read 一次」
-      // 是条死路。这里允许直接重建，但先把旧原文留一份 .bak——用户的编辑永远优先，不许静默丢。
-      backupPath = backupBrokenPage(file, raw)
-      if (backupPath === '') {
+      // 审查 M3：大小写不敏感的文件系统（Windows/macOS）上 `Page.md` 与请求的 `page` 命中的
+      // 是同一个文件，解析出来的 slug 与请求仅大小写不同。以前会走「坏页重建」把它覆盖成
+      // `page`，等于换掉页面身份——指向 `Page` 的 wiki 指针与别的页 `links: [Page]` 全成死链。
+      // 这种情况直接拒收：按 M3 拒绝，不做大小写规范化（Q5）。
+      let clash = ''
+      if (parsedDisk !== null && parsedDisk.meta.slug.toLowerCase() === page.slug.toLowerCase()) {
+        clash = parsedDisk.meta.slug
+      } else if (parsedDisk === null) {
+        // front matter 坏掉时拿不到页内 slug，按目录里的实际文件名判（大小写敏感文件系统上
+        // 可能真的并存 `Page.md` 与 `page.md`）。
+        clash = caseClashOf(cwd, page.slug)
+      }
+      if (clash !== '') {
         return {
           ok: false,
-          error: `wiki/${page.slug}.md 已经损坏（front matter 读不出来），想重建但旧内容备份失败；先 wiki archive 归档再重建`,
+          error: `磁盘上已有大小写不同的同名页 wiki/${clash}.md，slug 请保持一致`,
           notes: '',
         }
       }
+      // 坏页例外（M2）：readWikiPage 返回 null、bumpWikiRead 也不同步 hash，走「先 read 一次」
+      // 是条死路。这里允许直接重建，但等总量刹车过了再留 `.bak`——用户的编辑永远优先，不许静默丢。
+      brokenRaw = raw
     } else {
       const known = ledger.entries[page.slug]
       if (known === undefined) {
@@ -906,6 +920,17 @@ export function writeWikiPage(
         `页数已经超了就先 archive 到上限以下再来改。` +
         `这一页写进去会到 ${String(nextPages)} 页 / ${kbText(nextBytes)} KB。${hint}`,
       notes: '',
+    }
+  }
+  // S4：总量刹车与死链都过了才给坏页留 `.bak`——之前先备份会让「这次没写进去」也落一个文件。
+  if (brokenRaw !== null) {
+    backupPath = backupBrokenPage(file, brokenRaw)
+    if (backupPath === '') {
+      return {
+        ok: false,
+        error: `wiki/${page.slug}.md 已经损坏（front matter 读不出来），想重建但旧内容备份失败；先 wiki archive 归档再重建`,
+        notes: '',
+      }
     }
   }
   try {

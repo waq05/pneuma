@@ -378,7 +378,7 @@ function planOperations(
   const notes: string[] = []
   /** 这一批要搬进 notes 的旧正文：写盘前先全部校验通过，任何一条不对整批不写。 */
   const demoted: DemotedEntry[] = []
-  /** 这一批已经点名的 slug：两处指同一个 notes 文件就拒（一次只能降一条）。 */
+  /** 这一批已经点名的 `kind:slug`：同一目录同一个 slug 两处就拒（一次只能降一条）。 */
   const demotedSlugs = new Set<string>()
 
   for (const op of operations) {
@@ -469,10 +469,14 @@ function planOperations(
       if (!oldBody.includes(pointer.summary)) {
         return { ok: false, error: `指针的摘要要原样取自这条正文：「${pointer.summary}」在原文里找不到` }
       }
-      if (demotedSlugs.has(pointer.slug)) {
-        return { ok: false, error: `这一批里有两处都指向 notes/${pointer.slug}.md，一次只能降一条` }
+      // S9（M5-B 审查）：重复闸门按 `kind:slug` 去重——notes/x 与 wiki/x 是两种指针、两种目录，
+      // 同一批各留一条是合法的；回执按目录分开，不能让模型以为只能保留 notes 那条。
+      const pointerDir = pointer.kind === 'notes' ? 'notes' : 'wiki'
+      const pointerKey = `${pointer.kind}:${pointer.slug}`
+      if (demotedSlugs.has(pointerKey)) {
+        return { ok: false, error: `这一批里有两处都指向 ${pointerDir}/${pointer.slug}.md，一次只能降一条` }
       }
-      demotedSlugs.add(pointer.slug)
+      demotedSlugs.add(pointerKey)
       list[index] = formatEntry(op.type ?? entryType(list[index] as string), content)
       demoted.push({ target: op.target, slug: pointer.slug, body: oldBody, file: notesFileOf(pointer.slug) })
       notes.push(`已降级成指针（正文在 notes/${pointer.slug}.md）`)

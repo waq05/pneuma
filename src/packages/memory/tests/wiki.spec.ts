@@ -1,5 +1,5 @@
 /**
- * M5 知识库存储层（`memory-wiki.ts`）的包级单测：覆盖 brief §9 的 10 组 + 审查回归，47 条。
+ * M5 知识库存储层（`memory-wiki.ts`）的包级单测：覆盖 brief §9 的 10 组 + 审查回归，49 条。
  *
  * 钉这些事：
  *   1. `renderWikiPage` / `parseWikiPage` 往返一致（中文 slug、行内 links、块状 sources、CRLF）；
@@ -391,6 +391,55 @@ describe('writeWikiPage', () => {
     const backups = readdirSync(wiki.wikiDirOf(cwd)).filter((name) => name.startsWith('pnpm-构建口径.md.bak.'))
     expect(backups).toHaveLength(1)
     expect(readFileSync(join(wiki.wikiDirOf(cwd), backups[0]), 'utf8')).toBe(broken)
+  })
+
+  test('大小写不同的同名 slug 拒绝，不覆盖已有页（审查 M3）', () => {
+    // 只在大小写不敏感的文件系统（Windows/macOS）上成立：Linux 上 `Page.md` 与 `page.md`
+    // 是两个文件，不存在同名不同大小写的冲突，直接跳过这条。
+    const dir = wiki.wikiDirOf(cwd)
+    mkdirSync(dir, { recursive: true })
+    const probe = join(dir, 'CaseProbe.tmp')
+    writeFileSync(probe, 'x', 'utf8')
+    const insensitive = existsSync(join(dir, 'caseprobe.tmp'))
+    rmSync(probe, { force: true })
+    if (!insensitive) return
+
+    writeOk(input({ slug: 'Page', title: '大写页', summary: '大写摘要' }))
+    const pageRaw = readFileSync(wiki.wikiFileOf(cwd, 'Page'), 'utf8')
+    const before = snapshotOf(dir)
+    const result = wiki.writeWikiPage(
+      cwd,
+      input({ slug: 'page', title: '小写页', summary: '小写摘要', body: '## 结论\n想盖掉大写页。' }),
+      LIMITS,
+      NOW,
+    )
+    expect(result.ok).toBe(false)
+    expect(result.error ?? '').toContain('大小写不同的同名页')
+    expect(result.error ?? '').toContain('Page')
+    // 原页一个字节没动、身份没被换掉；list 仍是大写 Page；没有留 .bak（不走坏页重建）。
+    expect(wiki.readWikiPage(cwd, 'Page')?.raw).toBe(pageRaw)
+    expect(wiki.listWikiPages(cwd).map((page) => page.slug)).toEqual(['Page'])
+    expect(readdirSync(dir).some((name) => name.includes('.bak.'))).toBe(false)
+    expect(snapshotOf(dir)).toEqual(before)
+  })
+
+  test('失败写盘（坏页 + 已超页数）不落 .bak（审查 S4）', () => {
+    // 两页好页 → 把第一页改坏 → 用 maxPages: 1 重建它：总量刹车先拒，不该留 .bak。
+    writeOk(input({ slug: 'A', title: '甲页', summary: '摘要甲' }))
+    writeOk(input({ slug: 'B', title: '乙页', summary: '摘要乙' }))
+    const dir = wiki.wikiDirOf(cwd)
+    writeFileSync(wiki.wikiFileOf(cwd, 'A'), '坏掉的内容，没有 front matter\n', 'utf8')
+    const before = snapshotOf(dir)
+    const result = wiki.writeWikiPage(
+      cwd,
+      input({ slug: 'A', title: '甲页', summary: '摘要甲', body: '## 结论\n重建正文。' }),
+      { maxPages: 1, totalBytes: 524_288, maxPageBytes: 8192 },
+      NOW,
+    )
+    expect(result.ok).toBe(false)
+    expect(result.error ?? '').toContain('先合并或归档')
+    expect(readdirSync(dir).some((name) => name.includes('.bak.'))).toBe(false)
+    expect(snapshotOf(dir)).toEqual(before)
   })
 
   test('写盘失败（知识库目录位置被同名文件占着）→ ok:false 且占位文件不变', () => {

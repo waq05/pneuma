@@ -90,11 +90,14 @@ function renderPending(items: readonly DreamPendingView[]): string {
  * 知识库索引（M5）：一行一页，直接来自 `readWikiIndexLines` 的口径
  * （`- <slug> —— <summary>（N 源，用过 M 次）`）。
  *
- * 空索引要**明说**「还没有页面」：留一段空白会让模型以为「索引没给 = 不用建」，
- * 而恰恰是空库时最该建第一批页。
+ * 空索引要**明说**：留一段空白会让模型以为「索引没给 = 不用建」，而恰恰是空库时最该建
+ * 第一批页。页数 > 0 而索引为空说明索引文件坏了/没写成（`beginDream` 会先重算一次，
+ * 仍空就只剩坏页），这时别误报「还没有页面」——让模型先 `wiki list` 看盘上有什么。
  */
 function renderWikiIndex(wiki: DreamWikiView): string {
-  if (wiki.index.length === 0) return '（还没有知识库页面。）'
+  if (wiki.index.length === 0) {
+    return wiki.pages > 0 ? '（索引暂时读不出来，先用 wiki list 看盘上已经有什么。）' : '（还没有知识库页面。）'
+  }
   return wiki.index.join('\n')
 }
 

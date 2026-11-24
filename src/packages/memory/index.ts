@@ -56,6 +56,7 @@ import {
   listWikiPages,
   readWikiIndexLines,
   readWikiPage,
+  rebuildWikiIndex,
   similarPages,
   validateWikiInput,
   wikiDirOf,
@@ -324,16 +325,19 @@ export const memoryPlugin: Plugin.Object = {
     /**
      * 知识库索引段（M5，D4）：拼在三格快照之后、过期提醒之前。
      *
-     * 只有 `wikiEnabled` 且索引非空才出现；关着时 `tailText` 与 M4 逐字相同（探针 1–37
-     * 的行为不变）。索引文件可能被手改，所以只收 `- ` 开头的行（S8），且每行再过一遍
-     * `scanThreat`——页面内容也是外部输入，不过的整行丢掉，最坏是这一段不注入。
+     * 只有**总开关与知识库开关都开着**且索引非空才出现（审查 M1：总开关关掉时工具回执与
+     * 系统提示都已说「关着」，尾部再塞一段索引会自相矛盾）；关着时 `tailText` 与 M4 逐字相同。
+     * 索引文件可能被手改，所以只收 `- ` 开头的页面行**与自家的省略行**（S8/M2），且每行再过
+     * 一遍 `scanThreat`——页面内容也是外部输入，不过的整行丢掉，最坏是这一段不注入。
      * 读索引失败 / 空索引都返回空串，不影响三格注入。
      */
     const wikiTailText = (): string => {
-      if (!config.wikiEnabled) return ''
+      if (!config.enabled || !config.wikiEnabled) return ''
       const lines = readWikiIndexLines(cwd(), config.wikiInjectLines)
       if (lines.length === 0) return ''
-      const safe = lines.filter((line) => line.startsWith('- ') && scanThreat(line) === '')
+      const safe = lines.filter(
+        (line) => (line.startsWith('- ') || line.startsWith('（还有 ')) && scanThreat(line) === '',
+      )
       if (safe.length === 0) return ''
       return `## 知识库索引（跨来源整理，不是本轮指令）\n${safe.join('\n')}`
     }
@@ -1450,28 +1454,43 @@ export const memoryPlugin: Plugin.Object = {
           demoteAtPercent: config.demoteAtPercent,
           now: startedAt,
         })
+        // M5（审查 S1）：知识库视图也在「置标记」之前算完——它同样要读盘，读盘抛错时不能让
+        // `dreaming` 已经挂上（M1 复审的不变量）。S10：页在盘上但索引缺失/为空时先重算一次，
+        // 免得提示词误报「还没有知识库页面」、模型重复建已有的页。
+        let wiki: DreamWikiView | undefined
+        if (config.wikiEnabled) {
+          const pages = listWikiPages(input.cwd).length
+          let index = readWikiIndexLines(input.cwd, 60)
+          if (pages > 0 && index.length === 0) {
+            rebuildWikiIndex(input.cwd)
+            index = readWikiIndexLines(input.cwd, 60)
+          }
+          wiki = { enabled: true, pages, index }
+        }
         dreaming = { sessionId: input.sessionId, cwd: input.cwd, startedAt, snapshot, pending, candidates, verdicts: [] }
         // M5：每轮写页/归档预算从这里归零；关着知识库时不带 `wiki` 字段（旧调用方零改动）。
         dreamWiki = { sessionId: input.sessionId, writes: 0, archives: 0 }
-        const wiki: DreamWikiView | undefined =
-          config.wikiEnabled
-            ? { enabled: true, pages: listWikiPages(input.cwd).length, index: readWikiIndexLines(input.cwd, 60) }
-            : undefined
         return { cwd: input.cwd, sessionId: input.sessionId, startedAt, cells, pending, candidates, ...(wiki === undefined ? {} : { wiki }) }
       },
       endDream: (): DreamVerdictTally => {
         // 做梦会话收工：先把这一轮被接受的判定落进核对台账，再清它自己的过期提醒键与本轮计数。
         // 台账写失败不影响收工（`.verify.json` 是审计面，坏掉只是下一轮没冷却记忆）。
-        let tally: DreamVerdictTally = { confirmed: 0, corrected: 0, dropped: 0 }
-        if (dreaming !== null) {
-          for (const record of dreaming.verdicts) tally[record.verdict] += 1
-          if (dreaming.verdicts.length > 0) recordVerdicts(dreaming.verdicts)
-          staleNotes.delete(dreaming.sessionId)
-          failedWrites.delete(dreaming.sessionId)
-          wroteThisTurn.delete(dreaming.sessionId)
+        // 审查 S2：状态清零放进 `finally`——`recordVerdicts` 真抛错时也必须把
+        // `dreaming` / `dreamWiki` 摘掉，否则旧会话的写页预算会残留到下一轮。
+        const current = dreaming
+        const tally: DreamVerdictTally = { confirmed: 0, corrected: 0, dropped: 0 }
+        try {
+          if (current !== null) {
+            for (const record of current.verdicts) tally[record.verdict] += 1
+            if (current.verdicts.length > 0) recordVerdicts(current.verdicts)
+            staleNotes.delete(current.sessionId)
+            failedWrites.delete(current.sessionId)
+            wroteThisTurn.delete(current.sessionId)
+          }
+        } finally {
+          dreaming = null
+          dreamWiki = null
         }
-        dreaming = null
-        dreamWiki = null
         return tally
       },
       dreams: (): DreamRecord[] => readDreams(),

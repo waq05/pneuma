@@ -1,5 +1,5 @@
 /**
- * M4 指针降级的包级单测（brief §9 的清单 + 复审 R1 的近失指针，31 条）。
+ * M4 指针降级的包级单测（brief §9 的清单 + 复审 R1 的近失指针 + M5 的 wiki 指针两条，33 条）。
  *
  * 钉六类：
  *   1. `parsePointer` / `pointerText`：合法指针、首尾空白、wiki、缺摘要、缺分隔符、
@@ -324,7 +324,7 @@ test('正文不足 200 字：拒，降级省不下额度', () => {
   expect(result.error).toContain('只有 100 字')
 })
 
-test('同批两处指向同一个 slug：整批拒，一条都不降级', () => {
+test('同批两处指向同一个 notes 文件：整批拒，一条都不降级', () => {
   const cwd = freshCwd()
   const first = longBody('第一条长正文')
   const second = longBody('第二条长正文')
@@ -339,9 +339,35 @@ test('同批两处指向同一个 slug：整批拒，一条都不降级', () => 
     { limits: { workspace: 520 } },
   )
   expect(result.ok).toBe(false)
-  expect(result.error).toContain('两处都指向')
+  expect(result.error).toContain('两处都指向 notes/dup-notes.md')
   expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
   expect(existsSync(demote.notesFileOf('dup-notes'))).toBe(false)
+})
+
+test('同批两处指向同一个 wiki 页：回执按 wiki/ 目录说清楚（S9）', () => {
+  const cwd = freshCwd()
+  const first = longBody('第一条长正文')
+  const second = longBody('第二条长正文')
+  seedCell('workspace', cwd, [first, second])
+  const built = wiki.writeWikiPage(
+    cwd,
+    { slug: 'dup-wiki', title: '重复页', summary: '摘要', sources: ['a.ts', 'b.ts'], body: '正文' },
+    { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+    NOW,
+  )
+  expect(built.ok, `建页应当成功：${built.error ?? ''}`).toBe(true)
+  const before = readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')
+  const result = memory.applyMemoryOperations(
+    [
+      { target: 'workspace', action: 'replace', oldText: first, content: `详见 wiki/dup-wiki.md —— ${first.slice(0, 12)}` },
+      { target: 'workspace', action: 'replace', oldText: second, content: `详见 wiki/dup-wiki.md —— ${second.slice(0, 12)}` },
+    ],
+    cwd,
+    { limits: { workspace: 520 } },
+  )
+  expect(result.ok).toBe(false)
+  expect(result.error).toContain('两处都指向 wiki/dup-wiki.md')
+  expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
 })
 
 test('近失指针（单破折号）：拒收，磁盘与 notes 都不动，原文不丢', () => {
