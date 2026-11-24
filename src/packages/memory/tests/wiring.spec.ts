@@ -72,6 +72,9 @@ interface MemoryServiceLike {
   snapshot: () => string
   refresh: () => string
   prune: (target?: string) => string
+  /** M5：做梦开工/收工（探针与单元测都靠它拿 `DreamBrief`）。 */
+  beginDream: (input: { sessionId: string; cwd: string }) => Record<string, unknown>
+  endDream: () => Record<string, unknown>
 }
 
 interface Harness {
@@ -295,6 +298,18 @@ function runTool(harness: Harness, args: Record<string, unknown>): Promise<strin
   return memoryTool(harness).run(args, {
     cwd: harness.session.meta.cwd,
     sessionId: harness.session.meta.id,
+    sessionPath: '',
+    signal: new AbortController().signal,
+  })
+}
+
+/** 按名字取工具并按指定会话 id 调（M5 的 wiki 工具要区分「做梦轮 / 主回合」）。 */
+function runToolAs(harness: Harness, name: string, args: Record<string, unknown>, sessionId: string): Promise<string> {
+  const tool = harness.tools.find((entry) => entry.name === name)
+  expect(tool, `apply 应当注册 ${name} 工具`).toBeDefined()
+  return (tool as CapturedTool).run(args, {
+    cwd: harness.session.meta.cwd,
+    sessionId,
     sessionPath: '',
     signal: new AbortController().signal,
   })
@@ -736,5 +751,102 @@ describe('生命周期与服务', () => {
     expect(harness.service.snapshot()).toContain(`${tag}服务写入`)
     expect(harness.service.refresh()).toContain(`${tag}服务写入`)
     expect(typeof harness.service.prune('workspace')).toBe('string')
+  })
+})
+
+// ── M5：知识库配置、提示段与 wiki 工具 ────────────────────────────────────────
+
+describe('M5 知识库接线', () => {
+  test('readConfig：知识库六项默认值与区间夹取', () => {
+    writeConfig({
+      wikiEnabled: 'true',
+      wikiMaxPages: 9999,
+      wikiTotalBytes: 1,
+      wikiMaxPageBytes: 999_999,
+      wikiInjectLines: 0,
+      wikiPagesPerDream: 99,
+    })
+    const clamped = fakeCtx()
+    expect(clamped.service.config()).toMatchObject({
+      wikiEnabled: true,
+      wikiMaxPages: 500,
+      wikiTotalBytes: 65536,
+      wikiMaxPageBytes: 65536,
+      wikiInjectLines: 5,
+      wikiPagesPerDream: 10,
+    })
+
+    writeConfig({})
+    const defaults = fakeCtx()
+    expect(defaults.service.config()).toMatchObject({
+      wikiEnabled: false,
+      wikiMaxPages: 200,
+      wikiTotalBytes: 524_288,
+      wikiMaxPageBytes: 8192,
+      wikiInjectLines: 30,
+      wikiPagesPerDream: 2,
+    })
+  })
+
+  test('memorySectionText：wikiEnabled 关着不提知识库，开启才补那一句', () => {
+    const off = fakeCtx()
+    expect(off.prompts[0]?.render()).not.toContain('知识库页面在')
+
+    writeConfig({ wikiEnabled: true })
+    const on = fakeCtx()
+    expect(on.prompts[0]?.render()).toContain('知识库页面在')
+    expect(on.prompts[0]?.render()).toContain('wiki 工具')
+  })
+
+  test('wiki 工具：默认关时 read/list/stat 可用、write 与 archive 拒，beginDream 不带 wiki 视图', async () => {
+    const harness = fakeCtx()
+    const brief = harness.service.beginDream({ sessionId: 'dream-off', cwd: harness.session.meta.cwd })
+    expect(brief['wiki']).toBeUndefined()
+    const write = await runToolAs(
+      harness,
+      'wiki',
+      { action: 'write', slug: 'w-off', title: '标题', summary: '摘要', sources: ['a.ts', 'b.ts'], body: '正文' },
+      'dream-off',
+    )
+    expect(write).toContain('知识库在设置里关着')
+    expect(await runToolAs(harness, 'wiki', { action: 'archive', slug: 'w-off' }, 'dream-off')).toContain(
+      '知识库在设置里关着',
+    )
+    expect(await runToolAs(harness, 'wiki', { action: 'list' }, harness.session.meta.id)).toContain('还没有页面')
+    expect(await runToolAs(harness, 'wiki', { action: 'stat' }, harness.session.meta.id)).toContain('关着')
+  })
+
+  test('wiki 工具：做梦轮建页受每轮预算、主回合只能读，beginDream 带索引视图', async () => {
+    writeConfig({ wikiEnabled: true, wikiPagesPerDream: 2 })
+    const harness = fakeCtx()
+    const brief = harness.service.beginDream({ sessionId: 'dream-m5', cwd: harness.session.meta.cwd })
+    expect(brief['wiki']).toMatchObject({ enabled: true, pages: 0, index: [] })
+    const page = (n: number): Record<string, unknown> => ({
+      action: 'write',
+      slug: `m5-page-${String(n)}`,
+      title: `页 ${String(n)}`,
+      summary: '一句话摘要',
+      sources: ['src/a.ts', 'src/b.ts'],
+      body: '跨来源结论正文',
+    })
+    expect(await runToolAs(harness, 'wiki', page(1), 'dream-m5')).toContain('已写页')
+    expect(await runToolAs(harness, 'wiki', page(2), 'dream-m5')).toContain('已写页')
+    expect(await runToolAs(harness, 'wiki', page(3), 'dream-m5')).toContain('上限 2 页')
+    expect(await runToolAs(harness, 'wiki', page(4), harness.session.meta.id)).toContain('只有做梦轮')
+    // read / list / stat 在主回合照常可用（页面已经在盘上）。
+    expect(
+      await runToolAs(harness, 'wiki', { action: 'read', slug: 'm5-page-1' }, harness.session.meta.id),
+    ).toContain('sources:')
+    expect(await runToolAs(harness, 'wiki', { action: 'read', slug: 'no-such-page' }, harness.session.meta.id)).toContain(
+      '不存在',
+    )
+    expect(await runToolAs(harness, 'wiki', { action: 'list' }, harness.session.meta.id)).toContain('m5-page-1')
+    expect(await runToolAs(harness, 'wiki', { action: 'stat' }, harness.session.meta.id)).toContain('页面 2 页')
+
+    // 收工清预算；下一轮重新开始，索引里能看到刚建的两页。
+    harness.service.endDream()
+    const next = harness.service.beginDream({ sessionId: 'dream-m5b', cwd: harness.session.meta.cwd })
+    expect(next['wiki']).toMatchObject({ enabled: true, pages: 2 })
+    expect((next['wiki'] as { index: string[] }).index.join('\n')).toContain('m5-page-1')
   })
 })
