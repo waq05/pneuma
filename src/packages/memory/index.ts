@@ -31,6 +31,7 @@ import {
   entryText,
   entryType,
   entryUsageKey,
+  type EvalWriteResult,
   MEMORY_TARGETS,
   MEMORY_TYPES,
   MEMORY_TYPE_LABELS,
@@ -2082,7 +2083,7 @@ export const memoryPlugin: Plugin.Object = {
         if (sub === 'eval') {
           // 先取上次读数再评（评会写本次读数；顺序反了就会拿本次跟本次比，增量全 0）。
           const previous = previousEval()
-          ui.notice(formatMemoryReport(runEval(), previous))
+          ui.notice(evalReportText(previous))
           return
         }
         if (sub === 'refresh') {
@@ -2526,9 +2527,10 @@ export const memoryPlugin: Plugin.Object = {
             // 设置页「现在整理一次」= 用户显式整理：回收孤儿 notes（P1-3c）。
             return pruneAndReport(form.cell, true, true)
           case 'evalReport': {
-            // 与 /memory eval 同一条出口：先取上次读数，再评并落盘，最后出对比文本。
+            // 与 /memory eval 同一条出口：先取上次读数，再评并落盘，最后出对比文本
+            // （读数没落盘时同样在末尾如实说，A3）。
             const previous = previousEval()
-            return formatMemoryReport(runEval(), previous)
+            return evalReportText(previous)
           }
           case 'refresh':
             rebuild()
@@ -2620,11 +2622,25 @@ export const memoryPlugin: Plugin.Object = {
       }
     }
 
-    /** 评一次并落裸读数（供下次算增量）；返回报表。 */
-    function runEval(): MemoryEvalReport {
+    /** 评一次并落裸读数（供下次算增量）；返回报表**和落盘结果**（A3：写失败的原因不许丢）。 */
+    function runEval(): { report: MemoryEvalReport; write: EvalWriteResult } {
       const report = evaluateMemory(evalInput())
-      writeEval(readingsOf(report))
-      return report
+      return { report, write: writeEval(readingsOf(report)) }
+    }
+
+    /**
+     * 评估报表的最终回执：读数成功落盘时原样返回（正常路径文案不变）；没落盘时在末尾补一句
+     * 「（评估读数没落盘：<原因>）」（复审 A3/B3）。不补的话用户会以为这份读数已经落盘，下次
+     * 的增量对比就会凭空消失一段。
+     */
+    function evalReportText(previous: MemoryEvalReadings | undefined): string {
+      const { report, write } = runEval()
+      const text = formatMemoryReport(report, previous)
+      if (write.ok) return text
+      // writeEval 在写盘失败时自己的文案已带「评估读数没落盘：」前缀，这里别叠第二遍。
+      const prefix = '评估读数没落盘：'
+      const reason = write.error.startsWith(prefix) ? write.error.slice(prefix.length) : write.error
+      return `${text}\n（评估读数没落盘：${reason}）`
     }
 
     /** 上次的裸读数；读不出来 = 首评，不给增量。 */
