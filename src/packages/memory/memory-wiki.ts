@@ -1252,6 +1252,15 @@ function updatedTimeOf(page: WikiPageView, row: WikiLedgerEntry | undefined, fil
  *
  * 归档复用 {@link archiveWikiPage}：只移不删、台账摘掉、索引重算都是同一套口径。
  *
+ * **跳过被活页 links 引用的页**（M6 复审 P2-3）：自动归档只从 wiki 目录把页移进 `.archive/`，
+ * 若另一张活页的 `links` 还指着它，这一搬就让活页立刻多出一条死链（`wiki missing` 会报、
+ * 做梦提示会教模型补页）。所以先扫一遍可解析页面的 links 集合，被引用的一律跳过；坏页
+ * 解析不出 links，不参与这个集合（它们本来也不在 `pages` 里）。
+ *
+ * 单次上限 {@link WIKI_AUTO_ARCHIVE_LIMIT}（3 页），**不计入**每轮做梦的写页/归档预算
+ * （`wikiPagesPerDream` 与 `DREAM_WIKI_ARCHIVES_PER_TURN` 只记 `wiki` 工具里的真写入）：
+ * 这是维护动作，不进模型可见的「这一轮还能写几页」那笔账。
+ *
  * @param now - 判定基准时刻（毫秒；做梦/命令都可以传自己的时钟）。
  * @param limit - 单次最多归档几页。
  */
@@ -1266,6 +1275,11 @@ export function archiveStaleWikiPages(
   if (max === 0) return out
   const { pages } = scanPages(cwd)
   if (pages.length === 0) return out
+  // 被任何可解析页面 links 引用的 slug：自动归档这些页会立刻造出死链（P2-3）。
+  const referenced = new Set<string>()
+  for (const page of pages) {
+    for (const link of page.links) referenced.add(link)
+  }
   const ledger = readWikiLedger(cwd)
   const threshold = at - WIKI_AUTO_ARCHIVE_AGE_MS
   const stale = pages
@@ -1275,7 +1289,14 @@ export function archiveStaleWikiPages(
       const updatedAt = updatedTimeOf(page, row, wikiFileOf(cwd, page.slug))
       return { page, neverRead, updatedAt }
     })
-    .filter((item) => item.neverRead && Number.isFinite(item.updatedAt) && item.updatedAt < threshold)
+    .filter(
+      (item) =>
+        item.neverRead &&
+        Number.isFinite(item.updatedAt) &&
+        item.updatedAt < threshold &&
+        // P2-3：被活页 links 指着的页不自动归档，否则搬完就是一条死链。
+        !referenced.has(item.page.slug),
+    )
     .sort(
       (a, b) =>
         a.updatedAt - b.updatedAt || (a.page.slug < b.page.slug ? -1 : a.page.slug > b.page.slug ? 1 : 0),

@@ -13,7 +13,7 @@
   "field.userLimit.help": "这一格默认比事实格小：偏好就那么几条，写得越长越没人翻。",
   "field.workspaceLimit.label": "本工作区事实的字数上限",
   "field.writeApproval.label": "每次写入都要我点头",
-  "field.writeApproval.help": "开了之后，主回合直写的记忆（feedback / 删除 / 改写）会弹审批卡；排队等做梦落盘的 add 不弹卡，做梦轮在审批开着时一条都不写、只出报告，队列条目留给你用 /memory pending approve 批准。记忆这东西一被打断就不记了，默认关。",
+  "field.writeApproval.help": "开了之后，主回合直写的记忆（feedback / 删除 / 改写）会弹审批卡；排队等做梦落盘的 add 不弹卡，做梦轮在审批开着时记忆格与知识库的写入一条都不写、只出报告，队列条目留给你用 /memory pending approve 批准。例外：知识库「90 天未读自动归档」照常执行（只移不删、不新增内容）。记忆这东西一被打断就不记了，默认关。",
   "field.feedbackOnly.label": "主回合只直写用户纠正过的事",
   "field.feedbackOnly.help": "开着时普通回合只直接记 feedback（你纠正或确认过的做法）和删除；其余事实先排队，等后台做梦时落盘。关掉等于回到「模型想记就记」。这条依赖「做梦器」包：关掉做梦器（或卸载）时队列不会被消化，请同时把本项关掉。",
   "field.reviewEnabled.label": "每隔几轮自动做一次记忆复盘",

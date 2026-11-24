@@ -13,7 +13,7 @@
   "field.userLimit.help": "This cell starts smaller than the facts cell: preferences are only a few lines, and the longer they get the less anyone reads them.",
   "field.workspaceLimit.label": "Character limit for this workspace's facts",
   "field.writeApproval.label": "Ask me before every write",
-  "field.writeApproval.help": "Once on, direct writes in the main turn (feedback / delete / replace) raise an approval card. Adds queued for dreaming do not raise one; while approval is on, a dreaming turn writes nothing and only reports, leaving queue items for you to approve with /memory pending approve. Memory that keeps getting interrupted stops being written, so this is off by default.",
+  "field.writeApproval.help": "Once on, direct writes in the main turn (feedback / delete / replace) raise an approval card. Adds queued for dreaming do not raise one; while approval is on, a dreaming turn writes neither memory cells nor wiki pages and only reports, leaving queue items for you to approve with /memory pending approve. Exception: the wiki's 90-day unread auto-archive still runs (it only moves old pages, adds nothing). Memory that keeps getting interrupted stops being written, so this is off by default.",
   "field.feedbackOnly.label": "Only write corrections directly in normal turns",
   "field.feedbackOnly.help": "When on, normal turns only save feedback (practices you corrected or confirmed) and deletions directly; other facts queue up and land during background dreaming. Turn it off to let the model write anything it wants. This depends on the memory-dream package: if dreaming is disabled or uninstalled the queue is never drained, so turn this off as well.",
   "field.reviewEnabled.label": "Review memory automatically every few turns",

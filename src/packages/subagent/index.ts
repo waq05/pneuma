@@ -1346,10 +1346,16 @@ ${teamCollabText()}
             } else if (event.type === 'turn/end') {
               if (lineBuffer.trim() !== '') pushLines(teammate.outputLines, lineBuffer)
               lineBuffer = ''
-              settle(teammate, event.reason, lastError.get(teammate.name))
-              // 无论 settle 走哪条分支（含 finalRoundPending 提前返回、一次性队友当场出队），
-              // 这一刻都没有在飞的模型请求：状态点必须还回 idle，忙集合不泄漏。
-              emitTeammateStatus(teammate, 'idle')
+              // P2-5：settle 里会碰磁盘（remember / 名册写盘）、任务板与汇报，任何一步抛错都
+              // 不能让 idle 状态点漏发——忙集合会留一个永远不会再收尾的会话 id，做梦之后
+              // 永久被拒。所以 idle 放进 finally，保证「无论 settle 怎么结束都还一次」。
+              try {
+                settle(teammate, event.reason, lastError.get(teammate.name))
+              } finally {
+                // 无论 settle 走哪条分支（含 finalRoundPending 提前返回、一次性队友当场出队），
+                // 这一刻都没有在飞的模型请求：状态点必须还回 idle，忙集合不泄漏。
+                emitTeammateStatus(teammate, 'idle')
+              }
             } else if (event.type === 'error') {
               lastError.set(teammate.name, event.message)
             }
@@ -1912,6 +1918,10 @@ ${body}
       teammate.agent.cancel()
       // M6：cancel 只在「回合在跑」时才会产生 turn/end；已经闲下来的队友要手动还状态点，
       // 否则忙集合留一个永远不会再收尾的会话 id，做梦会被永久拒。
+      // 这里**先还 idle 再等真正的 turn/end**：cancel 之后到 turn/end 到达之间会有一小段
+      // 毫秒级窗口，忙集合看起来是空闲的（假空闲）。可以接受——最多让刚起表的做梦在这一瞬
+      // 过闸，而 turn/end 到达时还会再还一次 idle；不会留下长期错误状态。反过来若等 turn/end
+      // 才还，cancel 不产生收尾（已空闲）时就会永久泄漏。
       emitTeammateStatus(teammate, 'idle')
       // 两种叫停都**保留**这个队友：dsh 的 interrupt_agent 就是这个口径——停当前这一轮，
       // 之后还能用 send_message 接着聊。以前 stop 直接把它从名单里删掉，于是「中断之后

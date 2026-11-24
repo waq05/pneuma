@@ -44,14 +44,13 @@ import {
   renderMemoryPrompt,
   scanThreat,
   splitArchiveNote,
-  splitEntries,
   TARGET_LABELS,
   usedChars,
   writeEval,
 } from './memory.js'
 import type { DreamBrief, DreamCandidateView, DreamCellView, DreamPendingView, DreamRecord, DreamVerdictTally, DreamWikiView, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryType, PendingItem, VerifyVerdict, WikiPageInput, WikiPageView, WriteOrigin } from '@pneuma/runtime/contract.js'
 import { readDreams } from './dreams.js'
-import { isNotesSlug, notesDir, parsePointer } from './memory-demote.js'
+import { isNotesSlug, notesDir } from './memory-demote.js'
 import {
   archiveStaleWikiPages,
   archiveWikiPage,
@@ -84,7 +83,7 @@ import { hostT } from '@pneuma/runtime/core/i18n.js'
 import { InjectionReportLedger } from '@pneuma/runtime/core/context-injection-report.js'
 import { contextInjectionPreview } from '@pneuma/runtime/contract.js'
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
@@ -144,6 +143,28 @@ const WIKI_LIST_LIMIT = 50
  * （条目被删/改写），但用户也许正要去找那份原文；留 30 天给人工兜底。
  */
 const NOTES_PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+
+/**
+ * notes 回收的归档子目录（`notes/.archive/`）：回收是「移走」不是「删掉」（M6 复审 P1-3b）。
+ *
+ * 为什么用子目录而不是 notes 根目录：`readdirSync(notesDir())` 只扫顶层文件，归档过的
+ * `.md` 不会再被当成「孤儿 notes」重复处理；同时磁盘上永远留着一份可人工翻回来的原文。
+ */
+const NOTES_ARCHIVE_DIR = '.archive'
+
+/**
+ * 给一份要回收的 notes 文件找一个不冲突的归档落点：先试原文件名，被占就加时间戳与序号。
+ * 同秒内回收多个同名文件、或上一轮回收失败留下同名文件时，都不覆盖已有归档。
+ */
+function freeNotesArchivePath(archiveDir: string, slug: string, stamp: number): string {
+  const plain = join(archiveDir, `${slug}.md`)
+  if (!existsSync(plain)) return plain
+  for (let index = 1; index < 1000; index += 1) {
+    const candidate = join(archiveDir, `${slug}-${String(stamp)}-${String(index)}.md`)
+    if (!existsSync(candidate)) return candidate
+  }
+  return join(archiveDir, `${slug}-${String(stamp)}-${String(process.pid)}.md`)
+}
 
 /** 提示词里这一栏的说明：把「这些不是本轮指令」讲明白，比任何一条规则都管用。 */
 const PROMPT_HEADER = [
@@ -1103,8 +1124,13 @@ export const memoryPlugin: Plugin.Object = {
      * @param annotate - 要不要给当前会话挂「副本已过期」提醒。用户手动整理（命令、设置页）
      *                   挂；会话打开时的自动整理不挂——那条会话还没加载过任何副本，提醒只会
      *                   让模型的第一次请求莫名其妙。
+     * @param reclaimNotes - 要不要顺手回收孤儿 notes（M6 复审 P1-3c）。**只有用户显式整理**
+     *                   才传 true：`/memory prune` 命令与设置页「现在整理一次」。`dsc/session-open`
+     *                   的自动整理与 `MemoryService.prune` 保持默认 false——前者是「打开会话」
+     *                   就顺带做的后台动作，用户没点过任何东西，不该悄悄把 notes 原文搬走；
+     *                   想回收得由用户明确发起一次整理。
      */
-    function pruneAndReport(target?: MemoryTarget, annotate = true): string {
+    function pruneAndReport(target?: MemoryTarget, annotate = true, reclaimNotes = false): string {
       const enabled = enabledCells()
       const picked: Record<MemoryTarget, boolean> =
         target === undefined
@@ -1117,7 +1143,8 @@ export const memoryPlugin: Plugin.Object = {
       const busy = MEMORY_TARGETS.filter((item) => picked[item] && result.busy.includes(item))
       // 顺手回收孤儿 notes（M6-B4）：这是同一件事的两半——条目整理完，指向它们的正文才有
       // 可能真的没人引用。notes 结果独立成一行，不跟「哪一格移走几条」混在一起。
-      const notesNote = pruneNotesAndReport()
+      // 只能在显式整理时做（P1-3c，原因见 `reclaimNotes` 参数说明）。
+      const notesNote = reclaimNotes ? pruneNotesAndReport() : ''
       rebuild()
       if (touched.length === 0 && busy.length === 0) {
         return notesNote === '' ? t('action.nothingToPrune') : `${t('action.nothingToPrune')}\n${notesNote}`
@@ -1139,16 +1166,21 @@ export const memoryPlugin: Plugin.Object = {
     }
 
     /**
-     * 回收孤儿 notes 文件（M6-B4）：`notes/*.md` 里「没有任何记忆条目指针引用、且文件
-     * mtime 超过 30 天」的那些直接删掉。
+     * 回收孤儿 notes 文件（M6-B4，M6 复审 P1-3 改成保守判据 + 移进归档）：`notes/*.md` 里
+     * 「没有任何记忆文件提到 `notes/<slug>.md`、且文件 mtime 超过 30 天」的那些**移进
+     * `notes/.archive/`**（不是删掉，误回收还能人工翻回来）。
      *
-     * 为什么先反查**所有**格子再删：`notes/` 是全局目录，指针可能写在任何工作区的
+     * 为什么先反查**所有**格子再动：`notes/` 是全局目录，指针可能写在任何工作区的
      * `MEMORY.md`、也可能在 global / user 两格里。只看当前工作区会把「别的仓库还指着的
-     * 正文」删掉，指针立刻变成死链。工作区目录名是 `workspaceKey(cwd)`，反查不需要 cwd
+     * 正文」搬走，指针立刻变成死链。工作区目录名是 `workspaceKey(cwd)`，反查不需要 cwd
      * 本身，所以直接扫 `memoryRoot()/workspaces/<工作区>/MEMORY.md`。
      *
-     * 只删不被引用且超过 30 天的：刚降级还没来得及被模型 `read` 的正文要留着。
-     * 删不掉的只记数不炸（回收是维护动作，不该让 `/memory prune` 失败）。
+     * 为什么判据是「子串」而不是严格解析指针（P1-3a）：指针格式写歪、被手改过、或在正文里
+     * 顺带提到了这个路径，都说明这条正文可能还有人要。宁可多留一个文件（只占磁盘），也不能
+     * 把用户再也找不回的原文删掉；解析失败绝不删。
+     *
+     * 只动不被引用且超过 30 天的：刚降级还没来得及被模型 `read` 的正文要留着。移不动的只记数
+     * 不炸（回收是维护动作，不该让 `/memory prune` 失败），回执如实说「移失败、原文件没删」。
      *
      * @returns 给人看的一句话；没有 notes 目录 / 一个文件都没有时返回空串（不打扰回执）。
      */
@@ -1162,18 +1194,19 @@ export const memoryPlugin: Plugin.Object = {
       const files = names.filter((name) => name.endsWith('.md'))
       if (files.length === 0) return ''
       const referenced = referencedNoteSlugs()
-      // 有记忆文件读不出来时**一个都不删**：那可能是权限/坏盘，不是「没有引用」。
-      // 宁可这轮不回收，也不能把还被别的格子指着的正文删成死链。
+      // 有记忆文件读不出来时**一个都不动**：那可能是权限/坏盘，不是「没有引用」。
+      // 宁可这轮不回收，也不能把还被别的格子指着的正文搬成死链。
       if (referenced.incomplete) {
         return `notes 回收：这次没动 ${String(files.length)} 个（有记忆文件读不出来，不敢判断引用）`
       }
       const now = Date.now()
-      let deleted = 0
+      const archiveDir = join(notesDir(), NOTES_ARCHIVE_DIR)
+      let moved = 0
       let skipped = 0
       let failed = 0
       for (const name of files) {
         const slug = name.slice(0, -'.md'.length)
-        // 文件名不是合法 slug 的多半是手放进来的别的东西：不认、更不删。
+        // 文件名不是合法 slug 的多半是手放进来的别的东西：不认、更不动。
         if (!isNotesSlug(slug)) {
           skipped += 1
           continue
@@ -1195,30 +1228,38 @@ export const memoryPlugin: Plugin.Object = {
           continue
         }
         try {
-          rmSync(file, { force: true })
-          deleted += 1
+          mkdirSync(archiveDir, { recursive: true })
+          // 先找落点再 rename：同目录 rename 是原子的，不会出现「源没了、目标没写上」。
+          renameSync(file, freeNotesArchivePath(archiveDir, slug, now))
+          moved += 1
         } catch {
           failed += 1
         }
       }
-      const head = `notes 回收：删 ${String(deleted)} 个、跳过 ${String(skipped)} 个（仍被引用或不到 30 天）`
-      return failed === 0 ? head : `${head}，${String(failed)} 个删失败`
+      const head = `notes 回收：移走 ${String(moved)} 个到 notes/${NOTES_ARCHIVE_DIR}/、跳过 ${String(skipped)} 个（仍被引用或不到 30 天）`
+      return failed === 0 ? head : `${head}，${String(failed)} 个移失败（原文件没删）`
     }
 
     /**
-     * 反查所有记忆条目里指向 `notes/<slug>.md` 的指针（`pruneNotesAndReport` 的判据）。
+     * 反查所有记忆文件里是否提到 `notes/<slug>.md`（`pruneNotesAndReport` 的判断依据）。
+     *
+     * 判据刻意做宽（M6 复审 P1-3a）：只要文件原文里出现 `notes/<slug>.md` 这串字符就算
+     * 「还被引用」，不要求它是一行格式严格的指针。指针写歪、被手改成别的句子、或者别处
+     * 顺带提到这个路径，都按「有人要」处理——多留一个文件只是占磁盘，误删会让用户再也
+     * 找不回原文。`<slug>` 仍要过 `isNotesSlug`：不是合法文件名的连候选都不算。
      *
      * 读失败分两种：`ENOENT` / `ENOTDIR` 是「这个格子还没有文件」，按没有引用处理；其它
-     * 错误（权限、坏盘）记进 `incomplete`，调用方据此**整轮不删**——宁可少回收，也不能把
-     * 还被别的格子指着的正文删成死链。
+     * 错误（权限、坏盘）记进 `incomplete`，调用方据此**整轮不动**——宁可少回收，也不能把
+     * 还被别的格子指着的正文搬走。
      */
     function referencedNoteSlugs(): { slugs: Set<string>; incomplete: boolean } {
       const slugs = new Set<string>()
       let incomplete = false
+      const reference = /notes\/([^\s/\\]+)\.md/gu
       const collect = (text: string): void => {
-        for (const entry of splitEntries(text)) {
-          const pointer = parsePointer(entryText(entry))
-          if (pointer !== null && pointer.kind === 'notes') slugs.add(pointer.slug)
+        for (const matched of text.matchAll(reference)) {
+          const slug = matched[1]
+          if (slug !== undefined && isNotesSlug(slug)) slugs.add(slug)
         }
       }
       const readCellFile = (file: string): void => {
@@ -1309,7 +1350,7 @@ export const memoryPlugin: Plugin.Object = {
         '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
         '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
         '做梦轮核对：用 verdicts 参数对【核对候选】逐条给 confirmed / corrected / dropped（与 operations 二选一）；主回合不用它。',
-        '审批（writeApproval）开着时：主回合直写（feedback / remove / replace）会弹审批卡；入队等做梦落盘的 add 不弹卡（它本来就不落盘）；做梦轮一条都不写、只出报告，待沉淀队列留给用户用 /memory pending approve <序号>|all 批准。看到「写审批开着：这一轮只出报告」就不要再重试写入。',
+        '审批（writeApproval）开着时：主回合直写（feedback / remove / replace）会弹审批卡；入队等做梦落盘的 add 不弹卡（它本来就不落盘）；做梦轮记忆格与知识库写入一条都不写、只出报告，待沉淀队列留给用户用 /memory pending approve <序号>|all 批准。例外是知识库「90 天未读自动归档」照常执行——它只把旧页移进 .archive/，不新增任何内容。看到「写审批开着：这一轮只出报告」就不要再重试写入。',
         '每格有字数上限（含分隔符）。写满会被整次拒绝并把现状回吐给你，这时先把同类条目合并成一条，别硬塞。',
         '这里的内容下次会作为事实重新注入，所以不要写会让下一次的你做错事的话。',
       ].join(''),
@@ -1366,8 +1407,11 @@ export const memoryPlugin: Plugin.Object = {
          * 旧口径是「做梦轮恒跳过审批」（卡挂在 `~/.dsc/memory/dreams/` 的临时会话上，用户
          * 界面的待办列表只渲染当前查看的会话，必然等满超时），等于 writeApproval 对后台写入
          * 完全失效：用户打开「每次写入都要我点头」，做梦轮照样每天自己搬条目。M6 改成这一轮
-         * 一条都不写——待沉淀队列原样留着（`dreamConsumed` 根本没机会被删），由用户
-         * `/memory pending approve <序号>|all` 批准；判定结论这一轮只写进回话/记录。
+         * 记忆格与知识库写入一条都不写（知识库侧在 `wikiTool` 里同一口径拦），待沉淀队列原样
+         * 留着（`dreamConsumed` 根本没机会被删），由用户 `/memory pending approve <序号>|all`
+         * 批准；判定结论这一轮只写进回话/记录。例外：知识库「90 天未读自动归档」照常执行——
+         * 它只把旧页移进 `.archive/`、不新增任何内容，属于可恢复的维护动作（见
+         * `memory-wiki.ts` 的 `archiveStaleWikiPages`）。
          *
          * 边界校验（`dreamBoundaryOf`）仍排在它前面：边界是纯校验、不写盘，先把「这轮到底
          * 允许动哪些」说清楚，回执才可操作（越界的 add 仍然报「不在队列里」而不是统一报审批）。
@@ -1581,6 +1625,7 @@ export const memoryPlugin: Plugin.Object = {
         '建页规矩：只把「跨 ≥2 个来源才拼得出的结论」写成一页，正文写结论与出处、别抄原文；已有同主题页就 write 覆盖更新，别建同义页。',
         '想不起某个 slug 有什么页，先用 list 看；read 不到时回执会给最像的几页。',
         'missing 是只读动作：列出「被别的页 links 引用、但页还不存在」的 slug 与谁在引用（按引用次数降序）。写页前先用它看看哪些死链该补、哪些 links 该删。',
+        '审批（writeApproval）开着时：做梦轮的 write / archive 也只出报告、不落盘（与记忆格同一口径，不占这一轮的写页/归档预算）；例外是「90 天未读自动归档」照常执行——它只移不删、不新增内容，属于维护动作。',
       ].join(''),
       parameters: {
         type: 'object',
@@ -1614,6 +1659,15 @@ export const memoryPlugin: Plugin.Object = {
         if (action === 'write' || action === 'archive') {
           if (!config.wikiEnabled) return '知识库在设置里关着（wikiEnabled = false）。'
           if (!isDreaming(scope.sessionId)) return '只有做梦轮能建/改/归档知识库页；主回合用 memory 记事实。'
+          // 写审批开着的做梦轮：记忆格（memory 工具）已经整轮只出报告，知识库写入必须同一口径，
+          // 否则同一轮里「记忆格不落盘、页面照样建/归档」——用户打开了「每次写入都要我点头」，
+          // 后台却还能改知识库（M6 复审 P1-1）。这段放在预算检查之前：这一轮本来就不写，不该
+          // 先报「预算用完了」；直接返回也保证不消耗 `dreamWiki` 的写页/归档计数。
+          // 90 天未读自动归档不走这个工具（见 `beginDream` 与 memory-wiki.ts 的
+          // `archiveStaleWikiPages`），它是只移不删的维护动作，照常执行。
+          if (config.writeApproval) {
+            return '写审批开着：这一轮只出报告，知识库页面不落盘。（记忆格也一样；90 天未读页的自动归档照常执行，它只移不删、不新增内容。）'
+          }
           budget = dreamWiki !== null && dreamWiki.sessionId === scope.sessionId ? dreamWiki : null
           if (budget === null) return '这一轮的知识库预算没记上（做梦状态丢了）；下一轮再试。'
           if (action === 'write' && budget.writes >= config.wikiPagesPerDream) {
@@ -1752,7 +1806,29 @@ export const memoryPlugin: Plugin.Object = {
     const service: MemoryService = {
       cells: (at?: string) => readAllCells(at ?? cwd(), config.limits, enabledCells()),
       config: () => config,
+      /**
+       * 服务写入口（M6 复审 P1-2）：**模型可触发的写不许绕审批**。
+       *
+       * 唯一调用方是 self-improve 的 learning promote（`src/packages/self-improve/index.ts:1095`，
+       * 由 `learning` 工具的 promote 动作调用，risk: 'write'，模型可以直接触发；同一函数也被
+       * 用户命令 `/learnings promote` 走到）。它不是主回合审批卡那条路——`writeApproval` 开着时
+       * 主回合直写会先在工具入口被拦下弹卡，如果这里放过去，模型就能用 promote 绕过「每次写入
+       * 都要我点头」，把候选正文直接塞进记忆格。所以 `writeApproval=true` 时服务侧一律不落盘：
+       * 只有主回合审批卡（用户当场点头）与 `/memory pending approve`（用户事后批准队列）两条
+       * 用户在场的路能写。
+       *
+       * 拒绝回执用 `MemoryWriteResult` 的空形状（notes / cells 都是空数组）：调用方 self-improve
+       * 只需要 `ok` 与 `error`，多余数据没有意义，也不该回吐记忆现状。
+       */
       write: (ops, at?, options?) => {
+        if (config.writeApproval) {
+          return {
+            ok: false,
+            error: '写审批开着：服务写入口不落盘。只有主回合审批卡与 /memory pending approve 能写。',
+            notes: [],
+            cells: [],
+          }
+        }
         const result = applyMemoryOperations(ops, at ?? cwd(), { limits: config.limits, demoteAtPercent: config.demoteAtPercent, ...options })
         // 落盘成功就重算：走服务写的（设置页/脚本）也不会读到旧快照。
         if (result.ok) rebuild()
@@ -1821,6 +1897,9 @@ export const memoryPlugin: Plugin.Object = {
           // M6-B3：做梦开始先做一次 90 天未读自动归档（单次最多 3 页、失败只记不炸）。
           // 放在读索引之前：这一轮的【知识库索引】与页数应当反映归档后的现状，免得模型
           // 还被提示去维护早就该收起来的旧页。函数内部逐条吞错，这里不 try。
+          // 这是**维护动作，不是写入**：`writeApproval` 开着也照常执行（只移不删、不新增
+          // 内容、可恢复）；它也不占每轮预算（`wikiPagesPerDream` / `DREAM_WIKI_ARCHIVES_PER_TURN`
+          // 只记 `wiki` 工具里的真写入；这里单次上限 3 页，见 `WIKI_AUTO_ARCHIVE_LIMIT`）。
           archiveStaleWikiPages(input.cwd, startedAt)
           const pages = listWikiPages(input.cwd).length
           let index = readWikiIndexLines(input.cwd, 60)
@@ -2006,7 +2085,8 @@ export const memoryPlugin: Plugin.Object = {
             }
             target = parsed
           }
-          ui.notice(pruneAndReport(target))
+          // 用户显式整理：顺带回收孤儿 notes（P1-3c；自动整理与 service.prune 不回收）。
+          ui.notice(pruneAndReport(target, true, true))
           return
         }
         if (sub === 'clear') {
@@ -2428,7 +2508,8 @@ export const memoryPlugin: Plugin.Object = {
               : t('action.cellClearedBackup', { cell: cellLabels()[form.cell], backup: result.backup })
           }
           case 'pruneNow':
-            return pruneAndReport(form.cell)
+            // 设置页「现在整理一次」= 用户显式整理：回收孤儿 notes（P1-3c）。
+            return pruneAndReport(form.cell, true, true)
           case 'evalReport': {
             // 与 /memory eval 同一条出口：先取上次读数，再评并落盘，最后出对比文本。
             const previous = previousEval()

@@ -69,6 +69,12 @@ const DREAM_TOOL_ALLOW = new Set(['memory', 'session_search', 'read', 'grep'])
 const DREAM_INTERNAL_WRITE_TOOLS: ReadonlySet<string> = new Set(['memory', 'wiki'])
 
 /**
+ * 允许名但风险档不对时的拒绝理由（P2-6）：白名单只该装只读工具与显式内部写工具，
+ * 将来若有人往白名单里加了执行 / 联网类工具，走到这里必须被拒，不能默认放行。
+ */
+const DREAM_RISK_DENY_REASON = '这一轮只用只读工具与记忆写入'
+
+/**
  * 宿主守卫链 + 冻结的宿主会话身份（M6）。
  *
  * `chain` 是宿主那条共享链（`ctx.guards`，沙箱 8 / 模式 10 / 钩子 20/25 / 审批 30 都在
@@ -84,7 +90,14 @@ export interface DreamHostGuard {
 
 /**
  * 做梦守卫：先按白名单拒未知工具；只读工具再过宿主守卫链（沙箱 / 模式 / 钩子照常生效），
- * 写插件内部数据的工具直接放行；`observe` 全走宿主链（遮红生效）。
+ * **显式内部写工具（memory / wiki）且 risk === 'write'** 才直接放行；白名单里其它风险档
+ * （exec / 未标）一律 deny；`observe` 全走宿主链（遮红生效）。
+ *
+ * P2-6 为什么不再用 `risk !== 'read' 就放行`：那条判据把「白名单里出现写/执行类工具」
+ * 默认当成内部写直通。将来往 `DREAM_TOOL_ALLOW` 加一个 `risk: 'exec'` 的工具，就会在
+ * 做梦轮里绕过沙箱 / 模式 / 钩子整条宿主链——而白名单本身只是「模型看得见什么」，不是
+ * 权限证明。现在只有 {@link DREAM_INTERNAL_WRITE_TOOLS} 这张显名单能直通，且要求风险档
+ * 正好是 write；其它允许名但风险不对的一律拒并说明「这一轮只用只读工具与记忆写入」。
  *
  * 为什么在守卫里再拦一道、而 `tools()` 已经过滤过：模型可以凭空喊一个没给它的工具名
  * （照历史习惯），不拦就会真的去执行。
@@ -111,10 +124,18 @@ export function dreamGuardsOf(allow: ReadonlySet<string>, host?: DreamHostGuard)
     async gate(input) {
       const denied = deniedOf(input.toolName)
       if (denied !== null) return denied
-      // 写内部数据的那几件直接放行——过宿主链会被沙箱当越界写拒，或挂一张等不到的审批卡。
-      if (DREAM_INTERNAL_WRITE_TOOLS.has(input.toolName) || input.risk !== 'read') return { action: 'pass' }
+      // 显式内部写工具（memory / wiki）：只有风险档真是 write 才直通。过宿主链会被沙箱
+      // 当越界写拒，或挂一张等不到的审批卡（见 DREAM_INTERNAL_WRITE_TOOLS 的注释）。
+      if (DREAM_INTERNAL_WRITE_TOOLS.has(input.toolName)) {
+        return input.risk === 'write' ? { action: 'pass' } : { action: 'deny', reason: DREAM_RISK_DENY_REASON }
+      }
       // 只读工具照常问宿主链：会话身份改成冻结的宿主会话，守卫按它的沙箱 / 模式档位判。
-      return host.chain.gate({ ...input, sessionId: host.sessionId, sessionPath: host.sessionPath })
+      if (input.risk === 'read') {
+        return host.chain.gate({ ...input, sessionId: host.sessionId, sessionPath: host.sessionPath })
+      }
+      // P2-6：允许名但风险不是 read（也不是上面直通的内部 write）的工具一律拒——不能让它
+      // 以「名字在白名单里」为理由绕过宿主链。
+      return { action: 'deny', reason: DREAM_RISK_DENY_REASON }
     },
     observe(toolName, text) {
       // 遮红观察者全在宿主链上：dream 的工具结果也要过一遍，否则密钥形状的字符串会进
