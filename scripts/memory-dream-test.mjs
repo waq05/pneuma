@@ -97,8 +97,11 @@
  *      只剩一行带类型前缀的指针、`~/.dsc/memory/notes/<slug>.md` 逐字等于旧正文、
  *      假模型在同一轮里用 `read` 能取回原文；`.verify.json` 的 corrected 记在指针正文的
  *      指纹上（`memory.ts:427-461`、`:521-528`、`index.ts:822-888`）；
- *  34. M4 拒收矩阵：摘要不是原文子串 / 旧正文 <200 字 / 未到降级线 / `demoteAtPercent=0` /
- *      `详见 wiki/x.md` 各拒一条，回执说出原因，且记忆文件与 notes 目录一个字节都没变；
+ *  34. M4 拒收矩阵：摘要不是原文子串 / 旧正文 <200 字 / 未到降级线 / `详见 wiki/x.md` 各拒一条，
+ *      回执说出原因，且记忆文件与 notes 目录一个字节都没变；M5 起 `详见 wiki/<slug>.md` 的语义
+ *      分两路（brief §11 W7）：页**不存在** → 仍拒且回执写「还不存在」；页**存在**（测试里用
+ *      `memory-wiki` 存储层在临时 HOME 建一页）→ 放行：记忆条目换成指针行、wiki 页字节不变、
+ *      旧正文逐字备份进 `notes/<slug>.md`；
  *  35. M4 不覆盖与幂等：同 slug 已有**不同**内容 → 拒收（绝不覆盖），memory 与 notes 都
  *      不变；同 slug 同内容 → 幂等成功（notes 不被改写，格子换成指针行）；
  *  36. 回归：M4 改动后既有 1～31 条断言仍全绿（含 M1/M2/M3 的候选边界、verdicts、台账）。
@@ -150,6 +153,9 @@ const memoryLib = await import('../lib/packages/memory/memory.js')
 const originLib = await import('../lib/packages/memory/memory-origin.js')
 // M4 的指针口径（notes 目录、指针拼装）也直接从被测产物取，不在探针里另抄一份。
 const demoteLib = await import('../lib/packages/memory/memory-demote.js')
+// M5 起 `详见 wiki/<slug>.md` 只在页真的存在时放行：第 34 条要用存储层在临时 HOME 里建页，
+// 页面路径也按被测包的 `wikiFileOf` 算（不在探针里另抄工作区键的折名规则）。
+const wikiLib = await import('../lib/packages/memory/memory-wiki.js')
 
 // 假时钟：从 2026-11-23 上午 10 点起，跨场景手动推进。它只影响「做梦器看到的现在」，
 // 探针自己的超时判定一律用替换前保存的 `realNow()`。
@@ -2696,8 +2702,8 @@ await assertion(33, 'M4 降级落地：demote 候选经 verdicts corrected 改�
   }
 })
 
-// 34. M4 拒收矩阵
-await assertion(34, 'M4 拒收矩阵：摘要不是原文子串 / 正文 <200 字 / 未到降级线 / demoteAtPercent=0 / 详见 wiki/x.md 各拒一条，回执说出原因且记忆文件与 notes 目录都没变', async () => {
+// 34. M4 拒收矩阵（M5 起 wiki 指针分「页不存在/页存在」两路）
+await assertion(34, 'M4 拒收矩阵：摘要不是原文子串 / 正文 <200 字 / 未到降级线 / demoteAtPercent=0 / wiki 页不存在各拒一条，回执说出原因且记忆文件与 notes 目录都没变；M5 起 wiki 页存在时放行（指针落地、wiki 页字节不变、旧正文进 notes/）', async () => {
   clock.now += 3_600_000
   resetHome()
   const scene = await mountDemoteScene()
@@ -2734,10 +2740,10 @@ await assertion(34, 'M4 拒收矩阵：摘要不是原文子串 / 正文 <200 �
         expect: /还没到降级线/u,
       },
       {
-        name: '详见 wiki/x.md',
+        name: '详见 wiki/x.md（页不存在）',
         sessionId: 'probe-m4-reject-wiki',
         args: { target: 'workspace', action: 'replace', old_text: plan.longBody, content: `详见 wiki/x.md —— ${plan.summary}` },
-        expect: /知识库页面到 M5 才有/u,
+        expect: /还不存在/u,
       },
     ]
     for (const item of cases) {
@@ -2751,6 +2757,45 @@ await assertion(34, 'M4 拒收矩阵：摘要不是原文子串 / 正文 <200 �
       assert.deepEqual(notesSnapshot(), before.notes, `${item.name}：被拒后 notes 目录不该出现文件`)
       evidence.push(`${item.name}→「${out.split('\n')[0].slice(0, 80)}」`)
     }
+
+    // M5（brief §11 W7）：`详见 wiki/<slug>.md` 不再一律拒——页面真的存在时放行。
+    // 先在临时 HOME 的 wiki 目录里用被测存储层建一页（路径也按 `wikiFileOf` 算，不抄工作区键）。
+    const wikiSlug = 'm4-wiki-降级页'
+    const wikiCreated = wikiLib.writeWikiPage(
+      workspace,
+      {
+        slug: wikiSlug,
+        title: 'M4 指针降级用页',
+        summary: '页存在时 wiki 指针放行',
+        sources: ['scripts/memory-dream-test.mjs', 'src/packages/memory/memory.ts'],
+        body: '这一页只用来验证「页存在时 wiki 指针放行」；降级不该改动它的一个字节。',
+      },
+      { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+      clock.now,
+    )
+    assert.equal(wikiCreated.ok, true, `探针：wiki 页应建成功，实际 ${JSON.stringify(wikiCreated)}`)
+    const wikiPath = wikiLib.wikiFileOf(workspace, wikiSlug)
+    const wikiBefore = readFileSync(wikiPath, 'utf8')
+    const wikiPointer = `详见 wiki/${wikiSlug}.md —— ${plan.summary}`
+    const wikiOut = await runUserMemory(
+      mem,
+      { target: 'workspace', action: 'replace', old_text: plan.longBody, content: wikiPointer },
+      'probe-m4-wiki-exists',
+    )
+    assert.ok(wikiOut.includes('已更新'), `页存在时 wiki 指针应放行，实际「${wikiOut.slice(0, 160)}」`)
+    assert.ok(wikiOut.includes('已降级成指针'), `回执应明说降级，实际「${wikiOut.slice(0, 200)}」`)
+    assert.deepEqual(
+      memoryLib.splitEntries(memoryFileText('workspace') ?? ''),
+      [`[${plan.longType}] ${wikiPointer}`, memoryLib.formatEntry('fact', plan.filler)],
+      '页存在时降级后这一格应只剩带类型前缀的指针行与垫额度短条目',
+    )
+    assert.equal(readFileSync(wikiPath, 'utf8'), wikiBefore, '降级不该改动 wiki 页面的一个字节')
+    assert.equal(
+      readFileOrNull(demoteLib.notesFileOf(wikiSlug)),
+      `${plan.longBody}\n`,
+      '旧正文应逐字备份进 notes/<slug>.md（不复用 wiki 页正文）',
+    )
+    evidence.push('wiki 页存在→放行（指针落地、wiki 页未变、旧正文进 notes/）')
 
     // `demoteAtPercent=0` 只能另起一场：配置从临时 `plugins.json` 现读。
     resetHome()
@@ -2775,7 +2820,7 @@ await assertion(34, 'M4 拒收矩阵：摘要不是原文子串 / 正文 <200 �
   } finally {
     await mem.cleanup()
   }
-  return `${evidence.join('；')}；5 条拒收前后 MEMORY 文件与 notes 目录都没变`
+  return `${evidence.join('；')}；5 条拒收前后 MEMORY 文件与 notes 目录都没变（wiki 页存在时另有 1 条放行）`
 })
 
 // 35. M4 不覆盖与幂等
