@@ -1,5 +1,5 @@
 /**
- * M5 知识库存储层（`memory-wiki.ts`）的包级单测：覆盖 brief §9 的 10 组 + 审查回归，49 条。
+ * M5 知识库存储层（`memory-wiki.ts`）的包级单测：覆盖 brief §9 的 10 组 + 审查回归，50 条。
  *
  * 钉这些事：
  *   1. `renderWikiPage` / `parseWikiPage` 往返一致（中文 slug、行内 links、块状 sources、CRLF）；
@@ -423,6 +423,17 @@ describe('writeWikiPage', () => {
     expect(snapshotOf(dir)).toEqual(before)
   })
 
+  test('hasWikiPage 与 read 同口径：精确 slug 才算存在（测试 P3）', () => {
+    writeOk(input({ slug: 'Exact' }))
+    expect(wiki.hasWikiPage(cwd, 'Exact')).toBe(true)
+    // 大小写不同不算存在：不论文件系统敏不敏感，页内 slug 精确比对都不通过。
+    expect(wiki.hasWikiPage(cwd, 'exact')).toBe(false)
+    expect(wiki.hasWikiPage(cwd, '没有这页')).toBe(false)
+    mkdirSync(wiki.wikiDirOf(cwd), { recursive: true })
+    writeFileSync(join(wiki.wikiDirOf(cwd), '坏页.md'), '不是页面', 'utf8')
+    expect(wiki.hasWikiPage(cwd, '坏页'), '坏页读不出来，不算存在').toBe(false)
+  })
+
   test('失败写盘（坏页 + 已超页数）不落 .bak（审查 S4）', () => {
     // 两页好页 → 把第一页改坏 → 用 maxPages: 1 重建它：总量刹车先拒，不该留 .bak。
     writeOk(input({ slug: 'A', title: '甲页', summary: '摘要甲' }))
@@ -519,6 +530,7 @@ describe('rebuildWikiIndex', () => {
     const info = wiki.rebuildWikiIndex(cwd)
     expect(info.pages).toBe(2)
     expect(info.lines).toBe(2)
+    expect(info.written, '正常目录下索引应当写盘成功').toBe(true)
     const pages = wiki.listWikiPages(cwd)
     expect(info.totalBytes).toBe(pages.reduce((sum, page) => sum + page.bytes, 0))
     const lines = wiki.readWikiIndexLines(cwd, 30)
@@ -644,20 +656,20 @@ describe('台账', () => {
     expect(wiki.readWikiLedger(cwd).entries['页二']).toBeDefined()
   })
 
-  test('bumpWikiRead：计数 +1、lastReadAt 更新；不存在 / 坏页不写台账', () => {
+  test('bumpWikiRead：计数 +1、lastReadAt 更新；不存在 / 坏页不写台账，返回布尔', () => {
     writeOk(input())
-    wiki.bumpWikiRead(cwd, 'pnpm-构建口径', NOW)
-    wiki.bumpWikiRead(cwd, 'pnpm-构建口径', NOW + 5)
+    expect(wiki.bumpWikiRead(cwd, 'pnpm-构建口径', NOW), '正常读一次应落台账').toBe(true)
+    expect(wiki.bumpWikiRead(cwd, 'pnpm-构建口径', NOW + 5)).toBe(true)
     const entry = wiki.readWikiLedger(cwd).entries['pnpm-构建口径']
     expect(entry?.reads).toBe(2)
     expect(entry?.lastReadAt).toBe(NOW + 5)
     expect(wiki.listWikiPages(cwd)[0].reads).toBe(2)
 
     const before = snapshotOf(wiki.wikiDirOf(cwd))
-    wiki.bumpWikiRead(cwd, '没有这页', NOW)
+    expect(wiki.bumpWikiRead(cwd, '没有这页', NOW)).toBe(false)
     mkdirSync(wiki.wikiDirOf(cwd), { recursive: true })
     writeFileSync(join(wiki.wikiDirOf(cwd), '坏页.md'), '不是页面', 'utf8')
-    wiki.bumpWikiRead(cwd, '坏页', NOW)
+    expect(wiki.bumpWikiRead(cwd, '坏页', NOW)).toBe(false)
     const after = snapshotOf(wiki.wikiDirOf(cwd))
     expect(after['.wiki.json']).toBe(before['.wiki.json'])
     expect(Object.keys(wiki.readWikiLedger(cwd).entries)).toEqual(['pnpm-构建口径'])

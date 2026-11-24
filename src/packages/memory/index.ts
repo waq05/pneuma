@@ -1343,7 +1343,10 @@ export const memoryPlugin: Plugin.Object = {
           // S4：只有真写成功才占预算；台账写失败时 `ok:false`（最坏是少算一次）。
           if (budget !== null) budget.writes += 1
           const stat = wikiStatOf(cwdNow, config.wikiEnabled)
-          return `${result.notes}，索引已重算\n知识库现在 ${String(stat.pages)} 页 / ${String(stat.bytes)} 字节`
+          // S11：索引写盘失败时被吞在 `rebuildWikiIndex` 里，回执不能说「已重算」。
+          const indexNote =
+            result.indexWritten === false ? '；索引重算没写成（下一轮注入可能还是旧索引）' : '；索引已重算'
+          return `${result.notes}${indexNote}\n知识库现在 ${String(stat.pages)} 页 / ${String(stat.bytes)} 字节`
         }
 
         if (action === 'read') {
@@ -1358,8 +1361,11 @@ export const memoryPlugin: Plugin.Object = {
             const hint = candidates.length === 0 ? '盘上还没有任何知识库页。' : `最像的 ${String(candidates.length)} 页：${candidates.join('、')}。`
             return `知识库页面 wiki/${slug}.md 不存在（或者读不出来）。${hint}`
           }
-          bumpWikiRead(cwdNow, slug, Date.now())
-          return `${page.raw.trimEnd()}\n\n（${String(page.meta.sources.length)} 源；读过 ${String(page.meta.reads + 1)} 次）`
+          // S5：台账写失败时回执按台账实际值说话，不能虚报 +1。
+          const counted = bumpWikiRead(cwdNow, slug, Date.now())
+          const reads = page.meta.reads + (counted ? 1 : 0)
+          const countNote = counted ? '' : '；这次读计数没写进台账'
+          return `${page.raw.trimEnd()}\n\n（${String(page.meta.sources.length)} 源；读过 ${String(reads)} 次${countNote}）`
         }
 
         if (action === 'list') {

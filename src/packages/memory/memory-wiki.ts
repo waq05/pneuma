@@ -137,6 +137,11 @@ export interface WikiWriteResult {
   notes: string
   /** 成功时这一页写完后的元数据（含台账里的读次数）。 */
   page?: WikiPageView
+  /**
+   * 索引重算有没有真的写盘（`rebuildWikiIndex` 的返回）。极端情况（权限/磁盘满）下页面与
+   * 台账写成功、索引写失败：回执不能再说「索引已重算」，要按实际值说话（审查 S11）。
+   */
+  indexWritten?: boolean
 }
 
 /** 归档一页的结果。 */
@@ -155,6 +160,8 @@ export interface WikiIndexInfo {
   totalBytes: number
   /** 索引行数（未截断，等于好页数）。 */
   lines: number
+  /** 索引文件有没有真的写盘（写失败被吞，页面与台账不受影响）。 */
+  written: boolean
 }
 
 // ── 路径 ─────────────────────────────────────────────────────────────────────
@@ -608,6 +615,18 @@ export function readWikiPage(cwd: string, slug: string): { meta: WikiPageView; r
   return { meta: { ...parsed.meta, reads: ledger.entries[slug]?.reads ?? 0 }, raw }
 }
 
+/**
+ * 按 slug 精确判「这一页能不能读出来」（M5 的 wiki 指针闸门用）。
+ *
+ * 与 {@link readWikiPage} **同口径**：文件名与页内 slug 完全一致、front matter 能解析，
+ * 才算存在。为什么不用 `existsSync(wikiFileOf(cwd, slug))`：大小写不敏感的文件系统上
+ * `casepage.md` 会命中 `CasePage.md`，但页内 slug 是 `CasePage`，`read` 精确比对会失败
+ * ——exists 判存在会把「读不出来的页」放行成一行死指针（测试代理 P3）。
+ */
+export function hasWikiPage(cwd: string, slug: string): boolean {
+  return readWikiPage(cwd, slug) !== null
+}
+
 /** 扫一遍知识库目录：好页（按 slug 升序）+ 坏页数。列表、索引、`stat`、总量刹车共用。 */
 function scanPages(cwd: string): { pages: WikiPageView[]; broken: number } {
   let names: string[]
@@ -685,15 +704,18 @@ export function rebuildWikiIndex(cwd: string): WikiIndexInfo {
   )
   const lines = sorted.map(indexLineOf)
   const text = lines.length === 0 ? '' : `${lines.join('\n')}\n`
+  let written = true
   try {
     writeAtomic(wikiIndexFileOf(cwd), text)
   } catch {
     // 索引写不进去不影响页面本身：下一轮注入最多是旧索引，页面与台账都是新的
+    written = false
   }
   return {
     pages: pages.length,
     totalBytes: pages.reduce((sum, page) => sum + page.bytes, 0),
     lines: lines.length,
+    written,
   }
 }
 
@@ -947,12 +969,13 @@ export function writeWikiPage(
     bytes,
   }
   const ledgerOk = writeLedger(cwd, ledger)
-  rebuildWikiIndex(cwd)
+  const indexWritten = rebuildWikiIndex(cwd).written
   if (!ledgerOk) {
     return {
       ok: false,
       error: `页面已写入 wiki/${page.slug}.md，但台账保存失败；下次改这一页前先 wiki read 一次同步`,
       notes: '',
+      indexWritten,
     }
   }
   const parsed = parseWikiPage(text)
@@ -974,6 +997,7 @@ export function writeWikiPage(
     ok: true,
     notes: `已写页 wiki/${page.slug}.md（${String(page.sources.length)} 源，${String(bytes)} 字节）${rebuilt}`,
     page: view,
+    indexWritten,
   }
 }
 
@@ -1086,17 +1110,19 @@ export function wikiStatOf(cwd: string, enabled: boolean): WikiStat {
  *
  * 坏页（front matter 读不出来）不在这里同步：它本来就 `read` 不到，修它的路是
  * `write` 直接重建（坏页允许覆盖，旧原文留 `.bak`）或 `archive` 归档后重建。
+ *
+ * @returns 台账有没有真的落盘：读分支据此回吐实际读次数（审查 S5：写失败时不能报 +1）。
  */
-export function bumpWikiRead(cwd: string, slug: string, now: number): void {
-  if (!isWikiSlug(slug)) return
+export function bumpWikiRead(cwd: string, slug: string, now: number): boolean {
+  if (!isWikiSlug(slug)) return false
   let raw: string
   try {
     raw = readFileSync(wikiFileOf(cwd, slug), 'utf8')
   } catch {
-    return
+    return false
   }
   const parsed = parseWikiPage(raw)
-  if (parsed === null || parsed.meta.slug !== slug) return
+  if (parsed === null || parsed.meta.slug !== slug) return false
   try {
     const ledger = readWikiLedger(cwd)
     const previous = ledger.entries[slug]
@@ -1107,8 +1133,9 @@ export function bumpWikiRead(cwd: string, slug: string, now: number): void {
       hash: contentHash(raw),
       bytes: Buffer.byteLength(raw, 'utf8'),
     }
-    writeLedger(cwd, ledger)
+    return writeLedger(cwd, ledger)
   } catch {
     // 读计数写不进去只是少一次统计，不影响这次 read 的内容
+    return false
   }
 }

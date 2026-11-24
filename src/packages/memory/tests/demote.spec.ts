@@ -1,5 +1,5 @@
 /**
- * M4 指针降级的包级单测（brief §9 的清单 + 复审 R1 的近失指针 + M5 的 wiki 指针两条，33 条）。
+ * M4 指针降级的包级单测（brief §9 的清单 + 复审 R1 的近失指针 + M5 的 wiki 指针三条，34 条）。
  *
  * 钉六类：
  *   1. `parsePointer` / `pointerText`：合法指针、首尾空白、wiki、缺摘要、缺分隔符、
@@ -282,6 +282,38 @@ test('wiki 指针：页面已建好时允许降级（指针落地、页面不变
   expect(readFileSync(demote.notesFileOf('built-page'), 'utf8')).toBe(`${body}\n`)
   expect(readFileSync(wiki.wikiFileOf(cwd, 'built-page'), 'utf8')).toBe(pageBefore)
   expect(result.notes.join('')).toContain('已降级成指针')
+})
+
+test('大小写不一致的 wiki 指针：按精确 slug 判不存在（测试 P3）', () => {
+  // 只在大小写不敏感的文件系统（Windows/macOS）上有意义；Linux 上先探一下，跳过。
+  const probe = join(home.home, 'case-probe')
+  mkdirSync(probe, { recursive: true })
+  writeFileSync(join(probe, 'Probe.tmp'), 'x')
+  const insensitive = existsSync(join(probe, 'probe.tmp'))
+  if (!insensitive) return
+
+  const cwd = freshCwd()
+  const body = '构'.repeat(280)
+  seedCell('workspace', cwd, [body])
+  const summary = body.slice(0, 20)
+  const built = wiki.writeWikiPage(
+    cwd,
+    { slug: 'CasePage', title: '大写页', summary: '一句话摘要', sources: ['a.ts', 'b.ts'], body: '结论正文' },
+    { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+    NOW,
+  )
+  expect(built.ok, `建页应当成功：${built.error ?? ''}`).toBe(true)
+  const before = readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')
+  const result = memory.applyMemoryOperations(
+    [{ target: 'workspace', action: 'replace', oldText: body, content: `详见 wiki/casepage.md —— ${summary}` }],
+    cwd,
+    { limits: { workspace: 300 } },
+  )
+  // 页内 slug 是 `CasePage`，`wiki/casepage.md` 读不出来：不能放行成死指针。
+  expect(result.ok).toBe(false)
+  expect(result.error).toContain('还不存在')
+  expect(readFileSync(memory.memoryFileOf('workspace', cwd), 'utf8')).toBe(before)
+  expect(existsSync(demote.notesFileOf('casepage'))).toBe(false)
 })
 
 test('旧条目已经是指针：拒，避免指针指向指针', () => {

@@ -916,4 +916,55 @@ describe('M5 知识库接线', () => {
     expect(brief['wiki']).toMatchObject({ enabled: true, pages: 1 })
     expect((brief['wiki'] as { index: string[] }).index).toHaveLength(1)
   })
+
+  test('wiki read：台账写失败时回执按实际读次数说话（S5）', async () => {
+    const cwd = newWorkspace()
+    const wiki = await import('../memory-wiki.js')
+    const wrote = wiki.writeWikiPage(
+      cwd,
+      { slug: 'read-s5', title: '读计数页', summary: '一句话摘要', sources: ['a.ts', 'b.ts'], body: '正文' },
+      { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+      Date.now(),
+    )
+    expect(wrote.ok, wrote.error ?? '').toBe(true)
+    // 把台账路径换成同名目录：读取按空台账容错，写入（rename 到目录）必然失败。
+    const ledgerPath = join(wiki.wikiDirOf(cwd), '.wiki.json')
+    rmSync(ledgerPath, { force: true })
+    mkdirSync(ledgerPath, { recursive: true })
+
+    writeConfig({ feedbackOnly: false, wikiEnabled: true })
+    const harness = fakeCtx({ cwd })
+    const text = await runToolAs(harness, 'wiki', { action: 'read', slug: 'read-s5' }, harness.session.meta.id)
+    expect(text).toContain('读过 0 次')
+    expect(text).toContain('这次读计数没写进台账')
+  })
+
+  test('wiki write：索引写盘失败时回执改说「索引重算没写成」（S11）', async () => {
+    const cwd = newWorkspace()
+    const wiki = await import('../memory-wiki.js')
+    const first = wiki.writeWikiPage(
+      cwd,
+      { slug: 'idx-s11-a', title: '页甲', summary: '摘要甲', sources: ['a.ts', 'b.ts'], body: '正文' },
+      { maxPages: 200, totalBytes: 524_288, maxPageBytes: 8192 },
+      Date.now(),
+    )
+    expect(first.ok, first.error ?? '').toBe(true)
+    // 把索引路径换成同名目录：`rebuildWikiIndex` 写盘失败被吞，页面与台账仍写成功。
+    const indexPath = wiki.wikiIndexFileOf(cwd)
+    rmSync(indexPath, { force: true })
+    mkdirSync(indexPath, { recursive: true })
+
+    writeConfig({ feedbackOnly: false, wikiEnabled: true, wikiPagesPerDream: 2 })
+    const harness = fakeCtx({ cwd })
+    harness.service.beginDream({ sessionId: 'dream-s11', cwd })
+    const text = await runToolAs(
+      harness,
+      'wiki',
+      { action: 'write', slug: 'idx-s11-b', title: '页乙', summary: '摘要乙', sources: ['a.ts', 'b.ts'], body: '正文' },
+      'dream-s11',
+    )
+    expect(text).toContain('已写页')
+    expect(text).toContain('索引重算没写成')
+    harness.service.endDream()
+  })
 })

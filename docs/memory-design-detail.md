@@ -1077,7 +1077,8 @@ updated: 2026-11-23
 | `8f033b7a` | `feat(memory)`：`readConfig` 六项 clamp、`wiki` 工具（五动作/动作级开关/每轮预算）、`tailText` 尾部索引注入、`beginDream` 的 wiki 视图与预算重置、`endDream` 清预算、`/memory wiki stat\|list`、设置页一个开关 + 五个数字字段、zh/en 文案；`wiring.spec.ts` 补 4 条（配置 clamp、提示段开关、wiki 工具默认关、做梦预算） |
 | `fb352dc8` | `feat(memory-dream)`：`tools()` 与 `dreamGuardsOf(allow)` 按 `brief.wiki.enabled` 每轮现算同一集合；提示词加【知识库索引】段、规矩 1/7/8、做法串与 `dreamPrompt()` 加「建/维护知识库」 |
 | `e8c412b6` | `fix(memory)`（B 审查 must-fix + 顺带）：总开关同时 gate 尾部索引注入（M1）、放行省略行（M2）、大小写同名 slug 在坏页重建前拒绝（M3）；S1/S2/S4/S6/S9/S10 一并修；补 6 条单测 |
-| 本条提交 | `docs(memory)`：§15.3 补 3 条偏离、§15.4 补 2 条已知限制、修 M4 旧行号与 §M5 过期表述、`docs-check` 新增违规清零、memory README 的注入过滤口径 |
+| `d8a77558` | `docs(memory)`：§15.3 补 3 条偏离、§15.4 补 2 条已知限制、修 M4 旧行号与 §M5 过期表述、`docs-check` 新增违规清零、memory README 的注入过滤口径 |
+| 本条提交 | `fix(memory)`（测试 P3）：新增 `hasWikiPage`（= `readWikiPage !== null`，文件名与页内 slug 精确一致）替代 `existsSync` 做 wiki 指针闸门，大小写不一致的指针不再放行；S5 `bumpWikiRead` 返回布尔、read 回执按台账实际值；S11 `rebuildWikiIndex` 返回 `written`、write 回执区分「索引已重算/没写成」；补 4 条单测 |
 
 改动面：A 阶段新增 2 个文件（`memory-wiki.ts`、`src/packages/memory/tests/wiki.spec.ts`）+ 契约；
 B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packages/memory/tests/demote.spec.ts`、
@@ -1136,8 +1137,11 @@ B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packag
 `write` 的校验顺序：`config.enabled` → 动作名 → 开关 → 做梦轮 → 预算 →
 `validateWikiInput` → `scanThreat(title + summary + sources.join('\n') + body)`（S11）→
 `writeWikiPage`（含死链、单页/总量刹车、外部改动检测）。**成功才 `writes += 1`**（S4）。
+回执按实际结果说话：页面写成功且索引也写盘成功才说「索引已重算」；索引写盘失败（被
+`rebuildWikiIndex` 吞掉）时改说「索引重算没写成（下一轮注入可能还是旧索引）」（测试代理 S11）。
 `read` 未命中用 `similarPages` 回「最像的 3 页」（S7）；命中返回整页原文 + 「（N 源；读过 M 次）」
-并 `bumpWikiRead`。
+并 `bumpWikiRead`——读次数**按台账实际值**回吐：台账写失败时显示原值并注明「这次读计数没写进
+台账」（测试代理 S5）。
 
 **做梦接入**（`beginDream` / `endDream` / `memory-dream/runner.ts` / `prompt.ts`）：
 
@@ -1166,9 +1170,12 @@ B 阶段改 9 个文件（`memory.ts`、`index.ts`、两份 locale、`src/packag
   最多 30 行；未知子命令回用法。
 
 **wiki 指针降级（D7）**：`planOperations` 收第 5 个参数 `wikiPageExists`；`pointer.kind === 'wiki'`
-时页存在才继续走原有五道闸门，页不存在回「知识库页面 `wiki/<slug>.md` 还不存在。先在做梦轮用
-wiki write 建页，或者改用 `详见 notes/<文件名>.md —— <摘要>`」。旧正文仍写进 `notes/<slug>.md`
-（`DemotedEntry.file` 不变），回执「已降级成指针（正文在 notes/<slug>.md）」。
+时**能按 slug 精确读出同一页**才继续走原有五道闸门（判据 = `memory-wiki.ts` 的 `hasWikiPage` =
+`readWikiPage !== null`：文件名与页内 slug 完全一致、front matter 能解析），页不存在回「知识库页面
+`wiki/<slug>.md` 还不存在。先在做梦轮用 wiki write 建页，或者改用 `详见 notes/<文件名>.md —— <摘要>`」。
+**不按大小写模糊匹配**：大小写不敏感文件系统上写页 `CasePage`、指针写 `详见 wiki/casepage.md` 会被
+这道闸门拒掉（`existsSync` 会命中同一文件但 `read` 精确比对失败，放行就是死指针——测试代理 P3）。
+旧正文仍写进 `notes/<slug>.md`（`DemotedEntry.file` 不变），回执「已降级成指针（正文在 notes/<slug>.md）」。
 
 ### 15.3 与设计稿 / brief 的差异（D10）
 
@@ -1249,7 +1256,7 @@ wiki write 建页，或者改用 `详见 notes/<文件名>.md —— <摘要>`�
 | `pnpm run build` | exit 0（tsc + 运行时适配包 + 85 个功能包） |
 | `pnpm run typecheck:spec` | exit 0 |
 | `pnpm run check:style` | exit 0（2187 个文件全部通过；1 个文件是本机检出的 CRLF，仓库内容为 LF） |
-| `npx vitest run --project unit src/packages/memory/tests` | exit 0；11 文件 / **209 条全过**（`wiki.spec.ts` 49、`demote.spec.ts` 33、`wiring.spec.ts` 26） |
+| `npx vitest run --project unit src/packages/memory/tests` | exit 0；11 文件 / **213 条全过**（`wiki.spec.ts` 50、`demote.spec.ts` 34、`wiring.spec.ts` 28） |
 | `pnpm run build:ui` | exit 0 |
 | `pnpm run check:plugin` | exit 0（五条断言全过 + 换包 e2e 17 PASS / 0 FAIL） |
 | `node scripts/package-tests.mjs` | exit 0（9 个包 / 46 个用例 / 0 失败，含 `memory-dream/tests/dream.test.mjs`） |

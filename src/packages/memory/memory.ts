@@ -25,7 +25,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
 import { DEFAULT_DEMOTE_AT_PERCENT, DEMOTE_MIN_CHARS, notesFileOf, parsePointer, POINTER_VERB, writeNotesBody } from './memory-demote.js'
-import { wikiFileOf } from './memory-wiki.js'
+import { hasWikiPage } from './memory-wiki.js'
 import type {
   MemoryCell,
   MemoryConfig,
@@ -557,8 +557,10 @@ export function applyMemoryOperations(
     limits,
     options,
     // M5（D7）：`planOperations` 是纯函数、拿不到 cwd，wiki 页存不存在由这里闭包传进去。
+    // 判据与 `wiki read` 同口径（`hasWikiPage` = filename 与页内 slug 精确一致、能解析），
+    // 不用 `existsSync`：大小写不敏感文件系统上后者会把读不出来的页放行成死指针（P3）。
     // 单测可以直接用 `options.wikiPageExists` 换掉它，不必真造知识库目录。
-    options.wikiPageExists ?? ((slug: string) => existsSync(wikiFileOf(cwd, slug))),
+    options.wikiPageExists ?? ((slug: string) => hasWikiPage(cwd, slug)),
   )
   if (!planned.ok) return { ok: false, error: planned.error, notes: [], cells: [...cells.values()] }
 
