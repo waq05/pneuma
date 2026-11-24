@@ -913,20 +913,26 @@ function applyLockedMemoryOperations(
   const archiveNote = archiveNoteOf(archivedCount, archived, archiveFailed)
 
   let currentFile = (writes[0] as PendingCellWrite).cell.filePath
+  /** 已经 rename 落地的格子。跨格半批失败时回执要按这份名单如实说「哪几格写进去了」。 */
+  const replaced: MemoryTarget[] = []
   try {
     for (const write of writes) {
       currentFile = write.cell.filePath
       mkdirSync(dirname(write.cell.filePath), { recursive: true })
       // 临时文件带 pid + 毫秒 + 随机后缀：与目标同目录、同卷，rename 才是原子替换
       // （Windows 上 rename 到已存在文件是覆盖语义）。
-      const tmp = `${write.cell.filePath}.tmp-${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
+      const tmp = temporaryPathOf(write.cell.filePath)
       writeFileSync(tmp, write.text, 'utf8')
       write.tmp = tmp
     }
     for (const write of writes) {
       currentFile = write.cell.filePath
+      // 与 clearCell / pruneCells 同一道门（M6 P1-1）：tmp+rename 在 POSIX 上只看目录权限，
+      // 目标文件被用户 chmod 444 也照样能换掉；这里在替换前统一挡一次。
+      assertTargetWritable(write.cell.filePath)
       renameSync(write.tmp, write.cell.filePath)
       write.tmp = ''
+      replaced.push(write.target)
       lastKnown.set(write.cell.filePath, fingerprint(write.text))
     }
   } catch (error) {
@@ -939,11 +945,22 @@ function applyLockedMemoryOperations(
         // 临时文件删不掉只是留一份垃圾，不影响这次写入的结论
       }
     }
+    // 回执要诚实（复审 P1-2）：rename 是逐个做的，中途失败时**前面的格子已经换成新内容**。
+    // 原来一律回 `cells: []` 加「记忆没能写进磁盘」，模型会以为这批一个字节都没动、可以原样
+    // 重试；实际重试时盘上已是半批状态（比如某格删了条目、另一格没删），越重试越乱。
+    // 现在把已落地的格子点名、把现状回读进 `cells`，并保留「记忆没能写进磁盘（<文件>）」这个
+    // 既有短语（单测按它断言，用户也认这句）。
+    const reason = error instanceof Error ? error.message : String(error)
+    const landed = writes.filter((write) => write.tmp === '').map((write) => TARGET_LABELS[write.target])
+    const pending = writes.filter((write) => write.tmp !== '').map((write) => TARGET_LABELS[write.target])
+    const partial = landed.length === 0 ? '' : `；部分写入：${landed.join('、')} 已落地，${pending.join('、')} 失败（原因同上）`
     return {
       ok: false,
-      error: `记忆没能写进磁盘（${basename(currentFile)}）：${error instanceof Error ? error.message : String(error)}`,
+      error: `记忆没能写进磁盘（${basename(currentFile)}）：${reason}${partial}`,
       notes: [],
-      cells: [],
+      // 锁内可读：回读现状让模型当场看到哪几条已经变了（readCell 带外部改动检测，
+      // 刚 rename 过的格子 lastKnown 已刷新，不会误报「被外面改过」）。
+      cells: targets.map((target) => readCell(target, cwd, limits)),
     }
   }
 
