@@ -474,6 +474,39 @@ test('守卫组合（M6）：写插件内部数据的工具直接放行，不进
   passed += 1
 })
 
+test('守卫收紧（M6 复审 P2-6）：白名单允许名但风险档不是 read/write 的工具一律 deny、不问宿主链', async () => {
+  const { host, gates } = fakeHostChain()
+  const guards = dreamGuardsOf(new Set(['memory', 'wiki', 'read', 'grep']), host)
+
+  // 名字在白名单里、风险却是执行档：不能因为「名字允许」就放它绕过宿主链。
+  const execNamed = await guards.gate(gateInput('grep', 'exec'))
+  eq(execNamed.action, 'deny', '白名单内但风险档是 exec 的工具必须拒')
+  ok(execNamed.reason.includes('这一轮只用只读工具与记忆写入'), '拒绝理由要说明这一轮只允许只读与内部写')
+  eq(gates.length, 0, '风险档不对的工具不该再问宿主链（先便宜后贵）')
+
+  // 显式内部写工具（memory / wiki）只有风险档正好是 write 才直通。
+  const memoryExec = await guards.gate(gateInput('memory', 'exec'))
+  eq(memoryExec.action, 'deny', 'memory 工具风险档不是 write 时要拒（不能默认直通）')
+  const wikiRead = await guards.gate(gateInput('wiki', 'read'))
+  eq(wikiRead.action, 'deny', 'wiki 标成只读也不许直通（它是显式内部写工具）')
+  const memoryWrite = await guards.gate(gateInput('memory', 'write'))
+  eq(memoryWrite.action, 'pass', 'memory 且 risk=write 才直通')
+  eq(gates.length, 0, '内部写工具直通不走宿主链')
+
+  // 只读工具照旧按冻结宿主身份过链（与上面三条形成对照，证明放行面没被一起收紧掉）。
+  const read = await guards.gate(gateInput('read', 'read'))
+  eq(read.action, 'defer', '只读工具仍要过宿主链')
+  eq(gates.length, 1, '只读工具确实问了宿主链')
+
+  // 没接宿主链的包级纯白名单（`host` 缺省）保持旧行为：只按白名单判，风险档不参与——
+  // 这是给「只想测白名单」的包级调用方留的路径；生产接线一定带宿主链，收紧在上面那段。
+  const bare = dreamGuardsOf(new Set(['grep']))
+  eq((await bare.gate(gateInput('grep', 'read'))).action, 'pass', '缺省 host 时白名单内照旧放行（旧行为不变）')
+  eq((await bare.gate(gateInput('grep', 'exec'))).action, 'pass', '缺省 host 时不看风险档（旧行为不变，收紧只发生在接了宿主链时）')
+  eq((await bare.gate(gateInput('bash', 'exec'))).action, 'deny', '白名单外照旧拒')
+  passed += 1
+})
+
 test('守卫组合（M6）：observe 全走宿主链（遮红生效），缺省 host 时保持旧的白名单行为', async () => {
   const { host, observed } = fakeHostChain()
   const guards = dreamGuardsOf(new Set(['read']), host)

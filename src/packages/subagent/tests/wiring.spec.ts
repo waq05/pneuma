@@ -889,6 +889,45 @@ describe('派活、汇报与回收', () => {
     const interrupted = String(await runTool(harness, { action: 'interrupt', name: 'stoppable' }))
     expect(interrupted).toContain('这一轮被打断了')
   })
+
+  test('忙集合异常收尾：settle 抛错时 idle 状态点仍发出（P2-5）', async () => {
+    const harness = fakeCtx()
+    // 让 settle 的收尾步骤抛错：一次性小工在 settle 末尾会调 `ctx.agent.detach` 注销外部驱动
+    // 登记（`index.ts` 的 settle），这里让它抛错，模拟「名册 / 登记 / 任务板写盘」这类收尾异常。
+    // 修复前 `emitTeammateStatus(teammate, 'idle')` 排在 settle 后面，一抛就永远发不出去，
+    // 忙集合留一个再也收不了尾的会话 id（memory-dream 之后永久判忙）。
+    const agent = harness.ctx['agent'] as { detach: (sessionId: string) => void }
+    const realDetach = agent.detach
+    let threw = false
+    agent.detach = () => {
+      threw = true
+      throw new Error('探针：收尾登记异常')
+    }
+    try {
+      await runTool(harness, {
+        action: 'spawn',
+        background: true,
+        task: TASK,
+        role: 'explorer',
+        name: 'settle-throw',
+        keep: false,
+      })
+      await until(() => threw)
+      const statuses = harness.events
+        .filter((event) => event['name'] === 'dsc/agent-status')
+        .map((event) => (event['args'] as unknown[])[0] as { sessionId?: string; state?: string })
+      const working = statuses.find((status) => status.state === 'working')
+      expect(working, 'turn/start 时必须先发过 working').toBeDefined()
+      const idle = statuses.filter((status) => status.state === 'idle' && status.sessionId === working?.sessionId)
+      expect(idle.length, `settle 抛错后 idle 必须还回去，实际 ${JSON.stringify(statuses)}`).toBeGreaterThan(0)
+      // 这一条会话最后一次状态点必须是 idle：忙集合不能停在 working。
+      expect(statuses.filter((status) => status.sessionId === working?.sessionId).at(-1)?.state).toBe('idle')
+      // 名册记录仍留下（异常只影响状态点，不该把队友记录也抹掉）。
+      expect(readRoster().some((entry) => entry['name'] === 'settle-throw')).toBe(true)
+    } finally {
+      agent.detach = realDetach
+    }
+  })
 })
 
 describe('任务板与团队服务', () => {
