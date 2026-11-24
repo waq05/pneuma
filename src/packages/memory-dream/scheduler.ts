@@ -65,7 +65,13 @@ export interface DreamSchedulerOptions {
   now(): number
   /** 读预算（读不到就给全零，不抛）。 */
   read(): DreamBudget
-  /** 写预算。 */
+  /**
+   * 写预算。
+   *
+   * @deprecated 生产装配里传的是空写（`memory-dream/index.ts:212`）：真正的「追记录 + 更新
+   *   预算」由 `commitDream` 在一次跨进程锁内完成（M6），走 `settle()` 就成了锁外读改写。
+   *   这个注入只为包级测试保留（假 read/write 世界验预算语义），**不要接真实落盘**。
+   */
   write(budget: DreamBudget): void
   /** 到点、过闸之后真跑一轮。实现方自己负责「进程内不并发」。 */
   onFire(): void
@@ -214,9 +220,10 @@ export class DreamScheduler {
   /**
    * 一轮收尾后记账：更新预算，下一次节拍按新数判（语义见 {@link nextBudget}）。
    *
-   * `write` 注入在这里只是「把算好的预算交出去」。插件装配里这个回调是**空写**：真正的
-   * 落盘由 `index.ts` 的 `commitDream` 在一次跨进程锁内连记录一起写（M6，见 dream-lock.ts）。
-   * 包级测试仍用真实的 read/write 假世界，所以这里的读改写语义照旧可验。
+   * @deprecated 生产路径走 `memory-dream/index.ts` 的 `commitDream`（一次跨进程锁内连记录
+   *   与预算一起写，M6）。本方法调用注入的 `read` / `write`，而生产装配里的 `write` 是空写，
+   *   所以生产里调它等于不落盘。**本方法仅供包级测试**（用假 read/write 世界验预算语义），
+   *   不要在新代码里接它。
    */
   settle(outcome: DreamRecord['outcome'], at: number = this.opts.now()): void {
     this.opts.write(nextBudget(this.opts.read(), outcome, at))

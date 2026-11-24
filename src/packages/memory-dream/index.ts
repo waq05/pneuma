@@ -207,8 +207,11 @@ export const memoryDreamPlugin: Plugin.Object = {
       maxPerDay: () => config.dreamMaxPerDay,
       now: () => Date.now(),
       read: () => readLedger().budget,
-      // 空写：真正的落盘在 `commitDream` 里、一次跨进程锁内连记录与预算一起写（M6）。
-      // 在这里再写一遍就是「锁外读改写」，两个宿主同时做梦会互相覆盖（审计 §16.4 第 1 条）。
+      // `read` 仍被节拍器的闸门用到（只读旧预算判间隔 / 当日轮数 / 熔断）。
+      // `write` 是**空写**死路径：真正的落盘在 `commitDream` 里、一次跨进程锁内连记录与预算
+      // 一起写（M6）。在这里再写一遍就是「锁外读改写」，两个宿主同时做梦会互相覆盖（审计
+      // §16.4 第 1 条）。因此 `DreamScheduler.settle()` 在生产里不再被调用，只留给包级测试
+      // 用假 read/write 验预算语义——别把真实落盘接到这里（见 scheduler.ts 上的 @deprecated）。
       write: () => undefined,
       isBusy,
       onFire: () => {
