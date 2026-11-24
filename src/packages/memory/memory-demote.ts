@@ -21,14 +21,15 @@
  * 与给人看的原因；调用方（`memory.ts` 的 `applyMemoryOperations`）据此整批不写格子——
  * 先把正文落好再写指向它的指针，绝不允许出现「指针在、正文没了」。
  *
- * 导入方向：本文件**不许** import `memory.ts`（防环），只用 `dscPath` 与 node 内置模块；
- * `memory.ts` 单方向 import 它。
+ * 导入方向：本文件**不许** import `memory.ts`（防环），只用 `dscPath`、`memory-lock.ts`
+ * 与 node 内置模块；`memory.ts` 单方向 import 它。
  *
  * @module dsc/plugins/memory/memory-demote
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
+import { acquireFileLock } from './memory-lock.js'
 
 /** 指针行的前缀（与设计稿 §M4 的格式一致）。 */
 export const POINTER_VERB = '详见'
@@ -107,6 +108,10 @@ export function isNotesSlug(slug: string): boolean {
  * - 已存在且内容相同 → 幂等成功（同一轮重试、或同一条降级两次都不报错）；
  * - 已存在且内容不同 → 拒绝（绝不覆盖：notes/ 里可能是用户手改过的正文）；
  * - slug 非法 / 写盘失败 → 返回 `ok:false` 与给人看的原因。
+ *
+ * 跨进程（M6，旧账 5c）：同一 slug 被两个宿主同时以不同正文降级时，原来后 `rename` 的会
+ * 盖掉先写的（单进程内会拒，跨进程不会）。现在「判存在 → 写 tmp → rename」整段在该文件的
+ * 锁里（`memory-lock.ts` 的 mkdir 锁目录，同步 API），拿不到锁就如实失败、绝不在锁外写。
  */
 export function writeNotesBody(slug: string, body: string): { ok: boolean; path?: string; error?: string } {
   if (!isNotesSlug(slug)) {
@@ -115,6 +120,8 @@ export function writeNotesBody(slug: string, body: string): { ok: boolean; path?
   const text = body.trim()
   if (text === '') return { ok: false, error: '要搬进 notes 的正文是空的' }
   const file = notesFileOf(slug)
+  const lock = acquireFileLock(file)
+  if (!lock.ok) return { ok: false, error: `写 notes/${slug}.md 失败：${lock.error}` }
   try {
     if (existsSync(file)) {
       const existing = readFileSync(file, 'utf8')
@@ -144,5 +151,7 @@ export function writeNotesBody(slug: string, body: string): { ok: boolean; path?
     return { ok: true, path: file }
   } catch (error) {
     return { ok: false, error: `写 notes/${slug}.md 失败：${error instanceof Error ? error.message : String(error)}` }
+  } finally {
+    lock.release()
   }
 }
