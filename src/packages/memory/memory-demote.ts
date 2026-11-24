@@ -26,7 +26,7 @@
  *
  * @module dsc/plugins/memory/memory-demote
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { dscPath } from '../../core/path-policy.js'
 import { acquireFileLock } from './memory-lock.js'
@@ -102,10 +102,30 @@ export function isNotesSlug(slug: string): boolean {
 }
 
 /**
+ * 幂等命中时把 notes 文件的 mtime 摸到「现在」。
+ *
+ * 为什么要摸（M6 复审 P2-8）：`/memory prune` 回收孤儿 notes 的判据是「没有任何记忆指针
+ * 引用它、且 mtime 超过 30 天」（见 `index.ts` 的 `pruneNotesAndReport`）。同一轮降级被重试
+ * 时会走到幂等分支；如果这里不刷新 mtime，一份**刚刚**又被引用到的正文会顶着旧 mtime，
+ * 被当成孤儿删掉——内容明明在、指针明明指着它。
+ *
+ * 只刷新时间戳：摸不到 mtime 也不改变「内容已经在了」这个结论，所以失败静默。
+ */
+function touchNotesFile(file: string): void {
+  try {
+    const now = new Date()
+    utimesSync(file, now, now)
+  } catch {
+    // 时间戳刷不动不影响幂等成功；最坏结果是这份 notes 早一轮被回收
+  }
+}
+
+/**
  * 把旧正文写进 `notes/<slug>.md`。
  *
  * - 文件不存在 → 原子写（同目录 tmp + rename）；
- * - 已存在且内容相同 → 幂等成功（同一轮重试、或同一条降级两次都不报错）；
+ * - 已存在且内容相同 → 幂等成功（顺手刷新 mtime，避免被 30 天孤儿回收误判，见
+ *   {@link touchNotesFile}）；
  * - 已存在且内容不同 → 拒绝（绝不覆盖：notes/ 里可能是用户手改过的正文）；
  * - slug 非法 / 写盘失败 → 返回 `ok:false` 与给人看的原因。
  *
@@ -125,7 +145,10 @@ export function writeNotesBody(slug: string, body: string): { ok: boolean; path?
   try {
     if (existsSync(file)) {
       const existing = readFileSync(file, 'utf8')
-      if (existing.trim() === text) return { ok: true, path: file }
+      if (existing.trim() === text) {
+        touchNotesFile(file)
+        return { ok: true, path: file }
+      }
       return { ok: false, error: `notes/${slug}.md 里已经有别的内容了，绝不覆盖` }
     }
     mkdirSync(dirname(file), { recursive: true })
@@ -135,7 +158,10 @@ export function writeNotesBody(slug: string, body: string): { ok: boolean; path?
       // 写 tmp 期间别人抢先建了同名文件：按「已存在」的规矩重新判一次，绝不 rename 覆盖。
       if (existsSync(file)) {
         const existing = readFileSync(file, 'utf8')
-        if (existing.trim() === text) return { ok: true, path: file }
+        if (existing.trim() === text) {
+          touchNotesFile(file)
+          return { ok: true, path: file }
+        }
         return { ok: false, error: `notes/${slug}.md 里已经有别的内容了，绝不覆盖` }
       }
       renameSync(tmp, file)
