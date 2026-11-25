@@ -99,8 +99,11 @@ export function parseJsonLine(raw) {
 /**
  * 起一个 bridge 进程，并把 stdin/stdout 包成「发一帧、等一帧」的小接口。
  *
- * @param {{ timeoutMs?: number }} [options] 单次等待的缺省上限；必须远大于启动耗时
+ * @param {{ timeoutMs?: number, dscHome?: string }} [options] 单次等待的缺省上限；必须远大于启动耗时
  *   （进程要挂 82 个插件包，实测约 1.5 s，这里缺省给 30 s）。
+ *   `dscHome`：复用一份现成的 `DSC_HOME`（跨进程 resume 用例要两个进程看同一份
+ *   `sdk-sessions.json` 与会话日志）。给了就不新建临时 HOME，`dispose()` 也不删它
+ *   —— 清理由调用方负责。
  * @returns {Promise<object>} 见下方注释里的方法说明。
  */
 export async function startBridge(options = {}) {
@@ -110,10 +113,14 @@ export async function startBridge(options = {}) {
 
   // 临时 DSC_HOME：不碰开发者真实的 ~/.dsc，也不让测试随本机配置变化。
   // 里面必须有 config.yaml：initialize 会校验 provider / model 是否真的存在。
-  const home = mkdtempSync(join(tmpdir(), 'dsc-sdk-bridge-home-'))
-  const dscHome = join(home, '.dsc')
+  const sharedDscHome = typeof options.dscHome === 'string' && options.dscHome !== ''
+  const home = sharedDscHome ? null : mkdtempSync(join(tmpdir(), 'dsc-sdk-bridge-home-'))
+  const dscHome = sharedDscHome ? options.dscHome : join(home, '.dsc')
   mkdirSync(dscHome, { recursive: true })
-  writeFileSync(join(dscHome, 'config.yaml'), TEST_CONFIG_YAML, 'utf8')
+  // 共享 DSC_HOME 时第二个进程不再覆盖配置（配置只要存在就够）。
+  if (!existsSync(join(dscHome, 'config.yaml'))) {
+    writeFileSync(join(dscHome, 'config.yaml'), TEST_CONFIG_YAML, 'utf8')
+  }
   const child = spawn(process.execPath, [entry], {
     cwd: root,
     // `apiKeyEnv` 指向的变量必须有值：`toProvider`（`core/config.ts:390-391`）在没有 key
@@ -294,10 +301,12 @@ export async function startBridge(options = {}) {
       const deadline = Date.now() + 3_000
       while (exit === null && Date.now() < deadline) await nextEvent(deadline - Date.now() + 1)
     }
-    try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-    } catch {
-      // 临时目录删不掉不影响测试结论
+    if (home !== null && options.keepHome !== true) {
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      } catch {
+        // 临时目录删不掉不影响测试结论
+      }
     }
   }
 

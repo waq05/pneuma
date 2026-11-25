@@ -12,7 +12,7 @@
  *     其余按普通输入投递；
  *   - `session/prompt`：纯投递，不识别命令；两条投递路径都先发**入队回执**；
  *   - `session/resume`：按映射表恢复会话；
- *   - `session/wait`：**延迟回复**，等「turn-end 之后紧接一次 idle」（设计 §5.2）；
+ *   - `session/wait`：**轮询式延迟回复**——`ctx.agent.isRunning` 说会话闲下来了才回 `{}`；
  *   - `session/working-directory/get`：只读当前会话的 cwd；
  *   - `session/working-directory/set`：同一目录幂等回 `{cwd}`，换目录回 `-32603`
  *     （目录是会话自己的数据，创建后不可改）；
@@ -23,7 +23,11 @@
  *   - `session.event`：`ctx.transcript.subscribe` 的快照差分。**助手正文发规范形状**
  *     `assistant/message`（`finalResponse` 靠它），其余条目仍是近似 `transcript` 载荷；
  *   - `session.query.completed`：**只属于命令查询**（规范如此）。命令入队了模型活动就
- *     等这一轮 turn-end 再发，纯状态型命令在应答后立刻发。
+ *     等这一轮 turn-end 再发，纯状态型命令在应答后立刻发；
+ *   - `subagent.started` / `subagent.finished`：numa 队友的生命周期（`dsc/subagent-started`
+ *     / `dsc/subagent-ended`）。`parentSessionId` 由 numa 的 `meta.id` 翻成客户端 sessionId
+ *     （客户端的会话树认这个）；`finished` 的 `lastAssistantMessage` 由纯文本转成
+ *     `[{ type:'text', text }]`，没产出就省略这个键。
  *
  * 反向请求（本层发帧、等客户端回，设计 §4.3 / §5.3）：
  *   - `approval/request`：`dsc/agent-status` 报 `awaiting-approval` 且卡在当前会话时发，
@@ -39,6 +43,7 @@ import { statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 
 import { newMessageId, type SessionMap } from './session-map.js'
+import type { SessionStorePort } from './session-store.js'
 
 /**
  * `initialize` 回给客户端的 serverInfo。
@@ -90,6 +95,12 @@ interface InitializeParams {
 /** agent 服务在本模块用到的那一面（结构类型，不 import 整个 services/types）。 */
 interface AgentPort {
   followup(text: string, images?: string[], sessionId?: string): void
+  /**
+   * 这个会话的常驻 agent 正在跑回合吗（`AgentService.isRunning`，路径口径与
+   * `interrupt` / `stop` 一致）。`session/wait` 的唯一正确性依据：投递合并、
+   * 一次投递多轮都不影响它。
+   */
+  isRunning(filePath: string): boolean
 }
 
 /** 会话服务在本模块用到的那一面。 */
@@ -182,6 +193,11 @@ interface LlmPort {
   listModels(): readonly ModelChoiceLike[]
   setModel(provider: string, model: string): void
   setEffort(effort: EffortLevelLike, quiet?: boolean): void
+  /**
+   * 按会话的请求输出上限（`LlmService.setOutputCap`）。`null` = 撤掉上限。
+   * initialize 给了 `maxTokens` 才调；没给就不碰（不把已有的上限误清掉）。
+   */
+  setOutputCap(maxTokens: number | null): void
 }
 
 /** 一个可切档位（`contract/runtime.ts:93-97` 的 `TierOption`）。 */
@@ -236,11 +252,16 @@ interface GoalStoreLike {
   editByUser(patch: { objective?: string; maxRounds?: number }): GoalResultLike
 }
 
-/** 会话目标服务在本模块用到的那一面（`services/types.ts:457-469`）。 */
+/** 会话目标服务在本模块用到的那一面（`GoalService`）。 */
 interface GoalPort {
   goalView(): GoalViewLike | null
   readonly goals: GoalStoreLike
   goalAction(action: 'pause' | 'resume' | 'clear' | 'extend'): { readonly ok: boolean; readonly error?: string }
+  /**
+   * 把当前目标快照写进会话日志（`services/types.ts` 的 `GoalService.persist`）。
+   * `/goal` 每条会改状态的分支执行成功后都调一次：不写日志，恢复会话后目标就没了。
+   */
+  persist(): void
 }
 
 /**
@@ -266,6 +287,22 @@ interface AgentStatusLike {
   readonly sessionId: string
   readonly path: string
   readonly state: 'working' | 'awaiting-approval' | 'idle'
+}
+
+/**
+ * 一次子代理 run 结束（`services/types.ts` 的 `dsc/subagent-ended`，0.9.1）。
+ *
+ * `lastAssistantMessage` 在宿主事件里是**纯文本**（numa 的 `teammate.lastText`）；
+ * 协议要的是 `ContentBlock[]`，转换只在 {@link createHandlers} 里做一次。
+ */
+interface SubagentEndedLike {
+  readonly provider: string
+  readonly agentId: string
+  readonly parentSessionId: string
+  readonly childSessionId: string
+  readonly status: 'ok' | 'error'
+  readonly stopReason: 'completed' | 'aborted' | 'error'
+  readonly lastAssistantMessage?: string
 }
 
 /**
@@ -311,6 +348,13 @@ export interface EventPort {
    * `/goal pause` 这类改的是状态，话由插件自己 `emit('dsc/notice')` 发出，没有返回值。
    */
   onNotice(listener: (text: string, kind?: string, sessionPath?: string) => void): () => void
+  /**
+   * 新派了一条子代理会话（`dsc/subagent-started`，0.9.1）：原样转成 `subagent.started` 通知。
+   * 复活路径不发这个事件，所以桥这边也不需要再去重。
+   */
+  onSubagentStarted(listener: (payload: { parentSessionId: string; childSessionId: string }) => void): () => void
+  /** 一次子代理 run 结束（`dsc/subagent-ended`，0.9.1）：转成 `subagent.finished` 通知。 */
+  onSubagentEnded(listener: (payload: SubagentEndedLike) => void): () => void
 }
 
 /** `session.event` 里正文的截断长度：够客户端做进度展示，又不把一帧撑到几十 KB。 */
@@ -330,8 +374,10 @@ interface PendingWait {
   readonly id: unknown
   /** 等的是哪条会话（客户端给的 DSH sessionId）。 */
   readonly sessionId: string
-  /** 兜底定时器。先塞 null 再赋值：闭包里要拿得到 waiter 本身。 */
+  /** 下一次轮询的定时器。先塞 null 再赋值：闭包里要拿得到 waiter 本身。 */
   timer: NodeJS.Timeout | null
+  /** 绝对截止时间（毫秒时间戳）：轮询时和它比，超了回错误。 */
+  readonly deadline: number
 }
 
 /**
@@ -362,6 +408,13 @@ export interface HandlerDeps {
   readonly goal: GoalPort
   /** 会话映射表。 */
   readonly sessions: SessionMap
+  /**
+   * 绑定的落盘存储（`session-store.ts`）。省略 = 不落盘，只在本进程内存里记。
+   *
+   * 单元测试的假 deps 不提供它：测试拿假路径建绑定，若真写盘会把 `/fake/...`
+   * 灌进开发者真实的 `~/.dsc`。真实装配（`index.ts`）一定注入。
+   */
+  readonly sessionStore?: SessionStorePort
   /** 回成功响应。 */
   replyResult(id: unknown, result: unknown): void
   /** 回错误响应。 */
@@ -744,6 +797,15 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   let routeWant: { provider: string | null; model: string | null; effort: EffortLevelLike | null } | null = null
 
   /**
+   * initialize 给的请求输出上限；`null` = 客户端没给（此时**不动**会话已有的上限）。
+   *
+   * 与 `routeWant` 同一个理由要记住：输出上限也是**按会话存**的
+   * （`packages/llm/index.ts` 的 `llm-output-cap` 状态条目），initialize 早于新建会话，
+   * 落一次会被新会话的默认值盖掉。`applyRoute` 在建会话 / 恢复会话后一并补落。
+   */
+  let outputCapWant: number | null = null
+
+  /**
    * initialize 给的 cwd，只用于**新建**会话。
    *
    * numa 的工作目录写在会话 jsonl 的 meta 里（`services/types.ts:191-195`），
@@ -802,9 +864,9 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   /**
    * 读 `initialize.maxTokens`：可选，给了就必须是正整数。
    *
-   * 规范 `types.ts:29-30`：「optional positive safe integer」。收下之后不生效
-   * （numa 没有按会话覆盖输出上限的旋钮），但**类型不能糊弄**——静默吞掉一个
-   * 负数，等于让客户端以为上限生效了。
+   * 规范 `types.ts:29-30`：「optional positive safe integer」。合法值由 {@link applyRoute}
+   * 落到会话上，成为这条会话每条请求的输出上限（与模型声明的上限取更小的那个）。
+   * 类型不能糊弄——静默吞掉一个负数，等于让客户端以为上限生效了。
    *
    * @param value - 原始值。
    * @returns 合法时原样返回；没给返回 null。
@@ -843,10 +905,11 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   }
 
   /**
-   * 把记下的路由意图落到**当前会话**上：先切模型，再切思考档位。
+   * 把记下的路由意图落到**当前会话**上：先切模型，再切思考档位，最后落输出上限。
    *
    * 顺序不能反：档位是按「当前模型声明了哪几档」判可用性的（`core/model-caps.ts:174`），
-   * 先切档位会拿旧模型的清单去判。
+   * 先切档位会拿旧模型的清单去判。上限放最后：前面任一步失败时不该留下「上限生效了、
+   * 模型没切过去」的半截状态。
    *
    * @param code - 落不下去时回哪个 JSON-RPC 错误码（initialize 里是参数错，建会话后是内部错）。
    * @param label - 报错前缀。
@@ -858,6 +921,8 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
         deps.llm.setModel(routeWant.provider, routeWant.model)
       }
       if (routeWant.effort !== null) deps.llm.setEffort(routeWant.effort, true)
+      // 客户端给了才动：没给 = 保持会话原有的上限（恢复会话时可能是上一次 initialize 设的）。
+      if (outputCapWant !== null) deps.llm.setOutputCap(outputCapWant)
     } catch (error) {
       throw new BridgeError(code, `${label}：${messageOf(error)}`)
     }
@@ -870,9 +935,9 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
    * provider / model / reasoningEffort 必须在这里落到真运行的那条路由上。只记不落实
    * 的后果很隐蔽——numa 的默认模型如果恰好同名，测试会一路绿灯，而模型其实没被指定。
    *
-   * `maxTokens` 收下但不生效：numa 没有「单次请求输出上限」这个旋钮，请求里的
-   * `maxTokens` 来自模型配置（`core/llm.ts:89` 由 `packages/llm/index.ts:127` 填），
-   * 没有能按会话覆盖它的服务口。README 的已知限制一节记了这一项。
+   * `maxTokens` 是**每条请求的输出上限**：合法值记下来，由 `applyRoute` 落到会话
+   * （initialize 落一次、新建 / 恢复会话后再落一次），请求组装时由 `ctx.llm.route()`
+   * 与模型自己声明的上限取最小值。
    */
   const applyInitializeParams = (params: unknown): void => {
     const source = readParams(params)
@@ -888,7 +953,9 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     // 只有明确的 true 才算能力声明；缺省、false、字符串 'true' 都不接管。
     sessionCwd = readCwd(source.cwd)
     const effort = readEffort(source.reasoningEffort)
-    readMaxTokens(source.maxTokens)
+    // 没给就是 null（不碰会话已有的上限）。先校验、后记下：中途任何一步失败都不该
+    // 留下「上限要改」这个半截意图，否则下一次不带 maxTokens 的 initialize 会误用它。
+    const capWant = readMaxTokens(source.maxTokens)
 
     // approvalRequests 只有明确的 true 才接管；但**类型**必须是对的，写 "yes"
     // 这种糊弄值要当场报错，不能静默当 false（那样调用方以为开了审批桥）。
@@ -949,6 +1016,7 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
       )
     }
     routeWant = { provider, model, effort }
+    outputCapWant = capWant
     applyRoute(INVALID_PARAMS, 'initialize 指定的路由落不了地')
     initialized = true
     // 排障用的一行，只走 stderr：stdout 混进日志，SDK 那边整帧解析就失败了。
@@ -1008,12 +1076,23 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     try {
       await deps.session.open(undefined, sessionCwd ?? undefined)
       deps.sessions.bind(sessionId, deps.session.current().filePath)
+      // 落盘一份：resume 可能发生在另一个进程（SDK 客户端重启），只认内存映射就恢复不了。
+      deps.sessionStore?.remember(sessionId, deps.session.current().filePath)
       applyRoute(INTERNAL_ERROR, 'initialize 指定的路由在新建会话上落不了地')
       routeApplied = true
     } finally {
       creatingSessions.delete(sessionId)
     }
   }
+
+  /**
+   * 最近一次看到的会话运行状态（`dsc/agent-status` 的 state）。
+   *
+   * 只作 `session/wait` 的**辅助信号**：真正的判据是 `ctx.agent.isRunning(会话路径)`
+   * （由跑回合的那一方维护）。这里留一份是因为状态事件可能比 `isRunning` 早一拍，
+   * `working` / `awaiting-approval` 时不该把「还在跑」误判成空闲。
+   */
+  let lastStatus: AgentStatusLike['state'] | null = null
 
   /**
    * 投递一条输入。
@@ -1090,45 +1169,97 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     return parts.reverse().join('\n\n')
   }
 
-  /** 还挂着的 `session/wait`，一条一个 id、一个定时器。 */
+  /** 还挂着的 `session/wait`：一条一个 id、一串轮询定时器、一个绝对截止时间。 */
   const pendingWaits: PendingWait[] = []
 
+  /** 在跑时多久看一次（毫秒）：够快让客户端收工，又不会空转 CPU。 */
+  const WAIT_POLL_MS = 150
+
   /**
-   * 这条会话上挂着的等待全部回 `{}`。
+   * 看到「不在跑」之后先静置多久再复看一次（毫秒）。
    *
-   * 多个 wait 同时挂时各自回各自的 id：客户端可能对同一条会话同时等「本轮结束」
-   * 与「整条会话空闲」，两个请求的 id 不同，必须分别应答。
+   * 只用来盖住「投递刚返回、循环还没起来」那一瞬；**正确性由 `isRunning` 承担**，
+   * 这里不承担判断。所以它短到用户无感，又不至于把一拍空档当成收工。
    */
-  const settleWaits = (sessionId: string): void => {
-    for (let index = pendingWaits.length - 1; index >= 0; index -= 1) {
-      const waiter = pendingWaits[index]
-      if (waiter === undefined || waiter.sessionId !== sessionId) continue
-      pendingWaits.splice(index, 1)
-      if (waiter.timer !== null) clearTimeout(waiter.timer)
-      deps.replyResult(waiter.id, {})
-    }
+  const WAIT_SETTLE_MS = 200
+
+  /**
+   * 这条会话现在还在跑吗。
+   *
+   * 以 `ctx.agent.isRunning(会话路径)` 为准（由真正跑回合的那一方维护，投递合并、
+   * 一次投递多轮、多轮合一都不影响它）；再 OR 上最近一次状态事件里的 working /
+   * awaiting-approval，挡住「状态先到、isRunning 还没翻」的那一拍。
+   *
+   * @param sessionId - 客户端给的 DSH 会话 id。
+   * @returns 会话映射还在、并且确实在跑时 true。
+   */
+  const isSessionRunning = (sessionId: string): boolean => {
+    const path = deps.sessions.filePathFor(sessionId)
+    if (path === undefined) return false
+    if (lastStatus === 'working' || lastStatus === 'awaiting-approval') return true
+    return deps.agent.isRunning(path) === true
   }
 
-  /** 超时：摘掉一条等待并回错误（用 -32603，DSH 协议没有专门的超时码）。 */
-  const expireWait = (waiter: PendingWait): void => {
+  /** 收掉一条等待：从表里摘掉、清定时器，然后按成功 / 超时回帧。 */
+  const settleWait = (waiter: PendingWait, error?: string): void => {
     const at = pendingWaits.indexOf(waiter)
-    if (at < 0) return
-    pendingWaits.splice(at, 1)
-    if (waiter.timer !== null) clearTimeout(waiter.timer)
-    deps.replyError(
-      waiter.id,
-      INTERNAL_ERROR,
-      `session/wait 超时：${String(WAIT_TIMEOUT_MS / 60_000)} 分钟内没等到 turn-end 之后的 idle`,
-    )
+    if (at >= 0) pendingWaits.splice(at, 1)
+    if (waiter.timer !== null) {
+      clearTimeout(waiter.timer)
+      waiter.timer = null
+    }
+    if (error === undefined) deps.replyResult(waiter.id, {})
+    else deps.replyError(waiter.id, INTERNAL_ERROR, error)
   }
 
   /**
-   * 已经收到 turn-end、正在等 idle 的那条会话（jsonl 路径）。
+   * 轮询一条等待：在跑就隔一拍再看；不在跑就静置一下、复看仍不在跑才收工。
    *
-   * 一进程一会话，所以单个变量够用；用路径而不是 DSH id，是因为事件里给的本来就是
-   * 路径，少一次反向查表。
+   * 为什么轮询而不是继续听事件：`session/wait` 要回答「现在空闲了吗」，而「空闲」
+   * 由 `isRunning` 说了算——它变闲未必伴随一条新的 `idle` 事件（保留着收件箱时
+   * 根本没有 idle 那一拍）。轮询把「本来就闲」和「跑完变闲」收成同一条判定。
    */
-  let turnEndedPath: string | null = null
+  /** 安排下一次轮询；`confirming` = 这一拍是「不在跑」之后的静置复看。 */
+  const scheduleWait = (waiter: PendingWait, delay: number, confirming: boolean): void => {
+    waiter.timer = setTimeout(() => {
+      waiter.timer = null
+      pollWait(waiter, confirming)
+    }, delay)
+    // 不 unref 的话，一个挂着的 wait 会把进程的退出拖满超时时间。
+    waiter.timer.unref()
+  }
+
+  /**
+   * 轮询一条等待：在跑就隔一拍再看；不在跑就静置一下、复看仍不在跑才收工。
+   *
+   * 为什么轮询而不是继续听事件：`session/wait` 要回答「现在空闲了吗」，而「空闲」
+   * 由 `isRunning` 说了算——它变闲未必伴随一条新的 `idle` 事件（投递被合并进已有
+   * 一轮、或这一轮结束时收件箱里还排着下一轮，根本没有 idle 那一拍）。轮询把
+   * 「本来就闲」和「跑完变闲」收成同一条判定。
+   *
+   * @param confirming - 上一拍看到「不在跑」；这一拍若仍不在跑就收工。
+   */
+  const pollWait = (waiter: PendingWait, confirming = false): void => {
+    if (disposed || !pendingWaits.includes(waiter)) return
+    if (Date.now() >= waiter.deadline) {
+      settleWait(waiter, `session/wait 超时：${String(WAIT_TIMEOUT_MS / 60_000)} 分钟内会话一直没闲下来`)
+      return
+    }
+    // 会话还在 ctx.session.open() 里建：没有映射、也谈不上闲，隔一拍再看。
+    if (deps.sessions.filePathFor(waiter.sessionId) === undefined && creatingSessions.has(waiter.sessionId)) {
+      scheduleWait(waiter, WAIT_POLL_MS, false)
+      return
+    }
+    if (isSessionRunning(waiter.sessionId)) {
+      scheduleWait(waiter, WAIT_POLL_MS, false)
+      return
+    }
+    if (confirming) {
+      settleWait(waiter)
+      return
+    }
+    scheduleWait(waiter, WAIT_SETTLE_MS, true)
+  }
 
   /**
    * 还在等这一轮结束的那条命令（`session/query` 的 command 分支）。
@@ -1162,10 +1293,10 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   }
 
   /**
-   * `dsc/turn-end`：记下「这一轮结束了」；是命令引起的这一轮就补 `session.query.completed`。
+   * `dsc/turn-end`：是命令引起的这一轮就补 `session.query.completed`。
    *
-   * 只记这一件事还不够（目标续跑、插话会接着开下一轮），要等随后那条 `idle`
-   * 才算完；判定集中写在 `handleAgentStatus` 里（设计 §5.2）。
+   * `session/wait` 不再靠这个事件收口：投递可能被合并、一轮可能变多轮，事件与投递
+   * 不是一一对应。等待改由 `ctx.agent.isRunning` 轮询判定（见 `pollWait`）。
    *
    * **普通提示词不发 `session.query.completed`**：规范只把它定义给命令查询
    * （`dsh-sdk-protocol/src/types.ts:198-204`）。官方客户端 `run()` 也不靠它收尾——
@@ -1175,7 +1306,6 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   const handleTurnEnd = (reason: FinishReason, signal: TurnSignalLike): void => {
     const sessionId = boundSessionId(signal.sessionPath)
     if (sessionId === undefined) return
-    turnEndedPath = signal.sessionPath
     // 助手正文要赶在这一轮的各种收尾通知之前到客户端：先把差分冲出去。
     emitNewEntries()
     if (pendingCommandId !== null) {
@@ -1258,6 +1388,8 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   const handleAgentStatus = (payload: AgentStatusLike): void => {
     const sessionId = boundSessionId(payload.path)
     if (sessionId === undefined) return
+    // 记下这份状态：`session/wait` 要判「本来就空闲」。只记本会话，别的会话不影响判定。
+    lastStatus = payload.state
     // 助手正文先于 idle 到客户端：`run()` 收到 idle 就收工（client:662），这时还没到的
     // `assistant/message` 会被漏掉，`finalResponse` 就成了空串。所以 idle 之前冲一次差分。
     if (payload.state === 'idle') emitNewEntries()
@@ -1279,11 +1411,8 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
       return
     }
     if (payload.state !== 'idle') return
-    // 完成条件：这一轮已经 turn-end，紧接着同一个会话报 idle。只看 turn-end 会在
-    // 「续跑 / 插话还有下一轮」时提前放行，所以两件事缺一不可。
-    if (turnEndedPath !== payload.path) return
-    turnEndedPath = null
-    settleWaits(sessionId)
+    // 不在这里收 wait：等待由 `pollWait` 轮询 `isRunning` 收口（idle 可能根本不来，
+    // 比如投递被合并进已有的一轮、或这一轮结束时收件箱里还排着下一轮）。
   }
 
   /**
@@ -1498,8 +1627,8 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     lastEntryId = cursor
   }
 
-  // 五根订阅线：转录快照、turn-end、运行状态、快照变化（提问卡）、notice（命令文本）。
-  // dispose() 时必须逐条退订。
+  // 七根订阅线：转录快照、turn-end、运行状态、快照变化（提问卡）、notice（命令文本），
+  // 以及子代理的两条生命周期（started / finished）。dispose() 时必须逐条退订。
   const offTranscript = deps.transcript.subscribe(emitNewEntries)
   const offTurnEnd = deps.events.onTurnEnd(handleTurnEnd)
   const offAgentStatus = deps.events.onAgentStatus(handleAgentStatus)
@@ -1511,11 +1640,71 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   })
 
   /**
-   * `session/wait`：**不立刻回**，存下 id 与定时器，等「turn-end 之后的 idle」再回。
+   * numa 的会话 id（`meta.id`）→ 客户端那份不透明 `sessionId`。
    *
-   * 为什么不在这里 await：分发器不等处理方法（`handle` 同步返回），挂一个 30 分钟的
-   * Promise 也只是把状态藏在 Promise 里；显式记 `PendingWait` 更好排查——完成、超时、
-   * 卸载三条路径都能把同一个定时器摘干净。
+   * 为什么必须翻：官方客户端的 `subscribeSessionTree(sessionId)` 用**父会话 id** 判断
+   * 「这条子会话是不是我要的那棵树上的」（`dsh-sdk-client/lib/index.js` 的
+   * `recordSessionRelationship` / `isDescendantOf`）。`parentSessionId` 若直接给 numa 的
+   * uuid，客户端自己的 sessionId 永远对不上——通知收得到，会话树却挂不上。
+   *
+   * 为什么不看 `ctx.session.current()`：宿主可能已经切到别的会话，那一刻的「当前会话」
+   * 不一定是事件里那条。映射表存的是 `sessionId → filePath`，用 numa 的文件名（就是
+   * `meta.id`）反查最稳。一进程一会话，查不到（嵌套队友的父会话）就原样透传。
+   */
+  const clientSessionIdOf = (numaSessionId: string): string =>
+    deps.sessions.clientIdOf(numaSessionId) ?? numaSessionId
+
+  /**
+   * `subagent.started`：原样转发。载荷只有两个 id，协议要的就是这两个。
+   *
+   * `parentSessionId` 走 {@link clientSessionIdOf} 换成客户端 id；`childSessionId` 保持
+   * numa 的 `meta.id` 原样——那是客户端新认识的子会话，没有别名可用，也不该编一个。
+   * 不过滤会话：一进程一会话，子代理只会挂在这条会话下；载荷自带 parentSessionId，
+   * 客户端自己认树。复活路径不发这个事件（宿主侧保证），这里也不做去重。
+   */
+  const offSubagentStarted = deps.events.onSubagentStarted((payload) => {
+    if (disposed) return
+    deps.notify('subagent.started', {
+      parentSessionId: clientSessionIdOf(payload.parentSessionId),
+      childSessionId: payload.childSessionId,
+    })
+  })
+
+  /**
+   * `subagent.finished`：宿主事件是**纯文本**最后一段正文，协议要 ContentBlock 数组，
+   * 转换只在这里做一次。没产出正文时**省略**这个键（协议：没产出就不带，不是空数组）。
+   *
+   * `status` 直接用宿主 payload 的那一份：映射只留在 subagent 插件一处。桥若按
+   * `stopReason === 'completed'` 重算，将来官方 `maxTokensAsSuccess` 那种「把撞上限
+   * 也算成功」的口径变化会被桥覆盖成错的。
+   * `parentSessionId` 同样换成客户端 id，`agentId` / `childSessionId` 保持 numa id。
+   */
+  const offSubagentEnded = deps.events.onSubagentEnded((payload) => {
+    if (disposed) return
+    deps.notify('subagent.finished', {
+      provider: payload.provider,
+      agentId: payload.agentId,
+      parentSessionId: clientSessionIdOf(payload.parentSessionId),
+      childSessionId: payload.childSessionId,
+      status: payload.status,
+      stopReason: payload.stopReason,
+      ...(payload.lastAssistantMessage === undefined || payload.lastAssistantMessage === ''
+        ? {}
+        : { lastAssistantMessage: [{ type: 'text', text: payload.lastAssistantMessage }] }),
+    })
+  })
+
+  /**
+   * `session/wait`：等「root 保持空闲」再回 `{}`。
+   *
+   * 判据只有一条：`ctx.agent.isRunning(会话路径)`。它是跑回合的那一方维护的真信号，
+   * 所以「本来就闲」与「跑完变闲」走同一条判定，投递被合并、一次投递多轮都不影响。
+   * 每 150ms 看一次；看到「不在跑」后先静置 200ms 再复看，挡住「刚投递、循环还没起来」
+   * 那一瞬（只做防抖，正确性不靠它）。
+   *
+   * 为什么不在这里 await：分发器不等处理方法（`handle` 同步返回），挂一个 Promise
+   * 也只是把状态藏起来；显式记 `PendingWait` 更好排查——完成、超时、卸载三条路径
+   * 都能把同一串轮询定时器摘干净。
    */
   const handleWait: MethodHandler = (params, id) => {
     if (!initialized) {
@@ -1538,11 +1727,11 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
         `本进程只支持一条会话：已绑定 ${sole}，不能等 ${sessionId}（见设计 §7.1）`,
       )
     }
-    const waiter: PendingWait = { id, sessionId, timer: null }
-    waiter.timer = setTimeout(() => expireWait(waiter), WAIT_TIMEOUT_MS)
-    // 不 unref 的话，一个挂着的 wait 会把进程的退出拖满 30 分钟。
-    waiter.timer.unref()
+    // 已闲 / 在跑 / 正在建，全走同一条轮询：第一次检查后静置 200ms 复看，
+    // 两次都不在跑就回 {}；正在建的会话由 pollWait 继续等它建完。
+    const waiter: PendingWait = { id, sessionId, timer: null, deadline: Date.now() + WAIT_TIMEOUT_MS }
     pendingWaits.push(waiter)
+    pollWait(waiter)
   }
 
   /** 命令执行期间收下的 `dsc/notice`；执行前清空，执行后拼成结果文本。 */
@@ -1641,6 +1830,8 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
         if (head === 'pause' || head === 'resume' || head === 'clear') {
           const result = deps.goal.goalAction(head)
           if (!result.ok) throw new BridgeError(INTERNAL_ERROR, result.error ?? '目标操作失败')
+          // 不在这里再调 persist()：goalAction 内部已经写了一次会话日志（goal 插件），
+          // 再写一次会让一次 /goal clear 落两条相同的 payload:null。
           const label = head === 'pause' ? '已暂停' : head === 'resume' ? '已继续' : '已清空'
           return { text: noticeText(`目标：${label}`), deferred: false }
         }
@@ -1649,10 +1840,12 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
           if (objective === '') throw new BridgeError(INVALID_PARAMS, '/goal edit 后面要跟新的目标文本')
           const result = deps.goal.goals.editByUser({ objective })
           if (!result.ok) throw new BridgeError(INTERNAL_ERROR, result.error ?? '目标修改失败')
+          deps.goal.persist()
           return { text: `目标已改为：${result.snapshot?.objective ?? objective}`, deferred: false }
         }
         const result = deps.goal.goals.create(arg)
         if (!result.ok) throw new BridgeError(INTERNAL_ERROR, result.error ?? '目标建立失败')
+        deps.goal.persist()
         // numa 的 `/goal <目标>` 原生命令只建目标、不投首轮（`packages/goal/index.ts:293-299`），
         // 自动续跑只在 `dsc/turn-end` 触发。SDK 侧光建目标等于「没有任何模型活动」，
         // 所以这里把目标原文当普通提示词投一轮，让模型真的开始干。
@@ -1750,13 +1943,19 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     deps.replyResult(id, { messageId })
   }
 
-  /** `session/resume`：按映射表恢复会话；没有映射就报错，不猜路径。 */
+  /**
+   * `session/resume`：按映射恢复会话；本进程没绑过就查落盘映射（跨进程恢复）。
+   *
+   * 规范：resume 恢复的是**已持久化**的会话（`dsh-sdk-protocol/src/types.ts:118-122`、
+   * 协议 README:69），不是「本进程碰过的会话」。所以查的顺序是：内存映射 → 落盘映射。
+   * 落盘那条的路径必须真的还在；文件没了回 `-32602` 并说清，不猜一个路径去 open。
+   */
   const handleResume: MethodHandler = async (params, id) => {
     if (!initialized) {
       throw new BridgeError(NOT_INITIALIZED, '还没 initialize：客户端必须先完成握手再调 session/resume')
     }
     const sessionId = requireSessionId(params)
-    const filePath = deps.sessions.filePathFor(sessionId)
+    let filePath = deps.sessions.filePathFor(sessionId)
     if (filePath === undefined) {
       const sole = deps.sessions.soleSessionId()
       if (sole !== undefined) {
@@ -1765,10 +1964,22 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
           `本进程只支持一条会话：已绑定 ${sole}，不能恢复 ${sessionId}（见设计 §7.1）`,
         )
       }
-      throw new BridgeError(
-        INVALID_PARAMS,
-        `没有 sessionId=${sessionId} 的会话映射：本进程尚未建立过会话，请先 session/query`,
-      )
+      const persisted = deps.sessionStore?.lookup(sessionId)
+      if (persisted !== undefined && 'missing' in persisted) {
+        throw new BridgeError(
+          INVALID_PARAMS,
+          `sessionId=${sessionId} 的映射记着日志文件 ${persisted.missing}，但这条会话的日志文件已经不在了：请重新建一条会话，或恢复它的备份`,
+        )
+      }
+      if (persisted === undefined) {
+        throw new BridgeError(
+          INVALID_PARAMS,
+          `没有 sessionId=${sessionId} 的会话映射：本进程尚未建立过会话，请先 session/query`,
+        )
+      }
+      filePath = persisted.filePath
+      // 内存里补上：之后的 wait / query 都按「已绑定这条会话」走。
+      deps.sessions.bind(sessionId, filePath)
     }
     await deps.session.open(filePath)
     // 规范：resume 用 initialize 时选定的模型路由（同时保留会话自己的 origin 与目录）。
@@ -1880,7 +2091,7 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     },
 
     /**
-     * 退订四根事件线、撤掉所有还挂着的等待定时器。
+     * 退订七根事件线、撤掉所有还挂着的等待定时器。
      *
      * 挂着的 wait 不逐条回错误：调到这里通常整条连接正要关（插件卸载 / 进程退出），
      * 回出去的帧没人收；客户端会看到 EOF，本来就要按「失败」处理。还挂着的反向请求
@@ -1895,13 +2106,15 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
       offAgentStatus()
       offChanged()
       offNotice()
+      offSubagentStarted()
+      offSubagentEnded()
       for (const waiter of pendingWaits.splice(0)) {
         if (waiter.timer !== null) clearTimeout(waiter.timer)
       }
       for (const poll of questionPolls) clearInterval(poll)
       questionPolls.clear()
       noticeBuffer = []
-      turnEndedPath = null
+      lastStatus = null
       pendingCommandId = null
       approvalCardId = null
       questionCardId = null

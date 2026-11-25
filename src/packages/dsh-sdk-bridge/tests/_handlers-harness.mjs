@@ -122,14 +122,24 @@ export function createFakeDeps(createSessionMap, options = {}) {
    */
   const modelCalls = []
   const effortCalls = []
+  const outputCapCalls = []
   const modeCalls = []
   const presetCalls = []
   const goalActions = []
   const goalCreates = []
   const goalEdits = []
+  const goalPersists = []
   const openedArgs = []
   /** 投递记录：`{ text, images, sessionId }`（验命令有没有把正文投出去）。 */
   const followups = []
+  /** `agent.isRunning()` 的调用记录（路径）。 */
+  const isRunningCalls = []
+  /**
+   * 假 `agent.isRunning` 的返回值：`session/wait` 的唯一判据。
+   *
+   * 默认 false（空闲）；用例要模拟「在跑」就 `setAgentRunning(true)`，跑完再置回 false。
+   */
+  let agentRunning = options.agentRunning ?? false
   /** `compact.run()` 被调的次数。 */
   let compactRuns = 0
 
@@ -138,6 +148,8 @@ export function createFakeDeps(createSessionMap, options = {}) {
   const changedListeners = []
   const noticeListeners = []
   const transcriptListeners = []
+  const subagentStartedListeners = []
+  const subagentEndedListeners = []
 
   let entries = options.entries ?? []
   let approvalCard = null
@@ -218,6 +230,11 @@ export function createFakeDeps(createSessionMap, options = {}) {
           broadcast(turnEndListeners, 'completed', { sessionId: metaId, sessionPath })
         }
       },
+      /** `session/wait` 唯一依据：按用例摆好的 `agentRunning` 返回。 */
+      isRunning(filePath) {
+        isRunningCalls.push(filePath)
+        return typeof agentRunning === 'function' ? agentRunning(filePath) : agentRunning
+      },
     },
     /** `ctx.session`：`current()` 是投递与读 cwd 的唯一来源；`open` 记下参数。 */
     session: {
@@ -253,6 +270,9 @@ export function createFakeDeps(createSessionMap, options = {}) {
       setEffort(effort, quiet) {
         effortCalls.push({ effort, quiet })
         if (llmState.effortError !== null) throw new Error(llmState.effortError)
+      },
+      setOutputCap(maxTokens) {
+        outputCapCalls.push(maxTokens)
       },
     },
     /** `ctx.mode`：`/plan` 切档位；`setMode` 与真插件一样发一句 notice。 */
@@ -310,8 +330,16 @@ export function createFakeDeps(createSessionMap, options = {}) {
       goalAction(action) {
         goalActions.push(action)
         if (goalState.actionError !== null) return { ok: false, error: goalState.actionError }
+        // 与真插件一致：清空之后快照是 null（`persist()` 要能把这条 null 写回日志）。
+        if (action === 'clear') goalState.snapshot = null
+        // 也与真插件一致：goalAction 内部自己落一次盘。桥**不该**再调一次 persist()，
+        // 否则一次 /goal clear 会写出两条相同的 payload:null（假件替真插件记这本账）。
+        goalPersists.push(goalState.snapshot)
         broadcast(noticeListeners, `目标：${action === 'pause' ? '已暂停' : action === 'resume' ? '已继续' : '已清空'}`)
         return { ok: true }
+      },
+      persist() {
+        goalPersists.push(goalState.snapshot)
       },
     },
     /** `ctx.transcript`：快照由用例用 `setEntries` 摆好，`touchTranscript()` 触发回调。 */
@@ -344,6 +372,8 @@ export function createFakeDeps(createSessionMap, options = {}) {
       onAgentStatus: subscription(agentStatusListeners),
       onChanged: subscription(changedListeners),
       onNotice: subscription(noticeListeners),
+      onSubagentStarted: subscription(subagentStartedListeners),
+      onSubagentEnded: subscription(subagentEndedListeners),
     },
     sessions,
     replyResult(id, result) {
@@ -385,13 +415,20 @@ export function createFakeDeps(createSessionMap, options = {}) {
     questionAnswers,
     modelCalls,
     effortCalls,
+    outputCapCalls,
     modeCalls,
     presetCalls,
     goalActions,
     goalCreates,
     goalEdits,
+    goalPersists,
     openedArgs,
     followups,
+    isRunningCalls,
+    /** 摆 `agent.isRunning()` 的返回值（true = 会话在跑回合）。 */
+    setAgentRunning(next) {
+      agentRunning = next
+    },
     /** `compact.run()` 被调了几次。 */
     compactRunCount: () => compactRuns,
     setApprovalCard(card) {
@@ -448,6 +485,14 @@ export function createFakeDeps(createSessionMap, options = {}) {
     },
     emitChanged() {
       broadcast(changedListeners)
+    },
+    /** 发一条「新派了子代理」的宿主事件（验 `subagent.started` 的帧形状）。 */
+    emitSubagentStarted(payload) {
+      broadcast(subagentStartedListeners, payload)
+    },
+    /** 发一条「子代理 run 结束」的宿主事件（验 `subagent.finished` 的帧形状）。 */
+    emitSubagentEnded(payload) {
+      broadcast(subagentEndedListeners, payload)
     },
     /** 结算第 index 条反向请求（按请求顺序）。 */
     resolveRequest(index, value) {

@@ -5,21 +5,21 @@
  * SDK 能 `spawn` 这个进程、按 JSON-RPC 收发（设计见 `docs/dsh-sdk-bridge-design.md`）。
  *
  * **本批只做插件装配**：登记 `interactive`、建传输层（`protocol.ts`）、建方法分发
- * （`handlers.ts`）、返回清理函数。协议行为全在另外三个文件里：
+ * （`handlers.ts`）、返回清理函数。协议行为全在另外四个文件里：
  *
  *   - `protocol.ts`：stdin 分行、stdout 发帧、退出前冲干净；不认方法名；
  *   - `handlers.ts`：`initialize` / `shutdown` / `session/query` / `session/prompt` /
  *     `session/resume` / `session/wait` / 工作目录只读、未知方法的 `-32601`，以及
- *     `session.status` / `session.event` / `session.query.completed` 三条通知；
- *   - `session-map.ts`：DSH `sessionId` → 会话 jsonl 路径与 messageId 的映射。
+ *     `session.status` / `session.event` / `session.query.completed` / `subagent.*` 通知；
+ *   - `session-map.ts`：DSH `sessionId` → 会话 jsonl 路径与 messageId 的映射；
+ *   - `session-store.ts`：映射落盘到 `$DSC_HOME/sdk-sessions.json`，resume 跨进程可用。
  *
  * 为什么先登记 `interactive` 而不是留到协议写完：审批插件在挂载时就要判这一位
  * （`src/packages/approval/index.ts:838-840`），骨架阶段不登记，装配出来就是一个
  * 「所有需要审批的工具都被静默拒掉」的进程，冒烟测试会先撞这个坑。
  *
- * 仍未实现（见 README「已知限制」）：`subagent.started` / `subagent.finished`（numa 没有
- * 父会话、provider、停止原因这三个信号）、`initialize.maxTokens`（numa 没有按会话覆盖
- * 输出上限的旋钮）、`session/working-directory/set` 的换目录分支（目录是会话数据）。
+ * 仍未实现（见 README「已知限制」）：`session/working-directory/set` 的换目录分支
+ * （目录是会话数据）。
  *
  * @module pneuma/dsh-sdk-bridge
  */
@@ -28,6 +28,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createHandlers } from './handlers.js'
 import { createTransport } from './protocol.js'
 import { createSessionMap } from './session-map.js'
+import { createSessionStore } from './session-store.js'
 
 /** 行身份：与 `cordis.patch.yml` 的 `id`、`package.json` 的包名三处一致。 */
 export const name = 'dsh-sdk-bridge'
@@ -115,14 +116,20 @@ export function apply(ctx: Context): () => void {
     permissionPresets: ctx.permissionPresets,
     goal: ctx.goal,
     sessions,
-    // 事件不是服务，不进 inject：按用得着的四个事件名各包一层，handler 那边只认识
-    // 「一轮结束」「状态变了」「快照变了」「有人说了一句话」这四件事，订阅细节
-    // （cordis 的 on 返回 disposer）留在本文件。
+    // 绑定落盘：resume 可能发生在另一个进程（SDK 客户端重启），只认内存映射就恢复不了。
+    sessionStore: createSessionStore(),
+    // 事件不是服务，不进 inject：按用得着的六个事件名各包一层，handler 那边只认识
+    // 「一轮结束」「状态变了」「快照变了」「有人说了一句话」「子代理开跑 / 收工」这几件事，
+    // 订阅细节（cordis 的 on 返回 disposer）留在本文件。
     events: {
       onTurnEnd: (listener) => ctx.on('dsc/turn-end', listener),
       onAgentStatus: (listener) => ctx.on('dsc/agent-status', listener),
       onChanged: (listener) => ctx.on('dsc/changed', listener),
       onNotice: (listener) => ctx.on('dsc/notice', listener),
+      // 子代理的两条生命周期（subagent 插件 emit，0.9.1）：字段口径见 `services/types.ts`
+      // 的 `dsc/subagent-started` / `dsc/subagent-ended`。这里只原样转交，不做过滤。
+      onSubagentStarted: (listener) => ctx.on('dsc/subagent-started', listener),
+      onSubagentEnded: (listener) => ctx.on('dsc/subagent-ended', listener),
     },
     replyResult: transport.replyResult,
     replyError: transport.replyError,

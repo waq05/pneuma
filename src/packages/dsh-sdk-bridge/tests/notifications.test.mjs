@@ -11,7 +11,8 @@
  *      不代表这个客户端等的那一轮结束；
  *   3. `session.event` 是快照差分：同一份快照只发一次新条目，重复通知不重发，
  *      新条目 id 更大时追加；id 回落（换会话 / 恢复时 clear）只压基线不发；
- *   4. `session/wait` 只收到 `turn-end` 不回复，紧接着同一个会话的 `idle` 才回 `{}`；
+ *   4. `session/wait` 以 `agent.isRunning()` 为准：已闲置立刻回 `{}`；在跑（即使状态是
+ *      idle）就等它收；两条提示被合并进同一轮、只来一个 `turn-end` 也不影响收口；
  *   5. `session.query.completed` 只属于命令查询：命令引出模型活动就等这一轮 turn-end，
  *      纯状态命令在应答后立刻发；普通提示词的 turn-end 一条都不发；
  *   6. `session.event` 的两种形状：投递后先发入队回执 `agent/inbox/spliced`（id 与
@@ -227,10 +228,13 @@ console.log('\n[3] session.event：同一份快照只发一次新条目')
   }
 }
 
-// ── 4. session/wait：turn-end 之后紧接 idle 才回 ─────────────────────────────
+// ── 4. session/wait：问 isRunning，已闲立刻回；在跑就等它收 ────────────────
 
-console.log('\n[4] session/wait：只收到 turn-end 不回复，紧随其后的 idle 才回 {}')
+console.log('\n[4] session/wait：isRunning=false 立刻回 {}；在跑（即使状态 idle）就等')
 {
+  /** 等轮询跑几拍。 */
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
   const h = createFakeDeps(createSessionMap)
   const handlers = createHandlers(h.deps)
   try {
@@ -238,43 +242,76 @@ console.log('\n[4] session/wait：只收到 turn-end 不回复，紧随其后的
     handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model' }, 0)
     /** 只看某个 wait 请求 id 的回复（initialize 自己也会回一条，不能数总数）。 */
     const repliesOf = (requestId) => h.replies.filter((item) => item.id === requestId)
+
+    // 本来就空闲（isRunning=false）：静置复看后立刻回 {}。
+    handlers.handle('session/wait', { sessionId: 's1' }, 6)
+    await sleep(450)
+    check(
+      '本来就空闲的会话立刻回 {}',
+      repliesOf(6).length === 1 && isEmptyObject(repliesOf(6)[0]?.result),
+      clip(JSON.stringify({ replies: h.replies, errors: h.errors, running: h.isRunningCalls })),
+    )
+    check(
+      'isRunning 是按会话 jsonl 路径问的',
+      h.isRunningCalls.at(-1) === '/fake/session-s1.jsonl',
+      clip(JSON.stringify(h.isRunningCalls)),
+    )
+
+    // 在跑：isRunning=true；状态就算报 idle 也不许收工。
+    h.setAgentRunning(true)
+    h.emitAgentStatus({ state: 'idle' })
     handlers.handle('session/wait', { sessionId: 's1' }, 7)
-    await flush()
-    check('session/wait 不立刻回复', repliesOf(7).length === 0 && h.errors.length === 0, clip(JSON.stringify({ replies: h.replies, errors: h.errors })))
+    await sleep(500)
+    check(
+      'isRunning=true 时即使状态是 idle 也不回',
+      repliesOf(7).length === 0 && h.errors.length === 0,
+      clip(JSON.stringify({ replies: h.replies, errors: h.errors })),
+    )
 
-    // 没 turn-end 的 idle 不算完成（客户端可能同时等「本轮结束」与「整条会话空闲」）。
-    h.emitAgentStatus({ state: 'idle' })
-    await flush()
-    check('没有 turn-end 的 idle 不回复', repliesOf(7).length === 0, clip(JSON.stringify(h.replies)))
+    // 跑完变闲：isRunning 翻 false 之后回 {}。
+    h.setAgentRunning(false)
+    await sleep(650)
+    check('跑完变闲后回 {}', repliesOf(7).length === 1 && isEmptyObject(repliesOf(7)[0]?.result), clip(JSON.stringify(repliesOf(7))))
 
-    h.emitTurnEnd('completed')
-    await flush()
-    check('只收到 turn-end 也不回复', repliesOf(7).length === 0, clip(JSON.stringify(h.replies)))
-
-    h.emitAgentStatus({ state: 'idle' })
-    await flush()
-    check('紧随同一个会话的 idle 才回 {}', repliesOf(7).length === 1, `实际 ${String(repliesOf(7).length)} 条回复`)
-    check('回复用的是客户端给的请求 id', repliesOf(7)[0]?.id === 7, clip(JSON.stringify(repliesOf(7)[0])))
-    check('回复结果就是空对象 {}', isEmptyObject(repliesOf(7)[0]?.result), clip(JSON.stringify(repliesOf(7)[0])))
-
-    h.emitAgentStatus({ state: 'idle' })
-    await flush()
-    check('同一条 wait 只回一次（不会被第二次 idle 再回一遍）', repliesOf(7).length === 1, `实际 ${String(repliesOf(7).length)} 条回复`)
-
-    // 另一条 wait：别人的 turn-end 不算，自己的才算。
+    // 辅助信号：状态报 working 时，即使 isRunning 还是 false 也不收工。
+    h.emitAgentStatus({ state: 'working' })
     handlers.handle('session/wait', { sessionId: 's1' }, 8)
-    await flush()
-    h.emitTurnEnd('completed', { sessionPath: '/fake/other-agent.jsonl' })
+    await sleep(500)
+    check('状态是 working 时也不回（状态先于 isRunning 的那一拍）', repliesOf(8).length === 0, clip(JSON.stringify(h.replies)))
     h.emitAgentStatus({ state: 'idle' })
-    await flush()
-    check('别的会话的 turn-end 不让本会话的 wait 提前完成', repliesOf(8).length === 0, clip(JSON.stringify(h.replies)))
-
-    h.emitTurnEnd('aborted')
-    h.emitAgentStatus({ state: 'idle' })
-    await flush()
-    check('本会话 turn-end + idle 后第二条 wait 也回', repliesOf(8).length === 1 && repliesOf(8)[0]?.id === 8, clip(JSON.stringify(repliesOf(8))))
+    await sleep(650)
+    check('状态回到 idle 后回 {}', repliesOf(8).length === 1 && isEmptyObject(repliesOf(8)[0]?.result), clip(JSON.stringify(repliesOf(8))))
   } finally {
     handlers.dispose()
+  }
+
+  // 两条提示被合并进同一轮、只来一个 turn-end：旧「投递数」实现会永远差 1 挂住。
+  const merged = createFakeDeps(createSessionMap)
+  const mergedHandlers = createHandlers(merged.deps)
+  try {
+    mergedHandlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model' }, 0)
+    const repliesOf = (requestId) => merged.replies.filter((item) => item.id === requestId)
+    merged.setAgentRunning(true)
+    mergedHandlers.handle('session/prompt', { sessionId: 's1', contentBlocks: [{ type: 'text', text: '第一条' }] }, 10)
+    await flush()
+    mergedHandlers.handle('session/prompt', { sessionId: 's1', contentBlocks: [{ type: 'text', text: '第二条' }] }, 11)
+    await flush()
+    mergedHandlers.handle('session/wait', { sessionId: 's1' }, 12)
+    await sleep(300)
+    check('两条提示都投出去后 wait 不急着回', repliesOf(12).length === 0, clip(JSON.stringify(merged.replies)))
+    // 只来一个 turn-end（合并进同一轮），isRunning 仍为 true：wait 继续等。
+    merged.emitTurnEnd('completed')
+    await sleep(350)
+    check('只来一个 turn-end 也不误判空闲', repliesOf(12).length === 0, clip(JSON.stringify(merged.replies)))
+    merged.setAgentRunning(false)
+    await sleep(650)
+    check(
+      '两条提示合并成一轮（只报一次 turn-end）也能回到 {}',
+      repliesOf(12).length === 1 && isEmptyObject(repliesOf(12)[0]?.result),
+      clip(JSON.stringify(merged.replies)),
+    )
+  } finally {
+    mergedHandlers.dispose()
   }
 }
 

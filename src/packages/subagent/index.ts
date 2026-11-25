@@ -462,6 +462,20 @@ export const subagentPlugin: Plugin.Object = {
         teammate.state = 'failed'
         teammate.error = error
       }
+      // DSH SDK 的 `subagent.finished`（0.9.1）：一次 run 结束就发，字段按协议填全。
+      //   - `provider` 固定 'spawn'：numa 的队友是「新建一条不继承父上下文的子会话」；
+      //   - `agentId` 对本地 run 就等于 childSessionId（协议 `types.ts:178-180`）；
+      //   - `stopReason` 原样透传：settle 的三档恰好都是 `SubagentStopReasonMap` 的成员；
+      //   - 没有正文时**省略** `lastAssistantMessage`（协议：没产出就不带这个键）。
+      ctx.emit('dsc/subagent-ended', {
+        provider: 'spawn',
+        agentId: teammate.session.meta.id,
+        parentSessionId: teammate.parentSession.meta.id,
+        childSessionId: teammate.session.meta.id,
+        status: reason === 'completed' ? 'ok' : 'error',
+        stopReason: reason,
+        ...(teammate.lastText === '' ? {} : { lastAssistantMessage: teammate.lastText }),
+      })
       remember(teammate)
       // T21：队友状态进了快照的跨会话状态面，动一下要跟着失效
       ctx.transcript.touch()
@@ -765,7 +779,9 @@ export const subagentPlugin: Plugin.Object = {
             const at = teammate.badge.model.indexOf('/')
             const provider = at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
             const modelId = at > 0 ? teammate.badge.model.slice(at + 1) : ''
-            return ctx.llm.routeTo(provider, modelId, teammate.badge.effort ?? 'default')
+            // 最后一项传派它的会话：工牌指定模型时也要继承 SDK 设的输出上限
+            // （协议：caps each SDK-created agent and its in-process descendants）。
+            return ctx.llm.routeTo(provider, modelId, teammate.badge.effort ?? 'default', teammate.parentSession)
           },
           // 子代理的 deps 没有 rewrite（主会话的 env-facts 投影对子代理不生效），
           // 又没有尾部快照那条路，所以环境/模型事实直接写进它自己的系统提示词。
@@ -965,7 +981,7 @@ ${teammate.badge.approval === 'forbid' ? '你不能向用户请求授权：需�
         writeFileSync(file, [meta, ...input.seed].join('\n') + '\n', 'utf8')
         session = Session.load(file, true)
       }
-      return makeTeammate({
+      const teammate = makeTeammate({
         name: input.name,
         role: input.role.name,
         prompt: input.role.prompt,
@@ -990,6 +1006,14 @@ ${teammate.badge.approval === 'forbid' ? '你不能向用户请求授权：需�
         state: 'working',
         announce: true,
       })
+      // DSH SDK 的 `subagent.started`（0.9.1）：只在**新派**这一刻发。
+      // 复活路径（reviveTeammate）加载的是同一条已存在的会话，那里不能再发——
+      // 否则客户端按 { parentSessionId, childSessionId } 建树时会把同一个子节点挂两遍。
+      ctx.emit('dsc/subagent-started', {
+        parentSessionId: input.parentSession.meta.id,
+        childSessionId: session.meta.id,
+      })
+      return teammate
     }
 
     /**

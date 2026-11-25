@@ -25,6 +25,7 @@ mkdirSync(process.env.DSC_HOME, { recursive: true })
 const pkg = JSON.parse(read('../package.json'))
 const mod = await import('../../../../lib/packages/subagent/index.js')
 const roles = await import('../../../../lib/packages/subagent/agent-roles.js')
+const { Session } = await import('../../../../lib/core/session.js')
 
 // 假 ctx：apply 只用这几个面；effect 真跑回调、把返回的 disposer 收下，
 // 否则 syncTools 里的注册根本不会发生，断言无从谈起。
@@ -240,6 +241,258 @@ test('subagent 工具：父会话查不到就报错，查得到就按那条会�
   const listed = await tool.run({ action: 'list' }, runCtx)
   assert.match(listed, /本会话没有在队或收工的队友/, '查得到就按那条会话报名单')
   passed += 1
+})
+
+// ── 子代理生命周期事件（0.9.1，DSH SDK 的 subagent.started / subagent.finished）────
+
+/**
+ * 一个能真跑一轮「派活」的假 ctx：会话是真的（`Session.create` 写到临时 DSC_HOME），
+ * 模型流是假的（一句话交结论），其余服务只要够 apply 与 MiniAgent 用。
+ *
+ * 为什么要真的会话：这两条事件要用 `session.meta.id` 当子会话 id，且 revive 路径要
+ * 从磁盘读回同一条会话——造假对象验不到这两点。
+ */
+function liveContext(parentSession) {
+  const captured = { tools: [], prompts: [], sections: undefined, provided: {}, emitted: [], opened: [], routeToCalls: [] }
+  const route = {
+    api: 'openai-completions',
+    baseUrl: 'http://example.invalid',
+    apiKey: 'test-key',
+    model: 'fake-model',
+    maxTokens: 500,
+  }
+  const ctx = {
+    session: {
+      current: () => parentSession,
+      open: async (filePath) => {
+        captured.opened.push(filePath)
+      },
+    },
+    tools: {
+      register: (entry) => {
+        captured.tools.push(entry)
+        return () => {}
+      },
+      list: () => captured.tools,
+    },
+    prompt: {
+      register: (id, render) => {
+        captured.prompts.push({ id, render })
+        return () => {}
+      },
+    },
+    settings: {
+      about: () => ({ home: process.env.DSC_HOME }),
+      registerSection: (spec) => {
+        captured.sections = spec
+        return () => {}
+      },
+    },
+    provide: (name, service) => {
+      captured.provided[name] = service
+    },
+    effect: (execute) => {
+      const off = execute()
+      return typeof off === 'function' ? off : () => {}
+    },
+    emit: (name, payload) => {
+      captured.emitted.push({ name, payload })
+    },
+    transcript: { touch: () => {}, emit: () => {}, system: () => {} },
+    llm: {
+      model: 'fake-model',
+      routeForSession: () => route,
+      // 记下第 4 项：工牌指定模型时要带父会话，输出上限才继承得到。
+      routeTo: (provider, model, effort, session) => {
+        captured.routeToCalls.push({ provider, model, effort, session })
+        return route
+      },
+      // 子代理第一轮就交正文、不调工具：MiniAgent 会走「message → turn/end」，
+      // settle 于是带着 lastText 发 finished。
+      stream: async () => ({ text: '做完了，证据在 README.md:1', toolCalls: [], finishReason: 'completed', usage: null }),
+    },
+    approval: {},
+    guards: {
+      register: () => () => {},
+      registerSessionResolver: () => () => {},
+      gate: () => ({ action: 'defer' }),
+      observe: () => {},
+    },
+    agent: {
+      sessionById: (id) => (id === parentSession.meta.id ? parentSession : undefined),
+      attach: () => {},
+      detach: () => {},
+      hasAgent: () => false,
+      followup: () => {},
+    },
+    get: () => undefined,
+  }
+  return { ctx, captured }
+}
+
+/** 轮询等待一个条件成立（异步回合不会在 `tool.run` 返回前结束）。 */
+async function waitFor(predicate, label, timeoutMs = 8000) {
+  const startedAt = Date.now()
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error(`等不到${label}（${String(timeoutMs)}ms）`)
+    await new Promise((done) => setTimeout(done, 20))
+  }
+}
+
+/**
+ * 等文件里出现某个片段。
+ *
+ * 为什么需要：会话日志用 `createWriteStream` 异步落盘，`subagent-ended` 发出时 meta 行
+ * 可能还在缓冲区里；这时另一个实例去 `Session.load`（复活路径）会读不到 `origin:subagent`，
+ * 被判成「不是队友记录」而复活失败。真实使用里隔了人点开那一行的时延，测试里必须显式等。
+ */
+async function waitForFile(file, needle, timeoutMs = 3000) {
+  const startedAt = Date.now()
+  for (;;) {
+    try {
+      if (readFileSync(file, 'utf8').includes(needle)) return
+    } catch {
+      // 文件还没建出来：下一拍再试。
+    }
+    if (Date.now() - startedAt > timeoutMs) throw new Error(`等不到 ${file} 里出现 ${needle}`)
+    await new Promise((done) => setTimeout(done, 20))
+  }
+}
+
+test('spawn 发 subagent-started，settle 发 subagent-ended（字段按协议）', async () => {
+  const parent = Session.create(home)
+  try {
+    const { ctx, captured } = liveContext(parent)
+    mod.subagentPlugin.apply(ctx)
+    const tool = captured.tools.find((entry) => entry.name === 'subagent')
+    assert.notEqual(tool, undefined, 'subagent 工具必须注册')
+
+    const runCtx = {
+      cwd: home,
+      sessionId: parent.meta.id,
+      sessionPath: parent.filePath,
+      signal: new AbortController().signal,
+    }
+    const reply = await tool.run(
+      { action: 'spawn', role: 'explorer', task: '读一下 README，回报它的结构', context: 'fresh', background: true, name: 'probe' },
+      runCtx,
+    )
+    assert.match(reply, /已派给 probe/, `派活应答：${reply}`)
+
+    const started = captured.emitted.filter((entry) => entry.name === 'dsc/subagent-started')
+    assert.equal(started.length, 1, '新派一条会话只发一次 started')
+    const childId = started[0].payload.childSessionId
+    assert.equal(started[0].payload.parentSessionId, parent.meta.id, 'parentSessionId 是派活的那条会话')
+    assert.notEqual(childId, parent.meta.id, 'childSessionId 是新建的子会话，不是父会话')
+
+    await waitFor(
+      () => captured.emitted.some((entry) => entry.name === 'dsc/subagent-ended'),
+      'subagent-ended',
+    )
+    const ended = captured.emitted.filter((entry) => entry.name === 'dsc/subagent-ended')
+    assert.equal(ended.length, 1, '一次 run 只发一条 ended')
+    const payload = ended[0].payload
+    assert.equal(payload.provider, 'spawn', 'numa 的队友是 spawn 后端')
+    assert.equal(payload.agentId, childId, '本地 run 的 agentId 等于 childSessionId')
+    assert.equal(payload.childSessionId, childId)
+    assert.equal(payload.parentSessionId, parent.meta.id)
+    assert.equal(payload.stopReason, 'completed')
+    assert.equal(payload.status, 'ok', 'completed → ok')
+    assert.equal(payload.lastAssistantMessage, '做完了，证据在 README.md:1', '最后一段正文原样带出')
+    passed += 1
+  } finally {
+    parent.close()
+  }
+})
+
+test('工牌指定模型时 routeTo 带上父会话（继承 SDK 的输出上限）', async () => {
+  const parent = Session.create(home)
+  try {
+    const { ctx, captured } = liveContext(parent)
+    // defaultModel 让 explorer 的工牌也带模型，于是走 routeTo 分支（不是 routeForSession）。
+    mod.subagentPlugin.apply(ctx, { defaultModel: 'fake-route/fake-model' })
+    const tool = captured.tools.find((entry) => entry.name === 'subagent')
+    const runCtx = {
+      cwd: home,
+      sessionId: parent.meta.id,
+      sessionPath: parent.filePath,
+      signal: new AbortController().signal,
+    }
+    const reply = await tool.run(
+      { action: 'spawn', role: 'explorer', task: '读一下 README，回报它的结构', context: 'fresh', background: true, name: 'routed-1' },
+      runCtx,
+    )
+    assert.match(reply, /已派给 routed-1/, `派活应答：${reply}`)
+    await waitFor(() => captured.routeToCalls.length > 0, 'routeTo 调用')
+
+    const call = captured.routeToCalls.at(-1)
+    assert.equal(call.provider, 'fake-route', '工牌模型按端点/模型拆开传给 routeTo')
+    assert.equal(call.model, 'fake-model')
+    assert.equal(call.session, parent, '第 4 项必须传派它的会话：routeTo 据此叠 SDK 的输出上限')
+    // 等这一轮真的收工，别把异步回合留到下一个用例的时序里。
+    await waitFor(
+      () => captured.emitted.some((entry) => entry.name === 'dsc/subagent-ended'),
+      'routed-1 收工',
+    )
+    passed += 1
+  } finally {
+    parent.close()
+  }
+})
+
+test('复活已收工的队友不发 subagent-started（同一会话不能挂两遍）', async () => {
+  const parent = Session.create(home)
+  try {
+    // 第一个实例：真派一个队友，名册与它的会话文件落盘（名册写在临时 DSC_HOME 下）。
+    const first = liveContext(parent)
+    mod.subagentPlugin.apply(first.ctx)
+    const tool = first.captured.tools.find((entry) => entry.name === 'subagent')
+    const runCtx = {
+      cwd: home,
+      sessionId: parent.meta.id,
+      sessionPath: parent.filePath,
+      signal: new AbortController().signal,
+    }
+    await tool.run(
+      { action: 'spawn', role: 'explorer', task: '读一下 README，回报它的结构', context: 'fresh', background: true, name: 'revived-1' },
+      runCtx,
+    )
+    await waitFor(
+      () => first.captured.emitted.some((entry) => entry.name === 'dsc/subagent-ended'),
+      '第一个实例的 subagent-ended',
+    )
+    const original = first.captured.emitted.find((entry) => entry.name === 'dsc/subagent-started').payload
+    // 等会话日志的 meta 行真的落盘：复活路径按 `origin:subagent` 认队友记录，
+    // 异步写流还没冲出去时去 load 会读不到（测试要等，真实使用里隔了人工点击的时延）。
+    const rosterFirst = JSON.parse(readFileSync(join(process.env.DSC_HOME, 'team', 'roster.json'), 'utf8'))
+    const firstRecord = rosterFirst.teammates.find((entry) => entry.name === 'revived-1')
+    assert.notEqual(firstRecord, undefined, '名册里记着这位队友')
+    await waitForFile(firstRecord.file, '"origin":"subagent"')
+
+    // 第二个实例（同一临时 HOME，= 「重开一个窗口」）：从名册点开那位队员走复活。
+    const second = liveContext(parent)
+    mod.subagentPlugin.apply(second.ctx)
+    const team = second.captured.provided.team
+    assert.notEqual(team, undefined, 'apply 必须 provide team 服务')
+    await team.open('revived-1')
+
+    const started = second.captured.emitted.filter((entry) => entry.name === 'dsc/subagent-started')
+    assert.equal(started.length, 0, '复活加载的是已存在的会话，绝不能再发 started')
+
+    const revived = team.list().find((entry) => entry.name === 'revived-1')
+    assert.notEqual(revived, undefined, '复活之后名册里那位还在')
+    assert.equal(revived.attached, true, '复活后它是本进程里活着的（能接新话）')
+    assert.equal(revived.sessionId, parent.meta.id, '父会话仍是派它的那条')
+
+    const roster = JSON.parse(readFileSync(join(process.env.DSC_HOME, 'team', 'roster.json'), 'utf8'))
+    const record = roster.teammates.find((entry) => entry.name === 'revived-1')
+    assert.notEqual(record, undefined, '名册里记着这位队友')
+    assert.ok(record.file.includes(original.childSessionId), '复活读回的就是新派时那条子会话')
+    assert.equal(second.captured.opened.at(-1), record.file, '复活后打开的是名册里记的那条会话')
+    passed += 1
+  } finally {
+    parent.close()
+  }
 })
 
 after(() => {

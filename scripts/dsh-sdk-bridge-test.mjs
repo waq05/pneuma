@@ -11,6 +11,8 @@
  * 通知不回复、坏 JSON 不崩、末行无换行、EOF 退出码 0、stdout 纯净；
  * 另外还验两件只有真进程才看得出来的事——
  *   - 投递后的**入队回执**（`agent/inbox/spliced`）与 initialize.cwd 真的落到会话上；
+ *   - **跨进程 resume**：绑定的会话与 `/goal` 落的目标，另一个进程读得回
+ *     （`$DSC_HOME/sdk-sessions.json`），失效绑定会被清掉；
  *   - 有 key 时用官方 `DeepSeekHarness.run()` 跑一轮真模型，`run()` 必须真的返回、
  *     `finalResponse` 必须是模型真实回复。没有 key 就打印 SKIP（不计入 PASS/FAIL）。
  *
@@ -295,7 +297,158 @@ console.log('\n[3] 投递后的入队回执（agent/inbox/spliced）与 initiali
   }
 }
 
-// ── 4. 真机：官方 DeepSeekHarness.run() 必须真的返回 ─────────────────────────
+// ── 4. 跨进程 resume：落盘映射 + 目标在新的进程里读得回 ───────────────────────
+
+/**
+ * 等一个条件成立（文件落盘是异步的）。
+ *
+ * @param {() => boolean} predicate 条件。
+ * @param {number} ms 上限。
+ * @returns {Promise<boolean>} 成立与否（超时返回 false，不抛）。
+ */
+async function waitUntil(predicate, ms) {
+  const startedAt = Date.now()
+  while (!predicate()) {
+    if (Date.now() - startedAt > ms) return false
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  return true
+}
+
+console.log('\n[4] 跨进程 resume：绑定与目标落盘，新进程读得回')
+{
+  const tempRoot = mkdtempSync(join(tmpdir(), 'dsc-sdk-bridge-resume-'))
+  const dscHome = join(tempRoot, '.dsc')
+  mkdirSync(dscHome, { recursive: true })
+  const storeFile = join(dscHome, 'sdk-sessions.json')
+  const readStore = () => {
+    try {
+      return JSON.parse(readFileSync(storeFile, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  const first = await startBridge({ timeoutMs: WAIT_MS, dscHome })
+  try {
+    first.sendFrame({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { cwd: root, provider: TEST_PROVIDER, model: TEST_MODEL },
+    })
+    const init = await awaitResponse(first, 1, '第一个进程 initialize')
+    check('第一个进程 initialize 有应答', init.ok, init.ok ? '' : init.reason)
+
+    // `/goal <文本>`：建目标 + 落会话日志 + 投一轮（模型请求会连不上，不影响我们要的证据）。
+    first.sendFrame({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/query',
+      params: { sessionId: 'resume-s1', contentBlocks: [{ type: 'text', text: '/goal 跨进程恢复验证' }] },
+    })
+    const query = await awaitResponse(first, 2, '第一个进程 /goal')
+    check(
+      '/goal 被当成命令接受',
+      query.ok && query.frame?.result?.kind === 'command',
+      clip(JSON.stringify(query.ok ? query.frame : query.reason)),
+    )
+
+    // 绑定文件与会话日志都是异步写的：等日志里真的出现 goal 状态再收工。
+    const binding = await (async () => {
+      let hit = null
+      await waitUntil(() => {
+        const store = readStore()
+        const found = store?.bindings?.find((item) => item.sessionId === 'resume-s1')
+        if (found === undefined) return false
+        try {
+          if (!readFileSync(found.filePath, 'utf8').includes('"id":"goal"')) return false
+        } catch {
+          return false
+        }
+        hit = found
+        return true
+      }, 10_000)
+      return hit
+    })()
+    check('绑定与 goal 状态落盘（sdk-sessions.json + 会话日志）', binding !== null, clip(JSON.stringify(readStore())))
+
+    first.sendFrame({ jsonrpc: '2.0', id: 3, method: 'shutdown', params: {} })
+    await awaitResponse(first, 3, '第一个进程 shutdown')
+    const exited = await awaitExit(first)
+    check('第一个进程正常退出（码 0）', exited.ok && exited.value.code === 0, clip(JSON.stringify(exited.ok ? exited.value : exited.reason)))
+  } catch (error) {
+    check(`跨进程 resume 前半段意外中断：${error instanceof Error ? error.message : String(error)}`, false)
+  } finally {
+    await first.dispose()
+  }
+
+  // 手工塞一条失效绑定：新进程读映射时应当顺手清掉（不然文件会无限长）。
+  const storeBefore = readStore()
+  if (storeBefore !== null) {
+    storeBefore.bindings = [
+      ...storeBefore.bindings,
+      { sessionId: 'ghost-session', filePath: join(tempRoot, 'ghost.jsonl') },
+    ]
+    writeFileSync(storeFile, `${JSON.stringify(storeBefore, null, 2)}\n`, 'utf8')
+  }
+
+  const second = await startBridge({ timeoutMs: WAIT_MS, dscHome })
+  try {
+    second.sendFrame({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { cwd: root, provider: TEST_PROVIDER, model: TEST_MODEL },
+    })
+    const init = await awaitResponse(second, 1, '第二个进程 initialize')
+    check('第二个进程 initialize 有应答', init.ok, init.ok ? '' : init.reason)
+
+    second.sendFrame({ jsonrpc: '2.0', id: 2, method: 'session/resume', params: { sessionId: 'resume-s1' } })
+    const resumed = await awaitResponse(second, 2, '第二个进程 session/resume')
+    check(
+      '新进程按落盘映射 resume 成功（不再 -32602）',
+      resumed.ok && JSON.stringify(resumed.frame?.result) === '{}',
+      clip(JSON.stringify(resumed.ok ? resumed.frame : resumed.reason)),
+    )
+
+    second.sendFrame({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'session/query',
+      params: { sessionId: 'resume-s1', contentBlocks: [{ type: 'text', text: '/goal' }] },
+    })
+    const goalShow = await awaitResponse(second, 3, '新进程 /goal')
+    check(
+      '恢复出来的会话里目标还在（/goal 显示原目标）',
+      goalShow.ok && String(goalShow.frame?.result?.execution?.result?.text ?? '').includes('跨进程恢复验证'),
+      clip(JSON.stringify(goalShow.ok ? goalShow.frame?.result : goalShow.reason)),
+    )
+
+    const pruned = readStore()
+    check(
+      '读映射时清掉了失效绑定（ghost-session 不在文件里）',
+      pruned !== null && !pruned.bindings.some((item) => item.sessionId === 'ghost-session'),
+      clip(JSON.stringify(pruned)),
+    )
+
+    second.sendFrame({ jsonrpc: '2.0', id: 4, method: 'shutdown', params: {} })
+    await awaitResponse(second, 4, '第二个进程 shutdown')
+    const exited = await awaitExit(second)
+    check('第二个进程正常退出（码 0）', exited.ok && exited.value.code === 0, clip(JSON.stringify(exited.ok ? exited.value : exited.reason)))
+  } catch (error) {
+    check(`跨进程 resume 后半段意外中断：${error instanceof Error ? error.message : String(error)}`, false)
+  } finally {
+    await second.dispose()
+    try {
+      rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    } catch {
+      // 临时目录删不掉不影响结论
+    }
+  }
+}
+
+// ── 5. 真机：官方 DeepSeekHarness.run() 必须真的返回 ─────────────────────────
 
 /**
  * 找 API key：先环境变量，再 `$DSH_HOME/.credentials.yaml` 的 `DEEPSEEK_API_KEY:` 行。
@@ -333,7 +486,7 @@ function withTimeout(promise, ms, label) {
   ])
 }
 
-console.log('\n[4] 真机：DeepSeekHarness.run() 能不能真的返回')
+console.log('\n[5] 真机：DeepSeekHarness.run() 能不能真的返回')
 {
   const apiKey = findApiKey()
   if (apiKey === null) {

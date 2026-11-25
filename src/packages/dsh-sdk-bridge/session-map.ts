@@ -11,6 +11,7 @@
  * @module @pneuma/dsh-sdk-bridge/session-map
  */
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 
 /** 一条绑定：DSH 会话 id 与它对应的 numa 会话文件。 */
 export interface SessionBinding {
@@ -28,6 +29,15 @@ export interface SessionMap {
   soleSessionId(): string | undefined
   /** 按 DSH 会话 id 取 jsonl 路径；没绑过返回 undefined。 */
   filePathFor(sessionId: string): string | undefined
+  /**
+   * 按 numa 的 `meta.id` 反查客户端 sessionId；查不到返回 undefined。
+   *
+   * 为什么能按文件名反查：numa 新建会话时文件名就是 `meta.id`（`Session.create` 的
+   * 落盘规则：`<会话根>/<目录名>/<id>.jsonl`），子代理会话也强制 id = 文件名。
+   * 老日志如果 id 与文件名不一致会查不到——调用方按「翻不出来就透传」处理，
+   * 不猜。
+   */
+  clientIdOf(numaSessionId: string): string | undefined
   /** 记下一条绑定。重复绑同一个 id 会覆盖路径（正常情况下不会发生）。 */
   bind(sessionId: string, filePath: string): void
 }
@@ -65,6 +75,13 @@ export function createSessionMap(): SessionMap {
 
     filePathFor(sessionId: string): string | undefined {
       return bindings.get(sessionId)?.filePath
+    },
+
+    clientIdOf(numaSessionId: string): string | undefined {
+      for (const [sessionId, binding] of bindings) {
+        if (basename(binding.filePath, '.jsonl') === numaSessionId) return sessionId
+      }
+      return undefined
     },
 
     bind(sessionId: string, filePath: string): void {

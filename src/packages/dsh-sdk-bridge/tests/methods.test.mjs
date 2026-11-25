@@ -194,9 +194,28 @@ console.log('\n[1] initialize 校验并落实 provider / model / reasoningEffort
     )
     h.setEffortError(null)
 
-    // maxTokens：收下不生效（numa 没有这个旋钮），但绝不能因此握手失败。
+    // maxTokens：合法的正整数真的落到 ctx.llm.setOutputCap，不当成「收下不生效」。
+    const capCallsBefore = h.outputCapCalls.length
     handlers.handle('initialize', { ...GOOD_INIT, maxTokens: 1234 }, 9)
-    check('maxTokens 收下不报错（已知限制：numa 无此旋钮）', h.replies.some((item) => item.id === 9 && item.result?.serverInfo !== undefined), clip(JSON.stringify(h.replies.at(-1))))
+    check(
+      'maxTokens 合法 → 握手成功',
+      h.replies.some((item) => item.id === 9 && item.result?.serverInfo !== undefined),
+      clip(JSON.stringify(h.replies.at(-1))),
+    )
+    check(
+      'maxTokens 1234 真的落到 ctx.llm.setOutputCap',
+      h.outputCapCalls.length === capCallsBefore + 1 && h.outputCapCalls.at(-1) === 1234,
+      clip(JSON.stringify(h.outputCapCalls)),
+    )
+
+    // 不给 maxTokens 的 initialize 不许去动会话已有的上限（不是「清成无上限」）。
+    const capsAfterFirst = h.outputCapCalls.length
+    handlers.handle('initialize', GOOD_INIT, 27)
+    check(
+      'initialize 不带 maxTokens 时不再调 setOutputCap（不误清上限）',
+      h.outputCapCalls.length === capsAfterFirst,
+      clip(JSON.stringify(h.outputCapCalls)),
+    )
 
     // cwd：相对路径 / 不存在的目录都算参数错。
     handlers.handle('initialize', { ...GOOD_INIT, cwd: '.' }, 10)
@@ -211,7 +230,7 @@ console.log('\n[1] initialize 校验并落实 provider / model / reasoningEffort
   const fresh = createFakeDeps(createSessionMap, { bind: false })
   const freshHandlers = createHandlers(fresh.deps)
   try {
-    freshHandlers.handle('initialize', { ...GOOD_INIT, model: 'second-model' }, 1)
+    freshHandlers.handle('initialize', { ...GOOD_INIT, model: 'second-model', maxTokens: 512 }, 1)
     freshHandlers.handle('session/query', { sessionId: 's1', contentBlocks: [{ type: 'text', text: '你好' }] }, 2)
     await flush()
     check(
@@ -224,6 +243,11 @@ console.log('\n[1] initialize 校验并落实 provider / model / reasoningEffort
       fresh.modelCalls.length === 2 && fresh.modelCalls[1]?.model === 'second-model',
       clip(JSON.stringify(fresh.modelCalls)),
     )
+    check(
+      '新建会话之后把 maxTokens 也再落一次（上限同样按会话存）',
+      fresh.outputCapCalls.length === 2 && fresh.outputCapCalls[1] === 512,
+      clip(JSON.stringify(fresh.outputCapCalls)),
+    )
     // setModel 每次都往会话日志追加一条 state 记录：第二条提示词不许再落一次。
     freshHandlers.handle('session/prompt', { sessionId: 's1', contentBlocks: [{ type: 'text', text: '再说一句' }] }, 3)
     await flush()
@@ -231,6 +255,11 @@ console.log('\n[1] initialize 校验并落实 provider / model / reasoningEffort
       '同一条会话的后续投递不再重复写模型选择（避免日志翻倍）',
       fresh.modelCalls.length === 2,
       clip(JSON.stringify(fresh.modelCalls)),
+    )
+    check(
+      '同一条会话的后续投递不再重复写 maxTokens',
+      fresh.outputCapCalls.length === 2,
+      clip(JSON.stringify(fresh.outputCapCalls)),
     )
   } finally {
     freshHandlers.dispose()
@@ -370,7 +399,7 @@ console.log('\n[3] 命令：/compact /permission /plan /goal 与识别边界')
       clip(JSON.stringify(h.notificationsOf('session.event').map((item) => item.params?.event?.type))),
     )
 
-    // /goal：无参显示、pause、edit、create。
+    // /goal：无参显示、pause、clear、edit、create；每条改状态的分支都要落会话日志。
     const goalShow = await query('/goal', 18)
     check('/goal 无参回 kind=command', goalShow.reply?.result?.kind === 'command', clip(JSON.stringify(goalShow.reply)))
     check(
@@ -378,6 +407,7 @@ console.log('\n[3] 命令：/compact /permission /plan /goal 与识别边界')
       String(goalShow.reply?.result?.execution?.result?.text ?? '').includes('把协议补完'),
       clip(JSON.stringify(goalShow.reply?.result?.execution?.result)),
     )
+    check('/goal 无参不写会话日志（没改状态）', h.goalPersists.length === 0, `实际 ${String(h.goalPersists.length)} 次`)
 
     const goalPause = await query('/goal pause', 19)
     check('/goal pause 走 goalAction("pause")', h.goalActions.join(',') === 'pause', clip(JSON.stringify(h.goalActions)))
@@ -386,6 +416,17 @@ console.log('\n[3] 命令：/compact /permission /plan /goal 与识别边界')
       String(goalPause.reply?.result?.execution?.result?.text ?? '').includes('暂停'),
       clip(JSON.stringify(goalPause.reply?.result?.execution?.result)),
     )
+    check('pause 只由 goalAction 内部落一次会话日志（桥不重复写）', h.goalPersists.length === 1, `实际 ${String(h.goalPersists.length)} 次`)
+
+    const persistsBeforeClear = h.goalPersists.length
+    const goalClear = await query('/goal clear', 22)
+    check('/goal clear 走 goalAction("clear")', h.goalActions.at(-1) === 'clear', clip(JSON.stringify(h.goalActions)))
+    check(
+      'clear 只新增一条 goal 状态（桥不再重复落盘）',
+      h.goalPersists.length === persistsBeforeClear + 1,
+      `实际新增 ${String(h.goalPersists.length - persistsBeforeClear)} 条`,
+    )
+    check('清空写回日志的快照是 null（盖掉上一条真目标）', h.goalPersists.at(-1) === null, clip(JSON.stringify(h.goalPersists.at(-1))))
 
     const goalEdit = await query('/goal edit 换成新目标', 20)
     check(
@@ -398,6 +439,7 @@ console.log('\n[3] 命令：/compact /permission /plan /goal 与识别边界')
       String(goalEdit.reply?.result?.execution?.result?.text ?? '').includes('换成新目标'),
       clip(JSON.stringify(goalEdit.reply?.result?.execution?.result)),
     )
+    check('/goal edit 之后落了一次会话日志', h.goalPersists.length === 3, `实际 ${String(h.goalPersists.length)} 次`)
 
     const goalCreate = await query('/goal 做一个搜索命令', 21)
     check('/goal <文本> 走 goals.create', h.goalCreates.at(-1)?.objective === '做一个搜索命令', clip(JSON.stringify(h.goalCreates)))
@@ -405,6 +447,12 @@ console.log('\n[3] 命令：/compact /permission /plan /goal 与识别边界')
       '/goal <文本> 的 result.text 说清已建立',
       String(goalCreate.reply?.result?.execution?.result?.text ?? '').includes('目标已建立'),
       clip(JSON.stringify(goalCreate.reply?.result?.execution?.result)),
+    )
+    check('/goal <文本> 之后落了一次会话日志', h.goalPersists.length === 4, `实际 ${String(h.goalPersists.length)} 次`)
+    check(
+      '建目标写回日志的快照带着新目标原文',
+      h.goalPersists.at(-1)?.objective === '做一个搜索命令',
+      clip(JSON.stringify(h.goalPersists.at(-1))),
     )
   } finally {
     handlers.dispose()
@@ -418,6 +466,7 @@ console.log('\n[3] 命令：/compact /permission /plan /goal 与识别边界')
     failingHandlers.handle('session/query', { sessionId: 's1', contentBlocks: [{ type: 'text', text: '/goal 再来一个' }] }, 2)
     await flush()
     check('goals.create 失败 → JSON-RPC 错误（不回成功帧）', failing.errors.at(-1)?.code === -32603, clip(JSON.stringify(failing.errors.at(-1))))
+    check('建目标失败不写会话日志（状态没变）', failing.goalPersists.length === 0, `实际 ${String(failing.goalPersists.length)} 次`)
     check(
       '错误信息带服务给的原因',
       String(failing.errors.at(-1)?.message ?? '').includes('已经有目标'),
@@ -525,23 +574,107 @@ console.log('\n[5] session/wait：未创建过的会话 id 立刻报错')
     )
     check('没有留下任何挂着的等待（否则会拖到超时）', h.replies.filter((item) => item.id === 2).length === 0, clip(JSON.stringify(h.replies)))
 
-    // 已绑定的会话照常进入等待：先查一次，再等，turn-end + idle 才回。
+    // 已绑定且本来就空闲：轮询看到 isRunning=false，静置复看后回 {}。
     const bound = createFakeDeps(createSessionMap)
     const boundHandlers = createHandlers(bound.deps)
     try {
       boundHandlers.handle('initialize', GOOD_INIT, 1)
       boundHandlers.handle('session/wait', { sessionId: 's1' }, 2)
-      await flush()
-      check('已知会话照常挂起（不立刻回）', bound.replies.filter((item) => item.id === 2).length === 0 && bound.errors.length === 0, clip(JSON.stringify({ replies: bound.replies, errors: bound.errors })))
-      bound.emitTurnEnd('completed')
-      bound.emitAgentStatus({ state: 'idle' })
-      await flush()
-      check('已知会话在 turn-end + idle 之后回 {}', bound.replies.filter((item) => item.id === 2).length === 1, clip(JSON.stringify(bound.replies)))
+      await new Promise((done) => setTimeout(done, 450))
+      check(
+        '已绑定且本来就空闲的会话立刻回 {}（不挂 30 分钟）',
+        bound.replies.filter((item) => item.id === 2).length === 1 &&
+          JSON.stringify(bound.replies.find((item) => item.id === 2)?.result) === '{}' &&
+          bound.errors.length === 0,
+        clip(JSON.stringify({ replies: bound.replies, errors: bound.errors })),
+      )
     } finally {
       boundHandlers.dispose()
     }
   } finally {
     handlers.dispose()
+  }
+}
+
+// ── 5b. session/resume：本进程没绑过就查落盘映射（跨进程恢复） ────────────────
+
+console.log('\n[5b] session/resume：落盘映射可跨进程恢复；文件不在要报清楚')
+{
+  // 内存里一条都没有，落盘映射里记着两条：一条文件在、一条文件已经没了。
+  const h = createFakeDeps(createSessionMap, { bind: false })
+  const looked = []
+  h.deps.sessionStore = {
+    remember() {},
+    lookup(sessionId) {
+      looked.push(sessionId)
+      if (sessionId === 'persisted-s1') return { filePath: '/sessions/persisted-s1.jsonl' }
+      if (sessionId === 'gone-s1') return { missing: '/sessions/gone-s1.jsonl' }
+      return undefined
+    },
+  }
+  const handlers = createHandlers(h.deps)
+  try {
+    handlers.handle('initialize', GOOD_INIT, 1)
+    handlers.handle('session/resume', { sessionId: 'persisted-s1' }, 2)
+    await flush()
+    check('resume 查了落盘映射', looked.includes('persisted-s1'), clip(JSON.stringify(looked)))
+    check(
+      'resume 打开了落盘映射里记的那条日志',
+      h.openedArgs.at(-1)?.filePath === '/sessions/persisted-s1.jsonl',
+      clip(JSON.stringify(h.openedArgs)),
+    )
+    check(
+      'resume 成功回 {}',
+      JSON.stringify(h.replies.find((item) => item.id === 2)?.result) === '{}',
+      clip(JSON.stringify(h.replies.find((item) => item.id === 2))),
+    )
+    check(
+      'resume 之后内存映射也绑上了（后续 wait / query 认得这条会话）',
+      h.deps.sessions.filePathFor('persisted-s1') === '/sessions/persisted-s1.jsonl',
+      clip(JSON.stringify(h.deps.sessions.filePathFor('persisted-s1'))),
+    )
+  } finally {
+    handlers.dispose()
+  }
+
+  // 映射在、日志文件已经不在：-32602，且说清是文件没了，不许去 open 一个不存在的路径。
+  const gone = createFakeDeps(createSessionMap, { bind: false })
+  gone.deps.sessionStore = {
+    remember() {},
+    lookup: (sessionId) => (sessionId === 'gone-s1' ? { missing: '/sessions/gone-s1.jsonl' } : undefined),
+  }
+  const goneHandlers = createHandlers(gone.deps)
+  try {
+    goneHandlers.handle('initialize', GOOD_INIT, 1)
+    goneHandlers.handle('session/resume', { sessionId: 'gone-s1' }, 2)
+    await flush()
+    check('落盘映射的日志文件不在 → -32602', gone.errors.at(-1)?.code === -32602, clip(JSON.stringify(gone.errors.at(-1))))
+    check(
+      '错误说清「日志文件已经不在了」并给出路',
+      String(gone.errors.at(-1)?.message ?? '').includes('日志文件已经不在了'),
+      clip(String(gone.errors.at(-1)?.message)),
+    )
+    check('文件不在时没有去 open', gone.openedArgs.length === 0, clip(JSON.stringify(gone.openedArgs)))
+  } finally {
+    goneHandlers.dispose()
+  }
+
+  // 谁都没记过：仍是原来的「没有映射」错误。
+  const unknown = createFakeDeps(createSessionMap, { bind: false })
+  unknown.deps.sessionStore = { remember() {}, lookup: () => undefined }
+  const unknownHandlers = createHandlers(unknown.deps)
+  try {
+    unknownHandlers.handle('initialize', GOOD_INIT, 1)
+    unknownHandlers.handle('session/resume', { sessionId: 'never-s1' }, 2)
+    await flush()
+    check('落盘映射也没有 → -32602', unknown.errors.at(-1)?.code === -32602, clip(JSON.stringify(unknown.errors.at(-1))))
+    check(
+      '错误仍是「没有会话映射」',
+      String(unknown.errors.at(-1)?.message ?? '').includes('没有 sessionId=never-s1 的会话映射'),
+      clip(String(unknown.errors.at(-1)?.message)),
+    )
+  } finally {
+    unknownHandlers.dispose()
   }
 }
 
