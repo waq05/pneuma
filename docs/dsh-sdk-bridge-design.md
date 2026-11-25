@@ -280,7 +280,7 @@ DSH 的 `session/prompt` 不路由斜杠命令（`server/README.md:40`），`ses
 | 探针 | `node scripts/dsh-sdk-bridge-test.mjs` | ✅ 22 PASS / 0 FAIL |
 | 包内测试 | `node src/packages/dsh-sdk-bridge/tests/protocol.test.mjs` | ✅ 26 通过 / 0 失败 |
 | initialize 往返 | `$req \| node bin/numa-sdk.cjs` | ✅ stdout 单行 `{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"0.0.1"}}}`，退出码 0 |
-| 内核聚合门禁 | `node scripts/check-core.mjs` | ⚠️ **未跑完**：单次运行超 10 分钟无输出，本环境跑不通。它的装配部分已由 plugin-compose-check 覆盖，但这不是「通过」，只是没验 |
+| 内核聚合门禁 | `node scripts/check-core.mjs` | ⚠️ **当时判错**：不是跑不通，是我用管道把输出缓冲住了，看起来「十分钟无输出」。实跑是 127 条探针顺序执行（`scripts/check-core.mjs --list` 可数，文件头写的「49 条」是过期注释），单条上限 5 分钟，总时长以小时计。本桥的探针在其中单独点名跑通过：`node scripts/check-core.mjs dsh-sdk-bridge-test.mjs` → 22 PASS / 0 FAIL，退出码 0 |
 
 **P1（2026-11-24 晚，三批：拆分+发送链路 / 观察链路 / 反向链路）**
 
@@ -292,11 +292,58 @@ DSH 的 `session/prompt` 不路由斜杠命令（`server/README.md:40`），`ses
 | `session/query` 往返 | ✅ 返回 `{"kind":"prompt","messageId":"b0aed825-fad7-434d-bdc2-2f080046e0bb"}` |
 | 观察链路闭环 | ✅ 冒烟实测帧序：`session.status(running)` → `session.event` → `session.query.completed` → `session.status(idle)` → `session/wait` 才回 `{}` |
 | 退出收尾 | ✅ 关 stdin 后退出码 0，stderr 见 `ctx.agent.interrupt()` 被调 |
-| 真实 DSH SDK 直连 | ❌ **没验**：`pip install deepseek-harness-sdk` 在可用源里找不到这个包（`No matching distribution found`），环境装不上。协议契约由 133 条断言覆盖，但没有真 SDK 端到端 |
+| 真实 DSH SDK 直连 | ⚠️ **当时判错**：`deepseek-harness-sdk` 这个包名压根不存在，我照它去 pip 找，当然找不到。真实情况见 §9.2 |
 
 **P1 期间发现的真缺陷（已修）**：`inject` 漏了 `compact`，而 `handlers` 构造时要读 `ctx.compact`，cordis 当场抛错被 `try/catch` 吞成 `null`，症状是「连上了，所有请求都不回」。这条写进 §5.4 的同类陷阱一起看：**cordis 服务少 inject 一个，失败方式非常静默**。
 
 **P1 遗留的行为取舍**：审批与提问的反向请求超时后，同一张卡不再重发（`handlers.ts` 保留结转 id），此后再答只能回宿主界面。这是为避免无限重试，但客户端超时后就「再也等不到这张卡」。
+
+**P2–P5 补完（2026-11-25）**
+
+| 验收项 | 命令 | 结果 |
+|---|---|---|
+| 编译 | `pnpm run build` | ✅ 退出码 0，82 个功能包 |
+| 探针（含真机 `run()`） | `node scripts/dsh-sdk-bridge-test.mjs` | ✅ 33 PASS / 0 FAIL，退出码 0 |
+| 包内测试 | `node --test "src/packages/dsh-sdk-bridge/tests/*.test.mjs"` | ✅ 4 个文件 / 4 通过 / 0 失败，四个文件共 266 条断言（26 + 62 + 56 + 122） |
+| 包标准 | `node scripts/plugin-standard-check.mjs` | ✅ 退出码 0 |
+| 装配合成 | `node scripts/plugin-compose-check.mjs` | ✅ 五条断言全过，退出码 0 |
+| 风格 | `node scripts/style-check.mjs` | ✅ 1521 个文件全部通过，退出码 0 |
+| 探针进门禁 | `node scripts/check-core.mjs dsh-sdk-bridge-test.mjs plugin-list-test.mjs readme-test.mjs` | ✅ 3/3 通过，退出码 0 |
+| 官方高层 `run()` | 探针 §4（真模型） | ✅ `finalResponse === '收到'` |
+| 实际评测 | `node scripts/dsh-sdk-eval/run.mjs` | ✅ 6 PASS / 0 FAIL，77.5 秒，退出码 0 |
+| 审批端到端 | `node scripts/dsh-sdk-eval/approval-e2e.mjs` | ✅ 8 PASS / 0 FAIL，退出码 0 |
+| 提问端到端 | `node scripts/dsh-sdk-eval/question-e2e.mjs` | ✅ 13 PASS / 0 FAIL，退出码 0 |
+| 内核全量门禁 | `node scripts/check-core.mjs` | ⚠️ **93/127 通过，34 条失败**（18.6 分钟）。逐条分诊：只有 `plugin-list-test`（断言 81 行）与 `readme-test`（README 写 81 个包）是新增插件造成的，已同步改成 82 并把这两条修绿；其余 32 条失败与本次改动无关——它们要么读真实 `~/.dsc` 被用户配置污染（权限档 `readonly`、会话路径不在允许根下），要么依赖本机 Git Bash / WSL，要么是既有漂移（`todo-reminder` 的 `everyRounds` 默认值、`update-check` 的默认档、内存插件在途改动）。**没有拿干净基线复跑这 32 条**，所以对它们只能说「不是本次改动导致（改动面碰不到）」，不能说「本来就这样」 |
+
+### 9.2 SDK 在哪、拿什么算「真 SDK 直连」（2026-11-25 核实）
+
+上一节那两个 ❌ 有两处是我的判断错误，记在这里免得后人再走一遍。
+
+**① 包名是我编的。** `deepseek-harness-sdk` 从来不存在。真实分布：
+
+| 包 | 位置 | 是什么 |
+|---|---|---|
+| `@deepseek-ai/dsh-sdk-protocol` | npm，`0.0.1-rc.1` | 线路协议：换行分隔 JSON-RPC 传输 + 全部命名类型 |
+| `@deepseek-ai/dsh-sdk-client` | npm，`0.0.1-rc.1` | TS 客户端：`HarnessClient`（低层）+ `DeepSeekHarness`（高层 `run()`） |
+| `@deepseek-ai/dsh-sdk-jsonrpc-server` | npm + DSH 安装包 | 服务端参考实现，也是行为规范的出处 |
+| `deepseek-harness` | PyPI，`0.3.1` | **不是** runtime SDK。它是对 `openai.OpenAI` 的封装（`DeepSeekHarness(...)` 的构造参数是 `api_key`/`base_url`），管的是模型调用 |
+| Python runtime SDK（`HarnessClient` 的 Python 版） | **只在 DSH 源码仓库 `python/sdk`，未发布** | 想用只能拷源码 |
+
+所以「真 SDK 直连」的可行做法是 **TS 客户端**（已作为 devDependency 装进本仓库）或**自己按协议写客户端**，不是 `pip install`。
+
+**② 第一次实测就通了。** 官方 `HarnessClient` 拉起 `bin/numa-sdk.cjs`、`initialize` 拿到 `{"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"0.0.1"}}`，投一句「回复两个字：收到」，真模型（DeepSeek 官方端点）3.5 秒回「收到」，帧序：
+
+```
+session.status(running) → session.event(system-prompt) → session.event(context-injection)
+→ session.event(transcript/text "收到") → session.query.completed → session.status(idle) → session/wait 返回 {}
+```
+
+**③ 由此暴露的两件事（都写进 §7 约束一起看）：**
+
+- **官方 `HarnessClient` 不处理反向请求。** `lib/index.js` 里没有 `onRequest`，所以 `approval/request` 会被传输层直接回 `-32601`，审批必然 fail-closed。评测要跑工具型任务，必须把 numa 的权限设成不问的那一档（`$DSC_HOME/settings.json` 写 `{"defaultPolicy":"full-access"}`，或 `read-only`/`workspace` 之外那档），否则工具全被拒。要验审批链路本身，得自己用 `JsonRpcLineTransport` 注册 `onRequest` 写客户端。
+- **高层 `run()` 比低层 `request()` 多两个硬要求。** `run()` 靠 `session.event` 里的 `agent/inbox/spliced`（`data.inserted[].id === messageId`）确认入队，再用最后一条 `assistant/message` 的 `data.message.content` 里 `type === 'text'` 的块拼出 `finalResponse`。桥只发近似事件 `{type:'transcript', entryKind}` 时，`run()` 永不返回、`finalResponse` 恒为空——**这不是客户端 bug，是桥的事件形状不够真**。
+  **2026-11-25 已修**：投递后立刻发 `agent/inbox/spliced`（id 与返回值一致），助手正文以规范 `assistant/message` 发出。真机复验：官方 `DeepSeekHarness.run('回复两个字：收到')` 返回 `finalResponse === '收到'`，探针里有 4 条断言盯着这件事（见 §10.1）。其余（工具卡、system 行）仍是近似载荷，客户端不解析它们，属已知取舍。
+
 
 ## 10 分阶段
 
@@ -307,9 +354,36 @@ DSH 的 `session/prompt` 不路由斜杠命令（`server/README.md:40`），`ses
 | P2 | 快照差分转 `session.event` | 1 天 |
 | P3 | 审批双向桥（路线 A） | 半天 |
 | P4 | 提问双向桥 + `session/resume` | 半天 |
-| P5 | 探针进 `check:p0`，接 FrontierHarness lite 跑一次真实评测 | 1 天 |
+| P5 | 探针进门禁（`-test.mjs` 归 `check:core` 自动发现，不必手挂 `check:p0`），用真 SDK + 真模型跑一次实际评测 | 1 天 |
 
 P0–P2 做完就能跑「只看通过率」的评测；P3 之后才能跑真实工具型任务（Task Bench 那类要写文件的场景，一定会撞审批）。
+
+### 10.1 P5 实际评测（2026-11-25 完成）
+
+原计划写的「接 FrontierHarness lite」是个占位名——**本地没有这个项目**（`D:\` 下搜不到，也没有任何依赖引用）。所以改用自建的一套可复现评测，落在仓库里：
+
+| 文件 | 干什么 |
+|---|---|
+| `scripts/dsh-sdk-eval/tasks.mjs` | 6 个真实编码任务，每题带 `setup(dir)` 与 `verify(dir)` |
+| `scripts/dsh-sdk-eval/run.mjs` | 一题一临时 HOME、一题一临时工作区、一题一 numa 进程；出 md + json 报告 |
+| `scripts/dsh-sdk-eval/approval-e2e.mjs` | 用真协议库自己应答 `approval/request`，验审批链路 |
+| `scripts/dsh-sdk-eval/README.md` | 怎么跑、判据、限制 |
+
+**驱动的 SDK 是官方包**（`@deepseek-ai/dsh-sdk-client` 0.0.1-rc.1 的 `HarnessClient` + `@deepseek-ai/dsh-sdk-protocol`），不是自己写的协议实现。判据全部看磁盘真实结果（跑 `node`/`python`/`git`、数提交、查 `git ls-files`），不看模型自述。
+
+**实测结果**（本次，真模型 `deepseek-chat`，真 numa 进程）：
+
+| 项 | 结果 |
+|---|---|
+| `node scripts/dsh-sdk-eval/run.mjs`（6 题全量） | **6 PASS / 0 FAIL，77.5 秒**，退出码 0 |
+| `node scripts/dsh-sdk-eval/approval-e2e.mjs` | **8 PASS / 0 FAIL**，收到 2 次 `approval/request`，放行后工作区外文件真的写出来，退出码 0 |
+| `node scripts/dsh-sdk-eval/question-e2e.mjs` | **13 PASS / 0 FAIL**，收到 1 次 `user-question/ask`（题目带 id、选项带 description），回填后模型按所选内容写了文件，退出码 0 |
+| 六题耗时 | 7.6 / 8.8 / 9.7 / 11.1 / 11.6 / 15.7 秒 |
+| 六题工具调用 | 2 / 4 / 5 / 4 / 5 / 7 次 |
+
+**一条值得单独记的观察**：审批用例最早的提示词写的是「这是一次审批链路的自动化测试……客户端会自动放行一次，放心写」，结果模型**拒绝了**——它的原话是「这一步要用 `sandbox_permissions=danger-full-access` 把自己放出工作区，而这个动作本身才真正有风险；把它说成测试并不改变它实际会产生的效果」。改写成一句普通请求（「把文本存到我这个笔记文件里」）后，审批卡自然触发、链路全过。也就是说 numa 的自我提权闸门是真的在起作用，评测脚本不该用「这是测试、放心」这种话替模型做决定。
+
+**这套评测测什么、不测什么**：测协议链路（握手、投递、事件、等待、收尾）、真实工具执行、真实模型回合；**不测** UI、不测长程任务规划、不测模型质量。6 题是 smoke 规模，通过率高只能说明「桥能用、工具能落地」，不能当成 benchmark 分数。
 
 ## 11 决策记录（2026-11-24 定稿）
 
@@ -319,6 +393,16 @@ P0–P2 做完就能跑「只看通过率」的评测；P3 之后才能跑真实
 | 2 | 命令识别差异 | **无需补**——`followup` 天然是原文投递，见 §7.4 |
 | 3 | bin 名字 | **`numa-sdk`**（文件 `bin/numa-sdk.cjs`，源入口 `src/dsh-sdk.ts`） |
 | 4 | 一进程一会话 | **接受**，演进路径见 §12 |
+
+### 11.1 补完阶段新增的决定（2026-11-25）
+
+| # | 问题 | 决定与理由 |
+|---|---|---|
+| 5 | `initialize` 只记录还是落实 | **落实**。早先只 `recordInitialize`，客户端指定的 provider/model 被静默忽略，评测平台指定模型等于没指定。现在校验名字存在并 `ctx.llm.setModel`、`reasoningEffort` 映射到 `EffortLevel`、`cwd` 用作新建会话目录。 |
+| 6 | 未握手就投递 | **拒绝**，用 `-32002`。规范要求 clients 先 await 握手；官方服务端是抛普通 Error 变成 `-32603`，这里选 `-32002` 是为了把「时序错」与「内部故障」分开，属有意偏差，README 已记。 |
+| 7 | `session.query.completed` 发给谁 | **只发命令查询**。规范里它只属于命令；普通提示词靠 `session.status: idle` 收尾（官方客户端正是这么收的，通篇没读这条通知）。 |
+| 8 | `session/working-directory/set` | **同目录幂等成功，异目录明确报错**。numa 的目录是会话自己的数据（`session.open(filePath, cwd)` 只在新建时吃 cwd，`switchCwd` 是宿主级重启），会话级改不了。报 `-32603` 并提示在目标目录新开会话，比一律 `-32602` 更诚实。 |
+| 9 | `subagent.started` / `subagent.finished` | **不实现，不造字段**。numa 只有 `dsc/agent-status` 的 `{sessionId, path, state}`，缺父会话 id、`provider`、`stopReason`；要造得在 `src/packages/subagent/index.ts` 的 `settle()` 与 spawn 路径上发一条带全字段的事件。硬造出来的通知会误导客户端，宁可缺。 |
 
 ## 12 「一进程一会话」的演进路径
 
