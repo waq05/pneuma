@@ -38,3 +38,7 @@ tmp-repro/
 
 # SDK 评测报告：每次跑都会重写（带时间戳与本机临时路径），不入库
 scripts/dsh-sdk-eval/dsh-sdk-eval-report.*
+
+# Python 字节码（自测脚本跑一次就会生成），不入库
+__pycache__/
+*.pyc
