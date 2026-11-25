@@ -1,0 +1,40 @@
+{
+  "name": "@pneuma/dsh-sdk-bridge",
+  "version": "0.9.3",
+  "description": "把 numa 变成能被 DeepSeek Harness SDK 驱动的 harness：stdio 上的 JSON-RPC 2.0，会话/回调/子代理通知齐全",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 9030,
+    "resolution": "overridable",
+    "title": "DSH SDK 协议桥",
+    "description": "把 numa 变成能被 DeepSeek Harness SDK 驱动的 harness：stdio 上的 JSON-RPC 2.0，会话/回调/子代理通知齐全",
+    "toggleable": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

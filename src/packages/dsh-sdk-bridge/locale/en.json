@@ -1,0 +1,4 @@
+{
+  "title": "DSH SDK bridge",
+  "description": "Drive numa from an external harness over JSON-RPC 2.0 on stdio"
+}

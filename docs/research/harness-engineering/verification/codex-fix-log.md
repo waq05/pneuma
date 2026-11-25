@@ -1,0 +1,51 @@
+# codex 文档修正记录
+
+统计时点：`D:\codex\codex` `main` @ `748ab55ca7`（与验证报告一致，行号未偏移）。
+本记录只覆盖 `codex/01`~`04` 四个文件；`verification/`、`00-对比-*.md`、源码均未改动。
+
+| # | 文件:节 | 原表述 | 改后表述 | 依据（验证报告条目/源码行号） |
+| --- | --- | --- | --- | --- |
+| 1 | `01` §1 摘要4 | "34 个 crate 的 Cargo.toml 依赖 wiremock（统计）" | "34 个成员 crate 的 Cargo.toml 依赖 wiremock（统计）" | codex-check §1-#1（口径宜写"成员 crate"） |
+| 2 | `01` §1 摘要7 | "专门的 `Add regression coverage for ...` 提交（含 regression 字样的 8 条）" | "统计时点 748ab55ca7，按提交标题数：以 `Add regression coverage` 开头 6 条、标题含 `regression coverage` 9 条；若按提交正文匹配：不分大小写 422 条、限定 `## Testing` 段内 312 条（复验时修正）" | codex-check §4-P1-9、§2.5（"8 条"复现不出） |
+| 3 | `01` §2.5 | "`scenarios.rs`（208 KB，…）" | "`scenarios.rs`（208,170 字节，按十进制 KB 记作 208 KB / 203 KiB，…）" | codex-check §4-P2-14；实测 `codex-rs/core/tests/suite/scenarios.rs` = 208,170 B |
+| 4 | `01` §6 表 第 1 行 | "`blocking-ci` 汇总 6 个子 workflow：bazel、blob-size-policy、cargo-deny、codespell、repo-checks、rust-ci、sdk"（文字 6 个、列举 7 个，自相矛盾） | "`blocking-ci` 调 7 个 reusable workflow（bazel、blob-size-policy、cargo-deny、codespell、repo-checks、rust-ci、sdk），其中 6 个进 `required` 的 `needs`，bazel 为 advisory"，证据改 `.github/workflows/blocking-ci.yml:13-46`、`:55-61` | codex-check §4-P1-5 = `00-对比-1-2.md` §4-1；实测 7 个 `uses`（:13-46）、`needs` 6 项无 bazel（:55-61） |
+| 5 | `01` §3 证据表 新增 #37 | 无（34 crate 无数字行） | "34 个成员 crate 的 Cargo.toml 依赖 wiremock，根 workspace 声明版本｜`codex-rs/Cargo.toml:593`；统计：`codex-rs/**/Cargo.toml` 共 174 个，其中 34 个成员 crate 命中（33 处 `wiremock = { workspace = true }`、1 处直接写版本），加根 1 个共 35 个文件命中（统计时点 748ab55ca7）" | codex-check §1-#1、§3；实测 `git ls-files` 174 个 Cargo.toml，34 成员 crate + 根 `:593` |
+| 6 | `01` §3 证据表 新增 #38 | 无（"没有独立契约测试层"缺行） | "仓库没有独立的契约测试层，也没有契约测试框架依赖｜统计：全仓 Cargo.toml 里 `pact`/`contract-test` 零命中；契约由请求历史快照承担（见证据 10-13）（统计时点 748ab55ca7）" | codex-check §3（`01` 摘要1 absence 断言补 grep 口径） |
+| 7 | `01` §3 证据表 新增 #39 | 无（"162/200 条写 `## Testing`"无表行） | "近 200 条提交里 162 条带 `## Testing` 段｜统计：`git log -n 200` 取提交正文，162 条含 `^## Testing` 行（统计时点 748ab55ca7）" | codex-check §3；实测 200 条中 162 条 |
+| 8 | `01` §3 证据表 新增 #40 | 无（regression 口径无表行） | "regression 提交的三种口径｜统计（按提交标题）：`Add regression coverage` 开头 6 条、含 `regression coverage` 9 条、含 `regression` 34 条；按正文匹配：不分大小写 422 条、限定 `## Testing` 段内 312 条（复验时修正）" | codex-check §2.5/§3；实测同口径 |
+| 9 | `01` §3 证据表 新增 #41 | 无（"无 pre-commit hook、无根 AGENTS.md"无表行） | "仓库没有 git hook，也没有根 `AGENTS.md`｜统计：`.git/hooks` 只有 `*.sample`；`.pre-commit-config.yaml`/`lefthook.yml`/`.husky/` 均不存在；递归查找 `AGENTS.md` 只有 3 个子目录级、根目录没有（统计时点 748ab55ca7）" | codex-check §3；实测 |
+| 10 | `02` §1 摘要5 | "`rust-ci-full`（完整 clippy + nextest 矩阵）只在 push main 跑" | "在 push main 时由 `postmerge-ci` 拉起，另外推到 `**full-ci` 分支或手动 `workflow_dispatch` 也能触发（`rust-ci-full.yml:2-9`、`postmerge-ci.yml:12-26`）" | codex-check §4-P1-8、§2.5；实测 `rust-ci-full.yml:2-9` 有 `workflow_call`/`**full-ci`/`workflow_dispatch` |
+| 11 | `02` §2.3 表 `rust-ci-full` 行（触发列） | "push main / 被调用 / 手动" | "push main（经 `postmerge-ci`）、push `**full-ci` 分支 / 被调用 / 手动（`rust-ci-full.yml:2-9`）" | codex-check §4-P1-8；同上 |
+| 12 | `02` §2.3 表 `repo-checks` 行 | "7 个 Python 单测" | "6 个 Python 单测" | codex-check §4-P0-3；实测 `.github/workflows/repo-checks.yml:34-50` 共 6 组 unittest 步骤 |
+| 13 | `02` §2.1 | "其中 `repo-checks` 会跑 …三个架构脚本、7 组 Python 单测" | "…三个架构脚本、6 组 Python 单测（`.github/workflows/repo-checks.yml:34-50`）" | codex-check §4-P0-3；同上 |
+| 14 | `02` §2.7 | "根目录没有 `AGENTS.md`，全仓只有一个子目录级 `codex-rs/code-mode-host/AGENTS.md`，内容只有一句…" | "根目录没有 `AGENTS.md`，全仓有 3 个子目录级：`codex-rs/code-mode-host/AGENTS.md:1-3`（一句话"不要用 sleep/超时同步测试"）、`codex-rs/exec-server/src/sandbox_integrity/AGENTS.md:1-43`（评审范围契约）、`codex-rs/tui/src/bottom_pane/AGENTS.md:1-12`（改状态机要同步模块文档）" | codex-check §4-P0-1、§1-#7；实测 3 个文件、行数 3/43/12 |
+| 15 | `02` §3 证据表 #24 | "串起 3 个架构脚本、7 组单测、两种格式化检查｜`repo-checks.yml:7-78`" | "串起 3 个架构脚本、6 组 Python 单测、两种格式化检查｜`.github/workflows/repo-checks.yml:7-78`、`:34-50`" | codex-check §4-P0-3；实测 6 组 |
+| 16 | `02` §3 证据表 #59 | "唯一的 AGENTS.md 是子目录级一句话，根目录没有｜`codex-rs/code-mode-host/AGENTS.md:1-3`" | "全仓 3 个子目录级 `AGENTS.md`，根目录没有｜`codex-rs/code-mode-host/AGENTS.md:1-3`、`codex-rs/exec-server/src/sandbox_integrity/AGENTS.md:1-43`、`codex-rs/tui/src/bottom_pane/AGENTS.md:1-12`" | codex-check §4-P0-1；实测 |
+| 17 | `02` §3 证据表 新增 #62 | 无（"没有回滚脚本、没有 kill switch"无零命中证据行） | "没有回滚脚本、没有 kill switch 的零命中证据｜统计：`.github/scripts`、`scripts`、`docs`、`codex-cli/scripts` 四个目录递归 grep `rollback\|revert` 各 0 文件命中；`dotrelease` 全仓 0 命中（统计时点 748ab55ca7）" | codex-check §3、§1-#8；实测四目录 0 命中、dotrelease 0 |
+| 18 | `03` §1 摘要1 | "`docs/` 下 7 个主题页（config / sandbox / execpolicy / agents_md / skills / getting-started / exec）全部退化成…外链跳板；…人读的规格不在仓库里，因此也没有 markdown 级别的机器校验" | "**配置/沙箱/策略类规格基本已搬出仓库。** 顶层 `docs/` 有 10 个主题页（config / sandbox / execpolicy / agents_md / skills / getting-started / exec / authentication / example-config / slash_commands）退化成外链跳板，只有 config 页保留 lifecycle hooks 的 7 行正文（`docs/config.md:9-15`）；`codex-rs/README.md` 只剩一行链接。因此这类规格的正文不在仓库里；仓库内剩下的散文规格是 `app-server/README.md`（935 行）这类，配置与协议规格则是生成产物。markdown 只有 prettier、README ToC、ASCII 三种格式/结构校验，没有内容语义校验（`.github/workflows/repo-checks.yml:65-74`）" | codex-check §4-P1-7、§2.3；实测 10 个外链跳板、`docs/config.md:9-15` 7 行正文、`repo-checks.yml:65-74` 三类校验 |
+| 19 | `03` §1 摘要2 | "生成 `codex-rs/core/config.schema.json`（280 KB）" | "（280,600 字节，按十进制 KB 记作 280 KB / 274 KiB）" | codex-check §4-P2-14、§1-#9；实测 280,600 B |
+| 20 | `03` §2.3 第 1 条 | "`app-server-protocol/src/lib.rs:48-56` 显示 schemars 和 ts_rs 只在 `#[cfg(test)]` 下引入" | "`app-server-protocol/src/lib.rs:54-61` 显示 …（`:54-56` 的 `cfg(not(test))`）" | codex-check §4-P2-10；实测 `:54-56` noop 宏、`:58-61` schemars/ts_rs |
+| 21 | `03` §3 证据表 #32 | "skipped/cancelled 也按失败处理｜`.github/scripts/check_ci_results.py:3-10`" | "…｜`.github/scripts/check_ci_results.py:18-28`（判定在 `:18-22`、退出在 `:24-28`）" | codex-check §4-P2-11；实测 `:3-10` 是 docstring、判定在 `:18-22`、`raise SystemExit(1)` 在 `:28` |
+| 22 | `03` §3 证据表 #34 | "schemars/ts_rs 只在 test 下引入，正常构建用空宏｜`codex-rs/app-server-protocol/src/lib.rs:48-56`" | "…｜`codex-rs/app-server-protocol/src/lib.rs:54-61`" | codex-check §4-P2-10；同上 |
+| 23 | `03` §3 证据表 新增 #67 | 无（getting-started/exec 等页无证据行） | "顶层 `docs/` 的 10 个主题页都是外链跳板；config 页另留 7 行 lifecycle hooks 正文｜`docs/getting-started.md:1-3`、`docs/exec.md:1-3`、`docs/authentication.md:1-3`、`docs/example-config.md:1-3`、`docs/slash_commands.md:1-3`、`docs/config.md:9-15`" | codex-check §3、§2.3；实测各文件 3 行、均指向 developers.openai.com |
+| 24 | `03` §3 证据表 新增 #68 | 无（280 KB 无表行） | "`config.schema.json` 为 280,600 字节（按十进制 KB 记作 280 KB / 274 KiB）｜`codex-rs/core/config.schema.json`（文件大小统计，统计时点 748ab55ca7）" | codex-check §3、§1-#9；实测 |
+| 25 | `03` §3 证据表 新增 #69 | 无（103/94 无表行） | "schema 顶层 103 个配置项，其中 94 个带 `description`｜`codex-rs/core/config.schema.json`（`ConvertFrom-Json` 后顶层 `properties` 计数，统计时点 748ab55ca7）" | codex-check §3、§1-#10；实测 103/94 |
+| 26 | `03` §3 证据表 新增 #70 | 无（935 行无表行） | "`app-server/README.md` 共 935 行｜`codex-rs/app-server/README.md`（行数统计，统计时点 748ab55ca7）" | codex-check §3、§2.3；实测 935 行 |
+| 27 | `03` §3 证据表 新增 #71 | 无（"没有 markdown 机器校验"原表述无口径） | "markdown 只有 prettier、README ToC、ASCII 三类格式/结构校验，没有内容语义校验｜`.github/workflows/repo-checks.yml:65-74`" | codex-check §4-P1-7、§2.3；实测 `:65-74` |
+| 28 | `04` §1 摘要4 | "名字集中登记在 `otel/src/metrics/names.rs`（工具调用、API 请求、SSE、turn 端到端、critical path 等 60 多个，`names.rs:3-62`）" | "…（…等，整表共 76 条 `pub const *_METRIC`，从 `names.rs:3` 起；其中 `:3-62` 区间有 51 条）" | codex-check §4-P0-2、§1-#16；实测 76 条（首条 `:3`）、`:3-62` 区间 51 条 |
+| 29 | `04` §3 证据表 #28 | "指标名集中登记，含 turn 端到端与 critical path 八段｜`codex-rs/otel/src/metrics/names.rs:37-49`" | "指标名集中登记，共 76 条 `pub const *_METRIC`（`:3` 起），含 turn 端到端与 critical path 八段（`:37-49`）｜`codex-rs/otel/src/metrics/names.rs:3`、`:37-49`" | codex-check §4-P0-2、§3；实测 |
+| 30 | `04` §2.5 第 2 条 | "历史上它是 label 触发、要求操作者有写权限（该提交正文记录了原 `codex.yml` 的 `if:` 条件与 actor 写权限检查）" | "历史上它是 label 触发，但原 `codex.yml` 的 `if:` 条件与"未校验 sender 写权限"的 TODO 写在被删文件的注释里（`git show aa5fc5855d -- .github/workflows/codex.yml` 的 diff），不在提交正文中" | codex-check §4-P2-12、§1-#19；实测提交正文只有设计问题说明，if 条件与 TODO 在被删文件 diff 中 |
+| 31 | `04` §2.5 第 5 条 | "改完要过 `blocking-ci` 的 fan-in（Bazel/rust-ci/sdk/cargo-deny/codespell/repo-checks/blob-size），Bazel 目前还是 advisory（`blocking-ci.yml:52-61`）"（列 7 个，与 `needs` 6 项矛盾） | "`required` 的 `needs` 只有 6 个（blob-size、cargo-deny、codespell、repo-checks、rust-ci、sdk），Bazel 不在其中、目前是 advisory（`blocking-ci.yml:53-61`）" | codex-check §4-P1-6、§2.1；实测 `needs` 6 项（:55-61） |
+| 32 | `04` §4 | "**强制（每次必跑，失败就挡住）**"下列"提交前脚本：`just fmt-check`、`just test`、`just test-github-scripts`"与"CI 侧强制采集""反馈上传" | "**强制（CI 门禁，失败就挡住合入）**"只列两条：PR 的 `blocking-ci.required`（`blocking-ci.yml:48-73`）与 main 的 `postmerge-ci.results`（`postmerge-ci.yml:22-40`）；另起一段写明"本机命令不是强制：…都只是 `justfile:49-98` 里的 recipe，仓库没有 git hook，跑不跑靠自觉。artifact 上传与 `/feedback` 上传是代码路径自动执行，不是门禁，不挡合入" | codex-check §4-P1-4、§2.4；实测 `justfile:81-98` 只是 recipe、无 hook |
+| 33 | `04` §5 末尾 | "哪些是强制的：CI 门禁、提交前格式化/测试脚本、artifact 上传。" | "哪些是强制的：只有 CI 门禁（`blocking-ci.required` 与 `postmerge-ci.results`）。" | codex-check §4-P1-4、§2.4；同 #32 |
+| 34 | `04` §3 证据表 新增 #69 | 无（`codex-review.md`/`codex-triage.md` 无行） | "四份 label 提示词模板齐全：attempt、review、rust-review、triage｜`.github/codex/labels/codex-review.md:1-7`、`.github/codex/labels/codex-triage.md:1-7`（另两份见证据 54、55）" | codex-check §3（`04` 摘要8）；实测 `labels/` 下恰 4 个 .md |
+| 35 | `04` §3 证据表 新增 #70 | 无（表 23 只证正则存在、未证调用点） | "`redact_secrets` 被用在 `item_builders` 生成的命令/查询展示字段｜`codex-rs/app-server-protocol/src/protocol/item_builders.rs:38`、`:58`、`:156`、`:173-182`" | codex-check §3（`04` 摘要6）；实测 `:38` import、`:58`/`:156`/`:173-182` 调用 |
+
+## 未改项与原因
+
+1. **`01` §4 "core/tests/suite/ 范围内只有 6 个 `#[ignore]`"**：`00-对比-1-2.md` §4 第 4 条指出实际注解 5 个、文本命中 6 处（`live_cli.rs:1` 是模块注释）。该条不在本任务指定的 `codex-check.md` §4 清单，也不在 `00-对比` §4 前 3 条范围内，故本轮未改，建议下一轮并入。
+2. **`00-对比-1-2.md` §4 第 2 条（PR 有没有 Rust 测试是表面矛盾）**：两篇原文已分别写清"PR 上 Bazel 会跑"与"合并门禁里没有 Rust 测试"，且第 4 处修改已在 `01` §6 表补了"bazel 为 advisory"，判定无需再改文本。
+3. **`00-对比-1-2.md` §4 第 3 条（dsh/01 的 1974 个文件口径）**：不涉及 codex 四篇，按禁改范围不动。
+4. **`codex-check.md` §2.2 的建议（把 `01` 摘要6"CI 只跑 just bench-smoke"补全为 `rust-ci`/`rust-ci-full` 的 general job 各跑一次）**：属建议性表述、不在 §4 必改清单，本轮未改，避免超出"只改被点名句子"的范围。
+5. **`04` §6 第 5 条"触发器删了快两年"等时间推断**：无法从仓库核实提交到当前日期的间隔，未改。
+6. **降级表述情况**：只有 `01` 摘要7 的"8 条 regression"无法复现，已按可复现口径重写（改 #2），并同时给出标题口径与正文口径，避免读者误读。其余被点名的数字/行号全部回源码核对一致，未做降级。

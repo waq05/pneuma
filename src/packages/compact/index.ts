@@ -325,7 +325,9 @@ export const compactPlugin: Plugin.Object = {
           const result = await whileCompacting(session, () =>
             compactSession(
               session,
-              ctx.llm.routeForSession(session),
+              // 摘要请求不叠 SDK 的会话输出上限：那个上限是给对话模型的，
+              // 摘要被压到几个 token 会把历史压坏（`session-core/compact.ts:339` 用这份 maxTokens）。
+              ctx.llm.routeForSession(session, { withOutputCap: false }),
               stream,
               signal ?? new AbortController().signal,
               carry(session),
@@ -379,7 +381,8 @@ export const compactPlugin: Plugin.Object = {
         const result = await whileCompacting(session, () =>
           compactSession(
             session,
-            ctx.llm.routeForSession(session),
+            // 同 check()：摘要请求不叠会话输出上限（理由见那一处注释）。
+            ctx.llm.routeForSession(session, { withOutputCap: false }),
             stream,
             signal ?? new AbortController().signal,
             carry(session),
@@ -418,7 +421,8 @@ export const compactPlugin: Plugin.Object = {
           const result = await whileCompacting(target, () =>
             compactSession(
               target,
-              ctx.llm.routeForSession(target),
+              // 同 check()：摘要请求不叠会话输出上限（理由见那一处注释）。
+              ctx.llm.routeForSession(target, { withOutputCap: false }),
               stream,
               new AbortController().signal,
               carry(target),

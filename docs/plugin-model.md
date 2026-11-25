@@ -203,8 +203,9 @@ lib/ui/plugins/<id>/client.js
 `src/boot.ts` / `src/headless.ts` 只允许选择 profile 与界面形态，不得静态 import 任何插件。
 ## 11. 界面形态与原生包
 
-- **surface**：`createKernel` 收 `'tui' | 'headless'`。哪些行不挂写在 loader 的
-  `SURFACE_ROW_SKIPS`（tui 不挂 `host-stdio`，headless 不挂 `tui`），是这张表的唯一出处；
+- **surface**：`createKernel` 收 `'tui' | 'headless' | 'none' | 'sdk'`。哪些行不挂写在 loader 的
+  `SURFACE_ROW_SKIPS`（tui 不挂 `host-stdio` / `dsh-sdk-bridge`，headless 不挂 `tui` / `dsh-sdk-bridge`，
+  none 三个连接行全不挂，sdk 只挂 `dsh-sdk-bridge`），是这张表的唯一出处；
   入口只传 surface，不自己判断。
 - **原生包**：行名以 `@pneuma/` 开头的包不按 dsh 插件口径处理——不做「陌生服务名 = dsh 插件」
   的判定，也不套 dsh 的工具兼容面。否则 `inject: ['presets']` 这种自己的服务名会被误判成

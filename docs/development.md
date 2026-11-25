@@ -85,10 +85,12 @@
    `migrateFromDsh()`（幂等，只读 dsh）→ `readConfig()` → `readUiConfig()` → 读
    `DSC_RESUME_SESSION` 算恢复路径 → `createKernel({ config, resumeSessionPath, surface })` →
    `loadExternalPlugins()` → `emitStartupNotes()`。`src/boot.ts` 只传 `'tui'` 和它的报错前缀，
-   `src/headless.ts` 只传 `'headless'` 和它的报错前缀，两个文件里没有第二份流程。
+   `src/headless.ts` 只传 `'headless'` 和它的报错前缀，`src/dsh-sdk.ts` 只传 `'sdk'` 和它的报错前缀，
+   三个文件里没有第二份流程。
    `readUiConfig()` 只取 `config.yaml` 的 `plugins` 段（`ui` 段仍被解析，当前没有读者）；
-   界面形态由 `surface` 决定「不挂哪一行」（`SURFACE_ROW_SKIPS`：tui 不挂 `host-stdio`，
-   headless 不挂 `tui`），不是由入口自己挑要 import 哪个插件；
+   界面形态由 `surface` 决定「不挂哪一行」（`SURFACE_ROW_SKIPS`：tui 不挂 `host-stdio` 与
+   `dsh-sdk-bridge`，headless 不挂 `tui` 与 `dsh-sdk-bridge`，none 三个连接行全不挂，
+   sdk 只挂 `dsh-sdk-bridge`），不是由入口自己挑要 import 哪个插件；
 3. `--resume` 走 `DSC_RESUME_SESSION` 环境变量传给子进程（`bin/dsc.js:77` 裸 `--resume` 写 `1`，
    `src/host/launch.ts` 再把它译成 `auto` = 看 `.last-session` 指针；空串 = 开新会话）。
 

@@ -16,6 +16,19 @@ import type { EffortLevel, ModelChoiceView, Modality } from '@pneuma/runtime/con
 import type { LlmRoute, LlmService } from '@pneuma/runtime/services/types.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 
+/**
+ * 会话状态条目：`llm-output-cap`（0.9.1，DSH SDK 的 `initialize.maxTokens`）。
+ *
+ * 为什么单独一格、不塞进 `model`：`setModel` 走 `appendState('model', ...)`，最后一条
+ * 生效、整份替换；把上限写进同一份记录，下一次切模型就被清掉了。
+ * 写 `null` = 用户/客户端撤掉上限，读回时按「没有上限」算。
+ */
+declare module '@pneuma/runtime/core/session.js' {
+  interface SessionStateMap {
+    'llm-output-cap': { maxTokens: number } | null
+  }
+}
+
 /** 请求侧清洗提醒的账：会话 id → 上次报过的报告形状（同形状不重复报，形状变了再报一次）。 */
 const sanitizeNotices = new Map<string, string>()
 
@@ -150,6 +163,30 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
     }
     const windowOf = (effective: EffectiveModel): number => findModel(effective.provider, effective.model)?.contextWindow ?? 128_000
 
+    /**
+     * 某条会话的输出上限（0.9.1）：没有上限、或状态里是 `null` 时返回 null。
+     *
+     * 与 `effectiveOf` 同一套防御：最小假会话（探针）没有 state，按「没设上限」算。
+     */
+    const outputCapOf = (session: Session): number | null => {
+      const saved = typeof session.state === 'function' ? session.state('llm-output-cap') : undefined
+      const value = saved?.maxTokens
+      return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+    }
+
+    /**
+     * 把会话的输出上限并进路由：与模型声明的上限取更小的那个，模型没声明就直接用上限。
+     *
+     * 生效入口：`route()`（当前会话）、`routeForSession()`（默认生效，压缩摘要可显式
+     * 关掉）、带 `session` 的 `routeTo()`（工牌指定模型的子代理）。
+     * `routeTo()` 不传 session 时不叠——那些调用方只想要「这个端点/模型」本身。
+     */
+    const withOutputCap = (route: LlmRoute, session: Session): LlmRoute => {
+      const cap = outputCapOf(session)
+      if (cap === null) return route
+      return { ...route, maxTokens: route.maxTokens === undefined ? cap : Math.min(route.maxTokens, cap) }
+    }
+
     const service: LlmService = {
       get provider() {
         return effectiveOf(ctx.session.current()).provider
@@ -168,12 +205,16 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
         return capsFor(effective.provider, effective.model).modalities
       },
       route(): LlmRoute {
-        const effective = effectiveOf(ctx.session.current())
-        return routeFor(effective.provider, effective.model, effective.effort)
-      },
-      routeForSession(session): LlmRoute {
+        const session = ctx.session.current()
         const effective = effectiveOf(session)
-        return routeFor(effective.provider, effective.model, effective.effort)
+        return withOutputCap(routeFor(effective.provider, effective.model, effective.effort), session)
+      },
+      routeForSession(session, options): LlmRoute {
+        const effective = effectiveOf(session)
+        const route = routeFor(effective.provider, effective.model, effective.effort)
+        // 压缩摘要传 withOutputCap: false：上限只该 caps 对话模型的输出，摘要被压到
+        // 几个 token 会把历史压坏（比「上限不生效」更糟）。
+        return options?.withOutputCap === false ? route : withOutputCap(route, session)
       },
       providerOf(session) {
         return effectiveOf(session).provider
@@ -184,8 +225,11 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
       contextWindowOf(session) {
         return windowOf(effectiveOf(session))
       },
-      routeTo(provider, model, effort): LlmRoute {
-        return routeFor(provider, model, effort)
+      routeTo(provider, model, effort, session): LlmRoute {
+        const route = routeFor(provider, model, effort)
+        // 传了会话才叠上限：SDK 创建的子代理按规范继承父会话的上限；老调用点不传，
+        // 语义不变（只按这个端点/模型组路由）。
+        return session === undefined ? route : withOutputCap(route, session)
       },
       registerAdapter(adapter) {
         if (adapters.has(adapter.id)) {
@@ -243,6 +287,21 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
         }
         session.appendState('model', { provider: current.provider, model: current.model, effort })
         lastSelected = { provider: current.provider, model: current.model, effort }
+        ctx.emit('dsc/changed')
+      },
+      setOutputCap(maxTokens, session) {
+        const target = session ?? ctx.session.current()
+        if (maxTokens === null) {
+          // 写 null 而不是「删键」：日志是 append-only，只有最后一条 null 才能盖掉
+          // 之前那份上限；重启后重放到这一条，读出来就是「没有上限」。
+          target.appendState('llm-output-cap', null)
+          ctx.emit('dsc/changed')
+          return
+        }
+        if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
+          throw new Error(`输出上限必须是正整数：实际 ${String(maxTokens)}`)
+        }
+        target.appendState('llm-output-cap', { maxTokens })
         ctx.emit('dsc/changed')
       },
       setModel(provider, model) {

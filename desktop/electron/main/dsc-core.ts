@@ -52,16 +52,36 @@ export interface DesktopState {
 }
 
 /**
- * 工作目录记忆文件的路径（默认 `~/.dsc/desktop.json`）。
+ * Pneuma 的家：`$DSC_HOME` 优先，否则 `~/.dsc`。
  *
- * 可以由 `DSC_DESKTOP_STATE` 指到别处——自检环境要的正是这条：`app.getPath('home')`
- * 认的是系统账户主目录、**不读 USERPROFILE**，没有这个开关，自检（a）会读到真实桌面状态
- * （工作区列表跟机器走，断言不稳），（b）像「删除工作区」这类动作会真写用户的记忆文件。
+ * 为什么主进程必须认这个变量：宿主（node）按 `DSC_HOME` 解析路径，而 `app.getPath('home')`
+ * 走的是系统账户目录，**不读** `USERPROFILE` / `HOME` / `DSC_HOME`。重定向过家的场合
+ * （自检、隔离账户、把家放到别盘）两边就会各写各的：主题与面板几何读的是另一份
+ * `settings.json`，桌面状态写回 C 盘。2026-11-18 用户把家迁到 `D:\waqData\dsc` 之后，
+ * 主进程仍在 `C:\Users\waq\.dsc` 重建目录，根子就是这里。
+ */
+export function dscHome(): string {
+  const override = process.env.DSC_HOME
+  if (override !== undefined && override !== '') return override
+  return join(app.getPath('home'), '.dsc')
+}
+
+/** 主进程眼里的 `settings.json`：**和宿主同一份**（宿主读 `core/prefs.ts`，同一文件）。 */
+export function settingsPath(): string {
+  return join(dscHome(), 'settings.json')
+}
+
+/**
+ * 工作目录记忆文件的路径（默认 `<家>/desktop.json`）。
+ *
+ * 还可以由 `DSC_DESKTOP_STATE` 指到别处——自检环境要的正是这条：自检要（a）读到一份
+ * 与机器无关的桌面状态（工作区列表跟机器走，断言不稳），（b）像「删除工作区」这类动作
+ * 不写用户的记忆文件。
  */
 export function statePath(): string {
   const override = process.env.DSC_DESKTOP_STATE
   if (override !== undefined && override !== '') return override
-  return join(app.getPath('home'), '.dsc', 'desktop.json')
+  return join(dscHome(), 'desktop.json')
 }
 
 export function readState(): DesktopState {
@@ -78,7 +98,7 @@ export function readState(): DesktopState {
  */
 export function writeState(patch: DesktopState): void {
   try {
-    mkdirSync(join(app.getPath('home'), '.dsc'), { recursive: true })
+    mkdirSync(dscHome(), { recursive: true })
     writeFileSync(statePath(), JSON.stringify({ ...readState(), ...patch }, null, 2))
   } catch {
     // 记忆失败不致命
