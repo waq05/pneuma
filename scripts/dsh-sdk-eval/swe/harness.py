@@ -220,20 +220,26 @@ def shared_env_for(repo: str) -> tuple[str, dict[str, str]] | None:
     return python, profile
 
 
-def per_instance_env(repo_dir: str) -> str:
-    """没登记 profile 时的慢路子：这个仓库自己建一个 venv 并装进去。"""
-    venv = os.path.join(repo_dir, ".eval-venv")
+def per_instance_env(venv: str, repo_dir: str) -> str:
+    """没登记 profile 时的慢路子：给这个仓库单独建一个 venv 并装进去。
+
+    venv 放在 `data/envs/` 下，**不能放仓库里**：判分前后会 `git clean -fd`，仓库里
+    未跟踪的 venv 会被顺手删掉。
+    """
     python = os.path.join(venv, "Scripts", "python.exe")
-    if not os.path.exists(os.path.join(venv, ".installed")):
-        subprocess.run([sys.executable, "-m", "venv", venv], check=True)
-        done = subprocess.run(
-            [python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-e", repo_dir],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800, check=False,
-        )
-        if done.returncode != 0:
-            raise SystemExit(f"pip install -e 失败：{(done.stderr or done.stdout)[-500:]}")
-        subprocess.run([python, "-m", "pip", "install", "-q", "pytest"], check=False, timeout=1800)
-        open(os.path.join(venv, ".installed"), "w", encoding="utf-8").write("ok\n")
+    marker = os.path.join(venv, ".installed")
+    if os.path.exists(marker):
+        return python
+    os.makedirs(venv, exist_ok=True)
+    subprocess.run([sys.executable, "-m", "venv", venv], check=True)
+    done = subprocess.run(
+        [python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-e", repo_dir],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800, check=False,
+    )
+    if done.returncode != 0:
+        raise SystemExit(f"pip install -e 失败：{(done.stderr or done.stdout)[-500:]}")
+    subprocess.run([python, "-m", "pip", "install", "-q", "pytest"], check=False, timeout=1800)
+    open(marker, "w", encoding="utf-8").write("ok\n")
     return python
 
 
@@ -279,10 +285,10 @@ def run_instance(
         ensure_repo(work, repo, row["base_commit"])
         ensure_repo(grade, repo, row["base_commit"])
         if profile is None:
-            python = per_instance_env(work)
-            shutil.rmtree(os.path.join(grade, ".eval-venv"), ignore_errors=True)
-            # 判分副本要自己装：`pip install -e .` 装的是 work，不能拿来跑 grade。
-            python_grade = per_instance_env(grade)
+            # venv 建在 data/envs 下，不能建在仓库里：`grading.reset()` 会 `git clean -fd`，
+            # 把仓库里未跟踪的 venv 一起删掉，紧接着就 FileNotFoundError。
+            python = per_instance_env(os.path.join(ENVS, f"{repo.replace('/', '__')}-{row['base_commit'][:12]}-work"), work)
+            python_grade = per_instance_env(os.path.join(ENVS, f"{repo.replace('/', '__')}-{row['base_commit'][:12]}-grade"), grade)
         else:
             python_grade = python
         argv = test_argv(row["eval_script"])
@@ -294,6 +300,16 @@ def run_instance(
     env = test_env(work, profile)
     test_patch = os.path.join(root, "test_patch.diff")
     open(test_patch, "w", encoding="utf-8", newline="\n").write(row["test_patch"])
+
+    # 数据先过关：目标用例必须是可识别的用例 id。数据集里确实有把 docstring 当 id 的题，
+    # 那种题任何改动都会「通过」，不能判，直接跳过并说明是数据问题。
+    f2p_list = as_list(row["FAIL_TO_PASS"])
+    p2p_list = as_list(row["PASS_TO_PASS"])
+    bad_f2p = [entry for entry in f2p_list if not grading.is_judgeable(entry)]
+    if bad_f2p:
+        result.update({"status": "skipped", "reason": f"FAIL_TO_PASS 里这些不是可识别的 id {bad_f2p[:2]}（数据问题，不是模型问题）"})
+        log(f"    跳过：目标用例 id 无法识别（{bad_f2p[0]!r}）")
+        return result
 
     # 基线自检：不打模型补丁时必须挂，而且得是「跑起来了、只是目标用例坏着」。
     # 全部报错说明环境不对，这时候判下去只会把环境问题算到模型头上。
@@ -309,18 +325,26 @@ def run_instance(
         env=test_env(grade, profile), log_path=os.path.join(root, "baseline-output.log"),
     )
     grading.reset(grade)
-    target = grading.canonical_id(as_list(row["FAIL_TO_PASS"])[0])
-    summary = baseline["summary"]
-    reached = summary["ran"] > 0 or summary["pytest_passed"] > 0 or bool(baseline["failures"])
-    if not reached:
-        result.update({"status": "skipped", "reason": "基线一个用例都没跑起来：宿主环境不支持这道题"})
-        log(f"    跳过：基线没跑起来（exit={baseline['exit_code']}）")
+    baseline_invalid = grading.run_validity(baseline)
+    if baseline_invalid:
+        result.update({"status": "skipped", "reason": f"基线这一跑不可信：{baseline_invalid}"})
+        log(f"    跳过：{baseline_invalid}")
         return result
-    if target not in baseline["failures"]:
-        result.update({"status": "skipped", "reason": f"基线里目标用例 {target} 没挂：这题在宿主上无效"})
-        log(f"    跳过：基线里 {target} 没挂")
+    targets = [grading.canonical_id(entry) for entry in f2p_list]
+    observed = [entry for entry in targets if baseline["statuses"].get(entry) in ("fail", "error")]
+    if len(observed) != len(targets):
+        # 目标用例必须**每一个**都在基线里观察到失败。被 skip 的（宿主缺依赖，例如 Jinja2）
+        # 连跑都没跑，后面「修好了」就无从谈起——这种题目在宿主上判不了，如实跳过。
+        detail = [f"{entry.rsplit('.', 1)[-1]}={baseline['statuses'].get(entry, '未出现')}" for entry in targets]
+        result.update(
+            {
+                "status": "skipped",
+                "reason": f"基线里目标用例没有全部观察到失败（{', '.join(detail[:3])}）：宿主环境跑不全这道题",
+            }
+        )
+        log(f"    跳过：目标用例在基线里没全挂（{', '.join(detail[:3])}）")
         return result
-    log(f"    基线：{len(baseline['failures'])} 个用例挂着（含目标用例），这道题有效")
+    log(f"    基线：{len(baseline['failures'])} 个用例挂着（{len(observed)} 个目标用例全在其中），这道题有效")
 
     issue = row["problem_statement"] + (
         "\n\n---\n运行环境（评测框架已准备好，不需要你自己搭）：\n"
@@ -377,7 +401,7 @@ def run_instance(
         grade_dir=grade, python=python_grade, test_command=argv, env=test_env(grade, profile),
         numa_patch=numa_patch, test_patch=test_patch,
         fail_to_pass=as_list(row["FAIL_TO_PASS"]), pass_to_pass=as_list(row["PASS_TO_PASS"]),
-        baseline_failures=baseline["failures"],
+        baseline_failures=baseline["failures"], baseline_statuses=baseline["statuses"],
         log_path=os.path.join(root, "grade-output.log"),
     )
     result.update(
@@ -417,7 +441,7 @@ def write_summary(run_dir: str, results: list[dict[str, Any]]) -> None:
         f"- 没判上分的题：{len(skipped)}（环境不支持或准备失败）",
         f"- 通过率（以判上分的题计）：{len(resolved) / graded * 100:.1f}%" if graded else "- 通过率：无",
         "",
-        "| 题号 | 版本 | 状态 | 模型耗时 | 工具调用 | patch | 目标用例还挂 | 回归掉了 |",
+        "| 题号 | 版本 | 状态 | 模型耗时 | 工具调用 | patch | 目标没过 | 回归掉了 |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for item in results:
@@ -426,8 +450,8 @@ def write_summary(run_dir: str, results: list[dict[str, Any]]) -> None:
             f"| `{item['instance_id']}` | {item.get('version', '')} | {item['status']} | "
             f"{item.get('elapsed_seconds', '')}s | {item.get('tool_calls', '')} | "
             f"{item.get('patch_bytes', '')}B | "
-            f"{len(grade.get('fail_to_pass_still_failing', []))} | "
-            f"{len(grade.get('pass_to_pass_regressed', []))} |"
+            f"{len(grade.get('fail_to_pass_not_ok', []))} | "
+            f"{len(grade.get('pass_to_pass_not_ok', []))} |"
         )
     if skipped:
         lines += ["", "## 没判上分的题", ""]

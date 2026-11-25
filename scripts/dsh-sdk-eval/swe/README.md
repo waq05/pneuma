@@ -54,6 +54,37 @@ Django 的 `tests/runtests.py` 只要求 `import django` 能找到源码，所�
 
 仓库没登记 profile 时退回慢路子：每题建 venv 并 `pip install -e .`。要加仓库就在 `harness.py` 的 `PROFILES` 里加一行。
 
+## 判分怎么算可信
+
+结论分四种，不是「过/不过」两分：
+
+| 结论 | 意思 |
+|---|---|
+| `resolved` | 每个目标用例都**观察到** ok，且基线时正常的回归用例现在也 ok |
+| `model_failed` | 目标用例观察到失败（含子测试失败），或回归掉了 |
+| `unverifiable` | 目标用例被 skip / 根本没出现——**宿主跑不了，不能说模型没修好** |
+| `untrustworthy` | 这一跑本身不可信（进程崩了、用例一条没执行、解析数和运行器自报数对不上） |
+
+两个容易被写错的地方，这里都踩过：
+
+1. **「没出现在失败清单里」不等于「修好了」**。目标用例被 skip、或者它所在类
+   `setUpClass` 抛异常导致根本没执行，都不会出现在失败清单里。第一版就是这么判的，
+   被验证子代理用四个构造用例全部打成「假通过」。现在要求**观察**到 ok。
+2. **数据层要先过一遍**。这套数据集里 FAIL_TO_PASS 有用 docstring 当 id 的题（`settings.FIXTURE_DIRS cannot contain a default fixtures directory`），
+   PASS_TO_PASS 里混着 GitHub 编号（`#15789`）。前者任何改动都会「通过」，直接拒判；
+   后者剔掉就好，不能因为它废掉整道题。
+
+## 一次实跑的数字（Django 4.2 + 5.0，随机 30 题）
+
+模型：`opencode/deepseek-v4.1-flash`（DeepSeek 官方账户当时余额用尽，返回 402）。
+
+- 随机抽 30 题：**判上分 25 题**，其中 `resolved` 19、`model_failed` 4、`unverifiable` 1、空 patch 1
+- 判上分的题里修对 **19/25 = 76.0%**；按抽样的 30 题算 **19/30 = 63.3%**
+- 没判上分 5 题：3 题目标用例在宿主上不失败（Git Bash/依赖差异），2 题是上面说的数据问题
+- 单题模型耗时中位数约 2 分钟（最快 60 秒，最慢 14 分钟）；工具调用 5–87 次
+
+这些数字只代表「宿主 Windows + 这份依赖组合」，和 SWE-bench 官方排行榜不可直接比较。
+
 ## 限制（都是实测撞出来的，不是猜的）
 
 - **题目的测试代码绑死当年那个 Python。** `pallets/flask` 那题用了 `ast.Str`（Python 3.12 已废弃）和 pytest 7 的 `_pytest.monkeypatch.notset`，在这台机器的 Python 3.12 上 60 个用例全部 ERROR。这类题会停在基线自检，报「环境不支持」而不是判模型失败。要覆盖它们只能上官方镜像。
