@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import os
 import shutil
 import subprocess
@@ -43,6 +44,41 @@ providers:
 """
 
 
+# 「解题产出」与「跑测试留下的垃圾」要分开：这些模式只用来过滤**新增文件**，
+# 已跟踪文件的改动一律保留——模型改错了也得如实交上去，判分才知道它改错了。
+#
+# 为什么要管：在 django 那边实测过一次，模型把 `apps.tests` 整个模块跑了一遍，
+# 运行器在仓库根目录留下 `default_1.sqlite3`、`other_2.sqlite3` 这类空文件，
+# 全被当成「agent 新建的文件」写进了 patch。评测框架拿到这种 patch 会看到
+# 与题目无关的新增文件；碰上二进制或非空的，`git apply` 还可能直接失败。
+ARTIFACT_FILE_PATTERNS = (
+    '*.pyc', '*.pyo', '*.pyd', '*.so.*', '*.dll',
+    '*.sqlite3', '*.sqlite', '*.db', '*.db3',
+    '*.log', '*.tmp', '*.swp', '*.orig', '*.rej',
+    '.coverage', '.coverage.*', 'coverage.xml', 'nosetests.xml',
+)
+
+ARTIFACT_DIR_NAMES = frozenset({
+    '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.hypothesis',
+    '.tox', '.nox', '.eggs', 'htmlcov', '.nyc_output',
+    'node_modules', '.venv', 'venv', 'dist', 'build',
+})
+
+
+def is_artifact(path: str) -> bool:
+    """判断一个**新增**路径是不是跑测试留下的垃圾。
+
+    只看文件名与目录名，不看内容：判据要能一句话解释，错了也容易改。路径分隔符
+    统一成 `/` 再判断，Windows 上 `git` 输出可能两种都有。
+    """
+    normalized = path.replace('\\', '/')
+    parts = normalized.split('/')
+    if any(part in ARTIFACT_DIR_NAMES for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    return any(fnmatch.fnmatch(name, pattern) for pattern in ARTIFACT_FILE_PATTERNS)
+
+
 def git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
     """跑一条 git 命令（统一 utf-8 与超时）。"""
     return subprocess.run(
@@ -57,12 +93,15 @@ def git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def repo_patch(repo: str) -> str:
-    """把工作区相对 HEAD 的全部改动抓成一个 patch（含新增文件）。
+def repo_patch(repo: str, dropped: list[str] | None = None) -> str:
+    """把工作区相对 HEAD 的全部改动抓成一个 patch（含新增文件，但不含跑测试的垃圾）。
 
     形状选「先 `add -A` 再 `diff --cached`」而不是 `diff`：`git diff` 看不到未跟踪的
     新文件，而 agent 干活最常见的产出恰恰就是新建文件。抓完把索引 `reset` 回去，工作区
     一个字节不动，调用方后续还能自己 commit。
+
+    新增文件里会剔掉 `is_artifact` 认出来的垃圾（测试留下的 sqlite、日志、缓存目录），
+    剔除清单写进 `dropped`（如果调用方给了列表）——该交的改动一个不少，多余的要说出来。
     """
     if git(repo, "rev-parse", "--git-dir").returncode != 0:
         raise SystemExit(f"{repo} 不是 git 仓库")
@@ -70,8 +109,27 @@ def repo_patch(repo: str) -> str:
         raise SystemExit(f"{repo} 还没有任何提交：patch 需要一个基线 commit")
     if git(repo, "add", "-A").returncode != 0:
         raise SystemExit("git add -A 失败")
-    diff = git(repo, "diff", "--cached")
-    git(repo, "reset", "-q")
+    try:
+        listing = git(repo, "diff", "--cached", "--name-status")
+        if listing.returncode != 0:
+            raise SystemExit(f"git diff --cached --name-status 失败：{listing.stderr.strip()}")
+        keep: list[str] = []
+        for line in listing.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) < 2:
+                continue
+            status_code, path = fields[0], fields[-1]
+            # 只看新增（A）与复制（C）：已跟踪文件的改动一律保留。
+            if status_code[:1] in ("A", "C") and is_artifact(path):
+                if dropped is not None:
+                    dropped.append(path)
+                continue
+            keep.append(path)
+        if not keep:
+            return ""
+        diff = git(repo, "diff", "--cached", "--", *keep)
+    finally:
+        git(repo, "reset", "-q")
     if diff.returncode != 0:
         raise SystemExit(f"git diff --cached 失败：{diff.stderr.strip()}")
     return diff.stdout
@@ -139,11 +197,13 @@ def solve(
         handshake = client.initialize(cwd=repo, provider=provider, model=model)
         client.query(session_id, issue)
         client.wait_idle(session_id, timeout=timeout)
-        patch = repo_patch(repo)
+        dropped: list[str] = []
+        patch = repo_patch(repo, dropped)
         return {
             "server_name": (handshake.get("serverInfo") or {}).get("name", ""),
             "final_response": client.final_response(),
             "patch": patch,
+            "dropped_artifacts": dropped,
             "notifications": len(client.notifications()),
             "tool_calls": sum(
                 1
@@ -211,6 +271,13 @@ def main(argv: list[str] | None = None) -> int:
         f"{outcome['notifications']} 条通知 · {outcome['tool_calls']} 次工具调用 · 退出码 {outcome['exit_code']}",
         file=sys.stderr,
     )
+    if outcome["dropped_artifacts"]:
+        print(
+            f"[solve] 剔掉 {len(outcome['dropped_artifacts'])} 个跑测试留下的文件（不算解题产出）："
+            + ", ".join(outcome["dropped_artifacts"][:6])
+            + ("…" if len(outcome["dropped_artifacts"]) > 6 else ""),
+            file=sys.stderr,
+        )
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(outcome["patch"])

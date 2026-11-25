@@ -28,6 +28,16 @@ python scripts/dsh-sdk-eval/python/solve_patch.py \
 接入的完整说明（JS 平台怎么接、Python 平台怎么接、共同限制）见
 [docs/dsh-sdk-eval-integration.md](../../../docs/dsh-sdk-eval-integration.md)。
 
+## patch 里放什么
+
+- **已跟踪文件的改动**：一律保留。模型改错了也得如实交上去，判分才知道它改错了。
+- **新增文件**：保留，但剔掉跑测试留下的垃圾——`*.sqlite3`、`*.log`、`__pycache__/`
+  `.pytest_cache/` 这类（清单见 `solve_patch.py` 的 `ARTIFACT_FILE_PATTERNS`）。剔了哪些
+  会打在 stderr 上。
+- 为什么要管：在 `django__django-17029` 上实测跑过一次，numa 跑完 `apps.tests` 后仓库根
+  目录多出 6 个空的 `.sqlite3`，第一版把这些全当成「agent 新建的文件」写进了 patch。
+  空文件还不致命，碰上非空或二进制的新增文件，评测框架那边 `git apply` 会直接失败。
+
 ## 两条硬要求
 
 1. **必须始终有线程在读 stdout**。管道缓冲区一满、子进程写不进去就阻塞，双方互等，
