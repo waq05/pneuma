@@ -17,7 +17,9 @@
  *   7. `{answers:[…]}` 逐题回填成字符串，`{cancelled:true}` 一题都不回填；
  *   8. 多题按题序逐题回填（第 1 次 `answerQuestion` 解决第 1 题）；
  *   9. 协议层：客户端回来的响应帧按 id 结算给 `request()`，陌生 id 忽略，error 帧 reject，
- *      dispose 时挂起的反向请求不永挂。
+ *      dispose 时挂起的反向请求不永挂；
+ *  10. `user-question.cancelled`：卡在 numa 侧消失时发一次 `{requestId, sessionId}`，
+ *      应答先到绝不发，卸载之后也不发。
  *
  * 编译产物依赖：import 的是 `lib/packages/dsh-sdk-bridge/*.js`（理由见
  * `tests/_handlers-harness.mjs` 的文件头），跑之前先 `pnpm run build`。
@@ -29,7 +31,7 @@
  */
 import { PassThrough } from 'node:stream'
 
-import { createFakeDeps, flush, loadBridgeModules, loadProtocolModule } from './_handlers-harness.mjs'
+import { createFakeDeps, flush, loadBridgeModules, loadProtocolModule, realCwd } from './_handlers-harness.mjs'
 
 const startedAt = Date.now()
 
@@ -115,7 +117,7 @@ function twoQuestionCard(overrides = {}) {
       {
         question: '选哪个方案？',
         header: '方案',
-        options: [{ label: 'A' }, { label: 'B' }],
+        options: [{ label: 'A', description: '方案 A 的说明' }, { label: 'B' }],
         multiSelect: false,
         allowFreeText: true,
       },
@@ -144,7 +146,7 @@ console.log('\n[1] initialize 没声明 approvalRequests：不接管审批卡')
       ['显式 false', { approvalRequests: false }],
       ["字符串 'true'", { approvalRequests: 'true' }],
     ]) {
-      handlers.handle('initialize', { cwd: '/fake/work', ...params }, 1)
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', ...params }, 1)
       h.emitAgentStatus({ state: 'awaiting-approval' })
       await flush()
       check(`approvalRequests ${label}：不发 approval/request`, h.requests.length === 0, `实际发了 ${String(h.requests.length)} 条`)
@@ -166,7 +168,7 @@ console.log('\n[2] 声明 approvalRequests 且有卡：发出 approval/request')
   const h = createFakeDeps(createSessionMap)
   const handlers = createHandlers(h.deps)
   try {
-    handlers.handle('initialize', { cwd: '/fake/work', approvalRequests: true }, 1)
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', approvalRequests: true }, 1)
     h.setApprovalCard(approvalCard())
     h.emitAgentStatus({ state: 'awaiting-approval' })
     await flush()
@@ -203,7 +205,7 @@ console.log('\n[3] 去重：同一张卡只问一次，换一张卡照常发')
   const h = createFakeDeps(createSessionMap)
   const handlers = createHandlers(h.deps)
   try {
-    handlers.handle('initialize', { cwd: '/fake/work', approvalRequests: true }, 1)
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', approvalRequests: true }, 1)
     h.setApprovalCard(approvalCard())
     h.emitAgentStatus({ state: 'awaiting-approval' })
     await flush()
@@ -243,7 +245,7 @@ console.log('\n[4] 客户端结论回填：allowed-once / rejected / cancelled')
     const h = createFakeDeps(createSessionMap)
     const handlers = createHandlers(h.deps)
     try {
-      handlers.handle('initialize', { cwd: '/fake/work', approvalRequests: true }, 1)
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', approvalRequests: true }, 1)
       h.setApprovalCard(approvalCard())
       h.emitAgentStatus({ state: 'awaiting-approval' })
       await flush()
@@ -273,7 +275,7 @@ console.log('\n[5] initialize 没声明 capabilities.userQuestions：不接管�
       ['capabilities 是空对象', { capabilities: {} }],
       ["userQuestions 是字符串 'true'", { capabilities: { userQuestions: 'true' } }],
     ]) {
-      handlers.handle('initialize', { cwd: '/fake/work', ...params }, 1)
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', ...params }, 1)
       h.emitChanged()
       await flush()
       check(`userQuestions ${label}：不发 user-question/ask`, h.requests.length === 0, `实际发了 ${String(h.requests.length)} 条`)
@@ -290,7 +292,7 @@ console.log('\n[6] 声明 userQuestions 且有卡：questions 数组与卡上题
   const h = createFakeDeps(createSessionMap)
   const handlers = createHandlers(h.deps)
   try {
-    handlers.handle('initialize', { cwd: '/fake/work', capabilities: { userQuestions: true } }, 1)
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
     h.setQuestionCard(twoQuestionCard())
     h.emitChanged()
     await flush()
@@ -302,10 +304,15 @@ console.log('\n[6] 声明 userQuestions 且有卡：questions 数组与卡上题
     check('params.requestId 是卡 id', request?.params?.requestId === 'ask-1', clip(JSON.stringify(request?.params)))
     check('params.sessionId 是绑定的那条会话', request?.params?.sessionId === h.sessionId, clip(JSON.stringify(request?.params)))
     check('questions 是两题', Array.isArray(questions) && questions.length === 2, clip(JSON.stringify(questions)))
+    check(
+      '每题都带稳定 id（卡 id:题序）',
+      questions?.[0]?.id === 'ask-1:0' && questions?.[1]?.id === 'ask-1:1',
+      clip(JSON.stringify(questions?.map((item) => item?.id))),
+    )
     check('第 1 题题干与卡一致', questions?.[0]?.question === '选哪个方案？', clip(JSON.stringify(questions?.[0])))
     check(
-      '第 1 题选项标签与卡一致',
-      JSON.stringify(questions?.[0]?.options) === JSON.stringify([{ label: 'A' }, { label: 'B' }]),
+      '第 1 题选项保留 label 与 description',
+      JSON.stringify(questions?.[0]?.options) === JSON.stringify([{ label: 'A', description: '方案 A 的说明' }, { label: 'B' }]),
       clip(JSON.stringify(questions?.[0]?.options)),
     )
     check(
@@ -347,7 +354,7 @@ console.log('\n[7] 客户端答案回填：answers 逐题交回，cancelled 一�
     const h = createFakeDeps(createSessionMap)
     const handlers = createHandlers(h.deps)
     try {
-      handlers.handle('initialize', { cwd: '/fake/work', capabilities: { userQuestions: true } }, 1)
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
       h.setQuestionCard(singleCard)
       h.emitChanged()
       await flush()
@@ -372,7 +379,7 @@ console.log('\n[7] 客户端答案回填：answers 逐题交回，cancelled 一�
     const h = createFakeDeps(createSessionMap)
     const handlers = createHandlers(h.deps)
     try {
-      handlers.handle('initialize', { cwd: '/fake/work', capabilities: { userQuestions: true } }, 1)
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
       h.setQuestionCard({ ...singleCard, id: 'ask-cancel' })
       h.emitChanged()
       await flush()
@@ -396,7 +403,7 @@ console.log('\n[8] 多题按题序逐题回填（第 1 次调用解决第 1 题�
   const h = createFakeDeps(createSessionMap)
   const handlers = createHandlers(h.deps)
   try {
-    handlers.handle('initialize', { cwd: '/fake/work', capabilities: { userQuestions: true } }, 1)
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
     h.setQuestionCard(twoQuestionCard())
     h.emitChanged()
     await flush()
@@ -421,6 +428,35 @@ console.log('\n[8] 多题按题序逐题回填（第 1 次调用解决第 1 题�
     )
   } finally {
     handlers.dispose()
+  }
+
+  // 带 id 的应答：客户端乱序回也要对到正确的题上（协议要求按 id 对答）。
+  const byId = createFakeDeps(createSessionMap)
+  const byIdHandlers = createHandlers(byId.deps)
+  try {
+    byIdHandlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
+    byId.setQuestionCard(twoQuestionCard())
+    byId.emitChanged()
+    await flush()
+    byId.resolveRequest(0, {
+      answers: [
+        { id: 'ask-1:1', custom: '第二题的答案' },
+        { id: 'ask-1:0', selected: ['A'] },
+      ],
+    })
+    await flush()
+    check(
+      '乱序的带 id 应答按题对：第 1 题拿第 1 题的答案',
+      byId.questionAnswers[0] === 'A',
+      clip(JSON.stringify(byId.questionAnswers)),
+    )
+    check(
+      '乱序的带 id 应答按题对：第 2 题拿第 2 题的答案',
+      byId.questionAnswers[1] === '第二题的答案',
+      clip(JSON.stringify(byId.questionAnswers)),
+    )
+  } finally {
+    byIdHandlers.dispose()
   }
 }
 
@@ -506,6 +542,88 @@ console.log('\n[9] 协议层：客户端回的响应帧按 id 结算给 request(
     check('dispose 之后不再发出新的反向请求', afterDisposeNew === 'rejected', afterDisposeNew)
   } catch (error) {
     check(`协议层用例意外中断：${error instanceof Error ? error.message : String(error)}`, false)
+  }
+}
+
+// ── 10. user-question.cancelled：卡在 numa 侧消失时告诉客户端别等 ─────────────
+
+console.log('\n[10] user-question.cancelled：卡消失时发一次，应答先到就不发')
+{
+  /** 比轮询间隔（250ms）多留一点余量：等两拍。 */
+  const afterPoll = () => new Promise((done) => setTimeout(done, 600))
+
+  // 场景 1：桥已发出 user-question/ask，卡在 numa 侧消失（用户在宿主界面答了 / 回合中断）。
+  {
+    const h = createFakeDeps(createSessionMap)
+    const handlers = createHandlers(h.deps)
+    try {
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
+      h.setQuestionCard(twoQuestionCard())
+      h.emitChanged()
+      await flush()
+      check('先发出 user-question/ask', h.requests.length === 1, `实际 ${String(h.requests.length)} 条`)
+
+      h.setQuestionCard(null)
+      await afterPoll()
+
+      const cancelled = h.notificationsOf('user-question.cancelled')
+      check('卡消失后发一条 user-question.cancelled', cancelled.length === 1, `实际 ${String(cancelled.length)} 条`)
+      check(
+        'cancelled 的 requestId 就是那张卡的 id',
+        cancelled[0]?.params?.requestId === 'ask-1',
+        clip(JSON.stringify(cancelled[0]?.params)),
+      )
+      check('cancelled 带绑定的 sessionId', cancelled[0]?.params?.sessionId === 's1', clip(JSON.stringify(cancelled[0]?.params)))
+      check('按取消收尾：一题都不回填', h.questionAnswers.length === 0, clip(JSON.stringify(h.questionAnswers)))
+
+      // 不重复发：再等两拍还是只有一条。
+      await afterPoll()
+      check('同一张卡不重复发 cancelled', h.notificationsOf('user-question.cancelled').length === 1, `实际 ${String(h.notificationsOf('user-question.cancelled').length)} 条`)
+    } finally {
+      handlers.dispose()
+    }
+  }
+
+  // 场景 2：应答先到 —— 绝不能再发 cancelled（两条路不能抢）。
+  {
+    const h = createFakeDeps(createSessionMap)
+    const handlers = createHandlers(h.deps)
+    try {
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
+      h.setQuestionCard(twoQuestionCard())
+      h.emitChanged()
+      await flush()
+      h.resolveRequest(0, { answers: [{ id: 'q1', selected: ['A'] }] })
+      // 回应之后卡也撤掉：这是真实时序（答完卡就收），更接近「两边同时消失」。
+      h.setQuestionCard(null)
+      await afterPoll()
+      check('应答先到：不发 cancelled', h.notificationsOf('user-question.cancelled').length === 0, clip(JSON.stringify(h.notificationsOf('user-question.cancelled'))))
+      check(
+        '应答先到：答案照常回填（两题都落地，没答的那题交空串）',
+        h.questionAnswers.length === 2 && h.questionAnswers[0] === 'A' && h.questionAnswers[1] === '',
+        clip(JSON.stringify(h.questionAnswers)),
+      )
+    } finally {
+      handlers.dispose()
+    }
+  }
+
+  // 场景 3：卸载之后不再往 stdout 写通知。
+  {
+    const h = createFakeDeps(createSessionMap)
+    const handlers = createHandlers(h.deps)
+    try {
+      handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model', capabilities: { userQuestions: true } }, 1)
+      h.setQuestionCard(twoQuestionCard())
+      h.emitChanged()
+      await flush()
+      h.setQuestionCard(null)
+      handlers.dispose()
+      await afterPoll()
+      check('dispose 之后不发 cancelled', h.notificationsOf('user-question.cancelled').length === 0, clip(JSON.stringify(h.notificationsOf('user-question.cancelled'))))
+    } finally {
+      handlers.dispose()
+    }
   }
 }
 

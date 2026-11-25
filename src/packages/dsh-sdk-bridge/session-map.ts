@@ -12,19 +12,12 @@
  */
 import { randomUUID } from 'node:crypto'
 
-/** 一条绑定：DSH 会话 id、它对应的 numa 会话文件、以及最近一次投递的 messageId。 */
+/** 一条绑定：DSH 会话 id 与它对应的 numa 会话文件。 */
 export interface SessionBinding {
   /** 客户端给的 DSH 会话 id（不透明字符串）。 */
   readonly sessionId: string
   /** 这条会话的 jsonl 绝对路径。 */
   readonly filePath: string
-  /**
-   * 最近一次 `session/query` / `session/prompt` 返回给客户端的 messageId。
-   *
-   * `followup()` 返回 void（`types.ts:873`），拿不到真实 id，所以这个值只是
-   * bridge 自己造的那一个，供后续批次做「这条消息后来怎么样了」的对照。
-   */
-  lastMessageId: string | null
 }
 
 /** 映射表对外的读写面。 */
@@ -37,10 +30,6 @@ export interface SessionMap {
   filePathFor(sessionId: string): string | undefined
   /** 记下一条绑定。重复绑同一个 id 会覆盖路径（正常情况下不会发生）。 */
   bind(sessionId: string, filePath: string): void
-  /** 记下最近一次投递的 messageId。 */
-  rememberMessageId(sessionId: string, messageId: string): void
-  /** 取最近一次投递的 messageId；没有投递过返回 undefined。 */
-  lastMessageIdFor(sessionId: string): string | undefined
 }
 
 /**
@@ -79,23 +68,7 @@ export function createSessionMap(): SessionMap {
     },
 
     bind(sessionId: string, filePath: string): void {
-      const existing = bindings.get(sessionId)
-      if (existing !== undefined) {
-        // 同一个 id 重绑：保留已经记下的 messageId，别丢对账线索。
-        bindings.set(sessionId, { sessionId, filePath, lastMessageId: existing.lastMessageId })
-        return
-      }
-      bindings.set(sessionId, { sessionId, filePath, lastMessageId: null })
-    },
-
-    rememberMessageId(sessionId: string, messageId: string): void {
-      const existing = bindings.get(sessionId)
-      if (existing === undefined) return
-      existing.lastMessageId = messageId
-    },
-
-    lastMessageIdFor(sessionId: string): string | undefined {
-      return bindings.get(sessionId)?.lastMessageId ?? undefined
+      bindings.set(sessionId, { sessionId, filePath })
     },
   }
 }

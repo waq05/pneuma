@@ -25,6 +25,15 @@ import { pathToFileURL } from 'node:url'
 import { repoRoot } from './_bridge-harness.mjs'
 
 /**
+ * 一个真实存在的目录。
+ *
+ * `initialize.cwd` 现在会被校验（必须是绝对路径下的现存目录），用例不能再拿
+ * `'/fake/work'` 当工作目录——那会被判成 `-32602`。会话 `meta.cwd` 仍可写假的，
+ * 那是 `session.current()` 的返回值，不参与目录校验。
+ */
+export const realCwd = repoRoot()
+
+/**
  * 编译产物目录：`lib/packages/dsh-sdk-bridge/`。
  *
  * @returns {string} 绝对路径（不保证存在）。
@@ -103,15 +112,81 @@ export function createFakeDeps(createSessionMap, options = {}) {
   const requests = []
   const approvalAnswers = []
   const questionAnswers = []
+  /**
+   * 四条命令与 initialize 落地的记录：
+   *   - `modelCalls` / `effortCalls`：`ctx.llm.setModel` / `setEffort` 真的被调了什么；
+   *   - `modeCalls`：`ctx.mode.setMode` 的档位；
+   *   - `presetCalls`：`ctx.permissionPresets.use` 的名字；
+   *   - `goalActions` / `goalCreates` / `goalEdits`：`/goal` 三条分支各自落到哪个口子；
+   *   - `openedArgs`：`ctx.session.open` 收到的参数（验 initialize.cwd 有没有用上）。
+   */
+  const modelCalls = []
+  const effortCalls = []
+  const modeCalls = []
+  const presetCalls = []
+  const goalActions = []
+  const goalCreates = []
+  const goalEdits = []
+  const openedArgs = []
+  /** 投递记录：`{ text, images, sessionId }`（验命令有没有把正文投出去）。 */
+  const followups = []
+  /** `compact.run()` 被调的次数。 */
+  let compactRuns = 0
 
   const turnEndListeners = []
   const agentStatusListeners = []
   const changedListeners = []
+  const noticeListeners = []
   const transcriptListeners = []
 
   let entries = options.entries ?? []
   let approvalCard = null
   let questionCard = null
+  let currentCwd = cwd
+
+  /** 假 `ctx.llm` 的状态：当前路由、可选模型清单、被要求在哪个档位上失败。 */
+  const llmState = {
+    provider: options.provider ?? 'fake-provider',
+    model: options.model ?? 'fake-model',
+    choices: options.modelChoices ?? [
+      {
+        provider: 'fake-provider',
+        model: 'fake-model',
+        thinkingLevels: ['off', 'low', 'high', 'max'],
+      },
+      { provider: 'fake-provider', model: 'second-model', thinkingLevels: [] },
+    ],
+    /** 非 null 时 `setEffort` 抛这个错误（模拟「这个模型没这一档」）。 */
+    effortError: options.effortError ?? null,
+  }
+
+  /** 假 `ctx.mode` 的状态：当前档与可切清单。 */
+  const modeState = {
+    current: 'build',
+    options: options.modeOptions ?? [
+      { id: 'build', label: '执行', hint: '放手干活' },
+      { id: 'plan', label: '计划', hint: '先出计划等批准' },
+    ],
+  }
+
+  /** 假 `ctx.permissionPresets` 的状态。 */
+  const presetState = {
+    options: options.presetOptions ?? [
+      { name: 'safe', label: '安全' },
+      { name: 'full-access', label: '完全访问' },
+    ],
+    notice: options.presetNotice ?? '权限预设切到「{name}」',
+    error: options.presetError ?? null,
+  }
+
+  /** 假 `ctx.goal` 的状态。 */
+  const goalState = {
+    view: options.goalView ?? null,
+    snapshot: null,
+    createError: options.goalCreateError ?? null,
+    editError: options.goalEditError ?? null,
+    actionError: options.goalActionError ?? null,
+  }
 
   /**
    * 造一根「订阅 → 退订」线：cordis 与 transcript 都是这个形状。
@@ -133,19 +208,111 @@ export function createFakeDeps(createSessionMap, options = {}) {
   }
 
   const deps = {
-    /** `ctx.agent`：只记「投递了什么」用不上，这里留空实现。 */
+    /** `ctx.agent`：记下投递了什么；`turnEndOnFollowup` 时投递当拍就发 turn-end。 */
     agent: {
-      followup() {},
+      followup(text, images, sessionId) {
+        followups.push({ text, images, sessionId })
+        // 模拟最刁钻的时序：命令的输入刚入队，这一轮就结束了（turn-end 落在
+        // `deliver()` 里面）。用来钉「pendingCommandId 必须先记再投递」。
+        if (options.turnEndOnFollowup === true) {
+          broadcast(turnEndListeners, 'completed', { sessionId: metaId, sessionPath })
+        }
+      },
     },
-    /** `ctx.session`：`current()` 是投递与读 cwd 的唯一来源。 */
+    /** `ctx.session`：`current()` 是投递与读 cwd 的唯一来源；`open` 记下参数。 */
     session: {
-      async open() {},
+      async open(filePath, cwd) {
+        openedArgs.push({ filePath, cwd })
+        if (cwd !== undefined) currentCwd = cwd
+      },
       current() {
-        return { filePath: sessionPath, meta: { id: metaId, cwd } }
+        return { filePath: sessionPath, meta: { id: metaId, cwd: currentCwd } }
       },
     },
     compact: {
-      async run() {},
+      async run() {
+        compactRuns += 1
+      },
+    },
+    /** `ctx.llm`：initialize 的 provider / model / effort 落到这里，调用全记下来。 */
+    llm: {
+      get provider() {
+        return llmState.provider
+      },
+      get model() {
+        return llmState.model
+      },
+      listModels() {
+        return llmState.choices
+      },
+      setModel(provider, model) {
+        llmState.provider = provider
+        llmState.model = model
+        modelCalls.push({ provider, model })
+      },
+      setEffort(effort, quiet) {
+        effortCalls.push({ effort, quiet })
+        if (llmState.effortError !== null) throw new Error(llmState.effortError)
+      },
+    },
+    /** `ctx.mode`：`/plan` 切档位；`setMode` 与真插件一样发一句 notice。 */
+    mode: {
+      surface() {
+        return { current: modeState.current, options: modeState.options }
+      },
+      setMode(next) {
+        modeState.current = next
+        modeCalls.push(next)
+        const option = modeState.options.find((item) => item.id === next)
+        broadcast(noticeListeners, `协作模式切换为「${option?.label ?? next}」，副档位：${next}`)
+      },
+    },
+    /** `ctx.permissionPresets`：`/permission <preset>` 走 `use()`。 */
+    permissionPresets: {
+      surface() {
+        return { options: presetState.options }
+      },
+      use(name) {
+        presetCalls.push(name)
+        if (presetState.error !== null) throw new Error(presetState.error)
+        if (!presetState.options.some((item) => item.name === name)) {
+          throw new Error(`没有名为「${name}」的权限预设`)
+        }
+        const notice = presetState.notice.replaceAll('{name}', name)
+        broadcast(noticeListeners, notice)
+        return notice
+      },
+    },
+    /** `ctx.goal`：`/goal` 三条分支各自记到自己的数组。 */
+    goal: {
+      goalView() {
+        return goalState.view
+      },
+      get goals() {
+        return {
+          get snapshot() {
+            return goalState.snapshot
+          },
+          create(objective, maxRounds) {
+            goalCreates.push({ objective, maxRounds })
+            if (goalState.createError !== null) return { ok: false, error: goalState.createError }
+            goalState.snapshot = { objective, maxRounds: maxRounds ?? 20 }
+            return { ok: true, snapshot: goalState.snapshot }
+          },
+          editByUser(patch) {
+            goalEdits.push(patch)
+            if (goalState.editError !== null) return { ok: false, error: goalState.editError }
+            goalState.snapshot = { objective: patch.objective, maxRounds: 20 }
+            return { ok: true, snapshot: goalState.snapshot }
+          },
+        }
+      },
+      goalAction(action) {
+        goalActions.push(action)
+        if (goalState.actionError !== null) return { ok: false, error: goalState.actionError }
+        broadcast(noticeListeners, `目标：${action === 'pause' ? '已暂停' : action === 'resume' ? '已继续' : '已清空'}`)
+        return { ok: true }
+      },
     },
     /** `ctx.transcript`：快照由用例用 `setEntries` 摆好，`touchTranscript()` 触发回调。 */
     transcript: {
@@ -176,6 +343,7 @@ export function createFakeDeps(createSessionMap, options = {}) {
       onTurnEnd: subscription(turnEndListeners),
       onAgentStatus: subscription(agentStatusListeners),
       onChanged: subscription(changedListeners),
+      onNotice: subscription(noticeListeners),
     },
     sessions,
     replyResult(id, result) {
@@ -215,6 +383,17 @@ export function createFakeDeps(createSessionMap, options = {}) {
     requests,
     approvalAnswers,
     questionAnswers,
+    modelCalls,
+    effortCalls,
+    modeCalls,
+    presetCalls,
+    goalActions,
+    goalCreates,
+    goalEdits,
+    openedArgs,
+    followups,
+    /** `compact.run()` 被调了几次。 */
+    compactRunCount: () => compactRuns,
     setApprovalCard(card) {
       approvalCard = card
     },
@@ -224,8 +403,28 @@ export function createFakeDeps(createSessionMap, options = {}) {
     setEntries(next) {
       entries = next
     },
+    /** 改当前会话的 cwd（`session/working-directory/*` 用例要一个真实存在的目录）。 */
+    setCwd(next) {
+      currentCwd = next
+    },
+    /** 改 `ctx.llm` 的可选模型清单（验 initialize 的端点 / 模型校验）。 */
+    setModelChoices(choices) {
+      llmState.choices = choices
+    },
+    /** 让 `setEffort` 抛错（模拟「当前模型没有这一档」）。 */
+    setEffortError(message) {
+      llmState.effortError = message
+    },
+    /** 改 `/goal` 无参时要显示的当前目标。 */
+    setGoalView(view) {
+      goalState.view = view
+    },
     touchTranscript() {
       broadcast(transcriptListeners)
+    },
+    /** 手动发一条 `dsc/notice`（模拟插件自己喊话）。 */
+    emitNotice(text, kind, sessionPath) {
+      broadcast(noticeListeners, text, kind, sessionPath)
     },
     /**
      * 发一轮结束事件。
@@ -265,10 +464,6 @@ export function createFakeDeps(createSessionMap, options = {}) {
     /** 只取某一类通知。 */
     notificationsOf(method) {
       return notifications.filter((item) => item.method === method)
-    },
-    /** 记下最近一次投递的 messageId（`session.query.completed` 的 commandId 取它）。 */
-    setMessageId(value) {
-      sessions.rememberMessageId(sessionId, value)
     },
     /** 本会话的标识，省得每个用例各写一遍。 */
     sessionId,

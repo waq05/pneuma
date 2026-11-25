@@ -17,7 +17,9 @@
  * （`src/packages/approval/index.ts:838-840`），骨架阶段不登记，装配出来就是一个
  * 「所有需要审批的工具都被静默拒掉」的进程，冒烟测试会先撞这个坑。
  *
- * 仍未实现（设计 §4.1 的后半）：`session/event` 的 delta 语义（现在是快照近似）。
+ * 仍未实现（见 README「已知限制」）：`subagent.started` / `subagent.finished`（numa 没有
+ * 父会话、provider、停止原因这三个信号）、`initialize.maxTokens`（numa 没有按会话覆盖
+ * 输出上限的旋钮）、`session/working-directory/set` 的换目录分支（目录是会话数据）。
  *
  * @module pneuma/dsh-sdk-bridge
  */
@@ -34,19 +36,31 @@ export const name = 'dsh-sdk-bridge'
  * 一句话用途。加载器读模块级 `description` 作为插件中心文案的兜底
  * （`src/core/plugin-loader.ts:494-495`）。
  */
-export const description = '把 numa 变成能被 DeepSeek Harness SDK 驱动的 harness：已能握手（initialize / shutdown），会话类协议待补'
+export const description = '把 numa 变成能被 DeepSeek Harness SDK 驱动的 harness：握手、会话、四条命令、规范事件与反向请求'
 
 /**
- * 依赖的宿主服务。七项都是协议实现要用的，本批用到四项：`transcript`（挂载提示）、
- * `agent`（投递）、`session`（新建 / 恢复 / 读 cwd）、`compact`（/compact）；
- * `ui` 与 `approval` / `ask` 是后续批次的权利面，提前声明让装错环境的场景当场
- * 暴露成「等不到服务」，而不是跑到一半报错。
+ * 依赖的宿主服务。`transcript`（观察）、`agent`（投递）、`session`（新建 / 恢复 / 读 cwd）
+ * 是协议主体；`compact` / `permissionPresets` / `mode` / `goal` 是四条命令各自的实现；
+ * `llm` 是 initialize 落实 provider / model / reasoningEffort 的落点；`approval` / `ask`
+ * 是反向请求的权利面；`ui` 与上述一起提前点名，让装错环境的场景当场暴露成「等不到服务」。
  *
  * `compact` 必须在这里点名：cordis 的 `ctx.compact` 在没 inject 时**取值就抛**
  * （`cannot get property "compact" without inject`），而且异常发生在 apply 里、
  * 传输层已经接管 stdin 之后——症状是「进程能起、EOF 能退、但任何请求都不回」。
  */
-export const inject = ['ui', 'agent', 'session', 'approval', 'ask', 'transcript', 'compact']
+export const inject = [
+  'ui',
+  'agent',
+  'session',
+  'approval',
+  'ask',
+  'transcript',
+  'compact',
+  'llm',
+  'mode',
+  'permissionPresets',
+  'goal',
+]
 
 /**
  * 挂载：登记 `interactive`，装配传输层与方法分发。
@@ -62,7 +76,7 @@ export function apply(ctx: Context): () => void {
 
   // 一行通知：让用户在会话流里看得见这一行挂上了，也知道哪些协议还没实现。
   ctx.transcript.system(
-    'dsh-sdk-bridge 已挂载：SDK 协议支持 initialize / shutdown / session/query / session/prompt / session/resume / session/wait，并推送 session.status / session.event / session.query.completed；审批与提问的反向请求在客户端声明能力后接管（approval/request / user-question/ask）。',
+    'dsh-sdk-bridge 已挂载：SDK 协议支持 initialize / shutdown / session/query / session/prompt / session/resume / session/wait / 工作目录读写，四条命令（/compact、/permission、/plan、/goal）走 numa 自己的服务；推送 session.status / session.event（助手正文是规范的 assistant/message）/ session.query.completed（只给命令）；审批与提问的反向请求在客户端声明能力后接管（approval/request / user-question/ask，卡在 numa 侧消失时发 user-question.cancelled）。',
   )
 
   /** 会话映射表：一进程一份。 */
@@ -95,13 +109,20 @@ export function apply(ctx: Context): () => void {
     // 审批与提问的反向桥：读挂起的卡、回填答案（设计 §4.3 / §5.3）。
     approval: ctx.approval,
     ask: ctx.ask,
+    // 四条命令 + initialize 的落点：都收窄成 handlers 自己声明的那一小面。
+    llm: ctx.llm,
+    mode: ctx.mode,
+    permissionPresets: ctx.permissionPresets,
+    goal: ctx.goal,
     sessions,
-    // 事件不是服务，不进 inject：按用得着的三个事件名各包一层，handler 那边只认识
-    // 「一轮结束」「状态变了」「快照变了」这三件事，订阅细节（cordis 的 on 返回 disposer）留在本文件。
+    // 事件不是服务，不进 inject：按用得着的四个事件名各包一层，handler 那边只认识
+    // 「一轮结束」「状态变了」「快照变了」「有人说了一句话」这四件事，订阅细节
+    // （cordis 的 on 返回 disposer）留在本文件。
     events: {
       onTurnEnd: (listener) => ctx.on('dsc/turn-end', listener),
       onAgentStatus: (listener) => ctx.on('dsc/agent-status', listener),
       onChanged: (listener) => ctx.on('dsc/changed', listener),
+      onNotice: (listener) => ctx.on('dsc/notice', listener),
     },
     replyResult: transport.replyResult,
     replyError: transport.replyError,

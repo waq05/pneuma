@@ -17,10 +17,40 @@
  * @module @pneuma/dsh-sdk-bridge/tests/harness
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+/**
+ * 测试用的假模型端点名（写进临时 `DSC_HOME/config.yaml`）。
+ *
+ * 为什么要写这份配置：`initialize` 现在会**校验并落实** provider / model
+ * （`handlers.ts` 的 `applyInitializeParams`），临时 HOME 里没有 providers 的话
+ * 每次握手都会被判成「端点不存在」。名字取成一眼看得出是测试用的，避免和真配置混。
+ */
+export const TEST_PROVIDER = 'dsh-sdk-bridge-test'
+
+/** 测试用的假模型名（同上）。 */
+export const TEST_MODEL = 'blackbox'
+
+/** 临时 `DSC_HOME/config.yaml` 的内容：一个指向本机不可达地址的端点，不发请求。 */
+const TEST_CONFIG_YAML = [
+  'default:',
+  `  provider: ${TEST_PROVIDER}`,
+  `  model: ${TEST_MODEL}`,
+  'providers:',
+  `  ${TEST_PROVIDER}:`,
+  '    displayName: DSH SDK Bridge 测试端点',
+  '    baseURL: http://127.0.0.1:1/v1',
+  '    apiKeyEnv: DSH_SDK_BRIDGE_TEST_KEY',
+  '    models:',
+  `      - id: ${TEST_MODEL}`,
+  '        name: Blackbox',
+  '        contextWindow: 64000',
+  '        maxTokens: 1024',
+  '',
+].join('\n')
 
 /** 提示里贴的帧/日志最多这么长，免得超时消息刷爆终端。 */
 function clip(text, max = 400) {
@@ -79,10 +109,22 @@ export async function startBridge(options = {}) {
   const entry = join(root, 'bin', 'numa-sdk.cjs')
 
   // 临时 DSC_HOME：不碰开发者真实的 ~/.dsc，也不让测试随本机配置变化。
+  // 里面必须有 config.yaml：initialize 会校验 provider / model 是否真的存在。
   const home = mkdtempSync(join(tmpdir(), 'dsc-sdk-bridge-home-'))
+  const dscHome = join(home, '.dsc')
+  mkdirSync(dscHome, { recursive: true })
+  writeFileSync(join(dscHome, 'config.yaml'), TEST_CONFIG_YAML, 'utf8')
   const child = spawn(process.execPath, [entry], {
     cwd: root,
-    env: { ...process.env, DSC_HOME: join(home, '.dsc'), NO_COLOR: '1', FORCE_COLOR: '0' },
+    // `apiKeyEnv` 指向的变量必须有值：`toProvider`（`core/config.ts:390-391`）在没有 key
+    // 时直接丢掉这个端点，配置就变成空的。值只用于读配置，测试不发任何请求。
+    env: {
+      ...process.env,
+      DSC_HOME: dscHome,
+      DSH_SDK_BRIDGE_TEST_KEY: 'dsh-sdk-bridge-test-key',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+    },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })

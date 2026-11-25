@@ -4,30 +4,40 @@
  * 这一层不认识 stdin / stdout，只拿得到 `replyResult` / `replyError` 两个动作，
  * 所以能单独读、单独改；传输细节在 `protocol.ts`，插件装配在 `index.ts`。
  *
- * 本批实现（设计 §4.1 / §4.2）：
- *   - `initialize`：记录参数、回 serverInfo；
+ * 方法口径（设计 §4.1 / §4.2）：
+ *   - `initialize`：校验并落实 provider / model / reasoningEffort / cwd，回 serverInfo；
+ *     握手成功之前 `session/prompt` 与 `session/query` 一律回 `-32002`；
  *   - `shutdown`：回 `{}`，然后请求传输层冲干净 stdout 退出；
- *   - `session/query`：先认四条命令（只落 `/compact`），其余按普通输入投递；
- *   - `session/prompt`：纯投递，不识别命令；
+ *   - `session/query`：先认四条命令（/compact、/permission、/plan、/goal），
+ *     其余按普通输入投递；
+ *   - `session/prompt`：纯投递，不识别命令；两条投递路径都先发**入队回执**；
  *   - `session/resume`：按映射表恢复会话；
  *   - `session/wait`：**延迟回复**，等「turn-end 之后紧接一次 idle」（设计 §5.2）；
  *   - `session/working-directory/get`：只读当前会话的 cwd；
- *   - `session/working-directory/set`：直接回错误（目录是会话自己的数据，不能事后改）；
+ *   - `session/working-directory/set`：同一目录幂等回 `{cwd}`，换目录回 `-32603`
+ *     （目录是会话自己的数据，创建后不可改）；
  *   - 其余方法一律 `-32601`。
  *
  * 观察链路（服务端通知，没有 id、不需要回复）：
  *   - `session.status`：`dsc/agent-status` 映射成 running / idle；
- *   - `session.query.completed`：`dsc/turn-end` 的 reason 加本轮最后的助手文本；
- *   - `session.event`：`ctx.transcript.subscribe` 的快照差分（设计 §5.1，字段是近似）。
+ *   - `session.event`：`ctx.transcript.subscribe` 的快照差分。**助手正文发规范形状**
+ *     `assistant/message`（`finalResponse` 靠它），其余条目仍是近似 `transcript` 载荷；
+ *   - `session.query.completed`：**只属于命令查询**（规范如此）。命令入队了模型活动就
+ *     等这一轮 turn-end 再发，纯状态型命令在应答后立刻发。
  *
  * 反向请求（本层发帧、等客户端回，设计 §4.3 / §5.3）：
  *   - `approval/request`：`dsc/agent-status` 报 `awaiting-approval` 且卡在当前会话时发，
  *     结论回填 `ctx.approval.answer`；只有 `initialize.approvalRequests === true` 才接管；
  *   - `user-question/ask`：`dsc/changed` 时看 `ctx.ask.pendingQuestion()`，有卡就发，
- *     答案按题序逐题回填 `ctx.ask.answerQuestion`；只有 `capabilities.userQuestions === true` 才接管。
+ *     答案按题序逐题回填 `ctx.ask.answerQuestion`；只有 `capabilities.userQuestions === true` 才接管；
+ *   - `user-question.cancelled`：卡在 numa 侧消失（用户在宿主界面答了、回合被中断）而
+ *     客户端还没回时发一次，告诉客户端别再等。
  *
  * @module @pneuma/dsh-sdk-bridge/handlers
  */
+import { statSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
+
 import { newMessageId, type SessionMap } from './session-map.js'
 
 /**
@@ -52,10 +62,20 @@ const INVALID_PARAMS = -32602
 const INTERNAL_ERROR = -32603
 
 /**
- * `initialize` 的参数形状：本批只记录不校验，所以七项全是可选的 `unknown`。
+ * 还没完成 `initialize` 的请求用这个码（JSON-RPC 的「服务端错误」区间）。
  *
- * 校验（cwd 是否存在、provider / model 是否可解析）与 `ctx.llm.setModel` 留到下一批；
- * 这里放宽成 `unknown` 是故意的——收窄成字符串就等于偷偷开始校验了。
+ * 规范原文：「clients must await the handshake before sending prompts」。官方的
+ * `dsh-sdk-jsonrpc-server` 同一条闸是抛普通 Error、由传输层映射成 `-32603`；
+ * 这里选 `-32002` 是因为 -32603 已经用来表示「真出了内部故障」，握手时序错误
+ * 值得一个能区分开的码。README 的已知偏差一节记了这一项。
+ */
+const NOT_INITIALIZED = -32002
+
+/**
+ * `initialize` 的参数形状：线上按 `unknown` 收，逐项在 `applyInitializeParams` 里校验。
+ *
+ * 放宽成 `unknown` 是故意的：把类型收窄成 `string` 只是「编译期假设」，运行时该报的
+ * `-32602` 一条都不会少，反而会诱使后来的人以为校验已经做过了。
  */
 interface InitializeParams {
   cwd?: unknown
@@ -115,7 +135,7 @@ interface ApprovalPort {
 interface AskQuestionLike {
   readonly question: string
   readonly header?: string
-  readonly options: readonly { readonly label: string }[]
+  readonly options: readonly { readonly label: string; readonly description?: string }[]
   readonly multiSelect: boolean
   readonly allowFreeText: boolean
 }
@@ -131,6 +151,96 @@ interface AskViewLike extends AskQuestionLike {
 interface AskPort {
   pendingQuestion(): AskViewLike | null
   answerQuestion(answer: string): void
+}
+
+/**
+ * 思考强度档位（`contract/mode.ts:14` 的 `EffortLevel`）。
+ *
+ * `default` 不是模型能力，是「不发思考字段」；其余四档要模型自己声明才有。
+ */
+type EffortLevelLike = 'default' | 'off' | 'low' | 'high' | 'max'
+
+/** 全部档位，用来把 DSH 的 `reasoningEffort` 字符串对上 numa 的档位与报错里的可选值。 */
+const EFFORT_LEVELS: readonly EffortLevelLike[] = ['default', 'off', 'low', 'high', 'max']
+
+/** 一个可选模型（`contract/plugin.ts:182-197` 的投影，只读校验要用的三项）。 */
+interface ModelChoiceLike {
+  readonly provider: string
+  readonly model: string
+  readonly thinkingLevels: readonly string[]
+}
+
+/**
+ * 模型服务在本模块用到的那一面（`services/types.ts:122-180`）。
+ *
+ * 只声明 initialize 要落实的四件事：当前路由（只读）、可选清单（校验）、
+ * 切模型、切思考档位。
+ */
+interface LlmPort {
+  readonly provider: string
+  readonly model: string
+  listModels(): readonly ModelChoiceLike[]
+  setModel(provider: string, model: string): void
+  setEffort(effort: EffortLevelLike, quiet?: boolean): void
+}
+
+/** 一个可切档位（`contract/runtime.ts:93-97` 的 `TierOption`）。 */
+interface TierOptionLike {
+  readonly id: string
+  readonly label: string
+  readonly hint: string
+}
+
+/** 协作模式服务在本模块用到的那一面（`services/types.ts:315-324`）。 */
+interface ModePort {
+  surface(): { readonly current: string; readonly options: readonly TierOptionLike[] }
+  setMode(mode: 'build' | 'plan' | 'explore' | 'quiet'): void
+}
+
+/** 一枚权限预设（`contract/runtime.ts:125-139` 的投影，只读名字与显示名）。 */
+interface PermissionPresetLike {
+  readonly name: string
+  readonly label: string
+}
+
+/** 权限预设服务在本模块用到的那一面（`services/types.ts:362-373`）。 */
+interface PermissionPresetPort {
+  surface(): { readonly options: readonly PermissionPresetLike[] }
+  use(name: string): string
+}
+
+/** 会话目标投影（`contract/task.ts:166-175`）。 */
+interface GoalViewLike {
+  readonly objective: string
+  readonly phase: string
+  readonly rounds: number
+  readonly maxRounds: number
+}
+
+/** 目标动作结果（`contract/task.ts:195`：成功带快照，失败带原因）。 */
+interface GoalResultLike {
+  readonly ok: boolean
+  readonly error?: string
+  readonly snapshot?: { readonly objective: string; readonly maxRounds: number }
+}
+
+/**
+ * 目标存储在契约层露出的那一面（`services/types.ts:427-454`）。
+ *
+ * 本模块只用 `snapshot`（`/goal` 无参时要报「现在有没有目标」）与两个写口：
+ * `create`（`/goal <文本>`）与 `editByUser`（`/goal edit <文本>`）。
+ */
+interface GoalStoreLike {
+  readonly snapshot: { readonly objective: string } | null
+  create(objective: string, maxRounds?: number): GoalResultLike
+  editByUser(patch: { objective?: string; maxRounds?: number }): GoalResultLike
+}
+
+/** 会话目标服务在本模块用到的那一面（`services/types.ts:457-469`）。 */
+interface GoalPort {
+  goalView(): GoalViewLike | null
+  readonly goals: GoalStoreLike
+  goalAction(action: 'pause' | 'resume' | 'clear' | 'extend'): { readonly ok: boolean; readonly error?: string }
 }
 
 /**
@@ -194,6 +304,13 @@ export interface EventPort {
   onAgentStatus(listener: (payload: AgentStatusLike) => void): () => void
   /** 任何影响快照的变化（`types.ts:1778`）：提问卡出现 / 撤掉都靠它发现。 */
   onChanged(listener: () => void): () => void
+  /**
+   * 一条给用户看的一句话（`dsc/notice`）。
+   *
+   * 命令的结果文本从这里来：`/permission` 的 `use()` 会返回一句，而 `/plan` 与
+   * `/goal pause` 这类改的是状态，话由插件自己 `emit('dsc/notice')` 发出，没有返回值。
+   */
+  onNotice(listener: (text: string, kind?: string, sessionPath?: string) => void): () => void
 }
 
 /** `session.event` 里正文的截断长度：够客户端做进度展示，又不把一帧撑到几十 KB。 */
@@ -233,8 +350,16 @@ export interface HandlerDeps {
   readonly approval: ApprovalPort
   /** 模型提问卡（`ctx.ask`）：读挂起的卡、逐题回填答案。 */
   readonly ask: AskPort
-  /** 宿主事件订阅（`ctx.on` 的三根线）。 */
+  /** 宿主事件订阅（`ctx.on` 的四根线）。 */
   readonly events: EventPort
+  /** 模型路由（`ctx.llm`）：initialize 的 provider / model / reasoningEffort 落到这里。 */
+  readonly llm: LlmPort
+  /** 协作模式（`ctx.mode`）：`/plan` 切计划 / 执行两档。 */
+  readonly mode: ModePort
+  /** 权限预设（`ctx.permissionPresets`）：`/permission <preset>`。 */
+  readonly permissionPresets: PermissionPresetPort
+  /** 会话目标（`ctx.goal`）：`/goal [...]`。 */
+  readonly goal: GoalPort
   /** 会话映射表。 */
   readonly sessions: SessionMap
   /** 回成功响应。 */
@@ -338,7 +463,33 @@ function truncateEventText(text: string): string {
  * @param entry - 快照里的一条条目。
  * @returns 只带差分与展示需要的最小字段：类型、id、时间、截断正文、图片**数量**。
  */
+/**
+ * 把一条转录条目包成 `session.event` 的载荷。
+ *
+ * 两种形状，只有助手正文走规范形状：
+ *   - `kind === 'text'`（定稿的助手正文）→ `assistant/message`。官方客户端的
+ *     `finalResponse()` 只认这一种（`dsh-sdk-client/lib/index.js:707-713`），字段
+ *     `data.message.content` 必须是「每项带字符串 type」的数组，否则
+ *     `validatedSessionEvent()` 直接抛 `SdkProtocolError`（`:687-695`）。所以正文
+ *     **不截断**：截断的正文等于给客户端一个假回复。
+ *   - 其余条目（工具卡、system 行等）→ 本包的近似载荷（`transcript` + `entryKind` /
+ *     `entryId` / 截断正文），理由见 `emitNewEntries`。
+ *
+ * @param entry - 快照里的一条条目。
+ * @returns 规范事件或近似事件。
+ */
 function eventPayloadOf(entry: TranscriptEntryLike): Record<string, unknown> {
+  if (entry.kind === 'text') {
+    return {
+      type: 'assistant/message',
+      data: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: typeof entry.text === 'string' ? entry.text : '' }],
+        },
+      },
+    }
+  }
   const event: Record<string, unknown> = {
     type: 'transcript',
     entryKind: entry.kind,
@@ -368,10 +519,38 @@ function highestEntryId(entries: readonly TranscriptEntryLike[]): number {
 }
 
 /**
- * 把内容块拆成「文本 + 图片 data URL」。
+ * 拆好的输入：文本块、图片、以及「既不是文本也不是图片」的块。
  *
- * 只认 `type === 'text'`（取 `text`）与 `type === 'image'` 两类；其余块（工具结果、
- * 文件引用……）本批直接跳过——`followup()` 只接文本和图片（`types.ts:873`）。
+ * 为什么要分开记这三样，而不是像以前那样合成一个 `text`：
+ *   - 规范要求命令**独占唯一的文本块**（`dsh-sdk-jsonrpc-server/README.md:44`），
+ *     合成之后 `/plan off` + 第二个文本块就被拼成「带正文的 /plan」，用户那一行
+ *     会被当成命令参数吞掉；
+ *   - 纯图片输入是合法的（同一行：`image-only input is allowed`），合成文本判空会
+ *     把它误拒；
+ *   - 命令的附件只认**编码图片**（`SdkEncodedImageBlock`），durable image reference
+ *     和别的块类型都要在执行前拒绝。
+ */
+interface ParsedInput {
+  /** 第一个文本块的原文；没有文本块就是空串。命令识别只看它。 */
+  readonly firstText: string
+  /** 全部文本块按 `\n` 拼起来的正文；普通提示词投递用它。 */
+  readonly text: string
+  /** 文本块个数（普通提示词允许多块，命令要求恰好 1）。 */
+  readonly textBlockCount: number
+  /** 全部可用图片的 data URL（按出现顺序）。 */
+  readonly images: string[]
+  /** 其中属于「编码图片」的那些（`data` / `source.type==='base64'`）。 */
+  readonly encodedImages: string[]
+  /** 既不是文本也不是图片的块个数（命令接受不了它们）。 */
+  readonly otherBlockCount: number
+}
+
+/**
+ * 把内容块拆成文本、图片与「其它」。
+ *
+ * 只认 `type === 'text'`（取 `text`）与 `type === 'image'` 两类；其余块（文件引用、
+ * 工具结果……）记进 `otherBlockCount`——普通提示词照旧忽略它们，命令则据此拒绝
+ * （`followup()` 只接文本和图片，`types.ts:873`）。
  *
  * 图片块的形状兼容三种写法（DSH SDK 没把类型装进本仓库，只能按协议常见形状收）：
  *   1. `{ type:'image', dataUrl }` / `{ type:'image', url }`：已经是完整 URL；
@@ -379,25 +558,62 @@ function highestEntryId(entries: readonly TranscriptEntryLike[]): number {
  *   3. `{ type:'image', mediaType, data }`：同上，扁平写法。
  *
  * @param blocks - `params.contentBlocks`（未知类型）。
- * @returns 拼接后的文本与图片 data URL 清单。
+ * @returns 拆好的输入。
  */
-function collectInput(blocks: unknown): { text: string; images: string[] } {
-  if (!Array.isArray(blocks)) return { text: '', images: [] }
+function parseInput(blocks: unknown): ParsedInput {
+  if (!Array.isArray(blocks)) {
+    return { firstText: '', text: '', textBlockCount: 0, images: [], encodedImages: [], otherBlockCount: 0 }
+  }
   const texts: string[] = []
   const images: string[] = []
+  const encodedImages: string[] = []
+  let otherBlockCount = 0
   for (const raw of blocks) {
-    if (raw === null || typeof raw !== 'object') continue
+    if (raw === null || typeof raw !== 'object') {
+      otherBlockCount += 1
+      continue
+    }
     const block = raw as Record<string, unknown>
-    if (block.type === 'text' && typeof block.text === 'string') {
-      texts.push(block.text)
+    if (block.type === 'text') {
+      if (typeof block.text === 'string') texts.push(block.text)
+      else otherBlockCount += 1
       continue
     }
     if (block.type === 'image') {
       const url = imageUrlOf(block)
-      if (url !== undefined) images.push(url)
+      if (url === undefined) {
+        otherBlockCount += 1
+        continue
+      }
+      images.push(url)
+      if (isEncodedImage(block)) encodedImages.push(url)
+      continue
     }
+    otherBlockCount += 1
   }
-  return { text: texts.join('\n'), images }
+  return {
+    firstText: texts[0] ?? '',
+    text: texts.join('\n'),
+    textBlockCount: texts.length,
+    images,
+    encodedImages,
+    otherBlockCount,
+  }
+}
+
+/**
+ * 这个图片块是不是**编码图片**（`SdkEncodedImageBlock`：内联 base64，不是引用）。
+ *
+ * 命令只接受编码图片伴随（`dsh-sdk-jsonrpc-server/README.md:44`：durable image
+ * reference 要拒绝）。三种扁平写法里只有带原始 `data` 的算编码。
+ *
+ * @param block - 已确认为对象的图片块。
+ * @returns 是编码图片返回 true。
+ */
+function isEncodedImage(block: Record<string, unknown>): boolean {
+  if (typeof block.data === 'string' && block.data !== '') return true
+  const source = block.source
+  return source !== null && typeof source === 'object' && (source as Record<string, unknown>).type === 'base64'
 }
 
 /**
@@ -427,30 +643,49 @@ function imageUrlOf(block: Record<string, unknown>): string | undefined {
 /** `session/query` 认的四条命令。 */
 type CommandName = 'compact' | 'permission' | 'plan' | 'goal'
 
-/**
- * 四条命令的识别规则：只认出现在**文本开头**的那一个词，后面必须跟空白或行尾。
- *
- * 为什么只认这四条：DSH 的 `session/query` 只路由这四条（设计 §4.1 / §7.4），
- * 别的斜杠开头的内容一律当普通文本投给模型，不能自作主张拦下来。
- */
-const COMMANDS: readonly { name: CommandName; pattern: RegExp }[] = [
-  { name: 'compact', pattern: /^\/compact(?:\s|$)/ },
-  { name: 'permission', pattern: /^\/permission(?:\s|$)/ },
-  { name: 'plan', pattern: /^\/plan(?:\s|$)/ },
-  { name: 'goal', pattern: /^\/goal(?:\s|$)/ },
-]
+/** 一条认出来的命令：名字加它后面那截参数（已 trim；没有就是空串）。 */
+interface CommandLine {
+  readonly name: CommandName
+  readonly arg: string
+}
 
 /**
- * 判断一段输入是不是四条命令之一。
+ * 四条命令的识别规则（规范原文见 `dsh-sdk-jsonrpc-server/README.md:40-42`）。
  *
- * @param text - 用户输入的完整文本。
- * @returns 命令名；不是命令返回 null。
+ * 三条**只认裸命令**的规矩，都是为了不把本该给模型的输入拦下来：
+ *   - 裸 `/permission`（以及 `/权限`）不是命令，按普通提示词投递（这条最容易写错）；
+ *   - `/compact extra` 不是命令（`/compact` 不接受参数）；
+ *   - 任何别的斜杠开头内容一律当普通文本。
+ *
+ * 中文别名 `/压缩` `/权限` `/计划` `/目标` 与英文名等价（README:42：别名「after
+ * renaming」跟随官方定义）；执行时一律用英文的注册名。
+ *
+ * **本函数只看一个文本块的原文**：调用方负责先确认「命令独占唯一文本块」。
+ *
+ * @param text - 第一个文本块的原文。
+ * @returns 命令名与参数；不是命令返回 null。
  */
-function matchCommand(text: string): CommandName | null {
-  for (const command of COMMANDS) {
-    if (command.pattern.test(text)) return command.name
+function parseCommandLine(text: string): CommandLine | null {
+  const match = /^\/(compact|permission|plan|goal|压缩|权限|计划|目标)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  if (match === null) return null
+  const aliases: Record<string, CommandName> = {
+    compact: 'compact',
+    permission: 'permission',
+    plan: 'plan',
+    goal: 'goal',
+    压缩: 'compact',
+    权限: 'permission',
+    计划: 'plan',
+    目标: 'goal',
   }
-  return null
+  const name = aliases[match[1] ?? '']
+  if (name === undefined) return null
+  const arg = (match[2] ?? '').trim()
+  // `/compact extra`：带参数就不是那条命令，交回普通提示词。
+  if (name === 'compact' && arg !== '') return null
+  // 裸 `/permission` 与 `/权限`：规范明确它们不是命令。
+  if (name === 'permission' && arg === '') return null
+  return { name, arg }
 }
 
 /**
@@ -486,8 +721,36 @@ function answerTextOf(answer: unknown): string {
  * @returns `{ handle, dispose }`；handle 未识别方法时自己回 -32601。
  */
 export function createHandlers(deps: HandlerDeps): BridgeHandlers {
-  /** `initialize` 记下的会话参数（本批只记录，不参与任何判断）。 */
+  /** `initialize` 的原始参数（只用于排障那一行 stderr）。 */
   let sessionParams: InitializeParams | null = null
+
+  /**
+   * 握手是否成功完成。
+   *
+   * 规范原文：「clients must await the handshake before sending prompts」。官方服务端
+   * 在 `session/prompt` / `session/query` 两处都有这道闸（`dsh-sdk-jsonrpc-server/lib/index.js:499,520`）。
+   */
+  let initialized = false
+
+  /**
+   * initialize 指定、要落到「客户端那条会话」上的模型路由。
+   *
+   * 为什么不能只在 initialize 里调一次 `setModel` 就完事：numa 的模型与思考档位
+   * **按会话存**（`packages/llm/index.ts:244,263` 写的是 `session.state('model')`），而
+   * initialize 早于 `ctx.session.open()`；新建会话会换一条 Session，之前写下的
+   * 选择就跟不过去了，客户端指定的模型会被 numa 的默认值盖掉。所以这里记住意图，
+   * 建好会话后再落一次。
+   */
+  let routeWant: { provider: string | null; model: string | null; effort: EffortLevelLike | null } | null = null
+
+  /**
+   * initialize 给的 cwd，只用于**新建**会话。
+   *
+   * numa 的工作目录写在会话 jsonl 的 meta 里（`services/types.ts:191-195`），
+   * `session.open(undefined, cwd)` 是唯一能在出生时指定它的口子——所以 initialize 的
+   * cwd 必须在这里用掉，否则客户端在目标目录里看到的是 numa 的启动目录。
+   */
+  let sessionCwd: string | null = null
 
   /**
    * `initialize` 声明的两项能力开关。
@@ -499,12 +762,119 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   let userQuestionsEnabled = false
 
   /**
-   * 收下 `initialize` 的参数：本批只记录不校验。
+   * 校验一个目录参数：绝对路径、存在、是目录，三样缺一就回 -32602。
    *
-   * 参数缺失、类型不对都不报错——校验是下一批的事，这一批回一个合法的 serverInfo
-   * 就够客户端把会话建起来。记录下来的值下一批直接接着用。
+   * @param path - 待校验的路径（已确认为非空字符串）。
+   * @param label - 报错里点名这是哪个参数。
    */
-  const recordInitialize = (params: unknown): void => {
+  const assertDirectory = (path: string, label: string): void => {
+    if (!isAbsolute(path)) throw new BridgeError(INVALID_PARAMS, `${label} 必须是绝对路径：${path}`)
+    let isDirectory = false
+    try {
+      isDirectory = statSync(path).isDirectory()
+    } catch {
+      throw new BridgeError(INVALID_PARAMS, `${label} 指向的目录不存在：${path}`)
+    }
+    if (!isDirectory) throw new BridgeError(INVALID_PARAMS, `${label} 指向的不是目录：${path}`)
+  }
+
+  /**
+   * 读 `initialize.cwd`：**必填**，且必须是可用的绝对目录。
+   *
+   * 规范 `types.ts:18-20` 里 `cwd` 没有问号：它是每个 SDK 创建会话的头部信息，
+   * 不给就没法建会话（`session.open(undefined, cwd)` 要它）。
+   *
+   * @param value - 原始值。
+   * @returns 校验过的绝对路径。
+   */
+  const readCwd = (value: unknown): string => {
+    if (value === undefined || value === null) {
+      throw new BridgeError(INVALID_PARAMS, 'params.cwd 必须给出：它是每个 SDK 会话的工作目录')
+    }
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new BridgeError(INVALID_PARAMS, 'params.cwd 必须是非空字符串')
+    }
+    const cwd = value.trim()
+    assertDirectory(cwd, 'params.cwd')
+    return cwd
+  }
+
+  /**
+   * 读 `initialize.maxTokens`：可选，给了就必须是正整数。
+   *
+   * 规范 `types.ts:29-30`：「optional positive safe integer」。收下之后不生效
+   * （numa 没有按会话覆盖输出上限的旋钮），但**类型不能糊弄**——静默吞掉一个
+   * 负数，等于让客户端以为上限生效了。
+   *
+   * @param value - 原始值。
+   * @returns 合法时原样返回；没给返回 null。
+   */
+  const readMaxTokens = (value: unknown): number | null => {
+    if (value === undefined) return null
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+      throw new BridgeError(INVALID_PARAMS, `params.maxTokens 必须是正整数：实际 ${JSON.stringify(value)}`)
+    }
+    return value
+  }
+
+  /**
+   * 读 `initialize.reasoningEffort`：DSH 的字符串 → numa 的 `EffortLevel`。
+   *
+   * 规范只说它是「适配器自有的非空标识符」，所以「认不认识」由 numa 的档位表决定。
+   * 认不出就报错并列出可选值——静默忽略会让客户端以为档位生效了。
+   *
+   * @param value - 原始值。
+   * @returns 对上的档位；没给返回 null。
+   */
+  const readEffort = (value: unknown): EffortLevelLike | null => {
+    if (value === undefined) return null
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new BridgeError(INVALID_PARAMS, 'params.reasoningEffort 必须是非空字符串')
+    }
+    const wanted = value.trim()
+    const level = EFFORT_LEVELS.find((item) => item === wanted)
+    if (level === undefined) {
+      throw new BridgeError(
+        INVALID_PARAMS,
+        `initialize 的 reasoningEffort「${wanted}」numa 没有这一档；可用：${EFFORT_LEVELS.join('、')}`,
+      )
+    }
+    return level
+  }
+
+  /**
+   * 把记下的路由意图落到**当前会话**上：先切模型，再切思考档位。
+   *
+   * 顺序不能反：档位是按「当前模型声明了哪几档」判可用性的（`core/model-caps.ts:174`），
+   * 先切档位会拿旧模型的清单去判。
+   *
+   * @param code - 落不下去时回哪个 JSON-RPC 错误码（initialize 里是参数错，建会话后是内部错）。
+   * @param label - 报错前缀。
+   */
+  const applyRoute = (code: number, label: string): void => {
+    if (routeWant === null) return
+    try {
+      if (routeWant.provider !== null && routeWant.model !== null) {
+        deps.llm.setModel(routeWant.provider, routeWant.model)
+      }
+      if (routeWant.effort !== null) deps.llm.setEffort(routeWant.effort, true)
+    } catch (error) {
+      throw new BridgeError(code, `${label}：${messageOf(error)}`)
+    }
+  }
+
+  /**
+   * 校验并落实 `initialize` 的参数，然后打开握手开关。
+   *
+   * 规范把 initialize 当「运行时就绪边界」（`dsh-sdk-jsonrpc-server/README.md:76`）：
+   * provider / model / reasoningEffort 必须在这里落到真运行的那条路由上。只记不落实
+   * 的后果很隐蔽——numa 的默认模型如果恰好同名，测试会一路绿灯，而模型其实没被指定。
+   *
+   * `maxTokens` 收下但不生效：numa 没有「单次请求输出上限」这个旋钮，请求里的
+   * `maxTokens` 来自模型配置（`core/llm.ts:89` 由 `packages/llm/index.ts:127` 填），
+   * 没有能按会话覆盖它的服务口。README 的已知限制一节记了这一项。
+   */
+  const applyInitializeParams = (params: unknown): void => {
     const source = readParams(params)
     sessionParams = {
       cwd: source.cwd,
@@ -516,30 +886,117 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
       capabilities: source.capabilities,
     }
     // 只有明确的 true 才算能力声明；缺省、false、字符串 'true' 都不接管。
+    sessionCwd = readCwd(source.cwd)
+    const effort = readEffort(source.reasoningEffort)
+    readMaxTokens(source.maxTokens)
+
+    // approvalRequests 只有明确的 true 才接管；但**类型**必须是对的，写 "yes"
+    // 这种糊弄值要当场报错，不能静默当 false（那样调用方以为开了审批桥）。
+    if (source.approvalRequests !== undefined && typeof source.approvalRequests !== 'boolean') {
+      throw new BridgeError(INVALID_PARAMS, 'params.approvalRequests 必须是布尔值')
+    }
     approvalRequestsEnabled = source.approvalRequests === true
+
     const capabilities = source.capabilities
+    if (capabilities !== undefined) {
+      if (capabilities === null || typeof capabilities !== 'object' || Array.isArray(capabilities)) {
+        throw new BridgeError(INVALID_PARAMS, 'params.capabilities 必须是对象')
+      }
+      const userQuestions = (capabilities as Record<string, unknown>).userQuestions
+      if (userQuestions !== undefined && typeof userQuestions !== 'boolean') {
+        throw new BridgeError(INVALID_PARAMS, 'params.capabilities.userQuestions 必须是布尔值')
+      }
+    }
     userQuestionsEnabled =
       capabilities !== null && typeof capabilities === 'object' && !Array.isArray(capabilities)
         ? (capabilities as Record<string, unknown>).userQuestions === true
         : false
+
+    const rawProvider = source.provider
+    const rawModel = source.model
+    // 规范里 provider / model 都是必填（`types.ts:23-26`）。
+    if (rawProvider === undefined || rawModel === undefined) {
+      const missing = [rawProvider === undefined ? 'provider' : '', rawModel === undefined ? 'model' : '']
+        .filter((item) => item !== '')
+        .join(' 与 ')
+      throw new BridgeError(INVALID_PARAMS, `params.${missing} 必须给出：initialize 要解析出确切路由`)
+    }
+    let provider: string | null = null
+    let model: string | null = null
+    if (typeof rawProvider !== 'string' || rawProvider.trim() === '') {
+      throw new BridgeError(INVALID_PARAMS, 'params.provider 必须是非空字符串')
+    }
+    if (typeof rawModel !== 'string' || rawModel.trim() === '') {
+      throw new BridgeError(INVALID_PARAMS, 'params.model 必须是非空字符串')
+    }
+    provider = rawProvider.trim()
+    model = rawModel.trim()
+    // 先自己查一遍再调 setModel：这样报错能同时列出可用端点 / 模型，且
+    // setModel 写的是「当前会话」，校验不该只在它抛错之后才发生。
+    const choices = deps.llm.listModels()
+    const providers = [...new Set(choices.map((item) => item.provider))]
+    if (!providers.includes(provider)) {
+      throw new BridgeError(
+        INVALID_PARAMS,
+        `initialize 指定的端点「${provider}」不存在；可用：${providers.join('、') || '（无）'}`,
+      )
+    }
+    const models = choices.filter((item) => item.provider === provider).map((item) => item.model)
+    if (!models.includes(model)) {
+      throw new BridgeError(
+        INVALID_PARAMS,
+        `端点「${provider}」没有模型「${model}」；可用：${models.join('、') || '（无）'}`,
+      )
+    }
+    routeWant = { provider, model, effort }
+    applyRoute(INVALID_PARAMS, 'initialize 指定的路由落不了地')
+    initialized = true
     // 排障用的一行，只走 stderr：stdout 混进日志，SDK 那边整帧解析就失败了。
     process.stderr.write(`[dsh-sdk-bridge] initialize ${JSON.stringify(sessionParams)}\n`)
   }
+
+  /**
+   * initialize 指定的路由**是否已经落到客户端那条会话上**。
+   *
+   * 为什么要这个开关：`ctx.llm.setModel` / `setEffort` 每次都往会话日志追加一条
+   * `state` 记录（`packages/llm/index.ts:244,263`）。不设开关的话，每一条
+   * `session/prompt` 都会再写一条相同的记录，长会话的日志会白白翻倍。
+   */
+  let routeApplied = false
+
+  /**
+   * 正在新建会话的 `sessionId`。
+   *
+   * 为什么要有：JSON-RPC 允许并发分派，客户端可能把 `session/query` 与
+   * `session/wait` 连着灌进来；那一刻映射还没建好，`session/wait` 不能把一次
+   * 合法调用判死（丢给调用方一个立刻的错误），也不能把未知会话放进来空等。
+   * 只有「正在建」的 id 才允许进入等待循环。
+   */
+  const creatingSessions = new Set<string>()
 
   /**
    * 确保 `sessionId` 已绑定到本进程唯一的会话。
    *
    * 一进程一会话的约束（设计 §7.1）：审批卡只对当前查看的会话可见，所以 bridge
    * 不能悄悄切会话——那样审批卡会对不上号。于是：
-   *   - 第一次见到某个 id：`ctx.session.open(undefined)` 新建会话，记下 `current().filePath`；
+   *   - 第一次见到某个 id：`ctx.session.open(undefined, cwd)` 新建会话，记下 `current().filePath`；
    *   - 同一个 id 再来：直接用映射表；
    *   - 不同 id：回 -32600，不新建第二条。
+   *
+   * 新建之后必须把 initialize 指定的路由再落一次（模型选择按会话存，见 `routeWant`）。
    *
    * @param sessionId - 客户端给的会话 id。
    * @throws BridgeError(-32600) 已绑定另一条会话。
    */
   const ensureSession = async (sessionId: string): Promise<void> => {
-    if (deps.sessions.filePathFor(sessionId) !== undefined) return
+    if (deps.sessions.filePathFor(sessionId) !== undefined) {
+      // 已经绑过：只在「从没落过路由」时补一次（比如同一进程里先 resume 再 query）。
+      if (!routeApplied) {
+        applyRoute(INTERNAL_ERROR, 'initialize 指定的路由落不了地')
+        routeApplied = true
+      }
+      return
+    }
     const sole = deps.sessions.soleSessionId()
     if (sole !== undefined) {
       throw new BridgeError(
@@ -547,8 +1004,15 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
         `本进程只支持一条会话：已绑定 ${sole}，不能再开 ${sessionId}（审批卡只对当前会话可见，见设计 §7.1）`,
       )
     }
-    await deps.session.open(undefined)
-    deps.sessions.bind(sessionId, deps.session.current().filePath)
+    creatingSessions.add(sessionId)
+    try {
+      await deps.session.open(undefined, sessionCwd ?? undefined)
+      deps.sessions.bind(sessionId, deps.session.current().filePath)
+      applyRoute(INTERNAL_ERROR, 'initialize 指定的路由在新建会话上落不了地')
+      routeApplied = true
+    } finally {
+      creatingSessions.delete(sessionId)
+    }
   }
 
   /**
@@ -559,13 +1023,33 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
    * 客户端给的是不透明字符串（比如 `"s1"`），直接传过去会查不到常驻 agent、消息落到
    * 休眠投递分支并被丢弃。一进程一会话，`current()` 就是刚 ensure 过的那条。
    *
+   * 入队成功后立刻发**入队回执**（规范事件 `agent/inbox/spliced`）：官方客户端
+   * `run()` 会一直跳过其他通知，直到收到 `inserted` 里 id 等于这次 messageId 的那条
+   * （`dsh-sdk-client/lib/index.js:657-660`、`isInboxReceipt` 在 `:697-701`）。没有它，
+   * `run()` 永不返回。
+   *
    * @returns 造好并记下的 messageId。
    */
   const deliver = (sessionId: string, text: string, images: string[]): string => {
     const messageId = newMessageId()
     const target = deps.session.current().meta.id
     deps.agent.followup(text, images.length > 0 ? images : undefined, target)
-    deps.sessions.rememberMessageId(sessionId, messageId)
+    deps.notify('session.event', {
+      sessionId,
+      event: {
+        type: 'agent/inbox/spliced',
+        data: {
+          inserted: [
+            {
+              id: messageId,
+              // 官方口径是一条 durable user message：正文与来源。`role` 是自造字段，去掉。
+              content: text === '' ? [] : [{ type: 'text', text }],
+              source: { kind: 'user' },
+            },
+          ],
+        },
+      },
+    })
     return messageId
   }
 
@@ -647,25 +1131,58 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   let turnEndedPath: string | null = null
 
   /**
-   * `dsc/turn-end`：发 `session.query.completed`，并记下「这一轮结束了」。
+   * 还在等这一轮结束的那条命令（`session/query` 的 command 分支）。
+   *
+   * 规范里 `session.query.completed` 只属于命令查询，且要等到这个命令引起的模型活动
+   * 结束才发（`dsh-sdk-jsonrpc-server/README.md:50,52,109-110`）。所以：
+   *   - 命令投了模型输入（`/plan <文本>`、`/goal <文本>`）→ 记在这里，turn-end 时发；
+   *   - 纯状态命令（`/permission`、`/plan off`、`/goal pause`…）→ 应答后立刻发。
+   * 同一时刻只可能有一条命令在跑（一进程一会话、客户端串行等待）。
+   */
+  let pendingCommandId: string | null = null
+
+  /**
+   * 发一条 `session.query.completed`（只给命令查询用）。
+   *
+   * @param finalResponse - 这个命令引出的助手正文；纯状态命令没有正文，交空串
+   *   （规范：none is emitted 时是空串，不能拿上一轮的正文顶替）。
+   */
+  const notifyQueryCompleted = (
+    sessionId: string,
+    commandId: string,
+    finishReason: string,
+    finalResponse: string,
+  ): void => {
+    deps.notify('session.query.completed', {
+      sessionId,
+      commandId,
+      finalResponse,
+      finishReason,
+    })
+  }
+
+  /**
+   * `dsc/turn-end`：记下「这一轮结束了」；是命令引起的这一轮就补 `session.query.completed`。
    *
    * 只记这一件事还不够（目标续跑、插话会接着开下一轮），要等随后那条 `idle`
    * 才算完；判定集中写在 `handleAgentStatus` 里（设计 §5.2）。
+   *
+   * **普通提示词不发 `session.query.completed`**：规范只把它定义给命令查询
+   * （`dsh-sdk-protocol/src/types.ts:198-204`）。官方客户端 `run()` 也不靠它收尾——
+   * 它等的是 `session.status: idle`（`dsh-sdk-client/lib/index.js:655-663`），
+   * 整个客户端里没有一处读 `session.query.completed`，所以这条改窄不会让 `run()` 挂住。
    */
   const handleTurnEnd = (reason: FinishReason, signal: TurnSignalLike): void => {
     const sessionId = boundSessionId(signal.sessionPath)
     if (sessionId === undefined) return
     turnEndedPath = signal.sessionPath
-    deps.notify('session.query.completed', {
-      sessionId,
-      // DSH 叫 commandId，numa 没有「命令执行」这个概念（真实的命令 id 只在
-      // `/compact` 那条路径上由 bridge 现造）。这里拿最近一次投递的 messageId 顶替，
-      // 是近似不是等价：它对得上「哪一次 query 引发了这一轮」，但不是 DSH 的 commandId。
-      // 从没投递过（或只发过 /compact）时给空串。
-      commandId: deps.sessions.lastMessageIdFor(sessionId) ?? '',
-      finalResponse: lastAssistantText(),
-      finishReason: reason,
-    })
+    // 助手正文要赶在这一轮的各种收尾通知之前到客户端：先把差分冲出去。
+    emitNewEntries()
+    if (pendingCommandId !== null) {
+      const commandId = pendingCommandId
+      pendingCommandId = null
+      notifyQueryCompleted(sessionId, commandId, reason, lastAssistantText())
+    }
   }
 
   /**
@@ -741,6 +1258,9 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   const handleAgentStatus = (payload: AgentStatusLike): void => {
     const sessionId = boundSessionId(payload.path)
     if (sessionId === undefined) return
+    // 助手正文先于 idle 到客户端：`run()` 收到 idle 就收工（client:662），这时还没到的
+    // `assistant/message` 会被漏掉，`finalResponse` 就成了空串。所以 idle 之前冲一次差分。
+    if (payload.state === 'idle') emitNewEntries()
     deps.notify('session.status', {
       sessionId,
       // working 与 awaiting-approval 对客户端都是「还在跑」：卡在审批上也还没结束；
@@ -780,15 +1300,25 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
    * 有 `questions` 就用它；老会话回放里的视图只有单题字段，那就把 `view` 自己包成一条
    * （契约就是这么写的：`contract/task.ts:216-236` 说单题字段是第 1 题的投影）。
    *
+   * 每题必须带一个**稳定 id**：协议要求 host 回 `{answers:[{id,...}]}` 且每个 id 恰好
+   * 一次（协议 README:74），官方实现按 id 对答。用 `${卡 id}:${题序}` 合成，卡存活
+   * 期间同一题重发也是同一个 id。选项同时保留 `label` 与 `description`（截图/说明会
+   * 丢信息，模型看不到用户看到的是什么）。
+   *
    * @param view - 挂起的提问卡。
-   * @returns 只带协议要的字段：题干、题头（可选）、选项标签、两档开关。
+   * @returns 客户端题数组（每项带 id）。
    */
   const questionsOf = (view: AskViewLike): Array<Record<string, unknown>> => {
     const items = view.questions !== undefined && view.questions.length > 0 ? view.questions : [view]
-    return items.map((item) => {
+    return items.map((item, index) => {
       const question: Record<string, unknown> = {
+        id: `${view.id}:${String(index)}`,
         question: item.question,
-        options: item.options.map((option) => ({ label: option.label })),
+        options: item.options.map((option) => {
+          const shaped: Record<string, unknown> = { label: option.label }
+          if (option.description !== undefined) shaped.description = option.description
+          return shaped
+        }),
         multiSelect: item.multiSelect,
         allowFreeText: item.allowFreeText,
       }
@@ -798,16 +1328,86 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
   }
 
   /**
+   * 正在为哪些提问卡轮询「卡还在不在」。
+   *
+   * `user-question/ask` 发出去之后，numa 侧那张卡可能被**宿主界面**答掉、也可能随
+   * 回合中断消失；客户端还在等，而 bridge 收不到任何回调。所以只能轮询
+   * `ctx.ask.pendingQuestion()` 的卡 id，发现不在了就发 `user-question.cancelled`
+   * 并停等。退订 / 卸载时要把这些定时器全摘掉。
+   */
+  const questionPolls = new Set<NodeJS.Timeout>()
+
+  /** 已经为哪些卡发过 `user-question.cancelled`（同一张卡不重复发）。 */
+  const cancelledQuestionIds = new Set<string>()
+
+  /** 卸载之后不许再往 stdout 写通知（提问轮询可能刚好在这时发现卡没了）。 */
+  let disposed = false
+
+  /** 轮询间隔：够快让客户端别等太久，又不至于每帧都读一遍快照。 */
+  const QUESTION_CANCEL_POLL_MS = 250
+
+  /**
    * 有一张提问卡等着：发 `user-question/ask`，答案按题序逐题回填。
    *
    * `ctx.ask.answerQuestion` 一次收一题（`services/types.ts:416`：第 1 次调解决第 1 题），
    * 所以这里按题目顺序把 `answers` 拼成字符串逐个交回去。客户端少答的题交空串，
    * 让整张卡落地——不交的话模型要等满提问插件的超时才拿到结果。
+   *
+   * 等待期间同时轮询卡是否还在：卡在 numa 侧消失（用户在宿主界面答了 / 回合中断）
+   * 而客户端还没回时，发 `user-question.cancelled` 按取消收尾。**应答先到就绝不发**
+   * ——两者靠 `settled` 单闸互斥，不可能同时发生。
    */
   const requestUserQuestion = async (sessionId: string, view: AskViewLike): Promise<void> => {
     const questions = questionsOf(view)
+    /** 这次等待已经结束（应答先到，或已按取消收尾）：两个方向都靠它单闸互斥。 */
+    let settled = false
+    let poll: NodeJS.Timeout | null = null
+    const stopPoll = (): void => {
+      if (poll === null) return
+      clearInterval(poll)
+      questionPolls.delete(poll)
+      poll = null
+    }
+
+    const askPromise = deps.request('user-question/ask', { requestId: view.id, sessionId, questions })
+    /** 卡在 numa 侧消失时 resolve；应答先到就永远不会 resolve（`settled` 已置位）。 */
+    const cardGone = new Promise<'cancelled'>((resolveCancel) => {
+      poll = setInterval(() => {
+        if (settled) {
+          stopPoll()
+          return
+        }
+        const pending = deps.ask.pendingQuestion()
+        // 卡还在（同一个 id）就继续等：多题卡答到一半时 id 不变。
+        if (pending !== null && pending.id === view.id) return
+        settled = true
+        stopPoll()
+        // 同一张卡只发一次；卸载之后也不发（stdout 已经交回去了）。
+        if (!cancelledQuestionIds.has(view.id)) {
+          cancelledQuestionIds.add(view.id)
+          if (!disposed) {
+            deps.notify('user-question.cancelled', { requestId: view.id, sessionId })
+            process.stderr.write(
+              `[dsh-sdk-bridge] 提问卡 ${view.id} 在 numa 侧已消失，发 user-question.cancelled 并停止等待\n`,
+            )
+          }
+        }
+        resolveCancel('cancelled')
+      }, QUESTION_CANCEL_POLL_MS)
+      // 一个没人答的卡不该把进程钉住。
+      poll.unref()
+      questionPolls.add(poll)
+    })
+
     try {
-      const raw = await deps.request('user-question/ask', { requestId: view.id, sessionId, questions })
+      const outcome = await Promise.race([
+        askPromise.then((raw) => ({ kind: 'answer' as const, raw })),
+        cardGone,
+      ])
+      if (outcome === 'cancelled') return
+      settled = true
+      stopPoll()
+      const raw = outcome.raw
       const reply = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
       if (reply.cancelled === true) {
         // 取消不叫「没答案」：不回填任何一题，让提问插件按自己的中断 / 超时路径收尾。
@@ -815,11 +1415,24 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
         return
       }
       const answers = Array.isArray(reply.answers) ? reply.answers : []
+      // 按 id 对答（协议要求每个 id 恰好一次）；客户端没带 id、或 id 全不认识时，
+      // 退回按下标——老客户端只会这一种写法，不能因此让整张卡落地不了。
+      const byId = new Map<string, string>()
+      for (const item of answers) {
+        if (item === null || typeof item !== 'object') continue
+        const record = item as Record<string, unknown>
+        if (typeof record.id !== 'string' || record.id === '') continue
+        byId.set(record.id, answerTextOf(item))
+      }
       for (let at = 0; at < questions.length; at += 1) {
-        deps.ask.answerQuestion(answerTextOf(answers[at]))
+        const questionId = String(questions[at]?.id ?? '')
+        const byPosition = answerTextOf(answers[at])
+        deps.ask.answerQuestion(byId.get(questionId) ?? byPosition)
       }
     } catch (error) {
       process.stderr.write(`[dsh-sdk-bridge] user-question/ask 失败：${messageOf(error)}\n`)
+    } finally {
+      stopPoll()
     }
   }
 
@@ -885,11 +1498,17 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     lastEntryId = cursor
   }
 
-  // 四根订阅线：转录快照、turn-end、运行状态、快照变化（提问卡）。dispose() 时必须逐条退订。
+  // 五根订阅线：转录快照、turn-end、运行状态、快照变化（提问卡）、notice（命令文本）。
+  // dispose() 时必须逐条退订。
   const offTranscript = deps.transcript.subscribe(emitNewEntries)
   const offTurnEnd = deps.events.onTurnEnd(handleTurnEnd)
   const offAgentStatus = deps.events.onAgentStatus(handleAgentStatus)
   const offChanged = deps.events.onChanged(handleChanged)
+  const offNotice = deps.events.onNotice((text, _kind, sessionPath) => {
+    // 只收本会话的话：别的会话的 notice 不该进这条命令的结果文本。
+    if (sessionPath !== undefined && sessionPath !== deps.session.current().filePath) return
+    noticeBuffer.push(text)
+  })
 
   /**
    * `session/wait`：**不立刻回**，存下 id 与定时器，等「turn-end 之后的 idle」再回。
@@ -899,13 +1518,21 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
    * 卸载三条路径都能把同一个定时器摘干净。
    */
   const handleWait: MethodHandler = (params, id) => {
+    if (!initialized) {
+      throw new BridgeError(NOT_INITIALIZED, '还没 initialize：客户端必须先完成握手再调 session/wait')
+    }
     const sessionId = requireSessionId(params)
-    // 为什么不在「映射表里还没有这条 id」时就报错：`session/query` 是异步的
-    // （`ensureSession` 要等 `ctx.session.open`），客户端把 wait 紧跟着 query 灌进来时
-    // 映射可能还没建好——那一刻报参数错，等于把一次合法调用判死。所以这里只挡
-    // 「已绑定了另一条会话」；迟迟没建立的 id 由 30 分钟超时兜底。
     const sole = deps.sessions.soleSessionId()
-    if (sole !== undefined && sole !== sessionId) {
+    if (sole === undefined) {
+      // 两个都接受：正在建会话（客户端并发灌 query+wait），或根本不存在。
+      // 后者必须立刻报错——放它进等待循环意味着调用方白等 30 分钟才拿到一条超时。
+      if (!creatingSessions.has(sessionId)) {
+        throw new BridgeError(
+          INVALID_PARAMS,
+          `没有 sessionId=${sessionId} 的会话：session/wait 不会创建会话，请先 session/query 或 session/resume`,
+        )
+      }
+    } else if (sole !== sessionId) {
       throw new BridgeError(
         INVALID_REQUEST,
         `本进程只支持一条会话：已绑定 ${sole}，不能等 ${sessionId}（见设计 §7.1）`,
@@ -918,49 +1545,216 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
     pendingWaits.push(waiter)
   }
 
+  /** 命令执行期间收下的 `dsc/notice`；执行前清空，执行后拼成结果文本。 */
+  let noticeBuffer: string[] = []
+
+  /**
+   * 命令期间收到的 notice 拼成一句；一条都没有就用兜底文案。
+   *
+   * @param fallback - 服务什么也没说时给用户看的那句。
+   */
+  const noticeText = (fallback: string): string => {
+    const captured = noticeBuffer.filter((item) => item !== '')
+    return captured.length > 0 ? captured.join('；') : fallback
+  }
+
+  /**
+   * 执行一条命令。
+   *
+   * 为什么不走 `ctx.commands.run(...)`：那个口子要一个 `DscRuntime` 实例
+   * （`contract/snapshot.ts` 的 UI 侧对象），SDK 形态下没有它。这里直接调各服务，
+   * 与 TUI 的 `/permission` `/plan` `/goal` 命中同一批实现，口径一致。
+   *
+   * @param name - 命令名。
+   * @param arg - 命令后面那截参数（已 trim）。
+   * @param sessionId - 客户端给的会话 id。
+   * @param images - 这条 query 带的**编码图片**（`/plan <文本>` 会连同正文一起投出去）。
+   * @param commandId - 这条命令的 id；投递类命令要在**投递之前**记进 `pendingCommandId`，
+   *   否则这一轮 turn-end 可能在那两步之间到达，`session.query.completed` 就永远不发。
+   * @param markDeferred - 把 commandId 记成「等 turn-end」的动作，由调用方提供。
+   * @returns 结果文本与「是否已经把输入投出去、要等这一轮结束才算完成」。
+   */
+  const runCommand = async (
+    name: CommandName,
+    arg: string,
+    sessionId: string,
+    images: string[],
+    commandId: string,
+    markDeferred: (pending: string) => void,
+  ): Promise<{ text: string; deferred: boolean }> => {
+    noticeBuffer = []
+    switch (name) {
+      case 'compact': {
+        await deps.compact.run()
+        return { text: noticeText('已压缩当前会话的历史'), deferred: false }
+      }
+      case 'permission': {
+        const options = deps.permissionPresets.surface().options
+        const preset = options.find((item) => item.name === arg)
+        // 未知预设是「native command error」：报错并列出可用值，绝不落到普通提示词。
+        if (preset === undefined) {
+          throw new BridgeError(
+            INVALID_PARAMS,
+            `没有名为「${arg}」的权限预设；可用：${options.map((item) => item.name).join('、') || '（无）'}`,
+          )
+        }
+        let notice = ''
+        try {
+          notice = deps.permissionPresets.use(preset.name)
+        } catch (error) {
+          throw new BridgeError(INVALID_PARAMS, messageOf(error))
+        }
+        return { text: noticeText(notice === '' ? `权限预设切到「${preset.label}」` : notice), deferred: false }
+      }
+      case 'plan': {
+        const options = deps.mode.surface().options
+        const optionOf = (id: string): TierOptionLike | undefined => options.find((item) => item.id === id)
+        if (arg === 'off') {
+          deps.mode.setMode('build')
+          const option = optionOf('build')
+          return {
+            text: noticeText(`已回到执行模式${option === undefined ? '' : `「${option.label}」`}`),
+            deferred: false,
+          }
+        }
+        deps.mode.setMode('plan')
+        const option = optionOf('plan')
+        const head = `已进入计划模式${option === undefined ? '' : `「${option.label}」`}`
+        if (arg === '') return { text: noticeText(head), deferred: false }
+        // 带正文：**先切模式再投递**（切模式要赶在这条消息被模型看到之前生效）。
+        markDeferred(commandId)
+        deliver(sessionId, arg, images)
+        return { text: noticeText(head), deferred: true }
+      }
+      case 'goal': {
+        if (arg === '') {
+          const view = deps.goal.goalView()
+          return {
+            text:
+              view === null
+                ? '当前没有目标。用法：/goal <一句话说清要交付什么>'
+                : `当前目标：${view.objective}（${String(view.rounds)}/${String(view.maxRounds)} 轮，${view.phase}）`,
+            deferred: false,
+          }
+        }
+        const head = arg.split(/\s+/)[0] ?? ''
+        if (head === 'pause' || head === 'resume' || head === 'clear') {
+          const result = deps.goal.goalAction(head)
+          if (!result.ok) throw new BridgeError(INTERNAL_ERROR, result.error ?? '目标操作失败')
+          const label = head === 'pause' ? '已暂停' : head === 'resume' ? '已继续' : '已清空'
+          return { text: noticeText(`目标：${label}`), deferred: false }
+        }
+        if (/^edit(?:\s|$)/.test(arg)) {
+          const objective = arg.slice('edit'.length).trim()
+          if (objective === '') throw new BridgeError(INVALID_PARAMS, '/goal edit 后面要跟新的目标文本')
+          const result = deps.goal.goals.editByUser({ objective })
+          if (!result.ok) throw new BridgeError(INTERNAL_ERROR, result.error ?? '目标修改失败')
+          return { text: `目标已改为：${result.snapshot?.objective ?? objective}`, deferred: false }
+        }
+        const result = deps.goal.goals.create(arg)
+        if (!result.ok) throw new BridgeError(INTERNAL_ERROR, result.error ?? '目标建立失败')
+        // numa 的 `/goal <目标>` 原生命令只建目标、不投首轮（`packages/goal/index.ts:293-299`），
+        // 自动续跑只在 `dsc/turn-end` 触发。SDK 侧光建目标等于「没有任何模型活动」，
+        // 所以这里把目标原文当普通提示词投一轮，让模型真的开始干。
+        markDeferred(commandId)
+        deliver(sessionId, arg, images)
+        return {
+          text: `目标已建立：${result.snapshot?.objective ?? arg}（上限 ${String(result.snapshot?.maxRounds ?? 0)} 轮）`,
+          deferred: true,
+        }
+      }
+    }
+  }
+
   /** `session/query`：先认命令，普通输入再投递。 */
   const handleQuery: MethodHandler = async (params, id) => {
+    if (!initialized) {
+      throw new BridgeError(NOT_INITIALIZED, '还没 initialize：客户端必须先完成握手再调 session/query')
+    }
     const sessionId = requireSessionId(params)
     await ensureSession(sessionId)
-    const { text, images } = collectInput(readParams(params).contentBlocks)
+    const input = parseInput(readParams(params).contentBlocks)
 
-    const command = matchCommand(text)
+    // 命令识别只看**第一个**文本块（规范：`A recognized command requires one complete
+    // text block with only encoded images beside it`，`dsh-sdk-jsonrpc-server/README.md:44`）。
+    // 拿拼接后的整段去匹配，`/plan off` + 第二个文本块就会被当成「带正文的 /plan」，
+    // 那行字被命令吞掉——所以先按第一块认，再校验附件形状。
+    const command = input.firstText === '' ? null : parseCommandLine(input.firstText)
     if (command !== null) {
-      if (command !== 'compact') {
-        throw new BridgeError(METHOD_NOT_FOUND, `该命令 P2 再支持：/${command}（本批只实现 /compact）`)
+      if (input.textBlockCount > 1) {
+        throw new BridgeError(
+          INVALID_PARAMS,
+          `命令必须独占唯一的文本块：这条输入有 ${String(input.textBlockCount)} 个文本块，命令后面的文字请另发一条 session/query`,
+        )
       }
-      await deps.compact.run()
+      if (input.otherBlockCount > 0) {
+        throw new BridgeError(INVALID_PARAMS, '命令只接受编码图片作附件：输入里有别的内容块类型')
+      }
+      if (input.encodedImages.length !== input.images.length) {
+        throw new BridgeError(INVALID_PARAMS, '命令只接受编码图片作附件：输入里有非编码（引用式）的图片')
+      }
+      const commandId = newMessageId()
+      let outcome: { text: string; deferred: boolean }
+      try {
+        outcome = await runCommand(
+          command.name,
+          command.arg,
+          sessionId,
+          input.encodedImages,
+          commandId,
+          (pending) => {
+            // 投递之前就记下：turn-end 可能紧接着发生。
+            pendingCommandId = pending
+          },
+        )
+      } catch (error) {
+        // 命令失败（未知预设 / 目标已存在 / 投递抛错）：不能把「等 turn-end」留在那儿，
+        // 否则下一条命令或下一轮的收尾会替它发一条假的 completed。
+        pendingCommandId = null
+        throw error
+      }
       // 简化的 CommandExecution：真实的 `@deepseek-ai/dsh-commands` 不在本仓库依赖里，
-      // 这里只填协议对账必需的两个字段（commandId / name）。P2 接真包时再补齐 args、
-      // status 等字段，客户端按最小形状也能识别这是一条命令执行结果。
+      // 这里只填协议对账必需的字段（commandId / name / result.text）。客户端按这个
+      // 最小形状也能识别这是一条命令执行结果。
       deps.replyResult(id, {
         kind: 'command',
-        execution: { commandId: newMessageId(), name: 'compact' },
+        execution: { commandId, name: command.name, result: { text: outcome.text } },
       })
+      // 投递类命令的 `pendingCommandId` 已经在投递前记好，这里绝不能再赋值：
+      // 那一轮 turn-end 可能已经消费掉它了。
+      if (!outcome.deferred) notifyQueryCompleted(sessionId, commandId, 'completed', '')
       return
     }
 
-    if (text === '') {
-      throw new BridgeError(INVALID_PARAMS, 'params.contentBlocks 里没有文本块，无处投递')
+    // 规范：空数组、以及「只有空白文本」的输入拒绝；**纯图片输入合法**。
+    if (input.text.trim() === '' && input.images.length === 0) {
+      throw new BridgeError(INVALID_PARAMS, 'params.contentBlocks 里既没有正文也没有图片，无处投递')
     }
-    const messageId = deliver(sessionId, text, images)
+    const messageId = deliver(sessionId, input.text, input.images)
     deps.replyResult(id, { kind: 'prompt', messageId })
   }
 
   /** `session/prompt`：纯投递，**不**识别斜杠命令（DSH 本身也不路由）。 */
   const handlePrompt: MethodHandler = async (params, id) => {
+    if (!initialized) {
+      throw new BridgeError(NOT_INITIALIZED, '还没 initialize：客户端必须先完成握手再调 session/prompt')
+    }
     const sessionId = requireSessionId(params)
     await ensureSession(sessionId)
-    const { text, images } = collectInput(readParams(params).contentBlocks)
-    if (text === '') {
-      throw new BridgeError(INVALID_PARAMS, 'params.contentBlocks 里没有文本块，无处投递')
+    const input = parseInput(readParams(params).contentBlocks)
+    // 同 query：空数组与「只有空白文本」拒绝，纯图片放行。
+    if (input.text.trim() === '' && input.images.length === 0) {
+      throw new BridgeError(INVALID_PARAMS, 'params.contentBlocks 里既没有正文也没有图片，无处投递')
     }
-    const messageId = deliver(sessionId, text, images)
+    const messageId = deliver(sessionId, input.text, input.images)
     deps.replyResult(id, { messageId })
   }
 
   /** `session/resume`：按映射表恢复会话；没有映射就报错，不猜路径。 */
   const handleResume: MethodHandler = async (params, id) => {
+    if (!initialized) {
+      throw new BridgeError(NOT_INITIALIZED, '还没 initialize：客户端必须先完成握手再调 session/resume')
+    }
     const sessionId = requireSessionId(params)
     const filePath = deps.sessions.filePathFor(sessionId)
     if (filePath === undefined) {
@@ -977,39 +1771,63 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
       )
     }
     await deps.session.open(filePath)
+    // 规范：resume 用 initialize 时选定的模型路由（同时保留会话自己的 origin 与目录）。
+    applyRoute(INTERNAL_ERROR, 'initialize 指定的路由在恢复会话上落不了地')
+    routeApplied = true
     deps.replyResult(id, {})
   }
 
-  /** `session/working-directory/get`：只读当前会话 meta 里的 cwd。 */
-  const handleWorkingDirectoryGet: MethodHandler = (params, id) => {
+  /**
+   * `session/working-directory/get`：读会话的 cwd；**未知 id 会建会话**。
+   *
+   * 规范（协议 README:56）：`Both return { cwd } and create an unknown Session without
+   * starting a model turn`。所以这里和 `set` 同一口径，先 `ensureSession` 再读——
+   * 否则「还没建过会话」时会读到进程启动时那条，回给客户端一个不属于它的目录。
+   */
+  const handleWorkingDirectoryGet: MethodHandler = async (params, id) => {
     const sessionId = requireSessionId(params)
-    const sole = deps.sessions.soleSessionId()
-    if (sole !== undefined && sole !== sessionId) {
-      throw new BridgeError(
-        INVALID_REQUEST,
-        `本进程只支持一条会话：已绑定 ${sole}，不能读 ${sessionId} 的工作目录（见设计 §7.1）`,
-      )
-    }
+    await ensureSession(sessionId)
     deps.replyResult(id, { cwd: deps.session.current().meta.cwd })
   }
 
   /**
-   * `session/working-directory/set`：本批直接拒绝。
+   * `session/working-directory/set`：同一目录幂等成功，换目录回 -32603。
    *
-   * numa 的工作目录写在会话 jsonl 的 meta 行里（`types.ts:190-195`），恢复一条会话时
-   * 用的是它出生时写下的目录——改 meta 等于伪造会话历史，还会让已有的相对路径工具结果
-   * 对不上。要换目录只能新建会话。
+   * numa 的工作目录写在会话 jsonl 的 meta 行里（`services/types.ts:191-195`），恢复一条
+   * 会话时用的是它出生时写下的目录——改 meta 等于伪造会话历史，还会让已有的相对路径
+   * 工具结果对不上。所以「改目录」这件事 numa 结构上做不到，只能新开会话；这里如实
+   * 报错，不假装改成功。
+   *
+   * 参数口径按规范（`dsh-sdk-protocol/src/types.ts:142-146,216-217`）：两个方法都回
+   * `{ cwd }`，路径必须是可用的绝对目录；**未知 sessionId 也会建会话**（协议 README:56），
+   * 所以和 `get` 一样先 `ensureSession`。
    */
-  const handleWorkingDirectorySet: MethodHandler = (_params, id) => {
+  const handleWorkingDirectorySet: MethodHandler = async (params, id) => {
+    const sessionId = requireSessionId(params)
+    await ensureSession(sessionId)
+    const raw = readParams(params).path
+    if (typeof raw !== 'string' || raw.trim() === '') {
+      throw new BridgeError(INVALID_PARAMS, 'params.path 必须是非空字符串')
+    }
+    const path = raw.trim()
+    assertDirectory(path, 'params.path')
+    const current = deps.session.current().meta.cwd
+    // 同一条目录：幂等成功。这一步必须放在「拒绝」之前——客户端恢复会话后常会
+    // 照原目录再 set 一次，那不是错误。
+    if (resolve(path) === resolve(current)) {
+      deps.replyResult(id, { cwd: current })
+      return
+    }
     throw new BridgeError(
-      INVALID_PARAMS,
-      '工作目录写在会话 meta 里，恢复后不能修改；需要换目录请新建会话（见设计 §4.1）',
+      INTERNAL_ERROR,
+      `numa 的工作目录是会话自己的数据（写在会话 jsonl 的 meta 里，恢复时按它走），创建后不可改：` +
+        `当前「${current}」，请求「${path}」；请在目标目录新开一条会话`,
     )
   }
 
-  /** `initialize`：只记录参数、回 serverInfo。 */
+  /** `initialize`：校验并落实参数、打开握手开关、回 serverInfo。 */
   const handleInitialize: MethodHandler = (params, id) => {
-    recordInitialize(params)
+    applyInitializeParams(params)
     deps.replyResult(id, { serverInfo: SERVER_INFO })
   }
 
@@ -1069,14 +1887,22 @@ export function createHandlers(deps: HandlerDeps): BridgeHandlers {
      * 由 `transport.dispose()` 统一 reject（`protocol.ts`），不在这里逐条处理。
      */
     dispose(): void {
+      // 先立起这个闸：提问轮的定时器可能刚好在这之后发现卡没了，那时不能往已经
+      // 交回去的 stdout 写 `user-question.cancelled`。
+      disposed = true
       offTranscript()
       offTurnEnd()
       offAgentStatus()
       offChanged()
+      offNotice()
       for (const waiter of pendingWaits.splice(0)) {
         if (waiter.timer !== null) clearTimeout(waiter.timer)
       }
+      for (const poll of questionPolls) clearInterval(poll)
+      questionPolls.clear()
+      noticeBuffer = []
       turnEndedPath = null
+      pendingCommandId = null
       approvalCardId = null
       questionCardId = null
     },

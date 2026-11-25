@@ -8,7 +8,11 @@
  * `tests/_bridge-harness.mjs`，不各写一套 spawn/分行逻辑。
  *
  * 只按协议规格断言，不读实现：initialize 的 serverInfo、未知方法 -32601、
- * 通知不回复、坏 JSON 不崩、末行无换行、EOF 退出码 0、stdout 纯净。
+ * 通知不回复、坏 JSON 不崩、末行无换行、EOF 退出码 0、stdout 纯净；
+ * 另外还验两件只有真进程才看得出来的事——
+ *   - 投递后的**入队回执**（`agent/inbox/spliced`）与 initialize.cwd 真的落到会话上；
+ *   - 有 key 时用官方 `DeepSeekHarness.run()` 跑一轮真模型，`run()` 必须真的返回、
+ *     `finalResponse` 必须是模型真实回复。没有 key 就打印 SKIP（不计入 PASS/FAIL）。
  *
  * 运行：node scripts/dsh-sdk-bridge-test.mjs
  * 判据：退出码。本文件打印的 PASS/FAIL 只当注释（与 `_check-runner.mjs` 的
@@ -16,14 +20,18 @@
  *
  * @module dsc/scripts/dsh-sdk-bridge-test
  */
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+
 import {
   isNotificationFrame,
   isReplyFrame,
   parseJsonLine,
   repoRoot,
   startBridge,
+  TEST_MODEL,
+  TEST_PROVIDER,
 } from '../src/packages/dsh-sdk-bridge/tests/_bridge-harness.mjs'
 
 /** 单次等待上限：启动要挂 82 个插件包，30 s 起步。 */
@@ -96,7 +104,7 @@ console.log('\n[1] 协议主流程（initialize / 未知方法 / 通知 / 坏 JS
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { cwd: root, provider: 'dsh-sdk-bridge-probe', model: 'blackbox' },
+      params: { cwd: root, provider: TEST_PROVIDER, model: TEST_MODEL },
     })
     bridge.sendFrame({ jsonrpc: '2.0', id: 2, method: 'foo/bar', params: {} })
 
@@ -185,7 +193,7 @@ console.log('\n[2] shutdown：result 是 {}，进程自行退出码 0')
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { cwd: root, provider: 'dsh-sdk-bridge-probe', model: 'blackbox' },
+      params: { cwd: root, provider: TEST_PROVIDER, model: TEST_MODEL },
     })
     const init = await awaitResponse(bridge, 1, 'initialize')
     check('shutdown 前 initialize 有应答', init.ok, init.ok ? '' : init.reason)
@@ -205,6 +213,214 @@ console.log('\n[2] shutdown：result 是 {}，进程自行退出码 0')
     check(`shutdown 场景意外中断：${error instanceof Error ? error.message : String(error)}`, false)
   } finally {
     await bridge.dispose()
+  }
+}
+
+// ── 3. 真进程里的规范事件：入队回执 + initialize.cwd ─────────────────────────
+
+console.log('\n[3] 投递后的入队回执（agent/inbox/spliced）与 initialize.cwd')
+{
+  const bridge = await startBridge({ timeoutMs: WAIT_MS })
+  // 一个只属于这次断言的临时工作目录：`session/working-directory/get` 必须回它，
+  // 才证明 initialize.cwd 真的被拿去建会话了（不是恰好等于进程 cwd 的巧合）。
+  const workDir = mkdtempSync(join(tmpdir(), 'dsc-sdk-bridge-cwd-'))
+  try {
+    // 先验未握手：规范要求客户端先 initialize 再投递。
+    bridge.sendFrame({ jsonrpc: '2.0', id: 10, method: 'session/prompt', params: { sessionId: 'p1', contentBlocks: [{ type: 'text', text: '你好' }] } })
+    const early = await awaitResponse(bridge, 10, '未握手的 session/prompt')
+    check(
+      '未 initialize 的 session/prompt 被拒（-32002）',
+      early.ok && early.frame?.error?.code === -32002,
+      clip(JSON.stringify(early.ok ? early.frame : early.reason)),
+    )
+
+    bridge.sendFrame({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'initialize',
+      params: { cwd: workDir, provider: TEST_PROVIDER, model: TEST_MODEL },
+    })
+    const init = await awaitResponse(bridge, 11, 'initialize')
+    check('带 cwd 的 initialize 有应答', init.ok, init.ok ? '' : init.reason)
+
+    bridge.sendFrame({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'session/prompt',
+      params: { sessionId: 'p1', contentBlocks: [{ type: 'text', text: '你好' }] },
+    })
+    const prompt = await awaitResponse(bridge, 12, 'session/prompt')
+    const messageId = prompt.ok ? prompt.frame?.result?.messageId : undefined
+    check('握手后 session/prompt 回 messageId', typeof messageId === 'string' && messageId !== '', clip(JSON.stringify(prompt.ok ? prompt.frame : prompt.reason)))
+
+    // 回执是通知，等它出现在 stdout 上（按内容找，不按先后猜）。
+    const receipt = await bridge
+      .waitForLine(
+        (value) =>
+          value?.method === 'session.event' &&
+          value?.params?.event?.type === 'agent/inbox/spliced' &&
+          Array.isArray(value.params.event.data?.inserted) &&
+          value.params.event.data.inserted.some((item) => item?.id === messageId),
+        { timeout: WAIT_MS, label: '入队回执 agent/inbox/spliced' },
+      )
+      .catch((error) => ({ error }))
+    check(
+      '投递后真的收到入队回执，且 inserted 里的 id 与 messageId 一致',
+      receipt !== undefined && receipt.error === undefined,
+      receipt?.error !== undefined ? String(receipt.error.message ?? receipt.error) : clip(JSON.stringify(receipt?.value)),
+    )
+
+    bridge.sendFrame({ jsonrpc: '2.0', id: 13, method: 'session/working-directory/get', params: { sessionId: 'p1' } })
+    const cwdReply = await awaitResponse(bridge, 13, 'working-directory/get')
+    check(
+      'initialize.cwd 落到了会话上（get 回的就是那个目录）',
+      cwdReply.ok && cwdReply.frame?.result?.cwd === workDir,
+      clip(JSON.stringify(cwdReply.ok ? cwdReply.frame?.result : cwdReply.reason)),
+    )
+
+    bridge.sendFrame({ jsonrpc: '2.0', id: 14, method: 'shutdown', params: {} })
+    const bye = await awaitResponse(bridge, 14, 'shutdown')
+    check('这一节收尾 shutdown 有应答', bye.ok, bye.ok ? '' : bye.reason)
+    const exited = await awaitExit(bridge)
+    check('这一节退出码 0', exited.ok && exited.value.code === 0, clip(JSON.stringify(exited.ok ? exited.value : exited.reason)))
+  } catch (error) {
+    check(`入队回执场景意外中断：${error instanceof Error ? error.message : String(error)}`, false)
+  } finally {
+    await bridge.dispose()
+    try {
+      rmSync(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    } catch {
+      // 临时目录删不掉不影响结论
+    }
+  }
+}
+
+// ── 4. 真机：官方 DeepSeekHarness.run() 必须真的返回 ─────────────────────────
+
+/**
+ * 找 API key：先环境变量，再 `$DSH_HOME/.credentials.yaml` 的 `DEEPSEEK_API_KEY:` 行。
+ *
+ * 与 `scripts/dsh-sdk-eval/run.mjs:85-96` 同一套口径。**绝不打印 key**。
+ *
+ * @returns {string | null} key；没有返回 null。
+ */
+function findApiKey() {
+  const fromEnv = process.env['DEEPSEEK_API_KEY']
+  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
+  const dshHome = process.env['DSH_HOME'] ?? join(homedir(), '.dsh')
+  for (const file of [join(dshHome, '.credentials.yaml'), join(homedir(), '.dsc', 'credentials.yaml')]) {
+    if (!existsSync(file)) continue
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const match = /^\s*DEEPSEEK_API_KEY:\s*(.+)$/.exec(line)
+      if (match !== null) return match[1].trim().replace(/^['"]|['"]$/g, '')
+    }
+  }
+  return null
+}
+
+/**
+ * 给一个 Promise 加超时（`run()` 自己不带超时：回执收不到就会一直等）。
+ *
+ * @param {Promise<unknown>} promise 目标。
+ * @param {number} ms 上限。
+ * @param {string} label 超时消息。
+ * @returns {Promise<unknown>} 结果或超时抛错。
+ */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} 超过 ${String(ms / 1000)} s 没返回`)), ms)),
+  ])
+}
+
+console.log('\n[4] 真机：DeepSeekHarness.run() 能不能真的返回')
+{
+  const apiKey = findApiKey()
+  if (apiKey === null) {
+    // 没有 key 不算失败：这一节验的是真模型交互，环境不满足就按 SKIP 报出来。
+    console.log('  SKIP  没有 DEEPSEEK_API_KEY（环境变量或 $DSH_HOME/.credentials.yaml）：真机一轮跳过')
+  } else {
+    const model = process.env['DSH_SDK_LIVE_MODEL'] ?? 'deepseek-chat'
+    const tempRoot = mkdtempSync(join(tmpdir(), 'dsc-sdk-bridge-live-'))
+    const home = join(tempRoot, 'home')
+    const dsc = join(tempRoot, 'dsc')
+    const work = join(tempRoot, 'work')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(dsc, { recursive: true })
+    mkdirSync(work, { recursive: true })
+    writeFileSync(
+      join(dsc, 'config.yaml'),
+      [
+        'default:',
+        '  provider: deepseek',
+        `  model: ${model}`,
+        'providers:',
+        '  deepseek:',
+        '    displayName: DeepSeek',
+        '    baseURL: https://api.deepseek.com',
+        '    apiKeyEnv: DEEPSEEK_API_KEY',
+        '    models:',
+        `      - id: ${model}`,
+        '        name: DeepSeek Chat',
+        '        contextWindow: 64000',
+        '        maxTokens: 8000',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    // 这轮只读一个词、不跑工具，但把审批放宽成 full-access 免得弹卡打扰。
+    writeFileSync(join(dsc, 'settings.json'), `${JSON.stringify({ defaultPolicy: 'full-access' })}\n`, 'utf8')
+
+    /** 官方高层客户端；`run()` 靠 `agent/inbox/spliced` 回执 + `assistant/message` 收尾。 */
+    let harness = null
+    try {
+      const { DeepSeekHarness } = await import('@deepseek-ai/dsh-sdk-client')
+      harness = new DeepSeekHarness({
+        launch: {
+          command: process.execPath,
+          args: [join(root, 'bin', 'numa-sdk.cjs')],
+          cwd: work,
+          env: { ...process.env, HOME: home, USERPROFILE: home, DSC_HOME: dsc, DEEPSEEK_API_KEY: apiKey },
+        },
+        cwd: work,
+        provider: 'deepseek',
+        model,
+      })
+      const result = await withTimeout(harness.run('回复两个字：收到'), 300_000, 'DeepSeekHarness.run()')
+      // 留一行现场：finalResponse 是模型输出，不是凭据，可以贴。
+      console.log(`  真机 finalResponse：${clip(JSON.stringify(result?.finalResponse), 200)}`)
+      check('run() 真的返回了（没有挂在等入队回执）', result !== null && typeof result === 'object')
+      check(
+        'finalResponse 是模型真实回复（非空）',
+        typeof result?.finalResponse === 'string' && result.finalResponse.trim() !== '',
+        clip(JSON.stringify(result?.finalResponse)),
+      )
+      check(
+        'finalResponse 里含「收到」',
+        typeof result?.finalResponse === 'string' && result.finalResponse.includes('收到'),
+        clip(JSON.stringify(result?.finalResponse)),
+      )
+      check(
+        '事件流里有规范的 assistant/message',
+        Array.isArray(result?.events) && result.events.some((event) => event?.type === 'assistant/message'),
+        clip(JSON.stringify(result?.events?.map((event) => event?.type))),
+      )
+    } catch (error) {
+      check(`真机 run() 失败：${error instanceof Error ? error.message : String(error)}`, false)
+    } finally {
+      if (harness !== null) {
+        try {
+          await withTimeout(harness.close(), 30_000, 'harness.close()')
+        } catch {
+          // 收尾失败不影响上面的结论
+        }
+      }
+      try {
+        rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      } catch {
+        // 临时目录删不掉不影响结论
+      }
+    }
   }
 }
 

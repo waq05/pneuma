@@ -12,7 +12,11 @@
  *   3. `session.event` 是快照差分：同一份快照只发一次新条目，重复通知不重发，
  *      新条目 id 更大时追加；id 回落（换会话 / 恢复时 clear）只压基线不发；
  *   4. `session/wait` 只收到 `turn-end` 不回复，紧接着同一个会话的 `idle` 才回 `{}`；
- *   5. `dsc/turn-end` 推 `session.query.completed`，`finishReason` 与 reason 一致。
+ *   5. `session.query.completed` 只属于命令查询：命令引出模型活动就等这一轮 turn-end，
+ *      纯状态命令在应答后立刻发；普通提示词的 turn-end 一条都不发；
+ *   6. `session.event` 的两种形状：投递后先发入队回执 `agent/inbox/spliced`（id 与
+ *      messageId 一致），定稿的助手正文发规范 `assistant/message`（不截断），
+ *      idle 之前先把待发条目冲出去。
  *
  * 编译产物依赖：import 的是 `lib/packages/dsh-sdk-bridge/*.js`（理由见
  * `tests/_handlers-harness.mjs` 的文件头），跑之前先 `pnpm run build`。
@@ -22,7 +26,7 @@
  *
  * @module @pneuma/dsh-sdk-bridge/tests/notifications
  */
-import { createFakeDeps, flush, loadBridgeModules } from './_handlers-harness.mjs'
+import { createFakeDeps, flush, loadBridgeModules, realCwd } from './_handlers-harness.mjs'
 
 const startedAt = Date.now()
 
@@ -158,19 +162,21 @@ console.log('\n[3] session.event：同一份快照只发一次新条目')
     const events = h.notificationsOf('session.event')
     check('新增两条 → 推两条 session.event', events.length === 2, `实际 ${String(events.length)} 条`)
     check(
-      'entryId 按快照顺序（1, 2）',
-      events.map((item) => item.params?.event?.entryId).join(',') === '1,2',
+      '正文条目发 assistant/message，工具条目发 transcript（entryId=2）',
+      events[0]?.params?.event?.type === 'assistant/message' &&
+        events[1]?.params?.event?.type === 'transcript' &&
+        events[1]?.params?.event?.entryId === 2,
+      clip(JSON.stringify(events.map((item) => item.params?.event))),
+    )
+    check(
+      '载荷带 sessionId（正文在 data.message.content 里，工具在 entryKind 里）',
+      events[0]?.params?.sessionId === 's1' && events[1]?.params?.event?.entryKind === 'tool',
       clip(JSON.stringify(events.map((item) => item.params))),
     )
     check(
-      '载荷带 sessionId 与 entryKind',
-      events[0]?.params?.sessionId === 's1' && events[0]?.params?.event?.entryKind === 'text',
-      clip(JSON.stringify(events[0]?.params)),
-    )
-    check(
       '正文按条目原文带出',
-      events[0]?.params?.event?.text === '第一段',
-      clip(JSON.stringify(events[0]?.params)),
+      events[0]?.params?.event?.data?.message?.content?.[0]?.text === '第一段',
+      clip(JSON.stringify(events[0]?.params?.event)),
     )
 
     h.touchTranscript()
@@ -189,8 +195,9 @@ console.log('\n[3] session.event：同一份快照只发一次新条目')
     const appended = h.notificationsOf('session.event')
     check('id 更大时追加一条', appended.length === 3, `实际 ${String(appended.length)} 条`)
     check(
-      '追加的那条 entryId 是 3、且只发这一条',
-      appended[2]?.params?.event?.entryId === 3,
+      '追加的那条只发这一条，且是 assistant/message（正文「第三段」）',
+      appended[2]?.params?.event?.type === 'assistant/message' &&
+        appended[2]?.params?.event?.data?.message?.content?.[0]?.text === '第三段',
       clip(JSON.stringify(appended[2]?.params)),
     )
 
@@ -208,7 +215,13 @@ console.log('\n[3] session.event：同一份快照只发一次新条目')
     h.touchTranscript()
     await flush()
     const afterReset = h.notificationsOf('session.event')
-    check('基线压回后新条目照常发', afterReset.length === 4 && afterReset[3]?.params?.event?.entryId === 2, clip(JSON.stringify(afterReset.map((item) => item.params))))
+    check(
+      '基线压回后新条目照常发',
+      afterReset.length === 4 &&
+        afterReset[3]?.params?.event?.type === 'assistant/message' &&
+        afterReset[3]?.params?.event?.data?.message?.content?.[0]?.text === '新会话的第二条',
+      clip(JSON.stringify(afterReset.map((item) => item.params))),
+    )
   } finally {
     handlers.dispose()
   }
@@ -221,28 +234,32 @@ console.log('\n[4] session/wait：只收到 turn-end 不回复，紧随其后的
   const h = createFakeDeps(createSessionMap)
   const handlers = createHandlers(h.deps)
   try {
+    // session/wait 现在要求先握手（规范：requests require initialization）。
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model' }, 0)
+    /** 只看某个 wait 请求 id 的回复（initialize 自己也会回一条，不能数总数）。 */
+    const repliesOf = (requestId) => h.replies.filter((item) => item.id === requestId)
     handlers.handle('session/wait', { sessionId: 's1' }, 7)
     await flush()
-    check('session/wait 不立刻回复', h.replies.length === 0 && h.errors.length === 0, clip(JSON.stringify({ replies: h.replies, errors: h.errors })))
+    check('session/wait 不立刻回复', repliesOf(7).length === 0 && h.errors.length === 0, clip(JSON.stringify({ replies: h.replies, errors: h.errors })))
 
     // 没 turn-end 的 idle 不算完成（客户端可能同时等「本轮结束」与「整条会话空闲」）。
     h.emitAgentStatus({ state: 'idle' })
     await flush()
-    check('没有 turn-end 的 idle 不回复', h.replies.length === 0, clip(JSON.stringify(h.replies)))
+    check('没有 turn-end 的 idle 不回复', repliesOf(7).length === 0, clip(JSON.stringify(h.replies)))
 
     h.emitTurnEnd('completed')
     await flush()
-    check('只收到 turn-end 也不回复', h.replies.length === 0, clip(JSON.stringify(h.replies)))
+    check('只收到 turn-end 也不回复', repliesOf(7).length === 0, clip(JSON.stringify(h.replies)))
 
     h.emitAgentStatus({ state: 'idle' })
     await flush()
-    check('紧随同一个会话的 idle 才回 {}', h.replies.length === 1, `实际 ${String(h.replies.length)} 条回复`)
-    check('回复用的是客户端给的请求 id', h.replies[0]?.id === 7, clip(JSON.stringify(h.replies[0])))
-    check('回复结果就是空对象 {}', isEmptyObject(h.replies[0]?.result), clip(JSON.stringify(h.replies[0])))
+    check('紧随同一个会话的 idle 才回 {}', repliesOf(7).length === 1, `实际 ${String(repliesOf(7).length)} 条回复`)
+    check('回复用的是客户端给的请求 id', repliesOf(7)[0]?.id === 7, clip(JSON.stringify(repliesOf(7)[0])))
+    check('回复结果就是空对象 {}', isEmptyObject(repliesOf(7)[0]?.result), clip(JSON.stringify(repliesOf(7)[0])))
 
     h.emitAgentStatus({ state: 'idle' })
     await flush()
-    check('同一条 wait 只回一次（不会被第二次 idle 再回一遍）', h.replies.length === 1, `实际 ${String(h.replies.length)} 条回复`)
+    check('同一条 wait 只回一次（不会被第二次 idle 再回一遍）', repliesOf(7).length === 1, `实际 ${String(repliesOf(7).length)} 条回复`)
 
     // 另一条 wait：别人的 turn-end 不算，自己的才算。
     handlers.handle('session/wait', { sessionId: 's1' }, 8)
@@ -250,20 +267,20 @@ console.log('\n[4] session/wait：只收到 turn-end 不回复，紧随其后的
     h.emitTurnEnd('completed', { sessionPath: '/fake/other-agent.jsonl' })
     h.emitAgentStatus({ state: 'idle' })
     await flush()
-    check('别的会话的 turn-end 不让本会话的 wait 提前完成', h.replies.length === 1, clip(JSON.stringify(h.replies)))
+    check('别的会话的 turn-end 不让本会话的 wait 提前完成', repliesOf(8).length === 0, clip(JSON.stringify(h.replies)))
 
     h.emitTurnEnd('aborted')
     h.emitAgentStatus({ state: 'idle' })
     await flush()
-    check('本会话 turn-end + idle 后第二条 wait 也回', h.replies.length === 2 && h.replies[1]?.id === 8, clip(JSON.stringify(h.replies)))
+    check('本会话 turn-end + idle 后第二条 wait 也回', repliesOf(8).length === 1 && repliesOf(8)[0]?.id === 8, clip(JSON.stringify(repliesOf(8))))
   } finally {
     handlers.dispose()
   }
 }
 
-// ── 5. session.query.completed：reason → finishReason ────────────────────────
+// ── 5. session.query.completed：只属于命令查询 ───────────────────────────────
 
-console.log('\n[5] dsc/turn-end → session.query.completed')
+console.log('\n[5] session.query.completed 只给命令查询（普通提示词不发）')
 {
   const h = createFakeDeps(createSessionMap, {
     entries: [
@@ -274,47 +291,212 @@ console.log('\n[5] dsc/turn-end → session.query.completed')
   })
   const handlers = createHandlers(h.deps)
   try {
-    h.setMessageId('mid-7')
-    for (const reason of ['completed', 'aborted', 'error']) h.emitTurnEnd(reason)
+    // 普通提示词那一轮：规范里这条通知只属于命令查询。
+    h.emitTurnEnd('completed')
+    await flush()
+    check(
+      '普通提示词的 turn-end 不发 session.query.completed',
+      h.notificationsOf('session.query.completed').length === 0,
+      clip(JSON.stringify(h.notifications)),
+    )
+
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model' }, 100)
+    handlers.handle(
+      'session/query',
+      { sessionId: 's1', contentBlocks: [{ type: 'text', text: '/permission safe' }] },
+      101,
+    )
     await flush()
 
+    const queryReply = h.replies.find((item) => item.id === 101)
+    const execution = queryReply?.result?.execution
     const completed = h.notificationsOf('session.query.completed')
-    check('三次 turn-end 各推一条 session.query.completed', completed.length === 3, `实际 ${String(completed.length)} 条`)
+    check('纯状态命令（/permission）应答后立刻发一条 completed', completed.length === 1, `实际 ${String(completed.length)} 条`)
     check(
-      'finishReason 与 reason 逐条一致',
-      completed.map((item) => item.params?.finishReason).join(',') === 'completed,aborted,error',
-      clip(JSON.stringify(completed.map((item) => item.params))),
+      'commandId 与应答里的 execution.commandId 一致',
+      completed[0]?.params?.commandId === execution?.commandId,
+      clip(JSON.stringify({ completed: completed[0]?.params, execution })),
     )
+    check('finishReason 是 completed', completed[0]?.params?.finishReason === 'completed', clip(JSON.stringify(completed[0]?.params)))
     check(
-      'finalResponse 取最近一个 user 条目之后的助手正文',
-      completed[0]?.params?.finalResponse === '最终答复',
+      '纯状态命令没有属于自己的助手正文，finalResponse 给空串（不拿上一轮顶替）',
+      completed[0]?.params?.finalResponse === '',
       clip(JSON.stringify(completed[0]?.params)),
     )
-    check(
-      'commandId 取最近一次投递的 messageId',
-      completed[0]?.params?.commandId === 'mid-7',
-      clip(JSON.stringify(completed[0]?.params)),
+    check('completed 带绑定的 sessionId', completed[0]?.params?.sessionId === 's1', clip(JSON.stringify(completed[0]?.params)))
+
+    // 命令引出模型活动（/plan 带正文）：应答后先不发，等这一轮 turn-end。
+    handlers.handle(
+      'session/query',
+      { sessionId: 's1', contentBlocks: [{ type: 'text', text: '/plan 看看这个仓库' }] },
+      102,
     )
+    await flush()
+    check('引出模型活动的命令在 turn-end 之前不发 completed', h.notificationsOf('session.query.completed').length === 1, `实际 ${String(h.notificationsOf('session.query.completed').length)} 条`)
+
+    const planReply = h.replies.find((item) => item.id === 102)
+    h.emitTurnEnd('aborted')
+    await flush()
+    const deferred = h.notificationsOf('session.query.completed')
+    check('这一轮 turn-end 之后才发第二条 completed', deferred.length === 2, `实际 ${String(deferred.length)} 条`)
     check(
-      '通知带绑定的 sessionId',
-      completed.every((item) => item.params?.sessionId === 's1'),
-      clip(JSON.stringify(completed.map((item) => item.params))),
+      '延迟那条的 commandId 是 /plan 应答里的那个',
+      deferred[1]?.params?.commandId === planReply?.result?.execution?.commandId,
+      clip(JSON.stringify({ deferred: deferred[1]?.params, execution: planReply?.result?.execution })),
     )
+    check('finishReason 跟着 turn-end 的 reason 走（aborted）', deferred[1]?.params?.finishReason === 'aborted', clip(JSON.stringify(deferred[1]?.params)))
+    check(
+      '延迟那条带上这一轮最后一段助手正文',
+      deferred[1]?.params?.finalResponse === '最终答复',
+      clip(JSON.stringify(deferred[1]?.params)),
+    )
+
+    // 同一轮再来一次 turn-end：命令已经结算过，不许重复发。
+    h.emitTurnEnd('completed')
+    await flush()
+    check('同一条命令只结算一次（第二个 turn-end 不再发）', h.notificationsOf('session.query.completed').length === 2, `实际 ${String(h.notificationsOf('session.query.completed').length)} 条`)
   } finally {
     handlers.dispose()
   }
 
-  // 从没投递过：commandId 给空串，不能是 undefined 或 null。
+  // 没有助手正文时 finalResponse 是空串，不能是 undefined 或 null。
   const empty = createFakeDeps(createSessionMap, { entries: [] })
   const emptyHandlers = createHandlers(empty.deps)
   try {
-    empty.emitTurnEnd('completed')
+    emptyHandlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model' }, 100)
+    emptyHandlers.handle(
+      'session/query',
+      { sessionId: 's1', contentBlocks: [{ type: 'text', text: '/permission safe' }] },
+      101,
+    )
     await flush()
     const payload = empty.notificationsOf('session.query.completed')[0]?.params
-    check('从没投递过时 commandId 是空串', payload?.commandId === '', clip(JSON.stringify(payload)))
     check('没有助手正文时 finalResponse 是空串', payload?.finalResponse === '', clip(JSON.stringify(payload)))
+    check('completed 的 commandId 不是空串（命令自己造的 id）', typeof payload?.commandId === 'string' && payload.commandId !== '', clip(JSON.stringify(payload)))
   } finally {
     emptyHandlers.dispose()
+  }
+}
+
+// ── 6. 规范事件：入队回执与助手正文 ──────────────────────────────────────────
+
+console.log('\n[6] session.event 的两种规范形状：agent/inbox/spliced + assistant/message')
+{
+  const h = createFakeDeps(createSessionMap, { entries: [] })
+  const handlers = createHandlers(h.deps)
+  try {
+    handlers.handle('initialize', { cwd: realCwd, provider: 'fake-provider', model: 'fake-model' }, 1)
+    handlers.handle('session/prompt', { sessionId: 's1', contentBlocks: [{ type: 'text', text: '你好' }] }, 2)
+    await flush()
+
+    const promptReply = h.replies.find((item) => item.id === 2)
+    const messageId = promptReply?.result?.messageId
+    const events = () => h.notificationsOf('session.event')
+    const receipt = events().find((item) => item.params?.event?.type === 'agent/inbox/spliced')
+    check('普通提示词投递后立刻发入队回执 agent/inbox/spliced', receipt !== undefined, clip(JSON.stringify(h.notifications)))
+    check('回执挂在绑定的 sessionId 上', receipt?.params?.sessionId === 's1', clip(JSON.stringify(receipt?.params)))
+    check(
+      '回执 inserted 里正好有一项，id 与应答的 messageId 完全一致',
+      receipt?.params?.event?.data?.inserted?.length === 1 &&
+        receipt?.params?.event?.data?.inserted?.[0]?.id === messageId &&
+        typeof messageId === 'string' &&
+        messageId !== '',
+      clip(JSON.stringify({ receipt: receipt?.params?.event, messageId })),
+    )
+    // 官方 isInboxReceipt 的判据（`dsh-sdk-client/lib/index.js:697-701`）。
+    check(
+      '回执满足官方 isInboxReceipt 判据',
+      receipt !== undefined &&
+        receipt.params.event.type === 'agent/inbox/spliced' &&
+        Array.isArray(receipt.params.event.data.inserted) &&
+        receipt.params.event.data.inserted.some((item) => item?.id === messageId),
+      clip(JSON.stringify(receipt?.params?.event)),
+    )
+    const inserted = receipt?.params?.event?.data?.inserted?.[0]
+    check(
+      '回执项带 content（投出去的那段正文）',
+      Array.isArray(inserted?.content) && inserted.content[0]?.type === 'text' && inserted.content[0]?.text === '你好',
+      clip(JSON.stringify(inserted)),
+    )
+    check(
+      '回执项带 source:{kind:"user"}，不再有自造的 role 字段',
+      inserted?.source?.kind === 'user' && inserted !== undefined && !('role' in inserted),
+      clip(JSON.stringify(inserted)),
+    )
+
+    // 助手正文定稿：一条 assistant/message，字段按规范。
+    h.setEntries([{ kind: 'text', id: 1, text: '收到' }])
+    h.touchTranscript()
+    await flush()
+    const assistantEvents = () => events().filter((item) => item.params?.event?.type === 'assistant/message')
+    const first = assistantEvents()[0]
+    const content = first?.params?.event?.data?.message?.content
+    check('定稿的助手正文发 assistant/message', assistantEvents().length === 1, `实际 ${String(assistantEvents().length)} 条：${clip(JSON.stringify(events().map((item) => item.params?.event)))}`)
+    check(
+      'content 是数组且每项带字符串 type（validatedSessionEvent 的口径）',
+      Array.isArray(content) && content.length > 0 && content.every((block) => block !== null && typeof block === 'object' && typeof block.type === 'string'),
+      clip(JSON.stringify(content)),
+    )
+    check('正文原文原样带出', content?.[0]?.type === 'text' && content?.[0]?.text === '收到', clip(JSON.stringify(content)))
+    check(
+      '入队回执先于该轮正文到达',
+      events().findIndex((item) => item.params?.event?.type === 'agent/inbox/spliced') <
+        events().findIndex((item) => item.params?.event?.type === 'assistant/message'),
+      clip(JSON.stringify(events().map((item) => item.params?.event?.type))),
+    )
+
+    // 工具条目仍走近似载荷：assistant/message 是**替换**，不是把所有条目都改掉。
+    h.setEntries([
+      { kind: 'text', id: 1, text: '收到' },
+      { kind: 'tool', id: 2, ts: 1_700_000_000_000 },
+    ])
+    h.touchTranscript()
+    await flush()
+    check(
+      '工具条目仍发近似 transcript 载荷（entryKind / entryId）',
+      events().some((item) => item.params?.event?.type === 'transcript' && item.params?.event?.entryKind === 'tool' && item.params?.event?.entryId === 2),
+      clip(JSON.stringify(events().map((item) => item.params?.event))),
+    )
+
+    // 助手正文不截断：客户端拿它当最终回复，截断等于给假回复。
+    const longText = '很'.repeat(3000)
+    h.setEntries([
+      { kind: 'text', id: 1, text: '收到' },
+      { kind: 'tool', id: 2, ts: 1_700_000_000_000 },
+      { kind: 'text', id: 3, text: longText },
+    ])
+    h.touchTranscript()
+    await flush()
+    const longContent = assistantEvents()[1]?.params?.event?.data?.message?.content
+    check(
+      '助手正文不截断（3000 字原样带出）',
+      longContent?.[0]?.text?.length === 3000,
+      `实际 ${String(longContent?.[0]?.text?.length)} 字`,
+    )
+
+    // idle 之前必须把还没发的正文冲出去：`run()` 收到 idle 就收工。
+    h.setEntries([
+      { kind: 'text', id: 1, text: '收到' },
+      { kind: 'tool', id: 2, ts: 1_700_000_000_000 },
+      { kind: 'text', id: 3, text: longText },
+      { kind: 'text', id: 4, text: '最后一句' },
+    ])
+    // 故意不调 touchTranscript：只让 idle 触发那次冲洗。
+    h.emitAgentStatus({ state: 'idle' })
+    await flush()
+    const order = h.notifications.map((item) =>
+      item.method === 'session.event' ? `event:${String(item.params?.event?.type)}` : item.method,
+    )
+    const lastAssistantAt = order.lastIndexOf('event:assistant/message')
+    const idleAt = order.lastIndexOf('session.status')
+    check('idle 之前先把待发的助手正文冲出去', lastAssistantAt >= 0 && idleAt >= 0 && lastAssistantAt < idleAt, clip(JSON.stringify(order)))
+    check(
+      '冲刷出来的那条就是最后一句',
+      assistantEvents().at(-1)?.params?.event?.data?.message?.content?.[0]?.text === '最后一句',
+      clip(JSON.stringify(assistantEvents().at(-1)?.params?.event)),
+    )
+  } finally {
+    handlers.dispose()
   }
 }
 
