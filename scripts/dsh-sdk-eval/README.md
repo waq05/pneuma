@@ -44,11 +44,12 @@ node scripts/dsh-sdk-eval/run.mjs --model=deepseek-chat --out=tmp/eval.md
 
 退出码：六题全过 0，有一题失败 1，环境不满足 2。**任一题失败不中断整轮**，进程级异常也只把那一题记 FAIL。
 
-审批链路与提问链路各单独一条：
+审批链路、提问链路、以及三项「客户端要能看见」的能力各单独一条：
 
 ```powershell
 node scripts/dsh-sdk-eval/approval-e2e.mjs
 node scripts/dsh-sdk-eval/question-e2e.mjs
+node scripts/dsh-sdk-eval/gaps-e2e.mjs
 ```
 
 打印 `PASS` / `FAIL` 逐条结论，全过退出码 0，失败 1，环境不满足 2。两条都要用真协议库自己应答反向请求，因为官方 `HarnessClient` 不处理 `approval/request` 与 `user-question/ask`。
@@ -122,4 +123,5 @@ node scripts/dsh-sdk-eval/question-e2e.mjs
 | `run.mjs` | 隔离现场 → 起 numa → 投递 → 等回合 → 验磁盘 → 出报告 |
 | `approval-e2e.mjs` | 会应答 `approval/request` 的最小客户端，验审批链路与 `shutdown` |
 | `question-e2e.mjs` | 会应答 `user-question/ask` 的最小客户端，验提问链路（题目 id、选项说明、答案回填、不重复问） |
+| `gaps-e2e.mjs` | 三项能力的端到端：真派队友看 `subagent.started`/`finished`、`maxTokens` 是否真截断输出、`/goal` 是否真落会话日志 |
 | `README.md` | 本文件 |

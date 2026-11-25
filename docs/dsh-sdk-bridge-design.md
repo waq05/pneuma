@@ -88,9 +88,9 @@ void launch('sdk', '[numa] dsh-sdk 启动失败：')
 |---|---|
 | `session.event` | `ctx.transcript.subscribe` + 快照差分（§5.1） |
 | `session.status` | `dsc/agent-status` 事件的 `working`/`idle` 直接映射（`plugin-development.md:696`） |
-| `session.query.completed` | `dsc/turn-end` 的 `reason` + 最后的助手文本 |
-| `subagent.started` / `subagent.finished` | `dsc/agent-status` 里队友的进出，或直接不发（评测不要求） |
-| `user-question.cancelled` | 提问被 `interrupt` 打断时发 |
+| `session.query.completed` | `dsc/turn-end` 的 `reason` + 最后的助手文本（**只给命令查询**，见 §11.1 第 7 条） |
+| `subagent.started` / `subagent.finished` | subagent 包新发的 `dsc/subagent-started` / `dsc/subagent-ended`（§11.1 第 9 条）；`dsc/agent-status` 只有子会话的状态，缺父会话与停止原因，**不够用** |
+| `user-question.cancelled` | 提问卡在 numa 侧消失（用户已答 / 回合被中断）而客户端还没回时发，且同一张卡只发一次 |
 
 ### 4.3 反向请求
 
@@ -303,8 +303,8 @@ DSH 的 `session/prompt` 不路由斜杠命令（`server/README.md:40`），`ses
 | 验收项 | 命令 | 结果 |
 |---|---|---|
 | 编译 | `pnpm run build` | ✅ 退出码 0，82 个功能包 |
-| 探针（含真机 `run()`） | `node scripts/dsh-sdk-bridge-test.mjs` | ✅ 33 PASS / 0 FAIL，退出码 0 |
-| 包内测试 | `node --test "src/packages/dsh-sdk-bridge/tests/*.test.mjs"` | ✅ 4 个文件 / 4 通过 / 0 失败，四个文件共 266 条断言（26 + 62 + 56 + 122） |
+| 探针（含真机 `run()`） | `node scripts/dsh-sdk-bridge-test.mjs` | ✅ 42 PASS / 0 FAIL，退出码 0（含跨进程 `session/resume` 的 9 条） |
+| 包内测试 | `node --test "src/packages/dsh-sdk-bridge/tests/*.test.mjs"` | ✅ 5 个文件 / 5 通过 / 0 失败，共 307 条断言（26 + 62 + 56 + 143 + 20） |
 | 包标准 | `node scripts/plugin-standard-check.mjs` | ✅ 退出码 0 |
 | 装配合成 | `node scripts/plugin-compose-check.mjs` | ✅ 五条断言全过，退出码 0 |
 | 风格 | `node scripts/style-check.mjs` | ✅ 1521 个文件全部通过，退出码 0 |
@@ -313,6 +313,8 @@ DSH 的 `session/prompt` 不路由斜杠命令（`server/README.md:40`），`ses
 | 实际评测 | `node scripts/dsh-sdk-eval/run.mjs` | ✅ 6 PASS / 0 FAIL，77.5 秒，退出码 0 |
 | 审批端到端 | `node scripts/dsh-sdk-eval/approval-e2e.mjs` | ✅ 8 PASS / 0 FAIL，退出码 0 |
 | 提问端到端 | `node scripts/dsh-sdk-eval/question-e2e.mjs` | ✅ 13 PASS / 0 FAIL，退出码 0 |
+| 三项补完端到端 | `node scripts/dsh-sdk-eval/gaps-e2e.mjs` | ✅ 26 PASS / 0 FAIL，**连跑 3 次全过**（约 30 秒）：真派队友收到 started/finished（父 id 是客户端 sessionId）、`maxTokens: 16` 真的把输出截断（转录里出现 `turn-max-tokens`）、`/goal` 之后会话 jsonl 里真有 `id:'goal'` 状态条目 |
+| 子代理/目标/路由 三包测试 | `node --test "src/packages/{subagent,goal,llm}/tests/*.test.mjs"` | ✅ 28 个用例全过，退出码 0 |
 | 内核全量门禁 | `node scripts/check-core.mjs` | ⚠️ **93/127 通过，34 条失败**（18.6 分钟）。逐条分诊：只有 `plugin-list-test`（断言 81 行）与 `readme-test`（README 写 81 个包）是新增插件造成的，已同步改成 82 并把这两条修绿；其余 32 条失败与本次改动无关——它们要么读真实 `~/.dsc` 被用户配置污染（权限档 `readonly`、会话路径不在允许根下），要么依赖本机 Git Bash / WSL，要么是既有漂移（`todo-reminder` 的 `everyRounds` 默认值、`update-check` 的默认档、内存插件在途改动）。**没有拿干净基线复跑这 32 条**，所以对它们只能说「不是本次改动导致（改动面碰不到）」，不能说「本来就这样」 |
 
 ### 9.2 SDK 在哪、拿什么算「真 SDK 直连」（2026-11-25 核实）
@@ -402,7 +404,23 @@ P0–P2 做完就能跑「只看通过率」的评测；P3 之后才能跑真实
 | 6 | 未握手就投递 | **拒绝**，用 `-32002`。规范要求 clients 先 await 握手；官方服务端是抛普通 Error 变成 `-32603`，这里选 `-32002` 是为了把「时序错」与「内部故障」分开，属有意偏差，README 已记。 |
 | 7 | `session.query.completed` 发给谁 | **只发命令查询**。规范里它只属于命令；普通提示词靠 `session.status: idle` 收尾（官方客户端正是这么收的，通篇没读这条通知）。 |
 | 8 | `session/working-directory/set` | **同目录幂等成功，异目录明确报错**。numa 的目录是会话自己的数据（`session.open(filePath, cwd)` 只在新建时吃 cwd，`switchCwd` 是宿主级重启），会话级改不了。报 `-32603` 并提示在目标目录新开会话，比一律 `-32602` 更诚实。 |
-| 9 | `subagent.started` / `subagent.finished` | **不实现，不造字段**。numa 只有 `dsc/agent-status` 的 `{sessionId, path, state}`，缺父会话 id、`provider`、`stopReason`；要造得在 `src/packages/subagent/index.ts` 的 `settle()` 与 spawn 路径上发一条带全字段的事件。硬造出来的通知会误导客户端，宁可缺。 |
+| 9 | `subagent.started` / `subagent.finished` | **做了**（2026-11-25 第二轮）。`SubagentStopReason` 的权威枚举是 `completed \| aborted \| error \| max-tokens \| refusal`（`@deepseek-ai/dsh-subagent` 的 `types.d.ts:183-196`），numa 的 `settle()` 那三种结束原因**恰好都在里面**，原样透传即可；`provider` 填官方那个后端注册名 `spawn`（numa 的队友就是「新建一条不继承父上下文的子会话」，与 dsh 的 spawn 同义）。落点：subagent 包发两条 cordis 事件 `dsc/subagent-started` / `dsc/subagent-ended`，复活路径（`reviveTeammate`）不发 started，桥转成线上帧。 |
+| 10 | `parentSessionId` 用哪份 id | **用客户端的 sessionId**，不是 numa 的 `meta.id`。官方客户端 `subscribeSessionTree()` 拿它匹配会话树，给内部 id 就永远匹配不到——这条是端到端用例抓出来的真缺陷（第一版发的是 uuid 形状的 `meta.id`）。翻不出来（嵌套队友，客户端没有那条会话的别名）原样透传。 |
+| 11 | `initialize.maxTokens` | **做了**。请求输出上限本来就在路由上（`core/llm.ts:89` → `:587` 写 `body.max_tokens`），主循环在 `session-core/loop.ts:493` 读它；按项目铁律不改 loop，改成让**路由自己收窄**：`LlmService.setOutputCap` 存进独立会话状态键 `'llm-output-cap'`，`route()` 与 `routeForSession()` 与模型声明上限取 `Math.min`。用独立键而不是塞进 `session.state('model')`，因为 `setModel` 整份替换会把塞进去的字段清掉。 |
+| 12 | `/goal` 落盘 | **做了**。落盘本来就是 goal 插件里那个局部 `persist`（`goal/index.ts:140-144` = `session.appendState('goal', snapshot)`），把它提到 `GoalService.persist()` 上，桥在创建/编辑/清空/暂停/恢复成功后调用。桥不该自己写 `appendState('goal', …)`——那是插件的私有存储格式。 |
+| 13 | `session/wait` 怎么判「跑完了」 | **用 `ctx.agent.isRunning(会话路径)` 轮询，不数投递**。第一版用「未收官投递数」，前提是「一次投递 ↔ 一次 turn-end」，而 numa 的循环会排空收件箱——两条提示可能合并成一轮、只来一个 turn-end，计数永远回不到 0，`wait` 偶发挂到 30 分钟超时（实测抓到的就是这条）。现在判定是「`isRunning` 为假且状态不是 running」，看到不跑之后静置 200ms 再复看一次，两次都不跑才回 `{}`，代价是收口比真正空闲晚约 200–350ms。 |
+| 14 | `session/resume` 跨进程 | **做了**。原来只认进程内存里的映射，新进程一律 `-32602`，而 resume 的用处正是「重启之后接着用」。现在映射 best-effort 落盘到 `$DSC_HOME/sdk-sessions.json`（`{version, bindings}`，同 id 覆盖、上限 100 条），resume 先查内存再查文件，路径已不在就 `-32602` 并说清，读时顺手清掉失效绑定。写盘失败只打 stderr，不影响请求。 |
+| 15 | `maxTokens` 的作用范围 | **只管会话模型请求，压缩摘要例外**。`routeForSession` 加可选 `{ withOutputCap: false }`，压缩的三条摘要请求都传它——否则 `maxTokens: 16` 会把摘要压成 16 token，那是实质损坏历史，比不生效更糟。会话标题（`session-title/index.ts:92` 写死 300）、审批判官（400）、侧问（自己夹过）本来就有各自的上限，不受影响。另外 `routeTo()` 加了可选 `session`，让「工牌指定模型」的队友也能继承父会话的上限。 |
+
+### 11.2 这批留下的已知限制
+
+都不是「没做」，是做完之后仍然成立的边界，写在这里免得下次有人当成 bug 报。
+
+- **`/goal` 的纯状态命令在会话首次落盘前会被缓冲**：`Session.write` 在还没写过 meta 时把 `state` 攒在内存，等第一条真实记录（用户消息）一起落（`src/core/session.ts:1364-1369`）。所以「新建会话 → 立刻 `/goal pause` → 马上退出」可能读不到那条状态。正常的 `/goal <目标>` 因为紧接着投递提示词，必然落盘。要根治得改内核的落盘策略，这批没动。
+- **`/goal pause|resume|clear` 的落盘由 goal 插件内部负责**，桥不再重复调 `persist()`——第一版两边都写，实测一次 `/goal clear` 写出两条 `payload:null`。
+- **嵌套队友的 `parentSessionId` 原样透传 numa 的 `meta.id`**：客户端只认识它自己创建的那条根会话，队列里没有中间层的别名。根会话那一层的翻译是对的（端到端验过）。
+- **`session/wait` 的收口比真正空闲晚约 200–350ms**：一次静置窗口加一拍轮询的代价，换掉的是第一版偶发挂到超时。
+- **`sdk-sessions.json` 用 `existsSync` 判活**：网络盘或权限异常会把「文件读不到」当成「会话没了」，resume 报 `-32602`。
 
 ## 12 「一进程一会话」的演进路径
 
