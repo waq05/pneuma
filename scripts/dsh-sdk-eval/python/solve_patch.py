@@ -179,8 +179,13 @@ def solve(
     session_id: str = "eval-1",
     timeout: float = 1800.0,
     keep_home: bool = False,
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """跑一道题：投 issue、等收口、抓 patch。返回现场信息（patch 与统计）。"""
+    """跑一道题：投 issue、等收口、抓 patch。返回现场信息（patch 与统计）。
+
+    `extra_env` 里的东西会盖到 numa 子进程的环境上（比如把某个 venv 放到 PATH 前面、
+    把 `PYTHONPATH` 指向本题仓库）。批量跑时每个题各给一份，不要改 `os.environ`。
+    """
     key = os.environ.get(key_env, "")
     if key == "":
         raise SystemExit(f"环境变量 {key_env} 是空的：没有 key 就别指望能改出 patch")
@@ -188,7 +193,7 @@ def solve(
     client = NumaClient(
         numa_args(repo_root),
         cwd=repo,
-        env=clean_env(temp_root, dsc, {key_env: key}),
+        env=clean_env(temp_root, dsc, {key_env: key, **(extra_env or {})}),
         request_timeout=timeout,
     )
     started = time.monotonic()
