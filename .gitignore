@@ -42,3 +42,6 @@ scripts/dsh-sdk-eval/dsh-sdk-eval-report.*
 # Python 字节码（自测脚本跑一次就会生成），不入库
 __pycache__/
 *.pyc
+
+# SWE-bench 批量评测的现场：数据集、tarball、每题的工作区与 venv，都是几十 MB 起，不入库
+scripts/dsh-sdk-eval/swe/data/
