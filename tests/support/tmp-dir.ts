@@ -42,7 +42,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll } from 'vitest'
-import { currentRunPid, markRunFailed, registerRunDir, TEMP_PREFIX } from './tmp-clean.js'
+import { currentRunPid, isTempDirName, markRunFailed, registerRunDir, TEMP_PREFIX } from './tmp-clean.js'
 
 /** 本文件是否已确认有失败（一个布尔，细节在 vitest 报告里）。 */
 let failed = false
@@ -87,7 +87,8 @@ afterAll(({}, suite) => {
  * 也用来建临时 git 仓库，多一个未跟踪文件会改变 `git status` 读数（理由见
  * `tmp-clean.ts` 的 `registerRunDir`）。
  *
- * @param prefix - 目录前缀，必须以 `dsc-` 开头（teardown 按前缀认领），不带路径分隔符
+ * @param prefix - 目录前缀，必须在清理认领范围内（`dsc-` / `numa-` / `pneuma-` 开头），
+ * 不带路径分隔符
  * @returns 目录绝对路径
  * @throws 前缀不合法时抛 TypeError；`mkdtempSync` 失败时抛原始错误（不吞）
  */
@@ -95,9 +96,11 @@ export function createTempDir(prefix = `${TEMP_PREFIX}test-`): string {
   if (typeof prefix !== 'string' || prefix.trim() === '') {
     throw new TypeError('createTempDir：prefix 必须是非空字符串')
   }
-  if (!prefix.startsWith(TEMP_PREFIX)) {
-    // 前缀不带 dsc- 就不在 teardown 的认领范围里，等于白建。
-    throw new TypeError(`createTempDir：prefix 必须以 ${JSON.stringify(TEMP_PREFIX)} 开头（收到 ${JSON.stringify(prefix)}）`)
+  if (!isTempDirName(prefix)) {
+    // 前缀不在认领范围里就不在 teardown 的清扫面上，等于白建。
+    throw new TypeError(
+      `createTempDir：prefix 必须以 ${JSON.stringify(TEMP_PREFIX)} 等可认领前缀开头（收到 ${JSON.stringify(prefix)}）`,
+    )
   }
   if (prefix.includes('/') || prefix.includes('\\') || prefix.includes('..')) {
     throw new TypeError(`createTempDir：prefix 不能包含路径分隔符或 ".."（收到 ${JSON.stringify(prefix)}）`)

@@ -171,7 +171,7 @@ UPDATE_GOLDEN=1 pnpm exec vitest run --project snapshot <场景文件>
 
 ## 6 跑完自检
 
-- **临时目录**：全绿时 teardown 会自动清（`tests/setup/global-clean.ts`）。想确认：`%TEMP%\dsc-*` 应为 0；有红时目录会保留，路径打在 stderr。
+- **临时目录**：全绿时 teardown 会自动清（`tests/setup/global-clean.ts`）。想确认：`%TEMP%` 下 `dsc-*`、`numa-*`、`pneuma-*` 三类都应为 0；有红时目录会保留，路径打在 stderr。
   - 要保留现场：`DSC_KEEP_TMP=1 pnpm ...`
   - 手动清：`pnpm run clean:test-tmp`
 - **覆盖率**（只有 `test:coverage`）：阈值来自 `coverage-baseline.json`，跑过基线要抬就改这个文件并 review（只升不降）。缺文件：本地打一条 warn 后放行、`CI` 为真值直接报错；文件坏（非法 JSON / 缺指标 / 值越界 / `directories` 为 null）：本地也报错，报错带文件路径与字段名。

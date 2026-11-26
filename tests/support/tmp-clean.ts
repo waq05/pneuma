@@ -49,6 +49,7 @@ import { spawnSync } from 'node:child_process'
 import type { Dirent } from 'node:fs'
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   lstatSync,
   readdirSync,
@@ -60,8 +61,24 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** 临时目录前缀：测试建的主目录一律用它，清理时按它认领。 */
+/** `createTempDir` 的默认前缀。新建的目录应该用它，清理靠 `TEMP_PREFIXES` 统一认领。 */
 export const TEMP_PREFIX = 'dsc-'
+
+/**
+ * 清理时认领的全部前缀。
+ *
+ * 为什么不止 `dsc-`：`src/packages` 下各包的 `tests/` 与 `scripts/*.mjs` 里有一批历史目录
+ * 直接用 `mkdtempSync(join(tmpdir(), 'numa-…'))` 建（`cli.spec.ts:38`、
+ * `subagent.spec.ts:86`、`law-test.mjs:48` 等），绕过了 `createTempDir`。
+ * 只认 `dsc-` 时它们既不进登记表、也不进 24 小时兜底，实测在开发机上攒下
+ * 496 个目录 / 80MB。`pneuma-` 是老项目名，同理。
+ */
+export const TEMP_PREFIXES = ['dsc-', 'numa-', 'pneuma-'] as const
+
+/** 目录名是否在清理的认领范围内。 */
+export function isTempDirName(name: string): boolean {
+  return TEMP_PREFIXES.some((prefix) => name.startsWith(prefix))
+}
 
 /** 过期门槛：24 小时。 */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000
@@ -97,7 +114,7 @@ function normalize(path: string): string {
 }
 
 /**
- * 列出临时根下所有 `dsc-` 目录。
+ * 列出临时根下所有可认领的目录（`dsc-` / `numa-` / `pneuma-` 开头）。
  *
  * 读不到根目录（权限、根不存在）返回空数组，不抛：清理是尽力而为的事，
  * 不能因为它让测试开跑就失败。
@@ -111,7 +128,7 @@ export function listDscTempDirs(root = tmpdir()): TempDirInfo[] {
   }
   const out: TempDirInfo[] = []
   for (const name of entries) {
-    if (!name.startsWith(TEMP_PREFIX)) continue
+    if (!isTempDirName(name)) continue
     const path = join(root, name)
     try {
       const info = lstatSync(path)
@@ -143,14 +160,52 @@ export function removeTempDir(dir: string): boolean {
   if (!isInside(dir, tmpdir())) return false
   // 名字也要认领：调用方可能拿错路径（例如 `join(root, 'other-dir')`），
   // 只判「在临时目录里」不足以拦住它。
-  if (!basename(resolve(dir)).startsWith(TEMP_PREFIX)) return false
+  if (!isTempDirName(basename(resolve(dir)))) return false
   const current = process.cwd()
   if (isInside(current, dir)) process.chdir(tmpdir())
+  if (tryRemoveDir(dir)) return true
+  // Windows 上 git 对象（`.git/objects/**`）默认带只读位，`rmSync` 遇到它直接 EPERM，
+  // 重试几次也过不去。历史上前几轮「删不掉 → 登记；下一轮还是删不掉」，就是这么攒下
+  // 777 个超过 24 小时的目录的。清掉只读位再删一次；仍失败才交给上层收占用进程。
+  clearReadOnly(dir)
+  return tryRemoveDir(dir)
+}
+
+/** 删一次目录：成功 true，失败 false（不抛）。 */
+function tryRemoveDir(dir: string): boolean {
   try {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     return true
   } catch {
     return false
+  }
+}
+
+/**
+ * 递归清掉只读位。
+ *
+ * `chmodSync(path, 0o666)` 在 Windows 上只动 `FILE_ATTRIBUTE_READONLY`，不改 ACL，
+ * 正好对上「文件本身能删、但 rmSync 报 EPERM」这一类。失败忽略：真删不掉的，
+ * 后面 `collectLockedFiles` 会把它挑出来交给 Restart Manager。
+ */
+function clearReadOnly(dir: string): void {
+  let entries: Dirent<string>[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      clearReadOnly(path)
+      continue
+    }
+    try {
+      chmodSync(path, 0o666)
+    } catch {
+      // 清不掉就交给下一层判定。
+    }
   }
 }
 
@@ -188,7 +243,14 @@ export function collectLockedFiles(dir: string): string[] {
         try {
           rmSync(path, { force: true })
         } catch {
-          locked.push(path)
+          // 只读文件不是「被占用」，收进程救不了它；先清只读位再删一次，
+          // 免得把 `.git/objects/**` 这种只读对象误送进 Restart Manager。
+          try {
+            chmodSync(path, 0o666)
+            rmSync(path, { force: true })
+          } catch {
+            locked.push(path)
+          }
         }
       }
     }
@@ -513,11 +575,11 @@ export function runDirsPath(runPid: number, root = tmpdir()): string {
  */
 export function registerRunDir(dir: string, runPid: number, root = tmpdir()): void {
   if (keepTmpRequested()) return
-  // 只登记「临时根顶层的 dsc- 目录」（createTempDir 的产物一定长这样）：
+  // 只登记「临时根顶层的可认领目录」（createTempDir 的产物一定长这样）：
   // 清单被篡改或路径写错时，下一轮也不会拿它去删别的位置。
   if (!isInside(dir, root)) return
   if (normalize(dirname(resolve(dir))) !== normalize(root)) return
-  if (!basename(resolve(dir)).startsWith(TEMP_PREFIX)) return
+  if (!isTempDirName(basename(resolve(dir)))) return
   try {
     appendFileSync(runDirsPath(runPid, root), `${dir}\n`, 'utf8')
   } catch {
@@ -578,10 +640,10 @@ export function sweepAbandonedRunDirs(selfPid: number, root = tmpdir()): SweepRe
     const manifestPath = join(root, name)
     let remaining = 0
     for (const dir of readDirManifest(manifestPath)) {
-      // 清单内容也要过一遍认领边界：只删临时根顶层、`dsc-` 开头的真目录。
+      // 清单内容也要过一遍认领边界：只删临时根顶层的可认领目录。
       if (!isInside(dir, root)) continue
       if (normalize(dirname(resolve(dir))) !== normalize(root)) continue
-      if (!basename(resolve(dir)).startsWith(TEMP_PREFIX)) continue
+      if (!isTempDirName(basename(resolve(dir)))) continue
       if (!existsSync(dir)) continue
       if (removeTempDirOrRelease(dir).removed) removed.push(dir)
       else {

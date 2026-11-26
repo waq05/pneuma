@@ -144,7 +144,7 @@ afterAll(restore)
 
 理由不是洁癖：测试往真实 `~/.dsc` 写，会污染用户正在用的会话，而且并行跑会互相踩。
 
-**临时目录的收尾**（`tests/support/tmp-dir.ts` + `tests/setup/global-clean.ts`）：全绿时整轮 teardown 删掉本轮建的目录；本文件有任一条红就整轮保留，teardown 把目录路径打到 stderr；`DSC_KEEP_TMP=1` 强制保留。被强杀留下的残留，下一轮开跑时由 `global-clean.ts` 清掉超过 24 小时的。想立刻清就 `pnpm run clean:test-tmp`。自己建目录时用 `createTempDir('dsc-xxx-')`：它只建目录并校验前缀（失败标记由同文件的钩子写），**不登记任何表**；teardown 认领的判据是「系统临时根顶层 + 名字以 `dsc-` 开头 + 本轮创建时间」。所以裸 `mkdtempSync` 建的目录，只有同时满足「名字带 `dsc-`」和「在临时根顶层」才会被收走，不带前缀的一定漏。
+**临时目录的收尾**（`tests/support/tmp-dir.ts` + `tests/setup/global-clean.ts`）：全绿时整轮 teardown 删掉本轮建的目录；本文件有任一条红就整轮保留，teardown 把目录路径打到 stderr；`DSC_KEEP_TMP=1` 强制保留。被强杀留下的残留，下一轮开跑时由 `global-clean.ts` 清掉超过 24 小时的。想立刻清就 `pnpm run clean:test-tmp`。自己建目录时用 `createTempDir('dsc-xxx-')`：它只建目录并校验前缀（失败标记由同文件的钩子写），**不登记任何表**；teardown 认领的判据是「系统临时根顶层 + 名字在认领前缀里 + 本轮创建时间」。认领前缀是 `dsc-`、`numa-`、`pneuma-` 三个（`tests/support/tmp-clean.ts` 的 `TEMP_PREFIXES`）——`numa-` / `pneuma-` 是历史遗留写法，一批老测试和 `scripts/*.mjs` 还在用，所以一并认领；裸 `mkdtempSync` 建的目录，只有同时满足「名字在这三个前缀里」和「在临时根顶层」才会被收走，用别的前缀一定漏。
 
 ### 3.5 假外部：只 mock 贵的和不确定的
 
