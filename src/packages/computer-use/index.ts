@@ -516,7 +516,7 @@ export const computerUsePlugin: Plugin.Object = {
     // dropStaleScreenshots 本体留着：它的文案更贴电脑控制语境，外部复用随时能捡起来。
 
     const fields = (): SettingsField[] => [
-      { type: 'number', key: 'maxEdge', label: t('field.maxEdge.label'), min: 640, max: 3840, step: 64, help: t('field.maxEdge.help') },
+      { type: 'number', key: 'maxEdge', label: t('field.maxEdge.label'), min: 640, max: 3840, step: 64, help: t('field.maxEdge.help'), advanced: false },
       {
         type: 'select',
         key: 'format',

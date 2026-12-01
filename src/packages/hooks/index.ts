@@ -648,6 +648,8 @@ export const hooksPlugin: Plugin.Object = {
           key: 'autoAccept',
           label: t('field.autoAccept.label'),
           help: t('field.autoAccept.help'),
+          // 等于把「执行任意代码」的入口全交出去：留在首屏容易被顺手打开，收进高级。
+          advanced: true,
         },
       ]
       if (doc.problems.length > 0) {
@@ -656,10 +658,14 @@ export const hooksPlugin: Plugin.Object = {
           label: t('field.problems.label'),
           text: doc.problems.join('；'),
           help: t('field.problems.help'),
+          // 坏配置必须留在首屏：插件详情页默认不画只读行。
+          alert: true,
         })
       }
 
       // 规则区：一张清单 + 一条添加表单。清单太长时下拉自己会滚动，这里不截断。
+      // 整块标 `advanced`：规则表是给愿意读正则的人用的，默认收进「高级」，
+      // 首屏只留那几个总开关。
       list.push(
         {
           type: 'info',
@@ -670,6 +676,7 @@ export const hooksPlugin: Plugin.Object = {
           type: 'select',
           key: 'ruleId',
           label: t('field.ruleId.label'),
+          advanced: true,
           options:
             doc.rules.length === 0
               ? [{ value: '', label: t('field.ruleId.option.none') }]
@@ -678,7 +685,7 @@ export const hooksPlugin: Plugin.Object = {
                   label: `${item.enabled ? '' : t('field.ruleId.option.disabled')}${actionLabels()[item.action]}｜${item.tool} /${item.pattern}/`,
                 })),
         },
-        { type: 'switch', key: 'ruleEnabled', label: t('field.ruleEnabled.label') },
+        { type: 'switch', key: 'ruleEnabled', label: t('field.ruleEnabled.label'), advanced: true },
         { type: 'button', action: 'ruleDelete', label: t('field.ruleDelete.label'), style: 'ghost' },
         {
           type: 'text',
@@ -687,8 +694,9 @@ export const hooksPlugin: Plugin.Object = {
           placeholder: t('field.ruleTool.placeholder'),
           mono: true,
           help: t('field.ruleTool.help'),
+          advanced: true,
         },
-        { type: 'select', key: 'ruleField', label: t('field.ruleField.label'), options: fieldOptions() },
+        { type: 'select', key: 'ruleField', label: t('field.ruleField.label'), options: fieldOptions(), advanced: true },
         {
           type: 'text',
           key: 'rulePattern',
@@ -696,14 +704,16 @@ export const hooksPlugin: Plugin.Object = {
           placeholder: 'git\\s+push.*(-f|--force)|\\.env$',
           mono: true,
           help: t('field.rulePattern.help', { max: HOOK_PATTERN_MAX }),
+          advanced: true,
         },
-        { type: 'select', key: 'ruleAction', label: t('field.ruleAction.label'), options: actionOptions() },
+        { type: 'select', key: 'ruleAction', label: t('field.ruleAction.label'), options: actionOptions(), advanced: true },
         {
           type: 'text',
           key: 'ruleReason',
           label: t('field.ruleReason.label'),
           placeholder: t('field.ruleReason.placeholder'),
           help: t('field.ruleReason.help', { max: HOOK_REASON_MAX }),
+          advanced: true,
         },
         { type: 'button', action: 'ruleAdd', label: t('field.ruleAdd.label'), style: 'primary' },
         {
@@ -713,7 +723,7 @@ export const hooksPlugin: Plugin.Object = {
         },
       )
 
-      // 脚本区
+      // 脚本区（同规则区：整块进「高级」；首屏只留总开关）
       const scriptTrust = script === undefined || script === null ? null : trustOf(script, doc.settings.autoAccept)
       list.push(
         {
@@ -725,6 +735,7 @@ export const hooksPlugin: Plugin.Object = {
           type: 'select',
           key: 'scriptId',
           label: t('field.scriptId.label'),
+          advanced: true,
           options:
             doc.scripts.length === 0
               ? [{ value: '', label: t('field.scriptId.option.none') }]
@@ -733,7 +744,7 @@ export const hooksPlugin: Plugin.Object = {
                   label: `${item.enabled ? '' : t('field.scriptId.option.disabled')}[${eventLabels()[item.event]}] ${item.command.slice(0, 48)}`,
                 })),
         },
-        { type: 'switch', key: 'scriptEnabled', label: t('field.scriptEnabled.label') },
+        { type: 'switch', key: 'scriptEnabled', label: t('field.scriptEnabled.label'), advanced: true },
         {
           type: 'info',
           label: t('field.scriptState.label'),
@@ -748,7 +759,7 @@ export const hooksPlugin: Plugin.Object = {
         },
         { type: 'button', action: 'scriptUntrust', label: t('field.scriptUntrust.label'), style: 'ghost' },
         { type: 'button', action: 'scriptDelete', label: t('field.scriptDelete.label'), style: 'ghost' },
-        { type: 'select', key: 'scriptEvent', label: t('field.scriptEvent.label'), options: eventOptions() },
+        { type: 'select', key: 'scriptEvent', label: t('field.scriptEvent.label'), options: eventOptions(), advanced: true },
         {
           type: 'text',
           key: 'scriptMatcher',
@@ -756,6 +767,7 @@ export const hooksPlugin: Plugin.Object = {
           placeholder: t('field.scriptMatcher.placeholder'),
           mono: true,
           help: t('field.scriptMatcher.help'),
+          advanced: true,
         },
         {
           type: 'text',
@@ -764,6 +776,7 @@ export const hooksPlugin: Plugin.Object = {
           placeholder: 'node C:\\Users\\me\\.dsc\\hooks\\guard.js',
           mono: true,
           help: t('field.scriptCommand.help'),
+          advanced: true,
         },
         { type: 'button', action: 'scriptAdd', label: t('field.scriptAdd.label'), style: 'primary' },
       )
@@ -827,6 +840,7 @@ export const hooksPlugin: Plugin.Object = {
           mono: true,
           placeholder: 'C:\\Users\\me\\.dsc\\lifecycle-hooks.json',
           help: t('field.externalConfigPath.help'),
+          advanced: true,
           group: EXTERNAL_GROUP,
         },
         {
@@ -853,6 +867,7 @@ export const hooksPlugin: Plugin.Object = {
           mono: true,
           placeholder: t('field.externalCommandAllowlist.placeholder'),
           help: t('field.externalCommandAllowlist.help'),
+          advanced: true,
           group: EXTERNAL_GROUP,
         },
         {
@@ -882,6 +897,8 @@ export const hooksPlugin: Plugin.Object = {
           label: t('field.externalProblems.label'),
           text: report.problems.join('\n'),
           help: t('field.externalProblems.help'),
+          // 同上面那条：坏掉的钩子必须在首屏说一声。
+          alert: true,
           group: EXTERNAL_GROUP,
         })
       }

@@ -517,7 +517,7 @@ export const webSearchPlugin: Plugin.Object = {
         placeholder: t('field.apiKey.placeholder'),
         help: t('field.apiKey.help'),
       },
-      { type: 'number', key: 'maxResults', label: t('field.maxResults.label'), min: 1, max: 20, step: 1, help: t('field.maxResults.help') },
+      { type: 'number', key: 'maxResults', label: t('field.maxResults.label'), min: 1, max: 20, step: 1, help: t('field.maxResults.help'), advanced: false },
       // 下面三项只在提供方是 DeepSeek 时生效：它是「让模型自己搜一轮」，所以要说清接口、
       // 模型名与允许搜几轮（每多一轮都多烧一次模型 token）。
       {

@@ -100,6 +100,7 @@ export const spillPlugin: Plugin.Object = {
         {
           type: 'number',
           key: 'thresholdChars',
+          advanced: false,
           label: t('field.thresholdChars.label'),
           min: SPILL_RANGES.thresholdChars.min,
           max: SPILL_RANGES.thresholdChars.max,

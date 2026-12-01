@@ -349,6 +349,7 @@ export const checkpointPlugin: Plugin.Object = {
         {
           type: 'number',
           key: 'maxRepoMB',
+          advanced: false,
           label: t('field.maxRepoMB.label'),
           min: 16,
           max: 102_400,

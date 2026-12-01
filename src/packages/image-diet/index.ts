@@ -46,6 +46,7 @@ export const imageDietPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'userImageBudget',
+        advanced: false,
         label: t('field.userImageBudget.label'),
         min: IMAGE_DIET_RANGES.userImageBudget.min,
         max: IMAGE_DIET_RANGES.userImageBudget.max,
@@ -55,6 +56,7 @@ export const imageDietPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'toolImageBudget',
+        advanced: false,
         label: t('field.toolImageBudget.label'),
         min: IMAGE_DIET_RANGES.toolImageBudget.min,
         max: IMAGE_DIET_RANGES.toolImageBudget.max,
@@ -64,6 +66,7 @@ export const imageDietPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'keepRounds',
+        advanced: false,
         label: t('field.keepRounds.label'),
         min: IMAGE_DIET_RANGES.keepRounds.min,
         max: IMAGE_DIET_RANGES.keepRounds.max,

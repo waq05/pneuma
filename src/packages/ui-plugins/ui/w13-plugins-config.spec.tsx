@@ -209,8 +209,8 @@ afterEach(() => {
   delete (globalThis as { dscNative?: unknown }).dscNative
 })
 
-describe('七段里剩下三段的展开键', () => {
-  test('第三方段：展开 11 条并收起；信任卡带 API/平台/徽标', async () => {
+describe('自定义与第三方的一段', () => {
+  test('第三方信任卡：11 条全画不折叠；带 API/平台/徽标', async () => {
     const trusts: TrustRow[] = Array.from({ length: 11 }, (_, index) => ({
       name: `ext-${String(index)}`,
       platforms: ['web'],
@@ -221,23 +221,18 @@ describe('七段里剩下三段的展开键', () => {
     const { container } = mount(harnessOf({ trusts }))
     await flush()
 
-    expect(container.querySelectorAll('[data-trust]')).toHaveLength(10)
-    const more = container.querySelector('.plugin-more') as HTMLElement
-    expect(textOf(more)).toContain('展开其余 1 个')
-    fireEvent.click(more)
+    // 信任卡是安全入口：不再收前 10 条，11 条一次画全。
     expect(container.querySelectorAll('[data-trust]')).toHaveLength(11)
-    fireEvent.click(container.querySelector('.plugin-more') as HTMLElement)
-    expect(container.querySelectorAll('[data-trust]')).toHaveLength(10)
+    const labels = [...container.querySelectorAll('.plugin-group-label')].map(textOf)
+    expect(labels.some((line) => line.includes('自定义与第三方'))).toBe(true)
     expect(textOf(container.querySelector('[data-trust="ext-0"]'))).toContain('@dsc/ui ^1.0.0')
   })
 
-  test('组合包段：展开 11 条，版本与 profile 徽标都在', async () => {
+  test('组合包段：11 条全画，版本与 profile 徽标都在', async () => {
     const trusts = Array.from({ length: 11 }, (_, index) => packageRow(`pkg-${String(index)}`))
     const { container } = mount(harnessOf({ trusts }))
     await flush()
 
-    expect(container.querySelectorAll('[data-trust]')).toHaveLength(10)
-    fireEvent.click(container.querySelector('.plugin-more') as HTMLElement)
     expect(container.querySelectorAll('[data-trust]')).toHaveLength(11)
     const first = container.querySelector('[data-trust="pkg-0"]') as HTMLElement
     expect(textOf(first)).toContain('v1.0.0')
@@ -516,8 +511,30 @@ describe('配置表单的 rows 记录表', () => {
   })
 })
 
-describe('配置表单的 fact / info / button', () => {
-  test('fact：标量照画，缺失与对象给占位；info：复制失败写清楚', async () => {
+describe('配置表单的只读行 / 操作按钮', () => {
+  test('数字默认进「高级」；标了 advanced:false 的留在首屏', async () => {
+    const { container } = await mountConfig({
+      fields: [
+        { type: 'switch', key: 'on', label: '总开关' },
+        { type: 'number', key: 'inner', label: '内部超时', min: 0, max: 100, step: 1 },
+        { type: 'number', key: 'main', label: '主旋钮', min: 1, max: 8, step: 1, advanced: false },
+      ],
+      values: { on: true, inner: 30, main: 4 },
+    })
+
+    const firstScreen = [...container.querySelectorAll('.settings-fields > .setting-row')].map(textOf).join('\n')
+    expect(firstScreen).toContain('总开关')
+    expect(firstScreen).toContain('主旋钮')
+    expect(firstScreen).not.toContain('内部超时')
+
+    const fold = container.querySelector('.plugin-fold') as HTMLElement
+    expect(fold).not.toBeNull()
+    expect(textOf(fold.querySelector('summary'))).toContain('高级')
+    expect(textOf(fold.querySelector('summary'))).toContain('1')
+    expect(textOf(fold)).toContain('内部超时')
+  })
+
+  test('fact 与 info 默认不画；带 alert 的问题行留在首屏，复制失败写清楚', async () => {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: () => Promise.reject(new Error('剪贴板被拒')) },
@@ -526,17 +543,16 @@ describe('配置表单的 fact / info / button', () => {
       fields: [
         { type: 'fact', key: 'deploy', label: '部署', help: '来自部署检查' },
         { type: 'fact', key: 'missing', label: '缺失' },
-        { type: 'fact', key: 'weird', label: '怪值' },
         { type: 'info', label: '路径', text: '/tmp/x', copyable: true },
+        { type: 'info', label: '配置有问题', text: '坏掉一条', copyable: true, alert: true },
       ],
       values: { deploy: 42, weird: { nested: true } },
     })
 
+    // 四个只读行里只留 alert 那一条：插件详情页不再画状态墙。
     const rows = [...container.querySelectorAll('.setting-row.info')] as HTMLElement[]
-    expect(rows).toHaveLength(4)
-    expect(rows[0]?.querySelector('.setting-info')?.textContent).toBe('42')
-    expect(rows[1]?.querySelector('.setting-info')?.textContent).toBe('（没有值）')
-    expect(rows[2]?.querySelector('.setting-info')?.textContent).toBe('（没有值）')
+    expect(rows).toHaveLength(1)
+    expect(textOf(rows[0])).toContain('配置有问题')
 
     fireEvent.click(buttonOf(container, '复制') as HTMLButtonElement)
     await flush()
@@ -545,7 +561,7 @@ describe('配置表单的 fact / info / button', () => {
 
   test('info 的「打开」：没有原生桥时说明只在桌面版；桥回执失败与桥抛错各写原因', async () => {
     const first = await mountConfig({
-      fields: [{ type: 'info', label: '路径', text: '/tmp/x', copyable: true }],
+      fields: [{ type: 'info', label: '路径', text: '/tmp/x', copyable: true, alert: true }],
       values: {},
       native: {},
     })
@@ -559,7 +575,7 @@ describe('配置表单的 fact / info / button', () => {
 
     cleanup()
     const failing = await mountConfig({
-      fields: [{ type: 'info', label: '路径', text: '/tmp/x', copyable: true }],
+      fields: [{ type: 'info', label: '路径', text: '/tmp/x', copyable: true, alert: true }],
       values: {},
       native: { openPath: '找不到这个目录' },
     })
@@ -569,7 +585,7 @@ describe('配置表单的 fact / info / button', () => {
 
     cleanup()
     const thrown = await mountConfig({
-      fields: [{ type: 'info', label: '路径', text: '/tmp/x', copyable: true }],
+      fields: [{ type: 'info', label: '路径', text: '/tmp/x', copyable: true, alert: true }],
       values: {},
       native: { openPath: new Error('文件管理器起不来') },
     })
