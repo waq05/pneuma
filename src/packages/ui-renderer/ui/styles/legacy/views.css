@@ -11328,13 +11328,17 @@ body.resizing iframe {
   transform: rotate(180deg);
 }
 
-/* 组头的文本柱：类别标题一行、实时详情一行（0.6.46 起分开——详情原来用「 · 」接在标题后，
-   直播思考一长就把整行撑出会话）。柱自己放开收缩下限，详情才能截在组头的宽度里。 */
+/* 组头的文本柱：标题与实时详情**同一排**（一行 flex，2026-12-02 用户要求并列）。
+   0.6.46 到 0.6.68 期间这里是 `flex-direction: column`，为了「直播思考一长，详情换行
+   后不把整行撑出会话」；改成一行之后这条约束由**详情自己**兜——它 `flex: 1 1 auto` +
+   `min-width: 0`，截断宽度 = 组头剩余宽度，右缘渐隐收口。标题 `flex: none` 不参与压缩，
+   所以「正在搜索代码」永远读得全，被牺牲的只是后面的详情。 */
 .step-fold-text {
+  align-items: center;
   display: flex;
   flex: 1;
-  flex-direction: column;
-  justify-content: center;
+  /* 一排三格：标题 / 详情 / 箭头。gap 与 .step-fold-line 内部一致，读成一整句。 */
+  gap: 6px;
   /* flex 子项默认 min-width: auto——内容多长子项就多宽，不显式放开，下面的截断永远不生效 */
   min-width: 0;
   overflow: hidden;
@@ -11368,15 +11372,19 @@ body.resizing iframe {
   color: var(--dsc-text-primary);
 }
 
-/* 实时详情（直播思考预览 / 工具参数）：比标题暗一档——标题才是这一行的主语，详情是补充
-   （对照 .think-label 与 .think-summary-text 的分层）。详情只在直播中出现，恒用右缘渐隐
-   收口、不用省略号：末尾几个字一直在变，省略号会一闪一闪（.think-summary[data-streaming]
-   同款，ReasoningRow.module.css:65-72）。 */
+/* 实时详情（直播思考预览 / 工具参数）：与标题同一排，比标题暗一档——标题才是这一行的
+   主语，详情是补充（对照 .think-label 与 .think-summary-text 的分层）。恒用右缘渐隐收口、
+   不用省略号：末尾几个字一直在变，省略号会一闪一闪（.think-summary[data-streaming]
+   同款，ReasoningRow.module.css:65-72）。
+   `flex: 1 1 auto` + `min-width: 0` 是「一排并列」成立的关键：它抢剩余宽度、允许被压到
+   比内容窄，标题因此不被挤走（标题 `flex: none`）；不写这两条，长详情会把整行顶出会话。 */
 .step-fold-detail {
   color: var(--dsc-text-tertiary);
   display: block;
+  flex: 1 1 auto;
   font-size: var(--dsc-fs-ui);
   mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+  min-width: 0;
   overflow: hidden;
   /* 扫光 ::after 的定位父级，同 .step-fold-label */
   position: relative;

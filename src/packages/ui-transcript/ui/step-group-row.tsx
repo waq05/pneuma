@@ -1,6 +1,6 @@
 /**
  * 阶段组头（对照 dsh 的 ChatGroupSeat.tsx:91-128 的 ProcessGroupHeader）：一行可点的小字，
- * 「类别图标 + 标题（+ 下一行的实时任务详情）+ 行尾箭头」，整行可点开合。
+ * 「类别图标 + 标题 + 同一排的实时任务详情 + 行尾箭头」，整行可点开合。
  *
  * 为什么是聚合标题而不是工具名清单：一阶段里可能压着十几次调用（read → grep → glob → bash），
  * 逐条列出来跟没折叠一样长。dsh 的组头只说「这一阶段干了哪类事」——
@@ -8,9 +8,11 @@
  * （对照 conversation-nodes/step-process.ts:11-27）。
  *
  * 三处显隐与开合细节（都对照 dsh）：
- * - **未结束的组头带实时详情**：「正在运行命令」标题下一行跟「pnpm build」，回答「现在卡在哪
- *   一步」。取参数的键序在 process-groups.ts 的 DETAIL_KEYS，档位开关是 liveDetail（紧凑档
- *   不带）。详情与标题分行是 0.6.46 起的：原来「 · 」接尾，直播思考一长整行撑出会话。
+ * - **未结束的组头带实时详情**：标题后面同一排跟「pnpm build」，回答「现在卡在哪一步」。
+ *   取参数的键序在 process-groups.ts 的 DETAIL_KEYS，档位开关是 liveDetail（紧凑档
+ *   不带）。0.6.46 到 0.6.68 期间详情独占一行（怕直播思考把整行撑出会话），2026-12-02
+ *   用户要求改回同一排并列——截断交给详情自己的 `min-width: 0` 与右缘渐隐，理由见下面
+ *   `<span className="step-fold-text">` 的注释。
  * - **标题至少保留 150ms**（useStableLiveTitle + liveTitleDecision）：不然一次多步工具轮里
  *   标题一秒跳好几次，读不出来。
  * - **图标位与箭头叠放，悬停或键盘聚焦时换成箭头**（dsh 的 .leading 里叠着
@@ -196,9 +198,11 @@ export function StepGroupRow(props: {
           {ACTIVITY_ICON[activity]}
         </span>
       </span>
-      {/* 标题与实时详情各占一行（.step-fold-text 柱）：详情原来用「 · 」接在标题后，
-          直播思考一长（上限 160 字）就把整行撑出会话（0.6.46 报障）——换行后详情在
-          柱内单行截断，截断宽度是组头自己的宽度，永远出不了会话。 */}
+      {/* 标题与实时详情同一排（.step-fold-text 是一行 flex）：2026-12-02 用户报障
+          「正在搜索代码 和 具体执行内容 现在是上下摆放，改成同一排并列」。
+          原来分两行是为了让直播思考（上限 160 字）不把整行撑出会话（0.6.46 报障）——
+          改成一排后仍由详情自己 `flex: 1 1 auto` + `min-width: 0` + 右缘渐隐收口，
+          截断宽度是组头剩下的宽度，照样出不了会话；标题 `flex: none` 永远读得全。 */}
       <span className="step-fold-text">
         {/* 标题行：只报类别（2026-11-07 起，与 dsh 一致）。
             10-30 到 11-06 期间这里还挂一句「· 文件路径」，本意是补一句「具体干了什么」，
@@ -214,18 +218,18 @@ export function StepGroupRow(props: {
           >
             {label}
           </span>
-          {/* 箭头跟着标题走（2026-11-07 从行尾挪过来）：dsh 的组头就是把开合标记放在文字这一侧
-              （ChatGroupSeat.tsx:117-121 的 .leading 里叠着图标与箭头）。挂在行尾时，一条
-              只有六个字的小组头会拖出半屏空白，一屏六条就是六道「表格行」——用户说看着比 dsh 吵。 */}
-          <span className="step-fold-chevron" data-step-chevron>
-            <IconChevronDown size={12} />
-          </span>
         </span>
         {detail !== '' && (
           <span className="step-fold-detail" data-shimmer={detail}>
             {detail}
           </span>
         )}
+        {/* 箭头跟在整排文字之后（而不是标题与详情之间）：这一排现在读起来是
+            「图标 + 类别 + 在干什么 + ∨」，箭头放末尾才是「点这一行能展开」的位置；
+            没有详情时它仍紧贴标题，与 2026-11-07 的观感一致（见 .step-fold-chevron 的注释）。 */}
+        <span className="step-fold-chevron" data-step-chevron>
+          <IconChevronDown size={12} />
+        </span>
       </span>
       {/* 失败数（对照 codex 的「· N failed」）：组体默认收起，组头是唯一看得见的一行，
           失败的调用要在这里就露出来，用户才不用逐组点开去找出错的那一段。
