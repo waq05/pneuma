@@ -124,3 +124,36 @@ describe('时间档不受影响：只按时间，不看 cwd', () => {
     expect(frame('C:\\Users\\waq', { sort: 'created' })).toEqual(['D:\\dsc', 'C:\\Users\\waq'])
   })
 })
+
+describe('当前会话固定组头：后台活跃的旧会话不能把刚开的会话挤下去（2026-12-02 报障）', () => {
+  /** 组内会话 id 序列：只关心 D:\dsc 这一组。 */
+  const ids = (currentPath?: string): string[] =>
+    buildWorkGroups({
+      sessions: SESSIONS,
+      recentCwds: [],
+      cwd: 'D:\\dsc',
+      sort: 'manual',
+      group: 'workspace',
+      archived: 'hide',
+      trimmed: '',
+      aliases: {},
+      order: [],
+      sessionOrder: {},
+      ...(currentPath === undefined ? {} : { currentPath }),
+    })
+      .find((group) => group.cwd === 'D:\\dsc')
+      ?.sessions.map((session) => session.id) ?? []
+
+  test('当前会话是组里第二条时，提到组头', () => {
+    expect(ids()).toEqual(['D:/dsc/a.jsonl', 'D:/dsc/b.jsonl'])
+    expect(ids('D:/dsc/b.jsonl')).toEqual(['D:/dsc/b.jsonl', 'D:/dsc/a.jsonl'])
+  })
+
+  test('当前会话本来就在组头：顺序不变', () => {
+    expect(ids('D:/dsc/a.jsonl')).toEqual(['D:/dsc/a.jsonl', 'D:/dsc/b.jsonl'])
+  })
+
+  test('当前会话不在这个组里：别的组顺序不动', () => {
+    expect(ids('C:/Users/waq/c.jsonl')).toEqual(['D:/dsc/a.jsonl', 'D:/dsc/b.jsonl'])
+  })
+})
