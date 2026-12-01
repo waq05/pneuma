@@ -268,7 +268,8 @@ describe('归档 / 恢复 / 删除', () => {
   test('归档：当前会话不许动；真挪进归档区；没有可归档的给回执', async () => {
     const h = boot({ cwd: WORK })
     const other = await persisted(WORK, ['待归档'])
-    expect(await h.service.archive([h.service.current().filePath])).toMatchObject({ ok: false })
+    // 刚建的当前会话还没落盘（磁盘上没有文件）：跳过不算失败。已落盘的当前会话见下一条用例。
+    expect(await h.service.archive([h.service.current().filePath])).toMatchObject({ ok: true })
     expect(await h.service.archive(['relative/missing.jsonl'])).toMatchObject({ ok: true, notice: '没有要归档的会话（可能已经都在归档区）' })
 
     const result = await h.service.archive([other])
@@ -279,6 +280,22 @@ describe('归档 / 恢复 / 删除', () => {
     expect(item?.path.startsWith(core.archivedRoot())).toBe(true)
     expect(item?.archivedAt).toBeGreaterThan(0)
     expect(archived.trashDir).toBe(core.trashRoot())
+  })
+
+  test('归档正在看的会话：先切走再归档，不再整批拒绝（2026-12-02 报障）', async () => {
+    const live = await persisted(WORK, ['正在看'])
+    const sibling = await persisted(WORK, ['同组另一条'])
+    const h = boot({ cwd: WORK, resumeSessionPath: live })
+    expect(h.service.current().filePath).toBe(live)
+
+    const result = await h.service.archive([live, sibling])
+    expect(result).toMatchObject({ ok: true })
+    expect(existsSync(live)).toBe(false)
+    expect(existsSync(sibling)).toBe(false)
+    // 当前会话已经切到新的一条；列表缓存也重扫过，两条都不在活动区
+    expect(h.service.current().filePath).not.toBe(live)
+    expect(h.service.sessions.some((item) => item.id === live)).toBe(false)
+    expect(h.service.sessions.some((item) => item.id === sibling)).toBe(false)
   })
 
   test('归档失败半批：报告失败条数与原因；恢复成功/失败都给结论', async () => {

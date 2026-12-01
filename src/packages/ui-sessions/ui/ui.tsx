@@ -447,7 +447,16 @@ function SessionList() {
         return
       }
       try {
-        await channel.invoke('archiveSessions', [real.map((session) => session.id)])
+        // 宿主回 `ok:false` 就是「这批一个都没归档」：只看「没抛异常」就弹成功，
+        // 界面会报一个假喜——2026-12-02 报障的原样：组里含着正在看的会话时，宿主整批
+        // 拒绝（当时的口径），界面照样弹「工作区已删除」，实际一条都没动。
+        const reply = await channel.invoke<unknown>('archiveSessions', [real.map((session) => session.id)])
+        if (reply !== null && typeof reply === 'object' && (reply as { ok?: unknown }).ok === false) {
+          const reason = (reply as { error?: unknown }).error
+          await run('refreshSessions', [])
+          toastErr(t('toast.opFailed', { message: typeof reason === 'string' ? reason : t('toast.noReason') }))
+          return
+        }
         await run('refreshSessions', [])
         toastOk(t('toast.workspaceDeleted', { count }))
       } catch {
@@ -658,8 +667,11 @@ function SessionList() {
         aliases: prefs.aliases,
         order: prefs.order,
         sessionOrder: prefs.sessionOrder,
+        // 当前看的会话固定组头：后台还在跑的旧会话会把「最近使用」刷成刚刚，
+        // 按时间排就能把刚发的会话挤到后面（2026-12-02 报障「新会话消失」）。
+        currentPath: shownPath ?? undefined,
       }),
-    [sessions, recentCwds, cwd, prefs.sort, prefs.group, prefs.archived, trimmed, prefs.aliases, prefs.order, prefs.sessionOrder],
+    [sessions, recentCwds, cwd, prefs.sort, prefs.group, prefs.archived, trimmed, prefs.aliases, prefs.order, prefs.sessionOrder, shownPath],
   )
   /** 单列表档：不分工作区，会话混成一条流（不设条数上限）。 */
   const flatSessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups])

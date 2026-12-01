@@ -322,6 +322,20 @@ describe('通道失败与人话回执', () => {
     expect(toastText()).toContain(zh['toast.archiveFailed'])
   })
 
+  test('删除工作区时宿主回 ok:false：不弹「工作区已删除」，弹失败原因', async () => {
+    const harness = harnessOf({ replies: { archiveSessions: { ok: false, error: '当前会话没能切走' } } })
+    const { container } = mount(harness)
+    await flush()
+    const more = groupWhere(container, 'demo').querySelector('.row-actions button') as HTMLElement
+    fireEvent.click(more)
+    fireEvent.click(menuItem(zh['menu.deleteWorkspace']) as HTMLElement)
+    await flush()
+    fireEvent.click(confirmProceed())
+    await flush()
+    expect(toastText()).toContain('当前会话没能切走')
+    expect(toastText()).not.toContain(zh['toast.workspaceDeleted'].replace('{count}', '2'))
+  })
+
   test('分叉落地的 reject：写进侧栏故障条', async () => {
     const harness = harnessOf({ replies: { forkSession: new Error('分叉挂了') } })
     const { container } = mount(harness)
