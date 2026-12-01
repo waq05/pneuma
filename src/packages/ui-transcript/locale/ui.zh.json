@@ -210,8 +210,6 @@
   "transcript.think.live": "正在思考",
   "transcript.think.collapseTip": "收起这段思考",
   "transcript.think.expandTip": "展开这段思考",
-  "transcript.think.barRunning": "思考 · 进行中",
-  "transcript.think.barDone": "思考 · 已完成",
   "transcript.tool.tipCollapse": "收起参数与结果",
   "transcript.tool.tipExpand": "展开参数与结果",
   "transcript.tool.tipPreparing": "正在准备参数",

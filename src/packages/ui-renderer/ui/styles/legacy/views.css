@@ -10042,8 +10042,8 @@ body.resizing iframe {
    底色这里踩过一次：块自己的 --dsc-fill-quinary 是**3% 的透明填充**
    （`color-mix(… , transparent)`，见 tokens.css），直接拿它当行头底色，滚过去的行会从行头里
    透出来，看上去像两行字叠在一起。做法是「同一个色调叠一层实底」：linear-gradient 把那点
-   填充色铺满，底下再垫 --dsc-bg-raised（不透明，且与块底色几乎同亮度——.think-bar 那条注释
-   里有同样的取舍）。两层合成出来与块内颜色一致，而吸住时是真能挡住的。 */
+   填充色铺满，底下再垫 --dsc-bg-raised（不透明，且与块底色几乎同亮度）。两层合成出来与块内
+   颜色一致，而吸住时是真能挡住的。 */
 .think-block.open .think-head {
   background:
     linear-gradient(var(--dsc-fill-quinary), var(--dsc-fill-quinary)),
@@ -10268,80 +10268,9 @@ body.resizing iframe {
   padding-left: 10px;
 }
 
-/* ── 展开区顶部的吸附快捷栏 ──
-   只在内容超过 400px 时渲染（判断在 ThinkingBlock.tsx），短思考没有这条。
-   底色必须不透明，否则滚过去的思考文字会从栏底透出来。
-   用 --dsc-bg-raised 而不是工具卡那条的 --dsc-bg-page：思考块自己有一层
-   --dsc-fill-quinary 底色，用页面色会在块里切出一条明显更暗的带子；bg-raised 是
-   「比页面浮起一档」的不透明面，与块底色几乎同亮度，深浅两套主题都定义了它。
-   位置：这次它是 .think-block 的直接子项（夹在紧凑行与展开区之间），而不是套在
-   .think-body 里——展开区要靠 overflow 裁剪做高度过渡，而 overflow 非 visible 的祖先
-   会把 sticky 的吸附参照系换成它自己。直接当子项就不必再用负外边距把它拉回块内边缘。 */
-.think-bar {
-  align-items: center;
-  background: var(--dsc-bg-raised);
-  border-bottom: 1px solid var(--dsc-stroke-3);
-  display: flex;
-  font-family: var(--dsc-font-mono);
-  font-size: var(--dsc-fs-tool);
-  gap: var(--dsc-sp-3);
-  justify-content: space-between;
-  margin: 0 0 var(--dsc-sp-2);
-  min-height: var(--dsc-row-h);
-  padding: 0 8px;
-  position: sticky;
-  /* 为什么不写 top: 0：展开态的行头也吸在 0（见上面 `.think-block.open .think-head`），
-     两块原来钉在同一行上互相压住——快捷栏那条不透明底会盖掉行头一半，
-     两边的按钮挤在一起也没法点。挪到行头高度之下，行头 + 快捷栏就上下叠着，谁也不挡谁。
-     值取 --dsc-process-row-h（就是 .think-head 的 min-height），行头长多高这里就跟到哪里，
-     不写 24px 这种魔数。 */
-  top: var(--dsc-process-row-h);
-  /* 压住下面滚过去的思考正文：组件内部的叠压用 1，不动浮层层级阶梯。 */
-  z-index: 1;
-}
-
-.think-bar-status {
-  color: var(--dsc-text-scaffold-meta);
-  font-variant-numeric: tabular-nums;
-}
-
-.think-block.live .think-bar-status {
-  color: var(--dsc-accent-text);
-}
-
-/* 「收起」按钮：与 .tc-collapse 同口径（描边 + 悬停底色 + 100ms），不做实心按钮，
-   因为它是撤回动作、不是这一屏的主行为。 */
-.think-collapse {
-  align-items: center;
-  background: none;
-  border: 1px solid var(--dsc-stroke-3);
-  border-radius: var(--dsc-r-control);
-  color: var(--dsc-text-tertiary);
-  cursor: pointer;
-  display: inline-flex;
-  font-family: var(--dsc-font-mono);
-  font-size: var(--dsc-fs-tool);
-  gap: 3px;
-  height: var(--dsc-ctl-sm);
-  padding: 0 6px;
-  transition:
-    background var(--dsc-dur) var(--dsc-ease),
-    color var(--dsc-dur) var(--dsc-ease);
-}
-
-.think-collapse:hover {
-  background: var(--dsc-control-hover-bg);
-  color: var(--dsc-text-primary);
-}
-
-.think-collapse:active {
-  background: var(--dsc-control-active-bg);
-}
-
-.think-collapse:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--dsc-accent);
-  outline: none;
-}
+/* 「收起」按钮与吸附快捷栏 2026-12-02 一并删除：折叠行头自己是 sticky 的，展开后
+   滚到正文中间也贴在组体顶部，行头本来就能点收起；快捷栏与它在功能、文案上重复，
+   还会固定多占一行（用户报障「思考」被画成两行）。别再把它加回来。 */
 
 /* 系统里说「少动」就真不动：圈停成一枚静态环，箭头瞬时翻转，信息一条不少。
    （base.css 那条全局兜底已经把时长压到 0，这里再点名一次是因为 spinner 是无限动画，
@@ -10352,8 +10281,7 @@ body.resizing iframe {
   }
 
   .think-chevron,
-  .think-head,
-  .think-collapse {
+  .think-head {
     transition: none;
   }
 }
@@ -10708,8 +10636,7 @@ body.resizing iframe {
 /* ══════════ 会话脚注与思考折叠改版 ══════════ */
 /* 这一段只做两件事，别处的规则一行没改（旧段落里必要的改动就地改了：.round-foot 改成贴左、
    .thread-handle 改成贴正文列缘（0.6.67 又让它退到列缘外 24px，见上面的把手注释）、
-   .think-status 收成 flex: none、.think-body 多一层裁剪、
-   .think-bar 换成 .think-block 的直接子项）：
+   .think-status 收成 flex: none、.think-body 多一层裁剪）：
      1. 助手消息那条操作条：用量搬去了每轮页脚，剩下的按钮这一轮也搬走了（见文件末尾那一段）；
      2. 思考折叠条的折叠态改成 dsh ReasoningRow 的「图标 + 标题 + 分隔点 + 摘要行」：
         这里补分隔点、摘要行（省略号 / 跑动中右缘渐隐）、跑动中的扫光、展开区的高度过渡，
