@@ -544,7 +544,7 @@ export function App({
     advanceAsk()
   }
 
-  // ---- 会话选择器的数据整形：置顶优先、最近更新在前，输入即筛选 ----
+  // ---- 会话选择器的数据整形：置顶优先、最近一轮在前，输入即筛选 ----
   const pickerSource: SessionSummary[] = useMemo(() => {
     const source: SessionSummary[] =
       pickerPage === 'active'
@@ -556,8 +556,10 @@ export function App({
             updatedAt: item.updatedAt,
             ...(item.title !== undefined ? { title: item.title } : {}),
           }))
+    // 排序键与侧栏同一把尺子（`lastTurnAt` = 最近一轮的开始时刻，缺省退回 `updatedAt`）：
+    // 按最后写入排的话，一条跑着长回合的会话会一直把自己顶在最前（2026-12-02）。
     source.sort(
-      (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt,
+      (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || (b.lastTurnAt ?? b.updatedAt) - (a.lastTurnAt ?? a.updatedAt),
     )
     return source
   }, [pickerPage, snapshot.sessions, archivedList])
@@ -566,12 +568,13 @@ export function App({
   const workspaceEntries = useMemo(() => {
     const buckets = new Map<string, { cwd: string; count: number; latest: number }>()
     for (const session of pickerSource) {
+      const latestOf = (item: SessionSummary): number => item.lastTurnAt ?? item.updatedAt
       const bucket = buckets.get(session.cwd)
       if (bucket === undefined) {
-        buckets.set(session.cwd, { cwd: session.cwd, count: 1, latest: session.updatedAt })
+        buckets.set(session.cwd, { cwd: session.cwd, count: 1, latest: latestOf(session) })
       } else {
         bucket.count += 1
-        bucket.latest = Math.max(bucket.latest, session.updatedAt)
+        bucket.latest = Math.max(bucket.latest, latestOf(session))
       }
     }
     const currentCwd = snapshot.status.cwd ?? null

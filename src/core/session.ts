@@ -1408,7 +1408,8 @@ export class Session {
 /**
  * 列表投影的一行：读一个 jsonl 文件得到的元数据 + sidecar 属性 + 文件路径。
  * `updatedAt` 是「最后一步」的时刻（最后一条带 `ts` 的对话记录，见
- * {@link lastActivityAt}），是「最近使用」的排序依据；文件 mtime 只用来做读盘缓存的键。
+ * {@link lastActivityAt}），`lastTurnAt` 是「最近一轮从哪开始」（最后一条 user 记录的
+ * `ts`，见 {@link lastTurnAt}）；侧栏的排序键是后者。
  */
 export interface SessionListItem {
   /** 会话 uuid。 */
@@ -1418,6 +1419,17 @@ export interface SessionListItem {
   createdAt: number
   /** 最后一步的时刻：最后一条带 `ts` 的对话记录；老日志没有 ts 时回落文件 mtime。 */
   updatedAt: number
+  /**
+   * 最近一轮的开始时刻：最后一条 `type: 'user'` 记录的 `ts`（2026-12-02）。
+   *
+   * 侧栏按它排序，而不是 `updatedAt`：`updatedAt` 在一轮里每个工具调用都会前进，
+   * 于是一条跑着的长会话会一直把自己顶在最前；而「这一轮是什么时候开的」只在用户
+   * 发话那一拍变一次——那才是用户认的「最近使用」。
+   *
+   * 老日志里 user 记录可能没有 `ts`（它是可选字段）：那时退回 `undefined`，由调用方
+   * 按 `updatedAt` 兜底。
+   */
+  lastTurnAt?: number
   /** 展示标题：用户改过的标题优先，否则首条用户消息截断。 */
   title?: string
   /** 置顶时间；有值即置顶。 */
@@ -1522,7 +1534,7 @@ function readSessionFile(filePath: string, sidecar?: SessionMetaRecord): Session
   const key = `${filePath}\u0000${sidecar?.title ?? ''}\u0000${sidecar?.autoTitle ?? ''}\u0000${String(sidecar?.pinnedAt ?? '')}`
   const cached = sessionRowCache.get(key)
   if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.item
-  const item = readSessionFileUncached(filePath, stat.mtimeMs, sidecar)
+  const item = readSessionFileUncached(filePath, stat.mtimeMs, stat.size, sidecar)
   // 上限只是防御：正常是一个工作目录几十到几百条会话。
   if (sessionRowCache.size > 512) sessionRowCache.clear()
   sessionRowCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, item })
@@ -1567,16 +1579,93 @@ function lastActivityAt(text: string, fallback: number): number {
   return fallback
 }
 
-/** {@link readSessionFile} 的真读：mtime 由调用方传进来，省一次 stat。 */
-function readSessionFileUncached(filePath: string, mtimeMs: number, sidecar?: SessionMetaRecord): SessionListItem | null {
-  try {
+/**
+ * 最近一轮的开始时刻：从文件尾往前找**最后一条 `type: 'user'` 记录**的 `ts`
+ * （2026-12-02「侧栏顺序只跟最近一轮的开始时间有关」）。
+ *
+ * 为什么不是最后一条带 `ts` 的记录（那是 {@link lastActivityAt}）：一轮里的每个
+ * 工具调用、每段思考都会写一条带 `ts` 的记录，于是「最后一步」在一轮里不停前进；
+ * 用户报障的现象是「点开不同会话，顺序会变」——按最后一步排，任何后台还在跑的会话
+ * 都会把自己顶上来。一轮的开始只在用户发话那一拍出现一次，这才是稳定可预期的键。
+ *
+ * 只看行首前缀（写盘时 `type` 永远是第一个键，见 {@link hasConversation}）：真正
+ * `JSON.parse` 的只有 user 那几行，翻一整个尾部窗口也只是一次字符串比较。
+ *
+ * 两个已知的近似（都不影响「顺序稳定」这个需求）：
+ *   - `rewind`（编辑并重发）会作废被丢掉那段的 user 记录，而这里仍会看到它。实际
+ *     流程里重发紧跟其后、会写一条新的 user，所以取值仍是当前这一轮；只有「作废了
+ *     却还没重发」的中间态会短暂偏旧。
+ *   - 老日志的 user 记录没带 `ts`（可选字段）：那时返回 `undefined`，调用方按
+ *     `updatedAt` 兜底。
+ */
+export function lastTurnAt(text: string): number | undefined {
+  const tail = text.length > TAIL_SCAN_CHARS ? text.slice(text.length - TAIL_SCAN_CHARS) : text
+  const lines = tail.split(/\r?\n/)
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]!
+    if (!line.startsWith('{"type":"user"')) continue
+    try {
+      const record = JSON.parse(line) as { ts?: unknown }
+      if (typeof record.ts === 'number' && Number.isFinite(record.ts)) return record.ts
+    } catch {
+      // 窗口起点切碎的半行、坏行：跳过，继续往前找
+    }
+  }
+  return undefined
+}
+
+/** 头部窗口：够装下前 200 行（meta 行 + 改名前那些 state 记账 + 首条用户消息）。 */
+const HEAD_SCAN_CHARS = 128 * 1024
+
+/**
+ * 读一个会话文件需要的两段文本：开头的元数据区 + 结尾的活动区。
+ *
+ * 为什么不再整份读（2026-12-02「切会话延迟」，多会话时更明显）：`refresh()` 会把会话库
+ * 整个扫一遍，任何 mtime/大小变了的文件都要重读——正在跑的那几条会话每隔几十毫秒就变一次，
+ * 于是每次点会话都在重读整份日志。实测 8.65MB 的会话整份读 24.5ms、头尾两段 1.1ms，
+ * 而这两段已经覆盖了列表需要的全部信息（meta / 首条用户消息 / 最后一步 / 最后一轮起点）。
+ *
+ * 小于 {@link TAIL_SCAN_CHARS} 的文件仍然整份读：绝大多数会话都在这个量级，行为与以前
+ * 逐字一致，不值得为它们多开一次 fd。
+ */
+function readSessionText(filePath: string, size: number): { head: string; tail: string; whole: string | null } {
+  if (size <= TAIL_SCAN_CHARS) {
     const text = readFileSync(filePath, 'utf8')
-    const head = text.split(/\r?\n/, 200)
+    return { head: text, tail: text, whole: text }
+  }
+  const fd = openSync(filePath, 'r')
+  try {
+    const headLength = Math.min(size, HEAD_SCAN_CHARS)
+    const headBuf = Buffer.allocUnsafe(headLength)
+    readSync(fd, headBuf, 0, headLength, 0)
+    const tailLength = Math.min(size, TAIL_SCAN_CHARS)
+    const tailBuf = Buffer.allocUnsafe(tailLength)
+    readSync(fd, tailBuf, 0, tailLength, size - tailLength)
+    return { head: headBuf.toString('utf8'), tail: tailBuf.toString('utf8'), whole: null }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** {@link readSessionFile} 的真读：mtime 与大小由调用方传进来，省一次 stat。 */
+function readSessionFileUncached(
+  filePath: string,
+  mtimeMs: number,
+  size: number,
+  sidecar?: SessionMetaRecord,
+): SessionListItem | null {
+  try {
+    const text = readSessionText(filePath, size)
+    const head = text.head.split(/\r?\n/, 200)
     // 一条对话记录都没有：不进列表（T31「头行损坏也露脸」只放过真有对话的文件）。
     // 这里只读了前 200 行，state 攒得多时首条用户消息可能被挤出窗口；真截断了就
     // 把整份再看一眼，免得一条正常会话从列表里凭空消失。
-    if (!hasConversation(head) && (head.length < 200 || !hasConversation(text.split(/\r?\n/)))) {
-      return null
+    if (!hasConversation(head)) {
+      // 整份都读进来了（小文件）：结论已经确定。
+      if (text.whole !== null) return null
+      // 只读了头一段（大文件）：「前 200 行没有对话」可能只是窗口不够——照老规矩补读整份，
+      // 宁可这一次慢，也不能让一条正常会话从列表里凭空消失。
+      if (!hasConversation(readFileSync(filePath, 'utf8').split(/\r?\n/))) return null
     }
     let record: SessionRecord | undefined
     try {
@@ -1592,11 +1681,13 @@ function readSessionFileUncached(filePath: string, mtimeMs: number, sidecar?: Se
         ?? (derived !== undefined
           ? (JSON.parse(derived) as { text: string }).text.replace(/\s+/g, ' ').trim().slice(0, 60)
           : undefined)
+      const turnAt = lastTurnAt(text.tail)
       return {
         id: record.id,
         cwd: record.cwd,
         createdAt: record.createdAt,
-        updatedAt: lastActivityAt(text, mtimeMs),
+        updatedAt: lastActivityAt(text.tail, mtimeMs),
+        ...(turnAt === undefined ? {} : { lastTurnAt: turnAt }),
         ...(title !== undefined ? { title } : {}),
         ...(sidecar?.pinnedAt !== undefined ? { pinnedAt: sidecar.pinnedAt } : {}),
         ...(record.origin === 'subagent' ? { origin: record.origin } : {}),
@@ -1630,11 +1721,13 @@ function readSessionFileUncached(filePath: string, mtimeMs: number, sidecar?: Se
     }
     let createdAt = statSync(filePath).birthtimeMs
     if (!Number.isFinite(createdAt) || createdAt <= 0) createdAt = statSync(filePath).mtimeMs
+    const turnAt = lastTurnAt(text.tail)
     return {
       id: basename(filePath, '.jsonl'),
       cwd: commonDirectory(paths) ?? '',
       createdAt,
-      updatedAt: lastActivityAt(text, mtimeMs),
+      updatedAt: lastActivityAt(text.tail, mtimeMs),
+      ...(turnAt === undefined ? {} : { lastTurnAt: turnAt }),
       ...(title !== undefined ? { title } : {}),
       ...(sidecar?.pinnedAt !== undefined ? { pinnedAt: sidecar.pinnedAt } : {}),
       path: filePath,

@@ -80,7 +80,7 @@ import {
   useTodayUsage,
 } from '@dsc/ui'
 import { formatCostCny, formatTokens, humanErrorLine, readCwd, readSessions } from '@dsc/ui-primitives'
-import { buildWorkGroups, displayName, lastSegment, moveToEnd, moveWithin, orderedSessions, type ArchivedFilter, type GroupKey, type SortKey } from './grouping'
+import { buildWorkGroups, displayName, lastSegment, moveToEnd, moveWithin, orderedSessions, turnKey, type ArchivedFilter, type GroupKey, type SortKey } from './grouping'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 // 构建时 JSON 直接内联进 `client.js`，运行期不需要宿主下发文件。
 import zh from '../locale/ui.zh.json'
@@ -340,8 +340,11 @@ function SessionList() {
   /**
    * 打开一条会话；不给 id = 新建（宿主协议里 `openSession(undefined)` 就是这个意思）。
    *
-   * 开完再重扫一次列表：新建的会话要等它落盘才会出现在列表里，而且当前会话的标记与
-   * 排序也跟着变——不重扫的话，刚建的会话在侧栏里看不见，用户会以为没成功。
+   * 重扫列表**只在确实可能变了的时候**做（2026-12-02 报障「切会话有延迟」，多会话时更明显）：
+   * 新建会话要等它落盘才会出现在列表里，所以那一次必须扫；切到一条**已经在缓存里**的会话，
+   * 列表内容一个字节都不会变（「当前是哪条」来自快照的 status，不是这份列表），可一次
+   * `refreshSessions` 却要把整个会话库走一遍——实测 128 条会话热 46ms / 冷 229ms，正在写
+   * 的那几条还要整份读盘。这段开销正好落在「点下去」到「正文换过来」之间，是纯粹白花。
    *
    * 开任何会话同时也回对话页（旧界面 `openSession` 里 `setView('chat')` 同款）：
    * 在技能/插件整页上点会话不该把页留在原地。
@@ -358,9 +361,10 @@ function SessionList() {
     if (id === undefined && cwd !== null && cwd !== '' && prefs.expansion[cwd] === false) {
       patchPrefs({ expansion: { ...prefs.expansion, [cwd]: true } })
     }
+    const known = id !== undefined && sessions.some((session) => session.id === id)
     void (async () => {
       await run('openSession', id === undefined ? [] : [id])
-      await run('refreshSessions', [])
+      if (!known) await run('refreshSessions', [])
     })()
   }
 
@@ -667,11 +671,8 @@ function SessionList() {
         aliases: prefs.aliases,
         order: prefs.order,
         sessionOrder: prefs.sessionOrder,
-        // 当前看的会话固定组头：后台还在跑的旧会话会把「最近使用」刷成刚刚，
-        // 按时间排就能把刚发的会话挤到后面（2026-12-02 报障「新会话消失」）。
-        currentPath: shownPath ?? undefined,
       }),
-    [sessions, recentCwds, cwd, prefs.sort, prefs.group, prefs.archived, trimmed, prefs.aliases, prefs.order, prefs.sessionOrder, shownPath],
+    [sessions, recentCwds, cwd, prefs.sort, prefs.group, prefs.archived, trimmed, prefs.aliases, prefs.order, prefs.sessionOrder],
   )
   /** 单列表档：不分工作区，会话混成一条流（不设条数上限）。 */
   const flatSessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups])
@@ -1868,8 +1869,12 @@ function SessionRow({
           }}
         />
       )}
-      {/* 行尾时间在「创建时间」档读创建时刻，其余档读最近更新/归档时刻（旧界面同口径）。 */}
-      <span className="when">{relativeTime(sort === 'created' ? session.createdAt : (session.archivedAt ?? session.updatedAt))}</span>
+      {/* 行尾时间在「创建时间」档读创建时刻，其余档读最近一轮的开始时刻（归档行读归档
+          时刻）——与排序同一把尺子（见 grouping.ts 的 turnKey），否则会出现「排在第 3 条
+          却显示比第 1 条更近」。 */}
+      <span className="when">
+        {relativeTime(sort === 'created' ? session.createdAt : (session.archivedAt ?? turnKey(session)))}
+      </span>
 
       {/* 行尾 hover 钮对齐旧界面：只剩归档/恢复一件事——重命名/分叉/复制都在右键菜单里。
           临时行（还没落盘）不给：归档要挪文件，这会儿文件还不存在。 */}

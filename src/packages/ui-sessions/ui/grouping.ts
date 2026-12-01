@@ -17,7 +17,13 @@ const t = createT({ zh, en })
 
 /** 分组方式：按工作区（平铺）/ 按工作区树（目录前缀挂层级）/ 单列表。 */
 export type GroupKey = 'workspace' | 'tree' | 'flat'
-/** 排序方式：手动排序 / 最近更新 / 创建时间（宿主缺省档就是 manual，同旧界面）。 */
+/**
+ * 排序方式：手动排序 / 最近一轮对话 / 创建时间（宿主缺省档就是 manual，同旧界面）。
+ *
+ * `recent` 的键是「最近一轮的开始时刻」而不是「最后写入时刻」（2026-12-02）：一轮里每
+ * 个工具调用都会推进最后写入时刻，按它排就等于「谁在跑谁第一」，点开一条会话都会让它
+ * 换位。轮起点只在用户发话那一拍动一次，顺序才稳定。
+ */
 export type SortKey = 'manual' | 'recent' | 'created'
 /** 归档筛选：hide 只看活动区，only 只看归档区，show 两区并成一份列表。 */
 export type ArchivedFilter = 'hide' | 'show' | 'only'
@@ -74,23 +80,28 @@ export function lastSegment(path: string): string {
 
 /**
  * 会话行排序：置顶块照旧排最前（置顶时间倒序）；manual 档按 `sessionOrder`
- * 里拖出来的顺序走（dsh 的 reconcileManualOrder 语义——表里没有的会话按
- * 最近使用接在所属置顶块末尾），其余档按时间。cwd 缺省（单列表）没有拖拽序。
+ * 里拖出来的顺序走（dsh 的 reconcileManualOrder 语义——表里没有的会话按时间接在
+ * 所属置顶块末尾），其余档按时间。cwd 缺省（单列表）没有拖拽序。
+ *
+ * 时间键是**最近一轮的开始时刻**（`lastTurnAt`，最后一条用户消息的 ts），不是
+ * `updatedAt`（2026-12-02 报障「点开不同会话，顺序会变」）：`updatedAt` 一轮里每个
+ * 工具调用、每条 state 记账都会前进，于是连「点开一条会话」都会把它顶到第一；
+ * 一轮的开始只在发话那一拍变一次，用户扫一眼看到的顺序因此稳定。
+ * 老日志没有这个字段时退回 `updatedAt`（至少不会乱序）。
  */
 export function orderedSessions(
   cwd: string | undefined,
   list: SessionSummary[],
   sort: SortKey,
   sessionOrder: SessionOrder,
-  currentPath?: string,
 ): SessionSummary[] {
   const sorted = [...list].sort((left, right) => {
     if ((left.pinnedAt ?? 0) !== (right.pinnedAt ?? 0)) return (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0)
-    return sort === 'created' ? right.createdAt - left.createdAt : right.updatedAt - left.updatedAt
+    return sort === 'created' ? right.createdAt - left.createdAt : turnKey(right) - turnKey(left)
   })
-  if (sort !== 'manual' || cwd === undefined) return hoistCurrent(sorted, currentPath)
+  if (sort !== 'manual' || cwd === undefined) return sorted
   const saved = sessionOrder[cwd]
-  if (saved === undefined || saved.length === 0) return hoistCurrent(sorted, currentPath)
+  if (saved === undefined || saved.length === 0) return sorted
   const rank = new Map(saved.map((id, index) => [id, index]))
   // 置顶块约束：拖拽只在同一块内进行，落盘序也只在块内生效，两块之间仍是置顶在前。
   const weave = (part: SessionSummary[]): SessionSummary[] =>
@@ -102,31 +113,20 @@ export function orderedSessions(
       if (rb !== undefined) return 1
       return 0
     })
-  return hoistCurrent(
-    [
-      ...weave(sorted.filter((session) => session.pinnedAt !== undefined)),
-      ...weave(sorted.filter((session) => session.pinnedAt === undefined)),
-    ],
-    currentPath,
-  )
+  return [
+    ...weave(sorted.filter((session) => session.pinnedAt !== undefined)),
+    ...weave(sorted.filter((session) => session.pinnedAt === undefined)),
+  ]
 }
 
 /**
- * 当前正在看的那条会话提到组头（2026-12-02 报障）。
+ * 排序用的「最近一轮开始时刻」：`lastTurnAt` 优先，老日志缺这个字段时退回 `updatedAt`。
  *
- * 为什么：后台还在跑的旧会话每写一步就把自己的「最近使用」刷成刚刚，按时间排序能把
- * 用户刚发的会话从组头挤到第三条——用户扫一眼只看到别的会话，以为「新会话消失了」。
- * 只动展示序、不写 `sessionOrder`：拖拽保存的仍是用户自己拖出来的顺序。
+ * 导出给界面用（行尾时间与排序必须同一把尺子）：两处各写一份兜底，出现「排在第 3 条
+ * 却显示比第 1 条更近」时没人知道该信谁。
  */
-function hoistCurrent(sessions: SessionSummary[], currentPath: string | undefined): SessionSummary[] {
-  if (currentPath === undefined) return sessions
-  const at = sessions.findIndex((session) => session.id === currentPath)
-  if (at <= 0) return sessions
-  const hoisted = sessions.slice()
-  const current = hoisted.splice(at, 1)[0]
-  if (current === undefined) return sessions
-  hoisted.unshift(current)
-  return hoisted
+export function turnKey(session: SessionSummary): number {
+  return session.lastTurnAt ?? session.updatedAt
 }
 
 /**
@@ -171,8 +171,6 @@ export interface GroupInput {
   order: WorkspaceOrder
   /** 手动拖出来的组内会话顺序（cwd → 会话 id 序列）。 */
   sessionOrder: SessionOrder
-  /** 当前正在看的会话（filePath）：组内排序时提到组头，不被后台活跃会话挤下去。 */
-  currentPath?: string
 }
 
 /**
@@ -180,7 +178,7 @@ export interface GroupInput {
  * 归档筛选 → 分桶（cwd）→ 搜索过滤 → 组内排序 → 组间排序 → （tree 档）按目录前缀挂树。
  */
 export function buildWorkGroups(input: GroupInput): WorkGroup[] {
-  const { sessions, recentCwds, cwd, sort, group, archived, trimmed, aliases, order, sessionOrder, currentPath } = input
+  const { sessions, recentCwds, cwd, sort, group, archived, trimmed, aliases, order, sessionOrder } = input
   const map = new Map<string, SessionSummary[]>()
   // 只有「切过去还没发消息」的工作区没有会话，也要留在列表里；只看归档时它们没意义
   if (archived !== 'only') for (const dir of recentCwds) map.set(dir, [])
@@ -198,7 +196,9 @@ export function buildWorkGroups(input: GroupInput): WorkGroup[] {
     list.some((session) => (session.title ?? t('session.new')).toLowerCase().includes(trimmed))
   const visible = [...map.entries()].filter(([dir, list]) => match(dir, list))
   const rank = (dir: string): number => order.indexOf(dir)
-  const lastUsed = (list: SessionSummary[]): number => list.reduce((max, s) => Math.max(max, s.updatedAt), 0)
+  // 组间「最近」也用轮起点（与组内同一把尺子）：组的顺序与组内第一行的顺序
+  // 读的是同一个时刻，不会出现「组内第一行不是这组最近的那条」。
+  const lastUsed = (list: SessionSummary[]): number => list.reduce((max, s) => Math.max(max, turnKey(s)), 0)
   const lastCreated = (list: SessionSummary[]): number =>
     list.reduce((max, s) => Math.max(max, Number.isFinite(s.createdAt) ? s.createdAt : 0), 0)
   /**
@@ -230,7 +230,7 @@ export function buildWorkGroups(input: GroupInput): WorkGroup[] {
     return byCwd(a, b)
   }
   const sorted = visible
-    .map(([dir, list]) => [dir, orderedSessions(dir, list, sort, sessionOrder, currentPath)] as [string, SessionSummary[]])
+    .map(([dir, list]) => [dir, orderedSessions(dir, list, sort, sessionOrder)] as [string, SessionSummary[]])
     .sort((a, b) => {
       if (sort === 'manual') {
         // 手动排过序就完全按手动顺序（活动组不再抢位）；没排过则空的活动组置顶，其余按首次出现时间

@@ -9,6 +9,8 @@
  *   ④ 下一次真正写日志时，补钉值跟着落盘，重放之后还是同一份；
  *   ⑤ 老日志（没有 `ts` 字段）回落到 mtime，至少排序不乱；
  *   ⑥ 只有 meta 与记账、没有对话的文件仍然不进列表。
+ *   ⑦ 侧栏的排序键是另一个字段 `lastTurnAt`（最后一条 user 记录的 ts）：它只在发话那一拍
+ *      前进，工具调用与打开会话补写的记账都不动它（2026-12-02「点开不同会话顺序会变」）。
  *
  * ## 为什么这里要真起内核
  *
@@ -71,7 +73,7 @@ function seedSession(id: string, records: ReadonlyArray<Record<string, unknown>>
 }
 
 /** 列表里按 uuid 找一行；找不到返回 undefined（断言直接写出差异）。 */
-function rowOf(id: string): { id: string; updatedAt: number; path: string } | undefined {
+function rowOf(id: string): { id: string; updatedAt: number; lastTurnAt?: number; path: string } | undefined {
   return core.listSessions().find((item) => item.id === id)
 }
 
@@ -234,5 +236,59 @@ describe('④ 真内核跑一个回合：同一套时间口径', () => {
     )
     expect(lastTs).toBeDefined()
     expect(core.listSessions().find((item) => item.path === path)?.updatedAt).toBe(lastTs)
+  })
+})
+
+describe('⑤ 「最近一轮的开始时刻」（侧栏排序键，2026-12-02）', () => {
+  test('取最后一条 user 记录的 ts，不取更晚的 assistant / tool / 记账', () => {
+    const id = 'cccccccc-1111-2222-3333-444444444444'
+    seedSession(id, [
+      { type: 'meta', id, cwd: WORK, createdAt: 100 },
+      { type: 'user', text: '第一问', ts: 200 },
+      { type: 'assistant', text: '第一答', reasoning: '', ts: 300 },
+      { type: 'user', text: '第二问', ts: 400 },
+      { type: 'assistant', text: '', reasoning: '', toolCalls: [{ id: 'c1', name: 'read', arguments: '{}' }], ts: 500 },
+      { type: 'tool', callId: 'c1', name: 'read', output: '内容', ts: 600 },
+      // 打开会话补写的两条 state 记账：它们的 ts 在 payload 里（日志顶层没有 ts），
+      // 所以连 updatedAt 都不推——顺带钉住「重扫不会把最后一步推到此刻」。
+      { type: 'state', id: 'system-prompt', payload: { parts: [], ts: 700 } },
+      { type: 'state', id: 'context-injected', payload: { parts: [], ts: 800 } },
+    ])
+    const row = rowOf(id)
+    expect(row?.updatedAt).toBe(600)
+    expect(row?.lastTurnAt).toBe(400)
+  })
+
+  test('点开一条会话（只多了不带对话的记账）不会让它的轮起点前进', () => {
+    const id = 'dddddddd-1111-2222-3333-444444444444'
+    const file = seedSession(id, [
+      { type: 'meta', id, cwd: WORK, createdAt: 100 },
+      { type: 'user', text: '问一句', ts: 200 },
+      { type: 'assistant', text: '答一句', reasoning: '', ts: 300 },
+    ])
+    const before = rowOf(id)?.lastTurnAt
+    const opened = core.Session.load(file)
+    opened.close()
+    expect(rowOf(id)?.lastTurnAt).toBe(before)
+    expect(before).toBe(200)
+  })
+
+  test('老日志的 user 记录没有 ts：字段缺省，由消费方按 updatedAt 兜底', () => {
+    const id = 'eeeeeeee-1111-2222-3333-444444444444'
+    seedSession(id, [
+      { type: 'meta', id, cwd: WORK, createdAt: 100 },
+      { type: 'user', text: '老问题' },
+      { type: 'assistant', text: '老回答', reasoning: '', ts: 300 },
+    ])
+    expect(rowOf(id)?.lastTurnAt).toBeUndefined()
+  })
+
+  test('一条 user 都没有（只有 assistant）也不给这个字段', () => {
+    const id = 'ffffffff-1111-2222-3333-444444444444'
+    seedSession(id, [
+      { type: 'meta', id, cwd: WORK, createdAt: 100 },
+      { type: 'assistant', text: '自说自话', reasoning: '', ts: 300 },
+    ])
+    expect(rowOf(id)?.lastTurnAt).toBeUndefined()
   })
 })

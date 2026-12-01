@@ -406,6 +406,7 @@ function toSummary(item: SessionListItem, archivedAt?: number): SessionSummary {
     cwd: item.cwd,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
+    ...(item.lastTurnAt === undefined ? {} : { lastTurnAt: item.lastTurnAt }),
     ...(item.title !== undefined ? { title: item.title } : {}),
     ...(item.pinnedAt !== undefined ? { pinnedAt: item.pinnedAt } : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {}),

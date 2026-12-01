@@ -116,7 +116,7 @@ describe('手动拖过的顺序优先，活动组不抢位', () => {
 })
 
 describe('时间档不受影响：只按时间，不看 cwd', () => {
-  test('最近更新档按时间倒序', () => {
+  test('最近对话档按时间倒序', () => {
     expect(frame('C:\\Users\\waq', { sort: 'recent' })).toEqual(['D:\\dsc', 'C:\\Users\\waq'])
   })
 
@@ -125,35 +125,64 @@ describe('时间档不受影响：只按时间，不看 cwd', () => {
   })
 })
 
-describe('当前会话固定组头：后台活跃的旧会话不能把刚开的会话挤下去（2026-12-02 报障）', () => {
-  /** 组内会话 id 序列：只关心 D:\dsc 这一组。 */
-  const ids = (currentPath?: string): string[] =>
+/**
+ * 2026-12-02 报障：点开不同会话，顺序会变；用户要求「会话的顺序只和最近一轮会话的开始
+ * 时间有关」。两条实测根因（都在这一组用例里压住）：
+ *
+ *   1. 旧实现有一次「把当前会话提到组头」（hoistCurrent）——点谁谁上第一条；
+ *   2. 排序键是 `updatedAt`，而**打开一条会话**本身就会补写带 `ts` 的 state 记账
+ *      （`system-prompt` / `context-injected`），于是「点一下」就把那条的 `updatedAt`
+ *      推到「此刻」，按它排就会换位。
+ *
+ * 现在的键是 `lastTurnAt`（最后一条 user 记录的 ts）：打开会话不动它，只有发话才动。
+ */
+describe('组内顺序只认「最近一轮的开始时间」', () => {
+  /** 同一组的四条：id/时间都是造出来的，只为把四种情形分开。 */
+  const GROUP = [
+    // 最近一轮最旧，但最后写入最新（后台一直在跑）——旧口径会把 B 顶到第一
+    { id: 'D:/g/b.jsonl', cwd: 'D:\\g', createdAt: 100, updatedAt: 900, lastTurnAt: 100, title: 'B' },
+    // 最近一轮最新
+    { id: 'D:/g/a.jsonl', cwd: 'D:\\g', createdAt: 100, updatedAt: 500, lastTurnAt: 500, title: 'A' },
+    // 没发过话（没有 user 记录）：退回 updatedAt
+    { id: 'D:/g/c.jsonl', cwd: 'D:\\g', createdAt: 100, updatedAt: 300, title: 'C' },
+  ] as unknown as SessionSummary[]
+
+  /** 跑一帧：返回 D:\g 这一组的会话 id 序列。 */
+  const ids = (sessions: SessionSummary[] = GROUP, sort: 'manual' | 'recent' = 'manual'): string[] =>
     buildWorkGroups({
-      sessions: SESSIONS,
+      sessions,
       recentCwds: [],
-      cwd: 'D:\\dsc',
-      sort: 'manual',
+      cwd: 'D:\\g',
+      sort,
       group: 'workspace',
       archived: 'hide',
       trimmed: '',
       aliases: {},
       order: [],
       sessionOrder: {},
-      ...(currentPath === undefined ? {} : { currentPath }),
     })
-      .find((group) => group.cwd === 'D:\\dsc')
+      .find((group) => group.cwd === 'D:\\g')
       ?.sessions.map((session) => session.id) ?? []
 
-  test('当前会话是组里第二条时，提到组头', () => {
-    expect(ids()).toEqual(['D:/dsc/a.jsonl', 'D:/dsc/b.jsonl'])
-    expect(ids('D:/dsc/b.jsonl')).toEqual(['D:/dsc/b.jsonl', 'D:/dsc/a.jsonl'])
+  test('组内按 lastTurnAt 倒序，不按 updatedAt：后台在跑的老会话不抢位', () => {
+    expect(ids()).toEqual(['D:/g/a.jsonl', 'D:/g/c.jsonl', 'D:/g/b.jsonl'])
   })
 
-  test('当前会话本来就在组头：顺序不变', () => {
-    expect(ids('D:/dsc/a.jsonl')).toEqual(['D:/dsc/a.jsonl', 'D:/dsc/b.jsonl'])
+  test('点开一条会话（只有 updatedAt 前进）顺序不变', () => {
+    const clicked = GROUP.map((session) =>
+      session.id === 'D:/g/b.jsonl' ? ({ ...session, updatedAt: 10_000 } as SessionSummary) : session,
+    )
+    expect(ids(clicked)).toEqual(['D:/g/a.jsonl', 'D:/g/c.jsonl', 'D:/g/b.jsonl'])
   })
 
-  test('当前会话不在这个组里：别的组顺序不动', () => {
-    expect(ids('C:/Users/waq/c.jsonl')).toEqual(['D:/dsc/a.jsonl', 'D:/dsc/b.jsonl'])
+  test('在别的会话里发话（lastTurnAt 变新）它才上第一', () => {
+    const spoke = GROUP.map((session) =>
+      session.id === 'D:/g/b.jsonl' ? ({ ...session, updatedAt: 10_000, lastTurnAt: 10_000 } as SessionSummary) : session,
+    )
+    expect(ids(spoke)[0]).toBe('D:/g/b.jsonl')
+  })
+
+  test('最近对话档用同一把尺子', () => {
+    expect(ids(GROUP, 'recent')).toEqual(['D:/g/a.jsonl', 'D:/g/c.jsonl', 'D:/g/b.jsonl'])
   })
 })
