@@ -136,11 +136,32 @@ export function applyHostFrame(previous: HostSnapshot | null, raw: unknown): Hos
 
   const meta = asRecord(frame['meta'])
   if (meta === null) throw new HostFrameError('增量帧缺少 meta')
+  const removedIds = readRemovedIds(frame['removedIds'])
+  const updated = readEntries(frame['updated'])
+  const added = readEntries(frame['added'])
+  /**
+   * 条目一条没变时**沿用上一帧的数组引用**（2026-12-02「切会话切换延迟巨大」）。
+   *
+   * 为什么这条值得单独写：宿主在流式期间每 80ms 推一帧，而其中绝大多数帧只带 meta
+   * （状态、用量、时钟）与 liveEntries（直播尾），已定稿条目一条没动。以前这里无条件
+   * 重建数组，`useHostSelector(readEntries)` 每次都拿到新引用，于是**整个对话流每帧重渲染**
+   * ——一屏几百条工具行，每 80ms 重算一遍轮次与折叠组。静息时看不出，一开多个会话
+   * （后台回合不停推帧）就变成「点什么都要等一下」。
+   *
+   * 只判「三张表都空」就够：那时合并结果与上一帧逐条相同（removedIds / updated / added
+   * 各自为空，既不删也不改也不加），引用复用不改变语义。
+   */
+  const touched = removedIds.length > 0 || updated.length > 0 || added.length > 0
+  if (!touched && previous !== null) {
+    // liveEntries 仍按帧取（它本来就是每帧全量）；meta 里的字段照旧铺在顶层。
+    const liveEntries = 'liveEntries' in frame ? readEntries(frame['liveEntries']) : (previous.liveEntries ?? [])
+    return { ...previous, ...meta, seq, liveEntries }
+  }
   const byId = new Map<number, HostEntry>()
   for (const entry of previous?.entries ?? []) byId.set(entry.id, entry)
-  for (const id of readRemovedIds(frame['removedIds'])) byId.delete(id)
-  for (const entry of readEntries(frame['updated'])) byId.set(entry.id, entry)
-  for (const entry of readEntries(frame['added'])) byId.set(entry.id, entry)
+  for (const id of removedIds) byId.delete(id)
+  for (const entry of updated) byId.set(entry.id, entry)
+  for (const entry of added) byId.set(entry.id, entry)
   const entries = [...byId.values()].sort((left, right) => left.id - right.id)
   // liveEntries 每帧全量给：缺这个字段时保留旧值（兜底，契约里不缺）。
   const liveEntries = 'liveEntries' in frame ? readEntries(frame['liveEntries']) : (previous?.liveEntries ?? [])
