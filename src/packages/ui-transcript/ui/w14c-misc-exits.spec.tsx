@@ -7,9 +7,9 @@
  * - `turnEndNotice`：轮尾标记是正常收尾（reason 非 aborted / error）时继续往前扫（turn-notify.ts:114）；
  * - `RoundFoot` 的复制：剪贴板拒绝时不许给假反馈，`.catch` 吞掉（foot.tsx:89）；
  * - `SearchBody` 的命中文件路径：点一下开预览页签（search-view.tsx:97）；
- * - `ThinkRow` 展开内容够长时的吸附栏「收起」按钮（think-row.tsx:222）。
+ * - `ThinkRow` 长思考展开后收起入口只有行头本身（吸附快捷栏 2026-12-02 已删）。
  *
- * 后两条要 `expandedContentHeight > 400`：jsdom 不做布局，用「子树恒报 500 高」的假盒模型撑过阈值。
+ * `SearchBody` 那条要 `expandedContentHeight > 400`：jsdom 不做布局，用「子树恒报 500 高」的假盒模型撑过阈值。
  *
  * @module dsc-ui-transcript/ui/w14c-misc-exits.spec
  */
@@ -142,10 +142,10 @@ describe('SearchBody 的命中文件路径', () => {
   })
 })
 
-// ── think-row.tsx:222 ──────────────────────────────────────────────────────
+// ── think-row.tsx:212 ──────────────────────────────────────────────────────
 
-describe('ThinkRow 的吸附栏收起', () => {
-  test('展开内容够长：吸附栏出现，点「收起」把思考行合上', async () => {
+describe('ThinkRow 展开后的收起入口', () => {
+  test('长思考展开：只有一条折叠行头，没有第二条状态行，点行头能合上', async () => {
     const prefs: FoldPrefs = { ...FOLD_PREFS, reasoningOpen: true }
     await withTallBoxes(async () => {
       const entry = { kind: 'thinking', id: (seq += 1), text: '一段很长的思考\n第二行' } as unknown as Extract<
@@ -157,11 +157,14 @@ describe('ThinkRow 的吸附栏收起', () => {
           <ThinkRow entry={entry} live={false} />
         </FoldPrefsContext.Provider>,
       )
-      await waitFor(() => expect(container.querySelector('.think-bar')).not.toBeNull())
-      const button = container.querySelector('.think-collapse') as HTMLElement | null
-      expect(button).not.toBeNull()
-      fireEvent.click(button as HTMLElement)
-      expect(container.querySelector('.think-body')).toBeNull()
+      await waitFor(() => expect(container.querySelector('.think-body')).not.toBeNull())
+      // 吸附快捷栏删掉之后：行头只有一条，没有第二条「思考 · 已完成」状态行与「收起」按钮。
+      expect(container.querySelectorAll('.think-head')).toHaveLength(1)
+      expect(container.querySelector('.think-bar')).toBeNull()
+      expect(container.querySelector('.think-collapse')).toBeNull()
+      // 收起入口只剩行头本身：点一下就把正文摘掉。
+      fireEvent.click(container.querySelector('.think-head') as HTMLElement)
+      await waitFor(() => expect(container.querySelector('.think-body')).toBeNull())
     })
   })
 })
