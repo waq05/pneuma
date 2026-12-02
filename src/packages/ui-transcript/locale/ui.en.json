@@ -210,8 +210,6 @@
   "transcript.think.live": "Thinking",
   "transcript.think.collapseTip": "Collapse this reasoning",
   "transcript.think.expandTip": "Expand this reasoning",
-  "transcript.think.barRunning": "Thinking · In progress",
-  "transcript.think.barDone": "Thinking · Done",
   "transcript.tool.tipCollapse": "Collapse arguments and result",
   "transcript.tool.tipExpand": "Expand arguments and result",
   "transcript.tool.tipPreparing": "Preparing arguments",
