@@ -134,6 +134,25 @@ const t = createT({ zh, en })
 /** 轮询间隔（毫秒）：队友名册在快照里没有，只能问通道。 */
 const POLL_MS = 5000
 /**
+ * 「宿主推帧就立刻再拉一次」的最小间隔（毫秒）。
+ *
+ * 2026-12-02 报障：多个会话在跑时切会话要卡好几秒。快照帧最密 12.5 帧/秒，而名册与任务板
+ * 两条都挂在 `channel.subscribe` 上——等于每帧两次宿主调用，一开多个会话就把宿主排满，
+ * 点会话那一发 invoke 只能排在后面。5 秒定时器留着当兜底，订阅催拍压到最多 1 秒一拍。
+ */
+const SUBSCRIBE_POLL_FLOOR_MS = 1000
+
+/** 把「每次快照变化都拉一次」压成「最多每 floor 毫秒一次」（订阅催拍用；定时器不受它管）。 */
+function subscribeNudge(run: () => void, floor = SUBSCRIBE_POLL_FLOOR_MS): () => void {
+  let last = 0
+  return () => {
+    const now = Date.now()
+    if (now - last < floor) return
+    last = now
+    run()
+  }
+}
+/**
  * 后台活输出面的轮询间隔（毫秒）：只读输出面按秒拉一次快照（对照参考实现的 1s 轮询）。
  * 只在页签可见、且后台活还在运行时续拉（跑完的活不再变，停手）。
  */
@@ -820,8 +839,9 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
     }
     poll()
     const timer = window.setInterval(poll, POLL_MS)
-    // 宿主推帧（快照重算）就立刻拉一次：订阅回调只做「催一拍」，可见性仍由 poll 自己判。
-    const off = channel.subscribe(poll)
+    // 宿主推帧（快照重算）就拉一次，但压到最多 1 秒一拍：订阅回调只做「催一拍」，
+    // 可见性仍由 poll 自己判。
+    const off = channel.subscribe(subscribeNudge(poll))
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') poll()
     }
@@ -859,8 +879,8 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
     }
     poll()
     const timer = window.setInterval(poll, POLL_MS)
-    // 宿主一推帧（完成任务 / 认领 / 写进展）就立刻拉一次；5 秒轮询留作兜底。
-    const off = channel.subscribe(poll)
+    // 宿主一推帧（完成任务 / 认领 / 写进展）就拉一次，但压到最多 1 秒一拍；5 秒轮询留作兜底。
+    const off = channel.subscribe(subscribeNudge(poll))
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') poll()
     }

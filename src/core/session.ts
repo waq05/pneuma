@@ -14,7 +14,7 @@ import type { ChatContentPart, ChatMessage, ToolCall } from './llm.js'
 import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, ContextInjectionView, EffortLevel, GoalSnapshot, PlanHistoryItem, PlanView, SandboxMode, SystemPromptView, TodoItemView, ToolPresentationView } from '../contract.js'
 import { sameContextInjections } from '../contract.js'
 import { stripBaseline, type FileChangeSummary } from './tools.js'
-import { summarizeChange } from './tools/fs-tools.js'
+import { budgetTurnChanges, summarizeChange } from './tools/fs-tools.js'
 import { dropSessionMeta, patchSessionMeta, readSessionMeta } from './session-meta.js'
 import type { SessionMetaRecord } from './session-meta.js'
 import { acquireLock, withExclusiveLock, type FileLock } from './lockfile.js'
@@ -1067,7 +1067,9 @@ export class Session {
       const change = summarizeChange(path, baseline, current)
       if (change !== undefined) files.push(stripBaseline(change))
     }
-    return files
+    // 整轮再收一道预算：单文件 800 行的上限挡不住「50 个文件 × 800 行」，这一条才是
+    // 快照大小的硬顶（2026-12-02：单条 turnDiff 6.28MB，切会话要传一帧 6.9MB）。
+    return budgetTurnChanges(files)
   }
 
   /**
