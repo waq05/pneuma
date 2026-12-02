@@ -11311,9 +11311,19 @@ body.resizing iframe {
 
 /* 组头的文本柱：标题与实时详情**同一排**（一行 flex，2026-12-02 用户要求并列）。
    0.6.46 到 0.6.68 期间这里是 `flex-direction: column`，为了「直播思考一长，详情换行
-   后不把整行撑出会话」；改成一行之后这条约束由**详情自己**兜——它 `flex: 1 1 auto` +
-   `min-width: 0`，截断宽度 = 组头剩余宽度，右缘渐隐收口。标题 `flex: none` 不参与压缩，
-   所以「正在搜索代码」永远读得全，被牺牲的只是后面的详情。 */
+   后不把整行撑出会话」；改成一行之后这条约束由**详情自己**兜——它 `flex: 1 1 0` +
+   `min-width: 0`，基准归 0、剩余宽度全归它，截断宽度 = 组头剩余宽度，右缘渐隐收口。
+   标题按内容取宽（`flex: 0 1 auto`）、不主动让位，正常宽度下「正在搜索代码」读得全，
+   被牺牲的只是后面的详情。
+
+   2026-12-02 报障（用户截图：「正在分析」与「请求原因…」叠在一起）修正：
+   上面那句「标题永远读得全」只有**详情不抢宽**时才成立。详情原来写 `flex: 1 1 auto`，
+   它的 flex 基准是 max-content（直播详情一两百字 → 几千像素），于是这一行永远超宽、
+   永远要压缩，压缩按「基准长度」分摊，标题那一格（.step-fold-line，基准 = 标题宽度）
+   也分到一份，被从 48px 压到 16px；可格里的标题写着 `flex: none` 不跟着缩，
+   就画出格子 32px，而详情从格子的右缘起画——两段字当场叠在一起。
+   三处一起改：详情基准归 0（它不再逼整行压缩）、标题格成为裁剪边界、标题允许缩到
+   出省略号。任何一条被改回去，这条叠字都会复发，见 scripts/ui-step-head-overlap-test.mjs。 */
 .step-fold-text {
   align-items: center;
   display: flex;
@@ -11327,11 +11337,15 @@ body.resizing iframe {
 
 .step-fold-label {
   color: var(--dsc-text-secondary);
-  /* 标题不参与压缩：挤在一起时先牺牲后面的任务段，标题永远读得全 */
-  flex: none;
+  /* 标题默认按内容取宽、不主动让位（挤的时候先牺牲后面的详情）；但**允许**被压缩：
+     这里原本写 `flex: none`，等于「缩不了也挡不住」——父格被压窄时它会画出父格，
+     详情正好从父格右缘起画，两段字叠在一起（2026-12-02 报障）。
+     现在给它 min-width: 0，真挤到极限时它自己收进省略号，而不是压到详情头上。 */
+  flex: 0 1 auto;
   font-size: var(--proc-head-fs);
   /* nowrap + 溢出截断：与 .think-label 那两条同一个道理（见上面「竖排字」那段注释）——
      标题不许被压成一列字；侧栏收到极窄时标题自己收进省略号，也不许顶开柱。 */
+  min-width: 0;
   overflow: hidden;
   /* 跑动中的扫光是 ::after 绝对定位叠在字形上（见下面那条共用规则），要一个定位父级 */
   position: relative;
@@ -11341,12 +11355,15 @@ body.resizing iframe {
 
 /* 标题行：现在只装类别标题（2026-11-07 去掉了「· 具体任务」那半句）。
    留这一层而不是把标题直接放进 .step-fold-text：它是 flex 行，塞得下以后的标记，
-   也是 min-width: 0 的那一层（标题的省略号要靠它才生效）。 */
+   也是 min-width: 0 的那一层（标题的省略号要靠它才生效）。
+   2026-12-02 补 overflow: hidden：这一格是标题的**裁剪边界**——标题许可的最大宽度
+   就是它，超出部分必须裁掉，绝不允许画到后面的详情上（叠字报障的兜底）。 */
 .step-fold-line {
   align-items: center;
   display: flex;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .step-fold:hover .step-fold-label {
@@ -11357,12 +11374,14 @@ body.resizing iframe {
    主语，详情是补充（对照 .think-label 与 .think-summary-text 的分层）。恒用右缘渐隐收口、
    不用省略号：末尾几个字一直在变，省略号会一闪一闪（.think-summary[data-streaming]
    同款，ReasoningRow.module.css:65-72）。
-   `flex: 1 1 auto` + `min-width: 0` 是「一排并列」成立的关键：它抢剩余宽度、允许被压到
-   比内容窄，标题因此不被挤走（标题 `flex: none`）；不写这两条，长详情会把整行顶出会话。 */
+   `flex: 1 1 0` + `min-width: 0` 是「一排并列」成立的关键：基准写 0（不是 auto），
+   它的「想要的宽度」就不算 max-content——详情一两百字也不会逼整行进入压缩状态，
+   标题那一格因此保持按内容取宽；剩余宽度再由它吃掉，长了照旧右缘渐隐收口。
+   写成 `auto` 就会回到 2026-12-02 那条叠字报障（见 .step-fold-text 上面那段）。 */
 .step-fold-detail {
   color: var(--dsc-text-tertiary);
   display: block;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   font-size: var(--dsc-fs-ui);
   mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
   min-width: 0;
