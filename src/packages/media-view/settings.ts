@@ -36,9 +36,14 @@ export interface SettingsDeps {
 }
 
 /** 数字字段：区间与缺省由 `MEDIA_VIEW_RANGES` 给，设置页与配置归一不各写一套。 */
-function numberFieldOf(key: 'frameCount' | 'frameWidth', label: string, help: string): SettingsField {
+function numberFieldOf(
+  key: 'frameCount' | 'frameWidth',
+  label: string,
+  help: string,
+  advanced: boolean,
+): SettingsField {
   const range = MEDIA_VIEW_RANGES[key]
-  return { type: 'number', key, label, min: range.min, max: range.max, step: 1, help }
+  return { type: 'number', key, label, min: range.min, max: range.max, step: 1, help, advanced }
 }
 
 /**
@@ -59,8 +64,9 @@ export function buildMediaViewSection(deps: SettingsDeps): SettingsSectionSpec {
       help: t('field.ffmpegPath.help'),
       mono: true,
     },
-    numberFieldOf('frameCount', t('field.frameCount.label'), t('field.frameCount.help')),
-    numberFieldOf('frameWidth', t('field.frameWidth.label'), t('field.frameWidth.help')),
+    // 抽帧数量是主旋钮（留首屏）；帧宽默认值够用，收进「高级」。
+    numberFieldOf('frameCount', t('field.frameCount.label'), t('field.frameCount.help'), false),
+    numberFieldOf('frameWidth', t('field.frameWidth.label'), t('field.frameWidth.help'), true),
   ]
 
   const values = (): SettingsValues => {

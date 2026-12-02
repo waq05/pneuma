@@ -251,7 +251,7 @@ describe('分组的展开边界', () => {
     expect(first.querySelector('.icon-btn')?.getAttribute('aria-label')).toBe('配置 ext-0.js')
   })
 
-  test('实验与界面单元各自一个展开键：翻一段不拉开另一段', async () => {
+  test('插件与内置组件各自一个展开键：翻一段不拉开另一段；实验与功能插件同档', async () => {
     const rows = [
       builtin('tools-one'),
       ...Array.from({ length: 11 }, (_, index) => builtin(`exp-${String(index)}`, { experimental: true })),
@@ -263,9 +263,10 @@ describe('分组的展开边界', () => {
 
     const count = (prefix: string): number =>
       container.querySelectorAll(`.plugin-row[data-plugin^="${prefix}"]`).length
-    expect(count('exp-')).toBe(10)
+    // 插件档：tools-one + 11 个实验包同在一档，收起时画前 10 条（含 tools-one）。
+    expect(count('exp-')).toBe(9)
     expect(count('ui-')).toBe(10)
-    // 只有实验与界面单元两段超过 10 条（官方只有 1 条）。
+    // 只有插件与内置组件两段超过 10 条。
     expect(container.querySelectorAll('.plugin-more')).toHaveLength(2)
     // 没有外部插件时给空态卡。
     expect(textOf(container.querySelector('.empty-card'))).toContain('还没有外部插件')
@@ -434,7 +435,8 @@ describe('信任卡的边界', () => {
     const { container } = mount(harness)
     await flush()
 
-    expect(container.textContent).toContain('第三方界面插件')
+    // 第三方卡并进「自定义与第三方」那一段，不再单独一段。
+    expect(container.textContent).toContain('自定义与第三方')
     const card = container.querySelector('[data-trust="legacy-ui"]') as HTMLElement
     expect(card).not.toBeNull()
     expect(textOf(card)).toContain('已停用')
@@ -518,9 +520,9 @@ describe('详情页与配置表单', () => {
       custom: false,
       groups: [{ id: 'g1', title: '高级' }],
       fields: [
-        { type: 'info', label: '路径', text: 'C:/x', copyable: true },
+        { type: 'info', label: '路径', text: 'C:/x', copyable: true, alert: true },
         { type: 'select', key: 'mode', label: '模式', options: [{ value: 'a', label: '甲' }, { value: 'b', label: '乙' }] },
-        { type: 'switch', key: 'flag', label: '开关', group: 'g1' },
+        { type: 'switch', key: 'flag', label: '开关' },
         { type: 'text', key: 'name', label: '名称', placeholder: '写点什么' },
         { type: 'number', key: 'num', label: '数量', min: 0, max: 10, step: 1 },
         { type: 'button', action: 'do', label: '执行', style: 'ghost' },
@@ -541,7 +543,10 @@ describe('详情页与配置表单', () => {
     fireEvent.click(container.querySelector('.plugin-row[data-plugin="cfg"]') as HTMLElement)
     await flush()
     expect(container.querySelector('.plugin-detail')).not.toBeNull()
-    expect(textOf(container.querySelector('.plugin-detail-config'))).toContain('高级')
+    // 数字参数收进「高级」折叠；开关那类还在首屏（这里 checked 的那块也在 DOM 里，只是收起）。
+    expect(container.querySelector('.plugin-fold')?.textContent).toContain('高级')
+    expect(container.querySelector('.plugin-fold input[aria-label="数量"]')).not.toBeNull()
+    expect(container.querySelector('.plugin-fold [aria-label="开关"]')).toBeNull()
 
     // 下拉：打开浮层选「乙」。
     fireEvent.click(container.querySelector('[aria-label="模式"]') as HTMLElement)
@@ -577,7 +582,7 @@ describe('详情页与配置表单', () => {
     expect(textOf(container.querySelector('.settings-note'))).toContain('已复制')
 
     // 行内动作：runSettingAction 成功后回读值并重取分区（控件清单可能变）。
-    const actionButton = [...container.querySelectorAll('.setting-row.action button')][0] as HTMLElement
+    const actionButton = [...container.querySelectorAll('.plugin-action-row button')][0] as HTMLElement
     fireEvent.click(actionButton)
     await flush()
     expect(harness.calls).toContainEqual({ method: 'runSettingAction', args: ['sec', 'do'] })
@@ -677,7 +682,7 @@ describe('详情页与配置表单', () => {
     expect(textOf(second.container.querySelector('.settings-note.error'))).toContain('保存失败')
     expect(textOf(second.container.querySelector('.settings-note.error'))).toContain('磁盘满了')
 
-    fireEvent.click(second.container.querySelector('.setting-row.action button') as HTMLElement)
+    fireEvent.click(second.container.querySelector('.plugin-action-row button') as HTMLElement)
     await flush()
     expect(textOf(second.container.querySelector('.settings-note.error'))).toContain('操作失败')
     expect(textOf(second.container.querySelector('.settings-note.error'))).toContain('钩子坏了')

@@ -344,6 +344,7 @@ export const goalPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'defaultMaxRounds',
+        advanced: false,
         label: t('field.defaultMaxRounds.label'),
         min: 1,
         max: 256,
@@ -353,6 +354,7 @@ export const goalPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'extendRoundsBy',
+        advanced: false,
         label: t('field.extendRoundsBy.label'),
         min: 1,
         max: 64,

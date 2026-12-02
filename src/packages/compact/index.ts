@@ -467,6 +467,7 @@ export const compactPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'keepRecent',
+        advanced: false,
         label: t('field.keepRecent.label'),
         min: 5,
         max: 200,
@@ -476,6 +477,7 @@ export const compactPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'autoCompactPercent',
+        advanced: false,
         label: t('field.autoCompactPercent.label'),
         min: 50,
         max: 95,
@@ -503,6 +505,7 @@ export const compactPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'retainPercent',
+        advanced: false,
         label: t('field.retainPercent.label'),
         min: RETAIN_PERCENT_RANGE.min,
         max: RETAIN_PERCENT_RANGE.max,

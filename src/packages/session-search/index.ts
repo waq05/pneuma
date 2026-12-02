@@ -270,6 +270,7 @@ export const sessionSearchPlugin: Plugin.Object = {
         {
           type: 'number',
           key: 'defaultLimit',
+          advanced: false,
           label: t('field.defaultLimit.label'),
           min: bounds.defaultLimit.min,
           max: bounds.defaultLimit.max,

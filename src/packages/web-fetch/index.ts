@@ -142,6 +142,7 @@ export const webFetchPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'maxChars',
+        advanced: false,
         label: t('field.maxChars.label'),
         min: CHARS_RANGE.min,
         max: CHARS_RANGE.max,
@@ -151,6 +152,7 @@ export const webFetchPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'timeoutSec',
+        advanced: false,
         label: t('field.timeoutSec.label'),
         min: TIMEOUT_RANGE.min,
         max: TIMEOUT_RANGE.max,

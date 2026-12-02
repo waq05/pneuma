@@ -2698,8 +2698,8 @@ ${rules.map((rule, index) => `${index + 1}. ${rule}`).join('\n')}`
         label: t('field.allowDelegation.label'),
         help: t('field.allowDelegation.help'),
       },
-      { type: 'number', key: 'maxTeammates', label: t('field.maxTeammates.label'), min: 1, max: 8, step: 1, help: t('field.maxTeammates.help') },
-      { type: 'number', key: 'maxDepth', label: t('field.maxDepth.label'), min: 0, max: 2, step: 1, help: t('field.maxDepth.help') },
+      { type: 'number', key: 'maxTeammates', label: t('field.maxTeammates.label'), min: 1, max: 8, step: 1, help: t('field.maxTeammates.help'), advanced: false },
+      { type: 'number', key: 'maxDepth', label: t('field.maxDepth.label'), min: 0, max: 2, step: 1, help: t('field.maxDepth.help'), advanced: false },
       {
         type: 'switch',
         key: 'teamMode',
