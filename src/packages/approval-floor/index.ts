@@ -151,6 +151,7 @@ export const approvalFloorPlugin: Plugin.Object = {
           {
             type: 'number',
             key: 'maxCommandLength',
+            advanced: false,
             label: t('field.maxCommandLength.label'),
             min: FLOOR_LIMITS.maxCommandLength.min,
             max: FLOOR_LIMITS.maxCommandLength.max,
@@ -191,6 +192,8 @@ export const approvalFloorPlugin: Plugin.Object = {
             label: t('field.problems.label'),
             text: problems.join('；'),
             help: t('field.problems.help'),
+            // 插件详情页默认不画只读行；坏配置这条必须留。
+            alert: true,
           })
         }
         return list

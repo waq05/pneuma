@@ -2,17 +2,14 @@
  * 内置插件：插件中心（主区**独立整页**，对照旧桌面界面 `PluginsView.tsx`）。
  *
  * 形态对齐旧界面：侧栏「插件」入口把主区整页切成这一页（顶栏与正文一起让位，
- * 再点一次侧栏入口回对话页）。列表按**来源**分档，一行只属于一档：
+ * 再点一次侧栏入口回对话页）。列表按**来源**分三档（2026-12 从七档收成三档，
+ * 用户反馈「七段太碎」），一行只属于一档：
  *
  * | 组 | 判定 | 说明 |
  * |---|---|---|
- * | 自定义 | `source = external` | `~/.dsc/plugins/*.js` 与 profile 里装的组合包（用户自装） |
- * | 第三方界面插件 | 信任卡 | `~/.dsc/plugins/<目录名>/ui/client.js`，信任一次后才装载 |
- * | 组合包界面 | 信任卡 | profile 里 `pneuma.client.platform = pneuma` 的界面半 |
- * | 官方可开关 | `source = builtin` 且 `toggleable`，行 id 不带 `ui-` | 随包发布的功能插件 |
- * | 实验 | `source = builtin` 且 `toggleable` 且清单标了 `pneuma.experimental` | 能用但还粗糙的官方插件；照样可拨，只是单独一档 |
- * | 界面单元 | 同上，但行 id 带 `ui-` | 页面里的一块；21 个面板单独一档，免得把功能插件顶下去 |
- * | 运行内核 | `source = builtin` 且不可停 | 构成 Pneuma 本身，默认只露 10 行，其余折叠 |
+ * | 插件 | `source = builtin` 且 `toggleable`，行 id 不带 `ui-`（实验的也在这里） | 随包发布的功能插件；清单标了 `pneuma.experimental` 的在名字后贴「实验性」标 |
+ * | 自定义与第三方 | `source = external` + 两张信任卡 | `~/.dsc/plugins/*.js` 与 profile 里装的组合包；第三方目录 / 组合包界面各一张信任卡 |
+ * | 内置组件 | 行 id 带 `ui-` 的界面单元 + 不可停的运行内核 | 构成 Pneuma 本身，默认只露 10 行，其余折叠 |
  *
  * `source` 与 `toggleable` 都由宿主给（`pneuma.toggleable` 写在包的清单里），界面不自己猜。
  * 「实验」的判据是 `pneuma.experimental`，优先级高于界面单元的 `ui-` 前缀判据。
@@ -24,17 +21,21 @@
  * `setSettingValue` / `runSettingAction`），控件渲染是设置面板 `GenericFields` 的同构
  * 移植（插件 bundle 之间不能互相 import，这点重复是刻意的）。
  *
+ * 详情页只画三样：**问题提示**（带 `alert` 的只读行）、**操作**（一排小按钮）、
+ * **设置项**（开关 / 下拉 / 文本 / 记录表；数字默认收进「高级」折叠）。只读状态行
+ * 不进这一页——要看状态去设置面板或日志，见 `zoneOf`。
+ *
  * 数据走 `listPlugins` / `setPluginEnabled`（都在界面通道放行面上）。页头三颗钮
  * 与旧界面同构：刷新（重取清单）、重启内核（原生桥 `restartHost`；点击先弹确认框，
  * 说明正在跑的回合会被打断；浏览器里禁用并说明）、+ 添加插件（原生桥 `installPlugin`：
  * 系统文件选择器把 .js 复制进
  * `~/.dsc/plugins/`——供应链写入口走桥不走界面通道，浏览器里给一句诚实的说明）。
  *
- * 第四组「第三方界面插件」是**信任卡**（计划 §7 的桌面入口）：`~/.dsc/plugins/<目录名>/
- * {plugin.json, ui/client.js}` 这一类首次发现不装载，卡片把能力面（契约区间 / 载体 /
- * 界面通道白名单方法 + 原生桥）摊开让用户答一次；「确认信任」写 plugins.json 的
- * uiTrust 段，写口同样只在桌面窗口的原生桥（`setUiTrust`）；列状态走界面通道
- * `listUiTrust`（读），启停走 `setPluginEnabled`（键 `<目录名>/ui/client.js`）。
+ * 自定义与第三方里的**信任卡**：`~/.dsc/plugins/<目录名>/{plugin.json, ui/client.js}`
+ * 这一类首次发现不装载，卡片把能力面（契约区间 / 载体 / 界面通道白名单方法 + 原生桥）
+ * 摊开让用户答一次；「确认信任」写 plugins.json 的 uiTrust 段，写口同样只在桌面窗口的
+ * 原生桥（`setUiTrust`）；列状态走界面通道 `listUiTrust`（读），启停走
+ * `setPluginEnabled`（键 `<目录名>/ui/client.js`）。
  *
  * @module dsc-ui-shell/plugins/plugins
  */
@@ -85,8 +86,8 @@ const PAGE = 'plugins'
  */
 const GROUP_PREVIEW = 10
 
-/** 清单里的七段。展开状态一段一个键，翻一段不影响别的段。 */
-type PluginGroupKey = 'custom' | 'thirdParty' | 'packages' | 'experimental' | 'official' | 'uiUnits' | 'kernel'
+/** 清单里的三段。展开状态一段一个键，翻一段不影响别的段。 */
+type PluginGroupKey = 'plugins' | 'custom' | 'builtin'
 
 /** `listPlugins` 回来的形状（宿主契约 `PluginInfoView`）。 */
 interface PluginRow {
@@ -327,15 +328,15 @@ function PluginsView(): ReactNode {
   // 组合包装在哪个 profile：一行里已经有徽标，但组的标题上先说一句更有用——
   // 装了多个 profile 时，用户第一眼要确认的是「这一组属于哪一层」。
   const packageProfiles = [...new Set(packages.map((row) => row.profile).filter((v): v is string => v !== undefined))]
-  // 内置行再分三类：实验（清单标了 `pneuma.experimental`）、界面单元（行 id 带 `ui-` 前缀，
-  // 产物是页面里的一块）与功能插件。混在一组里，21 个面板会把 19 个功能插件顶到看不见的地方。
+  // 内置行按新三档归位：实验（清单标了 `pneuma.experimental`）与功能插件同档，界面单元
+  // （行 id 带 `ui-` 前缀，产物是页面里的一块）连同运行内核归「内置组件」。
   // 实验优先判：这些包也带 `ui-` 前缀时不该被界面单元那一档吃掉。
   const builtinToggleable = (rows ?? []).filter((row) => row.source === 'builtin' && row.toggleable)
-  const experimental = builtinToggleable.filter((row) => row.experimental === true)
-  const regular = builtinToggleable.filter((row) => row.experimental !== true)
-  const uiUnits = regular.filter((row) => row.file.startsWith('ui-'))
-  const official = regular.filter((row) => !row.file.startsWith('ui-'))
+  const plugins = builtinToggleable.filter((row) => row.experimental === true || !row.file.startsWith('ui-'))
+  const uiUnits = builtinToggleable.filter((row) => row.experimental !== true && row.file.startsWith('ui-'))
   const kernel = (rows ?? []).filter((row) => row.source === 'builtin' && !row.toggleable)
+  const builtin = [...uiUnits, ...kernel]
+  const extras = custom.length + thirdParty.length + packages.length
 
   /** 这一段展开着没有（一段一个键；没点过就是收起）。 */
   const isGroupOpen = (key: PluginGroupKey): boolean => openGroups[key] === true
@@ -347,13 +348,9 @@ function PluginsView(): ReactNode {
   function shownOf<T>(key: PluginGroupKey, list: readonly T[]): readonly T[] {
     return isGroupOpen(key) ? list : list.slice(0, GROUP_PREVIEW)
   }
+  const pluginsShown = shownOf('plugins', plugins)
   const customShown = shownOf('custom', custom)
-  const thirdPartyShown = shownOf('thirdParty', thirdParty)
-  const packagesShown = shownOf('packages', packages)
-  const experimentalShown = shownOf('experimental', experimental)
-  const officialShown = shownOf('official', official)
-  const uiUnitsShown = shownOf('uiUnits', uiUnits)
-  const kernelShown = shownOf('kernel', kernel)
+  const builtinShown = shownOf('builtin', builtin)
 
   // 插件被卸载/改名后 detail 找不到了，落回列表——详情态不用单独清理（旧界面同款）。
   if (detail !== null) {
@@ -409,9 +406,35 @@ function PluginsView(): ReactNode {
 
         {rows !== null ? (
           <>
+            {/* 第一档：插件（官方可开关）。实验的那几个混在这一档，名字后面贴「实验性」标——
+                原来是单独一档「实验」，用户嫌碎；对照 dsh 插件页也是同档加标签。 */}
             <div className="plugin-group-label">
-              <IconPuzzle size={13} /> {t('plugins.group.custom')} <span className="count">{custom.length}</span>
-              <span className="group-hint">{t('plugins.group.customHint')}</span>
+              <IconPuzzle size={13} /> {t('plugins.group.plugins')} <span className="count">{plugins.length}</span>
+              <span className="group-hint">{t('plugins.group.pluginsHint')}</span>
+            </div>
+            <div className="plugin-grid">
+              {pluginsShown.map((row) => (
+                <PluginCard key={row.file} row={row} onToggle={toggle} onOpen={setDetailFile} />
+              ))}
+            </div>
+            <GroupMore
+              count={plugins.length}
+              open={isGroupOpen('plugins')}
+              onToggle={() => {
+                toggleGroup('plugins')
+              }}
+            />
+
+            {/* 第二档：自定义与第三方。手装的外部包 + 两张信任卡（第三方目录 / 组合包界面）。
+                信任卡不折叠：它们是安全入口，藏起来只会让人找不到「我信任」。 */}
+            <div className="plugin-group-label">
+              <IconPuzzle size={13} /> {t('plugins.group.extras')} <span className="count">{extras}</span>
+              <span className="group-hint">
+                {packageProfiles.length === 0
+                  ? ''
+                  : t('plugins.group.profiles', { list: packageProfiles.join(t('plugins.common.listSep')) })}
+                {t('plugins.group.extrasHint')}
+              </span>
             </div>
             <div className="plugin-grid">
               {customShown.map((row) => (
@@ -425,6 +448,7 @@ function PluginsView(): ReactNode {
                 toggleGroup('custom')
               }}
             />
+            {/* 空态卡只讲「外部插件」：信任卡在别的目录里，混着有也照提示。 */}
             {custom.length === 0 && (
               <div className="empty-card compact">
                 <span className="empty-card-icon">
@@ -437,151 +461,56 @@ function PluginsView(): ReactNode {
               </div>
             )}
 
-            {thirdParty.length > 0 ? (
-              <>
-                <div className="plugin-group-label">
-                  <IconPuzzle size={13} /> {t('plugins.group.thirdParty')}{' '}
-                  <span className="count">{thirdParty.length}</span>
-                  <span className="group-hint">{t('plugins.group.thirdPartyHint')}</span>
-                </div>
-                {thirdPartyShown.map((row) => (
-                  <TrustCard
-                    key={row.name}
-                    row={row}
-                    open={trustOpen === row.name}
-                    busy={trustBusy && trustOpen === row.name}
-                    onOpen={() => {
-                      setTrustOpen(trustOpen === row.name ? null : row.name)
-                    }}
-                    onConfirm={() => {
-                      confirmTrust(row)
-                    }}
-                    onToggle={(next) => {
-                      toggleTrust(row, next)
-                    }}
-                  />
-                ))}
-                <GroupMore
-                  count={thirdParty.length}
-                  open={isGroupOpen('thirdParty')}
-                  onToggle={() => {
-                    toggleGroup('thirdParty')
-                  }}
-                />
-              </>
-            ) : null}
+            {thirdParty.map((row) => (
+              <TrustCard
+                key={row.name}
+                row={row}
+                open={trustOpen === row.name}
+                busy={trustBusy && trustOpen === row.name}
+                onOpen={() => {
+                  setTrustOpen(trustOpen === row.name ? null : row.name)
+                }}
+                onConfirm={() => {
+                  confirmTrust(row)
+                }}
+                onToggle={(next) => {
+                  toggleTrust(row, next)
+                }}
+              />
+            ))}
 
-            {packages.length > 0 ? (
-              <>
-                <div className="plugin-group-label">
-                  <IconPuzzle size={13} /> {t('plugins.group.packages')} <span className="count">{packages.length}</span>
-                  <span className="group-hint">
-                    {packageProfiles.length === 0
-                      ? ''
-                      : t('plugins.group.profiles', { list: packageProfiles.join(t('plugins.common.listSep')) })}
-                    {t('plugins.group.packagesHint')}
-                  </span>
-                </div>
-                {packagesShown.map((row) => (
-                  <TrustCard
-                    key={row.name}
-                    row={row}
-                    open={false}
-                    busy={false}
-                    onOpen={() => undefined}
-                    onConfirm={() => undefined}
-                    onToggle={(next) => {
-                      toggleTrust(row, next)
-                    }}
-                  />
-                ))}
-                <GroupMore
-                  count={packages.length}
-                  open={isGroupOpen('packages')}
-                  onToggle={() => {
-                    toggleGroup('packages')
-                  }}
-                />
-              </>
-            ) : null}
+            {packages.map((row) => (
+              <TrustCard
+                key={row.name}
+                row={row}
+                open={false}
+                busy={false}
+                onOpen={() => undefined}
+                onConfirm={() => undefined}
+                onToggle={(next) => {
+                  toggleTrust(row, next)
+                }}
+              />
+            ))}
+
             {/* 读失败要说出来：没有这一行，invoke 出错时这一组会「静默消失」。 */}
             {trustNote === '' ? null : <div className="plugins-empty">{trustNote}</div>}
 
+            {/* 第三档：内置组件（界面单元 + 运行内核）。这些是 Pneuma 本身，默认只露前 10 条。 */}
             <div className="plugin-group-label">
-              {t('plugins.group.official')} <span className="count">{official.length}</span>
-              <span className="group-hint">{t('plugins.group.officialHint')}</span>
+              {t('plugins.group.builtin')} <span className="count">{builtin.length}</span>
+              <span className="group-hint">{t('plugins.group.builtinHint')}</span>
             </div>
             <div className="plugin-grid">
-              {officialShown.map((row) => (
+              {builtinShown.map((row) => (
                 <PluginCard key={row.file} row={row} onToggle={toggle} onOpen={setDetailFile} />
               ))}
             </div>
             <GroupMore
-              count={official.length}
-              open={isGroupOpen('official')}
+              count={builtin.length}
+              open={isGroupOpen('builtin')}
               onToggle={() => {
-                toggleGroup('official')
-              }}
-            />
-
-            {/* 实验档：包清单标了 `pneuma.experimental` 的官方插件。没有就不画这一档，
-                免得用户对着一个空标题猜「实验是什么」。开关与详情页跟官方插件同款。 */}
-            {experimental.length > 0 ? (
-              <>
-                <div className="plugin-group-label">
-                  {t('plugins.group.experimental')} <span className="count">{experimental.length}</span>
-                  <span className="group-hint">{t('plugins.group.experimentalHint')}</span>
-                </div>
-                <div className="plugin-grid">
-                  {experimentalShown.map((row) => (
-                    <PluginCard key={row.file} row={row} onToggle={toggle} onOpen={setDetailFile} />
-                  ))}
-                </div>
-                <GroupMore
-                  count={experimental.length}
-                  open={isGroupOpen('experimental')}
-                  onToggle={() => {
-                    toggleGroup('experimental')
-                  }}
-                />
-              </>
-            ) : null}
-
-            {uiUnits.length > 0 ? (
-              <>
-                <div className="plugin-group-label">
-                  {t('plugins.group.uiUnits')} <span className="count">{uiUnits.length}</span>
-                  <span className="group-hint">{t('plugins.group.uiUnitsHint')}</span>
-                </div>
-                <div className="plugin-grid">
-                  {uiUnitsShown.map((row) => (
-                    <PluginCard key={row.file} row={row} onToggle={toggle} onOpen={setDetailFile} />
-                  ))}
-                </div>
-                <GroupMore
-                  count={uiUnits.length}
-                  open={isGroupOpen('uiUnits')}
-                  onToggle={() => {
-                    toggleGroup('uiUnits')
-                  }}
-                />
-              </>
-            ) : null}
-
-            <div className="plugin-group-label">
-              {t('plugins.group.kernel')} <span className="count">{kernel.length}</span>
-              <span className="group-hint">{t('plugins.group.kernelHint')}</span>
-            </div>
-            <div className="plugin-grid">
-              {kernelShown.map((row) => (
-                <PluginCard key={row.file} row={row} onToggle={toggle} onOpen={setDetailFile} />
-              ))}
-            </div>
-            <GroupMore
-              count={kernel.length}
-              open={isGroupOpen('kernel')}
-              onToggle={() => {
-                toggleGroup('kernel')
+                toggleGroup('builtin')
               }}
             />
           </>
@@ -648,6 +577,8 @@ function PluginCard({
       <div className="plugin-info">
         <div className="plugin-name">
           {row.name}
+          {/* 实验性：与官方插件同档列出，只在名字后面贴一枚标（对照 dsh 插件页的实验标签）。 */}
+          {row.experimental === true ? <span className="plugin-tag">{t('plugins.card.experimental')}</span> : null}
           {row.apiVersion !== undefined && <span className="plugin-apiver">API v{String(row.apiVersion)}</span>}
           {/* 组合包来源：让用户知道该去哪卸载（组合包不是单个文件，不能在这里停用）。 */}
           {row.bundle !== undefined && (
@@ -942,10 +873,10 @@ function PluginDetail({
 
   const sourceLabel =
     plugin.source === 'external'
-      ? t('plugins.group.custom')
+      ? t('plugins.source.external')
       : plugin.toggleable
         ? t('plugins.source.official')
-        : t('plugins.group.kernel')
+        : t('plugins.group.builtin')
   return (
     <div className="plugin-detail">
       <div className="plugin-detail-top">
@@ -1044,6 +975,25 @@ function matchesPattern(pattern: string, value: string): boolean {
 }
 
 /**
+ * 一个字段落在哪一区（插件详情页只画三样东西：问题提示、操作按钮、设置项）。
+ *
+ * - `primary`：开关 / 下拉 / 文本 / 记录表，以及明说 `advanced: false` 的数字；
+ * - `advanced`：数字默认进这里（超时、字节预算、重试次数这类内部参数），
+ *   标了 `advanced: true` 的其它控件也进这里；
+ * - `alert`：带 `alert` 的问题提示，留在首屏最上面；
+ * - `hidden`：按钮统一挪到「操作」行，其余 `info` / `fact` 只读行不画——
+ *   除此之外只读行进不了插件详情页，坏配置靠 `alert` 那一位兜住。
+ */
+function zoneOf(field: SettingsField): 'primary' | 'advanced' | 'alert' | 'hidden' {
+  if (field.type === 'button') return 'hidden'
+  if (field.type === 'info') return field.alert === true ? 'alert' : 'hidden'
+  if (field.type === 'fact') return 'hidden'
+  if (field.advanced === true) return 'advanced'
+  if (field.type === 'number' && field.advanced !== false) return 'advanced'
+  return 'primary'
+}
+
+/**
  * 声明式配置表单：设置面板 `GenericFields` 的同构移植（同一套 class 与提交时机：
  * 下拉/开关**选了就写**，文本框**失焦或回车才写**——避免边打字边写盘）。
  *
@@ -1051,6 +1001,10 @@ function matchesPattern(pattern: string, value: string): boolean {
  * 「跨插件组件」准备分发机制；两张表本来同源（宿主声明），控件就那几个，重复这一小段
  * 比新造一层分发便宜。回执走表单底部的行内说明（旧界面走全局 Toast，这里向设置面板
  * 的口径看齐）。
+ *
+ * 分区：`zoneOf` 把同一张声明表拆成三段——问题提示（首屏，仅 `alert`）、操作按钮
+ * （一行小按钮）、设置项（首屏）。内部参数收进「高级」折叠，默认收起；只读状态行
+ * 不进插件详情页（要看状态去设置面板 / 日志）。
  */
 function ConfigFields({ section, onAction }: { section: SettingsSectionView; onAction: () => void }): ReactNode {
   const channel = useHostChannel()
@@ -1463,25 +1417,66 @@ function ConfigFields({ section, onAction }: { section: SettingsSectionView; onA
     )
   }
 
+  /**
+   * 一组字段，组头按「与上一个同区字段不同组」插一行。
+   * 分区之后组头要在各自区内判，不能拿整张表的相邻项比——否则拆开后第一行会丢组头。
+   */
+  const blockOf = (fields: SettingsField[], idPrefix: string): ReactNode[] =>
+    fields.map((field, index) => {
+      const group = field.group
+      return (
+        <Fragment
+          key={`${idPrefix}-${field.type === 'info' ? String(index) : field.type === 'button' ? field.action : field.key}`}
+        >
+          {group !== undefined && group !== fields[index - 1]?.group ? (
+            <div className="settings-group-title">
+              {section.groups?.find((entry) => entry.id === group)?.title ?? group}
+            </div>
+          ) : null}
+          {render(field, index)}
+        </Fragment>
+      )
+    })
+
+  const alerts = section.fields.filter((field) => zoneOf(field) === 'alert')
+  const primary = section.fields.filter((field) => zoneOf(field) === 'primary')
+  const advanced = section.fields.filter((field) => zoneOf(field) === 'advanced')
+  const actions = section.fields.filter(
+    (field): field is Extract<SettingsField, { type: 'button' }> => field.type === 'button',
+  )
+
   return (
     <div className="settings-fields">
       {section.fields.length === 0 ? <div className="settings-empty">{t('plugins.detail.noSectionConfig')}</div> : null}
-      {section.fields.map((field, index) => {
-        const group = field.group
-        return (
-          <Fragment
-            key={field.type === 'info' ? `info-${String(index)}` : field.type === 'button' ? `btn-${field.action}` : field.key}
-          >
-            {/* 组头：字段声明了 group 且与上一个不同组时插一行。 */}
-            {group !== undefined && group !== section.fields[index - 1]?.group ? (
-              <div className="settings-group-title">
-                {section.groups?.find((entry) => entry.id === group)?.title ?? group}
-              </div>
-            ) : null}
-            {render(field, index)}
-          </Fragment>
-        )
-      })}
+      {blockOf(alerts, 'alert')}
+      {/* 按钮不跟设置混排：六颗「加规则 / 批准脚本」夹在开关之间，读起来像设置项。 */}
+      {actions.length > 0 ? (
+        <div className="plugin-action-row">
+          {actions.map((field) => (
+            <button
+              key={`act-${field.action}`}
+              type="button"
+              className={field.style === 'ghost' ? 'btn-ghost' : 'btn-primary'}
+              data-tip={field.help}
+              onClick={() => {
+                act(field.action)
+              }}
+            >
+              {field.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {blockOf(primary, 'p')}
+      {advanced.length > 0 ? (
+        <details className="plugin-fold">
+          <summary>
+            {t('plugins.detail.advanced')}
+            <span className="count">{advanced.length}</span>
+          </summary>
+          <div className="plugin-fold-body">{blockOf(advanced, 'a')}</div>
+        </details>
+      ) : null}
       {note === null ? null : <div className={`settings-note${note.tone === 'error' ? ' error' : ''}`}>{note.text}</div>}
     </div>
   )

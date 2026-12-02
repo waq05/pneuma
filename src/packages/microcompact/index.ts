@@ -274,6 +274,7 @@ export const microcompactPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'keepRecent',
+        advanced: false,
         label: t('field.keepRecent.label'),
         min: KEEP_RECENT_RANGE.min,
         max: KEEP_RECENT_RANGE.max,

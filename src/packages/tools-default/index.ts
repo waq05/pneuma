@@ -251,6 +251,7 @@ export const toolsDefaultPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'bashTimeoutMs',
+        advanced: false,
         label: t('field.bashTimeoutMs.label'),
         min: TIMEOUT_RANGE.min,
         max: TIMEOUT_RANGE.max,
@@ -278,6 +279,7 @@ export const toolsDefaultPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'readLineLimit',
+        advanced: false,
         label: t('field.readLineLimit.label'),
         min: LINE_RANGE.min,
         max: LINE_RANGE.max,

@@ -3701,6 +3701,60 @@ span.tc-web-link {
   font-weight: 400;
 }
 
+/* 实验性标：与 API 版本标同款外形，字色抬一档——「还没定型」比版本号更值得一眼看见。 */
+.plugin-tag {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: var(--dsc-r-block);
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-label);
+  font-weight: 400;
+}
+
+/* 插件详情页的「操作」行：按钮从设置项里拿出来，横排一行。 */
+.plugin-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 10px;
+}
+
+/* 「高级」折叠：数字参数与内部开关收在这里，默认不展开。 */
+.plugin-fold {
+  border-top: 1px solid var(--dsc-stroke-1);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+
+.plugin-fold > summary {
+  align-items: center;
+  color: var(--dsc-text-secondary);
+  cursor: pointer;
+  display: flex;
+  font-size: var(--dsc-fs-label);
+  gap: 8px;
+  padding: 4px 0;
+  user-select: none;
+}
+
+.plugin-fold > summary::-webkit-details-marker {
+  color: var(--dsc-text-quaternary);
+}
+
+.plugin-fold[open] > summary {
+  color: var(--dsc-text-primary);
+}
+
+.plugin-fold > summary .count {
+  color: var(--dsc-text-quaternary);
+  font-weight: 400;
+}
+
+.plugin-fold-body {
+  padding-top: 4px;
+}
+
 .plugin-desc.problem {
   color: var(--dsc-yellow);
 }

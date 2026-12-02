@@ -563,6 +563,7 @@ export const lspPlugin: Plugin.Object = {
           {
             type: 'number',
             key: 'idleSeconds',
+            advanced: false,
             label: t('field.idleSeconds.label'),
             min: IDLE_SECONDS_MIN,
             max: IDLE_SECONDS_MAX,
