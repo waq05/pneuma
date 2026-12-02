@@ -151,6 +151,9 @@ export function DiffHoverCard({
         </span>
       </div>
       <div className="hover-preview-diff">
+        {/* 整轮预算（`TURN_DIFF_LINE_LIMIT`）砍过的文件在这里明说：不提示的话，
+            悬停看到的那几行会被当成「这个文件就改了这么多」。 */}
+        {file.truncated === true ? <p className="diff-note">{t('transcript.tool.truncated')}</p> : null}
         <DiffRows hunks={file.hunks} path={file.path} />
       </div>
     </div>,

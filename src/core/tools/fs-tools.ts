@@ -7,7 +7,7 @@
  */
 import { promises as fs } from 'node:fs'
 import { basename, resolve } from 'node:path'
-import type { ToolEntry, ToolOutput } from '../tools.js'
+import type { FileChangeSummary, ToolEntry, ToolOutput } from '../tools.js'
 import { attachmentStore, isVisionImageMime, type AttachmentMeta } from '../attachments.js'
 import { bmpToPng } from '../image-codec.js'
 import { diffLines, type DiffHunk } from '../diff-text.js'
@@ -63,6 +63,60 @@ function imagePresentationOf(meta: AttachmentMeta): ToolOutput['presentation'] {
 
 /** 变更摘要里 diff 段最多保留多少行（超出砍尾并标 truncated，防一次整篇重写撑爆条目与日志）。 */
 const CHANGE_DIFF_LINE_LIMIT = 800
+
+/**
+ * 一整轮改动最多留多少行差异（跨文件合计）。2026-12-02 报障：一次编辑 50 个文件、单条
+ * `turnDiff` 条目 6.28MB，切会话要等一帧 6.9MB 的快照；{@link CHANGE_DIFF_LINE_LIMIT}
+ * 只管单文件，50 个文件照样能拼出几十万行。
+ *
+ * 预算怎么定：这条数据进的是轮尾的「文件已更改」卡（文件清单 + 悬停预览），不是审查面板
+ * 的唯一来源——超出预算的文件仍保留路径与增删行数，只丢掉差异段并标 `truncated`，
+ * 界面提示「只保留了一部分」。4000 行按平均 40～60 字节/行算约 200KB，比 6.28MB 小两个数量级。
+ */
+export const TURN_DIFF_LINE_LIMIT = 4000
+
+/**
+ * 按总行数预算裁剪一整轮的改动清单：从前往后累计，超出的文件丢掉差异段（保留路径与
+ * 增删计数）并标 `truncated`。
+ *
+ * 纯函数，便于把「整轮预算」与单文件的 {@link summarizeChange} 分开测。
+ *
+ * @param files - 已剥掉 baseline 的改动清单（顺序即界面列表顺序）
+ * @param limit - 总行数预算，缺省 {@link TURN_DIFF_LINE_LIMIT}
+ * @returns 新数组；没超预算的文件原样返回（引用不变）
+ */
+export function budgetTurnChanges(
+  files: readonly FileChangeSummary[],
+  limit = TURN_DIFF_LINE_LIMIT,
+): FileChangeSummary[] {
+  let left = limit
+  return files.map((file) => {
+    if (left <= 0) return { ...file, hunks: [], truncated: true }
+    const kept: DiffHunk[] = []
+    let used = 0
+    let cut = false
+    for (const hunk of file.hunks) {
+      const room = left - used
+      if (room <= 0) {
+        cut = true
+        break
+      }
+      const lines = hunk.lines.length <= room ? hunk.lines : hunk.lines.slice(0, room)
+      if (lines.length !== hunk.lines.length) {
+        kept.push({ ...hunk, lines })
+        used += lines.length
+        cut = true
+        break
+      }
+      kept.push(hunk)
+      used += lines.length
+    }
+    left -= used
+    // 一行都没砍：原样返回，跨帧比对的引用也就不会白换（帧管线按对象引用判「变了没有」）。
+    if (!cut) return file
+    return { ...file, hunks: kept, truncated: true }
+  })
+}
 
 /**
  * 把「改之前 / 改之后」的全文算成一份变更摘要（轮尾「文件已更改」卡的数据）。
