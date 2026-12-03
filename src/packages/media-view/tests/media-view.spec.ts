@@ -485,7 +485,12 @@ describe('清单与译本', () => {
       exports: Record<string, unknown>
     }
     expect(manifest.name).toBe('@pneuma/media-view')
-    expect(manifest.version).toBe('0.9.3')
+    // 版本跟产品号走：发版时 sync-versions 会把包版本推到根版本，这里直接读根对账，
+    // 不写死字面量（0.9.4 发版时这条钉着 0.9.3 让全量 test 红过一次）。
+    const rootVersion = (
+      JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8')) as { version: string }
+    ).version
+    expect(manifest.version).toBe(rootVersion)
     expect(manifest.pneuma).toMatchObject({
       order: 3787,
       resolution: 'overridable',
