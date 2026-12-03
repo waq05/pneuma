@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/ocr",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "把图片里的文字读成纯文本：视觉模型 / Windows 本地 / 阿里云读光三种引擎，可切可回落",
   "private": true,
   "type": "module",

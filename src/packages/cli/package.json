@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/cli",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "numa config、numa plugin 与 numa update 三个子命令的实现：在内核起来之前跑，不进启动图",
   "private": true,
   "type": "module",

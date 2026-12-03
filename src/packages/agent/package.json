@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/agent",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "ReAct 推理与工具调用循环",
   "private": true,
   "type": "module",

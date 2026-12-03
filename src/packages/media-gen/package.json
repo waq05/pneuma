@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/media-gen",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "配好生成服务后，模型能在会话里画图、生成视频；结果进附件仓库并以媒体卡显示，密钥只进凭据库",
   "private": true,
   "type": "module",

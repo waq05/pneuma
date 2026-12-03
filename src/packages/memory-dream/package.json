@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/memory-dream",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "空闲时在后台给长期记忆做一轮维护：回顾、纠正、抽象、补料",
   "private": true,
   "type": "module",

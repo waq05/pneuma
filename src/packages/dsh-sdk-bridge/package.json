@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/dsh-sdk-bridge",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "把 numa 变成能被 DeepSeek Harness SDK 驱动的 harness：stdio 上的 JSON-RPC 2.0，会话/回调/子代理通知齐全",
   "private": true,
   "type": "module",

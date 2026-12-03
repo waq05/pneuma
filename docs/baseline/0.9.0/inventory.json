@@ -932,112 +932,112 @@
     {
       "id": "actions",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "ask",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "browser",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "composer",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "files",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "layout",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "palette",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "plugins",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "preview",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "prompt",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "renderer",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "sessions",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "settings",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "skills",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "status",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "statusbar",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "superagent",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "tasks",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "team",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "terminal",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "trace",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "transcript",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     }
   ]
 }
