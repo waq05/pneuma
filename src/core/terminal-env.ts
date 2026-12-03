@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { dscPath } from './path-policy.js'
-import { resolvePluginConfig } from './plugin-registry.js'
+import { isPluginEnabled, resolvePluginConfig } from './plugin-registry.js'
 
 /** 可选的命令执行终端。`auto` = 跟平台默认（Windows PowerShell 5.1 / POSIX sh）。 */
 export type ShellChoice = 'auto' | 'powershell' | 'pwsh' | 'gitbash' | 'wsl' | 'sh'
@@ -428,6 +428,61 @@ export function readShellChoice(): ShellChoice {
   const choice = parseShellChoice(raw.bashShell)
   choiceCache = { at: Date.now(), choice }
   return choice
+}
+
+/** 沙箱插件的出厂档位：与 `packages/sandbox/policy.ts` 的缺省一致（workspace-write）。 */
+const SANDBOX_DEFAULT_MODE = 'workspace-write'
+
+/**
+ * 这台机器上，命令会不会被沙箱套进**低完整性**令牌里跑。
+ *
+ * 为什么判据要放在终端选择这一层（2026-12-02 报障：「bash 工具一直起不来」）：
+ * Windows 上的 MSYS2 系 shell（Git Bash）在初始化时必须往 `\BaseNamedObjects` 里建
+ * 自己的共享对象与信号管道；而沙箱把子进程令牌的完整性降到 Low 之后，这一步一律
+ * ACCESS_DENIED，进程以 `0xC0000142` 死掉，报 `couldn't create signal pipe, Win32 error 5`。
+ * 也就是说「沙箱开着」与「命令交给 Git Bash」是不能共存的组合，必须在**选执行器**这一层
+ * 就避开，而不是等 spawn 出来再解释一堆十六进制。
+ *
+ * 判据只看 `plugins.json`：插件停用 = 没人包命令；档位 `danger-full-access` = 不设围栏。
+ * 后端可用与否不在这里判：受限令牌后端降级成策略围栏时，走 PowerShell 同样能跑，
+ * 所以这里只管「会不会被包」，不管「包得成不成」。
+ */
+export function sandboxWrapsCommands(): boolean {
+  if (!isWin) return false
+  // 插件没记条目时按元数据的默认值算（isPluginEnabled 负责这条），停用了就是没人包命令。
+  if (!isPluginEnabled('sandbox')) return false
+  const raw = resolvePluginConfig('sandbox')
+  const mode = typeof raw['mode'] === 'string' ? raw['mode'] : SANDBOX_DEFAULT_MODE
+  return mode !== 'danger-full-access'
+}
+
+/** 这个选择是不是 MSYS2 家族（Windows 上在低完整性令牌里起不来）。 */
+export function isMsysShell(choice: ShellChoice): boolean {
+  return choice === 'gitbash' || choice === 'sh'
+}
+
+/**
+ * 命令**实际**该交给谁跑：配置里选的那个，除非它和沙箱撞车。
+ *
+ * 撞车时换成 Windows PowerShell 5.1：它是这台机器上唯一保证存在、又能在 Low 完整性下
+ * 起来的命令执行器。为什么不是 pwsh——`pwsh.exe` 不一定装，一旦没装就是「换了个执行器
+ * 反而彻底跑不了」，而 5.1 在系统目录里恒在。
+ *
+ * @param choice - 配置里选的那个（缺省现读，方便调用方一次算完反复用）
+ * @returns 真正要 spawn 的那个终端
+ */
+export function executorShellChoice(choice: ShellChoice = readShellChoice()): ShellChoice {
+  if (!isMsysShell(choice)) return choice
+  return sandboxWrapsCommands() ? 'powershell' : choice
+}
+
+/**
+ * 执行器被换掉时给用户看的一句话；没换给 `null`（设置页据此决定画不画那条提示）。
+ */
+export function executorShellNote(choice: ShellChoice = readShellChoice()): string | null {
+  if (!isMsysShell(choice) || !sandboxWrapsCommands()) return null
+  return '沙箱开着，Git Bash 在低完整性令牌里起不来（MSYS2 建不了命名对象），命令改走 Windows PowerShell 5.1。'
+    + '要用回 Git Bash：把沙箱档位切到 danger-full-access。'
 }
 
 /**

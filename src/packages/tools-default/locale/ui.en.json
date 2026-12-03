@@ -18,6 +18,7 @@
   "field.bashShell.option.missing": "{shell} (not available now; falls back to the platform default)",
   "field.detected.label": "Detected",
   "field.detected.currentValue": "Current: {shell}",
+  "field.sandboxShell.label": "Actual executor",
   "field.redetect.label": "Detect again",
   "field.redetect.help": "Click after installing PowerShell 7 / Git / WSL; no restart needed.",
   "save.unknownShell": "Unknown terminal: {shell}",

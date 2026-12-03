@@ -17727,3 +17727,53 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 - 手机端证据仍是 390×844 的 CDP 设备模拟，不是真机。
 - 没推远端、没合 `main`、没打 tag，版本号仍是 0.9.3。
 - `docs/development.md` 第 2 节那张目录表是旧快照（写着 `src/packages/` 56 个包、`desktop/shots/` 70 个 `.mjs`，实际 84 / 117），不是这批造成的，本批没动它。
+
+## 2026-12-02：沙箱档位下 Git Bash 起不来（bash 工具全挂）
+
+**报障**：界面里每一条 bash 命令都返回 `退出码 3221225794`，正文是
+`[main] bash (...): *** fatal error - couldn't create signal pipe, Win32 error 5`，
+偶尔换成 `NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-...): 0xC0000022`。
+同一个会话里 `terminal` 工具却跑得通。
+
+**真因**：`0xC0000142` 是 DLL 初始化失败、`0xC0000022` 是拒绝访问。Git Bash 的 MSYS2 运行时
+启动时必须往系统命名空间 `\BaseNamedObjects` 里建自己的共享对象与信号管道，而 Windows 沙箱
+无条件把子进程令牌的完整性降到 Low（`packages/sandbox/win/token.ts:214-218`），Low 进程在中等
+完整性标签的 `\BaseNamedObjects` 里建对象一律被拒 —— 所以「沙箱开着」与「命令交给 Git Bash」
+这对组合从来就跑不了，跟装没装 Git、选没选对都无关。`terminal` 能用，是因为
+`packages/tools-default/bash.ts` 的 `spawnTerminalShell` 不经沙箱。
+
+**修法**：把「执行器」与「配置里选的那个」分开，撞车时换 PowerShell，并且**工具说明跟着换**
+（说明不换，模型照 Git Bash 写 `ls -la`，换来的 PowerShell 一句都读不懂，比报错更难查）。
+
+- `core/terminal-env.ts`：新增 `sandboxWrapsCommands()`（只看 plugins.json：插件停用 / 档位
+  `danger-full-access` 就不算包命令）、`executorShellChoice()`、`executorShellNote()`。
+- `packages/tools-default/bash.ts`：注册说明与 `runShell` 都改读 `executorShellChoice()`。
+- `packages/tools-default/index.ts`：设置页在换过执行器时多画一条 alert 行（「实际执行器」），
+  说明为什么不是 Git Bash、怎么换回去。
+
+**为什么不是 pwsh**：`pwsh.exe` 不一定装，一旦没装就是「换了个执行器反而彻底跑不了」；
+`powershell.exe` 在系统目录里恒在，且 Windows 上的 UTF-8 兜底（`PS_UTF8_PROLOGUE`）本来就为它写。
+
+**验证**：`pnpm run build` 绿；`pnpm run typecheck` / `typecheck:spec` 各退出 0；
+`pnpm run check:plugin` 五条断言全过、退出 0；`vitest run src/packages/tools-default` 15 个文件
+175 passed / 1 skipped；新增两份 spec（`core/terminal-env-sandbox.spec.ts` 5 条、
+`tools-default/tests/sandbox-shell.spec.ts` 2 条）钉「换不换 / 什么档位不换 / 说明跟不跟着换」。
+拿真实配置（`bashShell=gitbash` + 沙箱 workspace-write）跑 `lib/` 里的产物：
+`实际执行器=powershell`、`工具说明首句=执行 PowerShell 命令`。
+
+**顺手**：`desktop/shots/_diag-blank.mjs` —— 「思考中底部一大片空白」的现场抓取器（连调试端口，
+量 `.chat` 几何、`.chat-inner` 的 margin-top、页脚到输入框的距离，并列出所有「带内联高度 /
+透明 / hidden」的元素）。这条 bug 只在瞬时状态里出现，不装记录器抓不到。
+
+**中途又抓出一条不一致**：环境快照（`packages/session-core/prompt.ts:305` 的 `platformLine`）
+写的是「平台：Windows（bash 工具跑的是 Git Bash 5.3.15）」。执行器换了、提示词没换，
+模型照样会照 Git Bash 写——和「说明没换」是同一类错。已改成 `executorShellChoice()`。
+
+**诚实边界**：没能在打包产物里跑通一条真 bash 命令。探针新建的会话 cwd 落到整个用户目录
+（`C:\Users\waq`），首次命令触发沙箱的 ACL 授权 + git 扫描，宿主单核跑满、三分钟不回；
+把 `bashShell` 换成 `pwsh`（此时我的改动是空操作）复现同样的跑满——**是既有行为，不是这批引入的**。
+依据仍是 token.ts 的设计注释（只有 Untrusted 会起不来 pwsh，所以档位才选 Low）与本机实测
+（Low 完整性 shell 下 pwsh 跑 `node` / `git` / `pnpm` 正常）。`desktop/dist/win-unpacked`
+已于 18:41 用 `pnpm --dir desktop dist:dir` 重打（EXIT=0），产物里的 `terminal-env.js` /
+`bash.js` / `prompt.js` 都带新逻辑，拿真实配置读产物得到 `执行器=powershell`。
+

@@ -18,6 +18,7 @@
   "field.bashShell.option.missing": "{shell}（当前不可用，实际回落平台默认）",
   "field.detected.label": "检测结果",
   "field.detected.currentValue": "当前：{shell}",
+  "field.sandboxShell.label": "实际执行器",
   "field.redetect.label": "重新检测",
   "field.redetect.help": "刚装完 PowerShell 7 / Git / WSL 时点一下，不用重启。",
   "save.unknownShell": "不认识的终端：{shell}",

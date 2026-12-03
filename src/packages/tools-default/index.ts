@@ -20,6 +20,7 @@ import type { BackgroundWorksService, SettingsSectionSpec } from '@pneuma/runtim
 import { clampInt as clamp } from '@pneuma/runtime/core/clamp.js'
 import {
   detectShells,
+  executorShellNote,
   forgetShellDetection,
   parseShellChoice,
   readShellChoice,
@@ -356,6 +357,10 @@ export const toolsDefaultPlugin: Plugin.Object = {
         const summary = detected.map((item) => `${markOf(item)}\u00A0${item.label}`).join('　')
         const hit = detected.find((item) => item.value === current)
         const currentText = t('field.detected.currentValue', { shell: hit === undefined ? current : hit.label })
+        // 选的是 Git Bash、而沙箱又在包命令时，实际执行器已经换成 PowerShell 了
+        // （core/terminal-env.ts 的 executorShellChoice）。不写这一行，用户看到的是
+        // 「当前：Git Bash」，实际一条 bash 命令都起不来——2026-12-02 报障就是这个形状。
+        const overridden = executorShellNote()
         return [
           {
             type: 'select',
@@ -365,6 +370,16 @@ export const toolsDefaultPlugin: Plugin.Object = {
             help: t('field.bashShell.help'),
           },
           { type: 'info', label: t('field.detected.label'), text: currentText, help: summary },
+          ...(overridden === null
+            ? []
+            : [
+                {
+                  type: 'info' as const,
+                  label: t('field.sandboxShell.label'),
+                  text: overridden,
+                  alert: true,
+                },
+              ]),
           {
             type: 'button',
             action: 'redetect',
