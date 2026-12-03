@@ -4,6 +4,7 @@
   "card.plan": "计划审阅卡",
   "card.ask": "提问卡",
   "card.crash": "{label}渲染失败：{error}",
+  "card.stale": "这张卡宿主那边已经处理过了，界面还挂着旧帧——正在重新拉取",
   "risk.low": "低风险",
   "risk.medium": "中风险",
   "risk.high": "高风险",

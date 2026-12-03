@@ -7,7 +7,7 @@
  *
  * @module dsc-ui-prompt/ui/prompt-cards.spec
  */
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import type { ComponentType } from 'react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
@@ -76,10 +76,13 @@ const QUESTION = {
 interface Harness {
   channel: HostChannel
   calls: Array<{ method: string; args: unknown[] }>
+  /** 主动重开数据通道的次数（幽灵卡兜底会调一次）。 */
+  reconnects: number
 }
 
 function harnessOf(surfaces: Record<string, unknown>, options: { rejectAnswer?: boolean } = {}): Harness {
   const calls: Array<{ method: string; args: unknown[] }> = []
+  let reconnects = 0
   const snapshot = {
     sessions: [],
     status: { cwd: 'C:/repo', turnState: 'idle' },
@@ -99,10 +102,18 @@ function harnessOf(surfaces: Record<string, unknown>, options: { rejectAnswer?: 
       if (options.rejectAnswer === true) return Promise.reject(new Error('宿主没接上')) as Promise<T>
       return Promise.resolve({ ok: true }) as Promise<T>
     }) as HostChannel['invoke'],
-    reconnect: () => undefined,
+    reconnect: () => {
+      reconnects += 1
+    },
     close: () => undefined,
   }
-  return { channel, calls }
+  return {
+    channel,
+    calls,
+    get reconnects(): number {
+      return reconnects
+    },
+  }
 }
 
 const mount = (harness: Harness): ReturnType<typeof render> =>
@@ -204,6 +215,30 @@ describe('审批卡', () => {
     await flush()
     expect(textOf(container.querySelector('.shell-composer-fault'))).toContain('宿主没接上')
     expect((container.querySelector('.approval-actions button') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  test('交上去但卡片没消失（界面帧落后）：到点放开按钮、说清原因并重开数据通道', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = harnessOf({ pendingApproval: approval() })
+      const { container } = mount(harness)
+      await flush()
+      fireEvent.click(container.querySelector('.approval-actions button') as HTMLElement)
+      await flush()
+      // 宿主回了 ok，但快照里这张卡还在（幽灵卡）：提交期间按钮该是锁着的
+      expect(harness.reconnects).toBe(0)
+      expect((container.querySelector('.approval-actions button') as HTMLButtonElement).disabled).toBe(true)
+
+      await act(async () => {
+        vi.advanceTimersByTime(1500)
+      })
+      // 宽限到了卡还在：放开按钮、说明原因、拉一帧全量把旧卡刷掉
+      expect(harness.reconnects).toBe(1)
+      expect(textOf(container.querySelector('.shell-composer-fault'))).toContain('已经处理过了')
+      expect((container.querySelector('.approval-actions button') as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('差异预览：有 diff 时不重复参数行；展开后逐行显示增删；错位/回退各有提示', async () => {

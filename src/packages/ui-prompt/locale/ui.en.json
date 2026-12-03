@@ -4,6 +4,7 @@
   "card.plan": "Plan review card",
   "card.ask": "Question card",
   "card.crash": "{label} failed to render: {error}",
+  "card.stale": "The host already handled this card and the UI was showing a stale frame — reloading",
   "risk.low": "Low risk",
   "risk.medium": "Medium risk",
   "risk.high": "High risk",
