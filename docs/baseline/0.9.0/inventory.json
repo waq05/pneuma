@@ -209,12 +209,39 @@
       "bundle": null
     },
     {
+      "file": "media-gen",
+      "name": "图像 / 视频生成",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "media-gen",
+      "bundle": null
+    },
+    {
+      "file": "media-view",
+      "name": "媒体显示",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "media-view",
+      "bundle": null
+    },
+    {
       "file": "memory",
       "name": "长期记忆",
       "enabled": true,
       "toggleable": false,
       "source": "builtin",
       "settingsSection": "memory",
+      "bundle": null
+    },
+    {
+      "file": "memory-dream",
+      "name": "做梦器",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
       "bundle": null
     },
     {
@@ -233,6 +260,15 @@
       "toggleable": false,
       "source": "builtin",
       "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "ocr",
+      "name": "OCR 识图",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "ocr",
       "bundle": null
     },
     {
@@ -790,6 +826,12 @@
       "builtin": true
     },
     {
+      "id": "media-view",
+      "title": "媒体显示",
+      "order": 14,
+      "builtin": true
+    },
+    {
       "id": "memory",
       "title": "长期记忆",
       "order": 35,
@@ -890,112 +932,112 @@
     {
       "id": "actions",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "ask",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "browser",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "composer",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "files",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "layout",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "palette",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "plugins",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "preview",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "prompt",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "renderer",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "sessions",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "settings",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "skills",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "status",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "statusbar",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "superagent",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "tasks",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "team",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "terminal",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "trace",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     },
     {
       "id": "transcript",
       "platform": "web",
-      "api": "^0.9.3"
+      "api": "^0.9.4"
     }
   ]
 }

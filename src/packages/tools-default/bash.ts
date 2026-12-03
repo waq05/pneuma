@@ -14,7 +14,7 @@ import type { ToolEntry } from '../../core/tools.js'
 import { classifyCommand } from '../../core/command-policy.js'
 import { redact, scrubChildEnv } from '../../core/secrets.js'
 import { wrapUntrusted } from '../../core/untrusted.js'
-import { readShellChoice, resolveShellExecutable, shellLabel, wslDistroName, type ShellChoice } from '../../core/terminal-env.js'
+import { executorShellChoice, readShellChoice, resolveShellExecutable, shellLabel, wslDistroName, type ShellChoice } from '../../core/terminal-env.js'
 import { finishCommand, planCommand, type SpawnPlan } from '../../core/tools/command-runner.js'
 import { sandboxPermissionProperties } from '../../core/tools/sandbox-args.js'
 import type { JobsService, JobView } from '@pneuma/runtime/services/types.js'
@@ -424,7 +424,10 @@ async function runShell(
   tty?: { cols?: number; rows?: number },
 ): Promise<string> {
   const { env } = scrubChildEnv(process.env)
-  const base: SpawnPlan = shellPlan(readShellChoice(), command, cwd, env)
+  // 执行器取「实际能跑的那个」：沙箱档位下 Git Bash 会换成 PowerShell（见
+  // core/terminal-env.ts 的 executorShellChoice）。说明与执行必须同源，否则模型按
+  // Git Bash 写命令、实际交给 PowerShell，两条路都白跑。
+  const base: SpawnPlan = shellPlan(executorShellChoice(), command, cwd, env)
   if (tty !== undefined) {
     base.tty = true
     if (tty.cols !== undefined) base.cols = tty.cols
@@ -514,7 +517,9 @@ export function createBashTool(
   background?: { launch(command: string, cwd: string, owner?: string): string },
 ): ToolEntry {
   // 说明里的终端名在**注册时**定（默认终端改了会重注册，见 tools-default 的 syncTools）。
-  const choice = readShellChoice()
+  // 用**实际执行器**而不是配置值：沙箱档位下 Git Bash 起不来，会换成 PowerShell，
+  // 说明必须跟着换——否则模型照着「Git Bash」写 POSIX，换来的执行器一条都读不懂。
+  const choice = executorShellChoice()
   const noun = shellNoun(choice)
   const powershell = noun === 'PowerShell'
   return {

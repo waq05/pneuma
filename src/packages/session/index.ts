@@ -164,8 +164,11 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
 
       // ── 会话库操作（归档 / 恢复 / 删除 / 改名 / 置顶 / 分叉） ──────────────
       async archive(paths) {
-        const blocked = paths.filter((path) => path === session.filePath)
-        if (blocked.length > 0) return { ok: false, error: '当前打开的会话不能归档，先切到别的会话' }
+        // 当前打开的会话**也**能归档：循环里遇到它就先切走（新建一条空会话）再挪文件。
+        // 以前这两行是整批拒绝（paths 里一含当前会话就直接 ok:false），而「删除工作区」
+        // 拿的正是整组会话——组里常常含着用户正在看的那条，于是整批一个都没归档，
+        // 界面却只管 invoke 不抛异常就弹「工作区已删除」（2026-12-02 报障）。
+        // （没有任何前置拦截：逐条归档，切不走的当前会话在循环里如实记一条失败。）
         const agent = ctx.get('agent')
         const done: string[] = []
         const failed: string[] = []
@@ -178,6 +181,18 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
             // 常驻 agent 先收摊再挪文件（对齐 dsh 的 stopActivity）：后台在跑的会话
             // 握着打开的写流，直接 rename 是原生 EPERM，整批跟着炸。
             await agent?.stop(path)
+            // 正在看的那条：先切走（open 不传 filePath = 新建一条空会话），把写租约
+            // 还回来，再挪文件。切不走就不动文件，如实记一条失败。
+            if (path === session.filePath) {
+              // 旧实例的写流还开在这个文件上：Windows 上 rename 一个开着句柄的文件是原生
+              // EPERM，所以先关掉它（顺带还租约），再切到新会话。
+              session.close()
+              await service.open(undefined, startupCwd)
+              if (path === session.filePath) {
+                failed.push(`${basename(path)}（当前会话没能切走，先点开别的会话再归档）`)
+                continue
+              }
+            }
             archiveSession(path)
             done.push(path)
           } catch (error) {
@@ -391,6 +406,7 @@ function toSummary(item: SessionListItem, archivedAt?: number): SessionSummary {
     cwd: item.cwd,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
+    ...(item.lastTurnAt === undefined ? {} : { lastTurnAt: item.lastTurnAt }),
     ...(item.title !== undefined ? { title: item.title } : {}),
     ...(item.pinnedAt !== undefined ? { pinnedAt: item.pinnedAt } : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {}),

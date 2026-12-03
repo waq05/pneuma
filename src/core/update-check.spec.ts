@@ -360,3 +360,81 @@ describe('⑤ 偏好：updateCheck 的读档归一', () => {
     expect((JSON.parse(readFileSync(file, 'utf8')) as { updateCheck?: string }).updateCheck).toBe('daily')
   })
 })
+
+describe('⑥ npm registry：`numa update` 装包那一侧的口径', () => {
+  const npmrc = join(home.home, '.npmrc-probe')
+
+  test('resolveNpmRegistry：环境变量优先，去掉尾斜杠', () => {
+    expect(update.resolveNpmRegistry({ NPM_CONFIG_REGISTRY: 'https://mirror.test/npm/' } as NodeJS.ProcessEnv, npmrc)).toBe(
+      'https://mirror.test/npm',
+    )
+    expect(update.resolveNpmRegistry({ npm_config_registry: 'https://lower.test' } as NodeJS.ProcessEnv, npmrc)).toBe(
+      'https://lower.test',
+    )
+  })
+
+  test('resolveNpmRegistry：环境变量是空串时照样读 ~/.npmrc', () => {
+    writeFileSync(npmrc, 'registry=https://fromrc.test/\n')
+    expect(update.resolveNpmRegistry({ NPM_CONFIG_REGISTRY: '  ' } as NodeJS.ProcessEnv, npmrc)).toBe('https://fromrc.test')
+  })
+
+  test('resolveNpmRegistry：没有 ~/.npmrc 回落官方源', () => {
+    expect(update.resolveNpmRegistry({} as NodeJS.ProcessEnv, join(home.home, 'no-such-npmrc'))).toBe(
+      update.DEFAULT_NPM_REGISTRY,
+    )
+  })
+
+  test('fetchRegistryLatest：请求形状是 `<源>/@scope%2fname/latest`，回包取 version', async () => {
+    const stub = stubFetch(() => jsonResponse({ version: '1.2.3' }))
+    try {
+      const result = await update.fetchRegistryLatest('@waq666/pneuma', 'https://registry.test/')
+      expect(result).toEqual({ ok: true, version: '1.2.3' })
+      expect(stub.calls[0]?.url).toBe('https://registry.test/@waq666%2fpneuma/latest')
+      expect(stub.calls[0]?.headers['accept']).toBe('application/json')
+      expect(stub.calls[0]?.headers['user-agent']).toBeTruthy()
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('fetchRegistryLatest：404 说清包不在源上', async () => {
+    const stub = stubFetch(() => jsonResponse({}, 404))
+    try {
+      const result = await update.fetchRegistryLatest('@waq666/pneuma', 'https://registry.test')
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error).toContain('404')
+    } finally {
+      stub.restore()
+    }
+  })
+
+  test('fetchRegistryLatest：连不上 / 非 JSON / 缺 version 都给出人话', async () => {
+    const down = stubFetch(() => {
+      throw new Error('ECONNREFUSED')
+    })
+    try {
+      const result = await update.fetchRegistryLatest('@waq666/pneuma', 'https://registry.test')
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error).toContain('连不上 registry')
+    } finally {
+      down.restore()
+    }
+    const badBody = stubFetch(() => ({ ok: true, status: 200, json: () => Promise.reject(new Error('bad json')) }))
+    try {
+      const result = await update.fetchRegistryLatest('@waq666/pneuma', 'https://registry.test')
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error).toContain('不是 JSON')
+    } finally {
+      badBody.restore()
+    }
+    const noVersion = stubFetch(() => jsonResponse({ name: 'x' }))
+    try {
+      const result = await update.fetchRegistryLatest('@waq666/pneuma', 'https://registry.test')
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error).toContain('没有 version')
+    } finally {
+      noVersion.restore()
+    }
+  })
+})

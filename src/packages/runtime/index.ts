@@ -697,7 +697,7 @@ export const runtimePlugin: Plugin.Object = {
         const notice =
           patch.sessionSort !== undefined
             ? patch.sessionSort === 'recent'
-              ? '会话改为按最近更新排序（置顶的仍排最前）'
+              ? '会话改为按最近一轮对话的开始时间排序（置顶的仍排最前）'
               : patch.sessionSort === 'created'
                 ? '会话改为按创建时间排序（置顶的仍排最前）'
                 : '会话改为手动排序：工作区按拖动顺序，没拖过就活动区置顶'

@@ -1,5 +1,6 @@
 /**
- * read_image 工具卡的判据与回执解析（ui 层）。
+ * 图片工具卡的判据与回执解析（ui 层）。两个入口共用这张卡：极简档的 `read_image`，以及标准档
+ * 读到图片的 `read`（后者要带着结果原文一起判，见 `read-image-model.ts` 的文件头）。
  *
  * 来源：`scripts/ui-tool-read-image-test.mjs` 第 [1][2][2b] 段（判据、回执解析、回执 → 状态）
  * 与第 [4] 段的字典键。`read-image-model.ts` 零 import，直接 import 跑的就是产品代码。
@@ -13,7 +14,10 @@ import en from '../../locale/ui.en.json'
 import zh from '../../locale/ui.zh.json'
 import { readImageCallOf, readImageFactsOf, stateOfRead } from './read-image-model.js'
 
-// ── 判据：名字是 read_image 且参数里有非空路径（path 与 file_path 都认） ──────
+// ── 判据：名字是 read_image / read 且参数里有非空路径（path 与 file_path 都认） ──
+
+/** 宿主读到图片时回的整句（`fs-tools.ts:111` 与 `image-tool.ts:58` 逐字相同）。 */
+const IMAGE_RECEIPT = '已加载图片 D:\\work\\shot.png（image/png，12345 字节），图在附件里。'
 
 test('read_image + path → 一张图片卡', () => {
   expect(readImageCallOf('read_image', '{"path":"shot.png"}')).toEqual({ path: 'shot.png' })
@@ -25,16 +29,50 @@ test('read_image + file_path（dsh 那边的参数名）→ 也是一张图片�
   })
 })
 
+test('read（标准档）+ 图片回执 → 也是这张卡（这是本次修的那条路）', () => {
+  expect(readImageCallOf('read', '{"path":"shot.png"}', IMAGE_RECEIPT)).toEqual({ path: 'shot.png' })
+})
+
+test('read + 文本结果 → 不是这张卡（否则每次读文本都画一张空图卡）', () => {
+  expect(readImageCallOf('read', '{"path":"sample.txt"}', 'D:\\work\\sample.txt\n1\t第一行')).toBeNull()
+})
+
+test('read + 报错散文 → 不是这张卡（超限 / 不是图片 / 路径被拦都回落普通 read 卡）', () => {
+  expect(readImageCallOf('read', '{"path":"huge.png"}', '这张图有 7MB，超过 6MB 上限；先压缩或缩小再看')).toBeNull()
+})
+
+test('read + 结果还没到（running）→ 暂不认领，先走普通 read 卡', () => {
+  // 这一刻分不出它在读文本还是读图；卡片落地后再换成图片卡，不丢信息。
+  expect(readImageCallOf('read', '{"path":"shot.png"}')).toBeNull()
+  expect(readImageCallOf('read', '{"path":"shot.png"}', undefined)).toBeNull()
+})
+
+test('read 的 file_path 也认，且 offset / limit 不进图片卡参数', () => {
+  expect(
+    readImageCallOf('read', JSON.stringify({ file_path: 'shots/a.png', offset: 3, limit: 5 }), IMAGE_RECEIPT),
+  ).toEqual({ path: 'shots/a.png' })
+})
+
+test('read 读图时 path 优先之外仍按 file_path 先、path 后的顺序取', () => {
+  expect(
+    readImageCallOf('read', JSON.stringify({ file_path: 'first.png', path: 'second.png' }), IMAGE_RECEIPT),
+  ).toEqual({ path: 'first.png' })
+})
+
+test('其它工具名（write / read_file / download_image）→ 不是这张卡', () => {
+  expect(readImageCallOf('write', '{"path":"shot.png"}', IMAGE_RECEIPT)).toBeNull()
+  expect(readImageCallOf('read_file', '{"path":"shot.png"}', IMAGE_RECEIPT)).toBeNull()
+  expect(readImageCallOf('download_image', '{"path":"shot.png"}', IMAGE_RECEIPT)).toBeNull()
+  expect(readImageCallOf('read_image', '{"path":"shot.png"}')).not.toBeNull()
+})
+
 test('空串 / 空白 path → 不是这张卡', () => {
   expect(readImageCallOf('read_image', '{"path":""}')).toBeNull()
   expect(readImageCallOf('read_image', '{"path":"   "}')).toBeNull()
 })
 
-test('名字不是 read_image → 不是这张卡', () => {
-  expect(readImageCallOf('read', '{"path":"shot.png"}')).toBeNull()
-})
-
 test('半截 JSON 不抛；参数是数组 → 不是这张卡；两个参数名都没给 → 不是这张卡', () => {
+  expect(readImageCallOf('read', '{"path":', IMAGE_RECEIPT)).toBeNull()
   expect(readImageCallOf('read_image', '{"path":')).toBeNull()
   expect(readImageCallOf('read_image', '[]')).toBeNull()
   expect(readImageCallOf('read_image', '{"file":"a.png"}')).toBeNull()

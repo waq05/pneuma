@@ -16,6 +16,14 @@ export interface SessionSummary {
   createdAt: number
   /** 最后一次写入日志的时间（文件 mtime），「按最近使用」排序的键。 */
   updatedAt: number
+  /**
+   * 最近一轮的开始时刻：最后一条用户消息的 `ts`（2026-12-02）。
+   *
+   * 侧栏组内的默认顺序按它排，不按 `updatedAt`：`updatedAt` 在一轮里每个工具调用都会
+   * 前进，跑着的长会话会一直把自己顶到最前；用户认的「最近」是「这一轮什么时候开的」。
+   * 老日志没有 `ts`（可选字段）时缺省，消费方按 `updatedAt` 兜底。
+   */
+  lastTurnAt?: number
   /** 会话标题：用户改名 → 自动生成（T16）→ 首条用户消息截断；都没有时 undefined。 */
   title?: string
   /** 置顶时间；undefined = 未置顶。 */

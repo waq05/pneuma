@@ -1323,26 +1323,30 @@ function isInside(dir: string, target: string): boolean {
 }
 
 /** 本进程的界面形态。 */
-export type ApplicationSurface = 'tui' | 'headless' | 'none'
+export type ApplicationSurface = 'tui' | 'headless' | 'none' | 'sdk'
 
 /**
  * 界面形态 → 不挂的行 id。
  *
  * **这是「界面形态决定哪些行不挂」的唯一出处**：kernel / boot / headless 只把 surface
- * 传进来，不许各自再写一遍判断；patch 里也不表达这件事（同一份 patch 要能同时喂给三种壳）。
+ * 传进来，不许各自再写一遍判断；patch 里也不表达这件事（同一份 patch 要能同时喂给四种壳）。
  * 未传 surface 时这张表不生效（都挂），留给自检与单进程调试。
  */
 export const SURFACE_ROW_SKIPS: Readonly<Record<ApplicationSurface, readonly string[]>> = {
-  // 终端界面：交互式宿主那条 stdio 行不该起来（它会把 stdio 抢走）
-  tui: ['host-stdio'],
-  // 无界面（桌面宿主）：TUI 行不该起来
-  headless: ['tui'],
-  // 不传 surface 的默认值：三个「界面/外部连接」行都不挂。
+  // 终端界面：交互式宿主那条 stdio 行不该起来（它会把 stdio 抢走）；
+  // SDK 协议桥也不该起来（终端里没有外部程序连进来）。
+  tui: ['host-stdio', 'dsh-sdk-bridge'],
+  // 无界面（桌面宿主）：TUI 行不该起来；桌面走的是 host-stdio 桥，不是 SDK 桥。
+  headless: ['tui', 'dsh-sdk-bridge'],
+  // 不传 surface 的默认值：四个「界面/外部连接」行都不挂。
   //
   // 为什么要这个默认值：探针会直接 createKernel。TUI 行一挂就起 ink 渲染与定时器，
   // 进程不退出；host-stdio 会抢 stdin。以前这两行由入口挂，探针天然没有；
   // 包化之后必须由 surface 表达「这是测试宿主」。
-  none: ['tui', 'host-stdio', 'remote'],
+  none: ['tui', 'host-stdio', 'remote', 'dsh-sdk-bridge'],
+  // SDK 宿主（外部程序把本进程当库用）：只留 SDK 协议桥这唯一的外部通道，
+  // TUI / 终端 stdio 桥 / 手机遥控都不挂。
+  sdk: ['tui', 'host-stdio', 'remote'],
 }
 
 /** {@link mountApplicationRows} 的选项。 */

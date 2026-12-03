@@ -172,17 +172,25 @@ afterEach(() => {
 })
 
 describe('分组与卡片', () => {
-  test('按来源分七段；官方超过 10 条只画前 10，点「展开更多」全给', async () => {
+  test('按来源分三段；插件超过 10 条只画前 10，点「展开更多」全给；实验贴标同档', async () => {
     const harness = harnessOf()
     const { container } = mount(harness)
     await flush()
 
-    // 自定义 1 + 官方前 10 + 实验 1 + 界面单元 1 + 内核 1 = 14。
-    expect(container.querySelectorAll('.plugin-grid .plugin-row')).toHaveLength(14)
+    // 自定义 1 + 插件前 10（tools-default、exp-one 与 11 条 off-* 同档）+ 内置组件 2 = 13。
+    expect(container.querySelectorAll('.plugin-grid .plugin-row')).toHaveLength(13)
+    // 实验与功能插件同一档，只在名字后面贴一枚「实验性」标。
+    const exp = container.querySelector('.plugin-row[data-plugin="exp-one"]') as HTMLElement
+    expect(textOf(exp.querySelector('.plugin-tag'))).toBe('实验性')
+    const labels = [...container.querySelectorAll('.plugin-group-label')].map(textOf)
+    expect(labels.some((line) => line.includes('插件') && !line.includes('内置'))).toBe(true)
+    expect(labels.some((line) => line.includes('自定义与第三方'))).toBe(true)
+    expect(labels.some((line) => line.includes('内置组件'))).toBe(true)
+
     const more = container.querySelector('.plugin-more') as HTMLElement
     expect(more).not.toBeNull()
     fireEvent.click(more)
-    // 官方 12 条全出来（多 2 条；ui-status 归界面单元那一组，不算官方）。
+    // 插件档 13 条全出来（多 3 条）。
     expect(container.querySelectorAll('.plugin-grid .plugin-row')).toHaveLength(16)
   })
 

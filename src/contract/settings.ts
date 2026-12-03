@@ -87,10 +87,34 @@ export type SettingsRowColumn =
 /**
  * 设置分区里的一个控件。内置分区与外部插件声明的分区共用这一张渲染表，
  * 所以字段必须可 JSON 序列化——插件给的是声明和回调，不是 React 组件。
+ *
+ * 每个可写的控件都可以带 `advanced`：true = 收进「高级」折叠，false = 明确留在首屏。
+ * 不写时按控件类型判——`number`（超时、字节预算、重试次数这类内部参数）默认进高级，
+ * 开关 / 下拉 / 文本默认留首屏（见 ui-plugins 的 `zoneOf`）。插件只在「数字是主旋钮」
+ * 时写 `advanced: false`，其余一律不用改。只读行（`info` / `fact`）不看这个位。
  */
 export type SettingsField =
-  | { type: 'text'; key: string; label: string; placeholder?: string; help?: string; mono?: boolean; group?: string }
-  | { type: 'number'; key: string; label: string; min?: number; max?: number; step?: number; help?: string; group?: string }
+  | {
+      type: 'text'
+      key: string
+      label: string
+      placeholder?: string
+      help?: string
+      mono?: boolean
+      advanced?: boolean
+      group?: string
+    }
+  | {
+      type: 'number'
+      key: string
+      label: string
+      min?: number
+      max?: number
+      step?: number
+      help?: string
+      advanced?: boolean
+      group?: string
+    }
   /**
    * 下拉。`derivedLabelKey` 是给**派生值**用的：当前值不在 `options` 里时（如权限预设的
    * `custom`——它是三根旋钮拼出来的状态，不是可选项），壳去 `values[derivedLabelKey]` 读
@@ -104,9 +128,10 @@ export type SettingsField =
       options: SettingsOption[]
       derivedLabelKey?: string
       help?: string
+      advanced?: boolean
       group?: string
     }
-  | { type: 'switch'; key: string; label: string; help?: string; group?: string }
+  | { type: 'switch'; key: string; label: string; help?: string; advanced?: boolean; group?: string }
   /**
    * 分组多选（`checks`）：一块按组排列的复选框清单，值是一组选中的 `value`。
    *
@@ -126,6 +151,7 @@ export type SettingsField =
       label: string
       groups: SettingsCheckGroup[]
       help?: string
+      advanced?: boolean
       group?: string
     }
   /**
@@ -168,6 +194,13 @@ export type SettingsField =
       text: string
       mono?: boolean
       copyable?: boolean
+      /**
+       * 只要它不是「状态」而是「问题」：配置坏了、某条规则被跳过了。
+       *
+       * 插件详情页默认不画只读行（设置页要看的地方太多），只有带这一位的行会留在
+       * 首屏——否则坏配置会一声不响地消失。设置面板不看这一位，它本来就逐行都画。
+       */
+      alert?: boolean
       /**
        * 行内动作（画在「复制 / 打开」右边）。**壳认得 id 才画**，认不出的整条跳过——
        * 这样宿主多声明一条不会让旧壳画出点不动的按钮。

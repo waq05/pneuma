@@ -1,5 +1,5 @@
 node_modules/
-# 只忽略根目录的构建产物 lib/；不锚定会连带吞掉 remote-web/src/lib/ 这类源码目录
+# 只忽略根目录的构建产物 lib/；不锚定会连带吞掉 ui-shell/src/lib/ 这类源码目录
 /lib/
 *.tsbuildinfo
 # 自检截图：**脚本进版本库，产物不进**。
@@ -42,3 +42,13 @@ coverage/
 # 手跑 build / coverage 的重定向日志，以及 CI 的 JUnit 报告（本机与 Actions 产物，不入库）
 *.log
 reports/
+
+# SDK 评测报告：每次跑都会重写（带时间戳与本机临时路径），不入库
+scripts/dsh-sdk-eval/dsh-sdk-eval-report.*
+
+# Python 字节码（自测脚本跑一次就会生成），不入库
+__pycache__/
+*.pyc
+
+# SWE-bench 批量评测的现场：数据集、tarball、每题的工作区与 venv，都是几十 MB 起，不入库
+scripts/dsh-sdk-eval/swe/data/

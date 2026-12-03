@@ -1,6 +1,23 @@
 # @pneuma/cli
 
-`numa config` 与 `numa plugin` 两个子命令的实现（`bin/dsc.js` 在内核起来之前直接 spawn 它们）。
+`numa config`、`numa plugin` 与 `numa update` 三个子命令的实现（`bin/dsc.js` 在内核起来之前直接 spawn 它们）。
+
+## 更新命令
+
+```text
+numa update           检查 npm 上的最新版并安装
+numa update --check   只查不装
+```
+
+流程对齐 `dsh-tui update`：查 registry 的 `latest` → 与本地版本比 → 装 `@waq666/pneuma@<该版本>`
+→ 读回安装目录的版本并要求它等于目标（npm 报成功不算数）。
+
+- 检查用你 npm 配置的那份 registry（`NPM_CONFIG_REGISTRY` → `~/.npmrc` → 官方源），
+  顺带查一次官方源：镜像滞后时提示「你的源只到 X，官方已有 Y」，但装的是自己源能给的那一版。
+- 三条「不装」：从 npx 临时缓存跑的、当前 numa 是目录联接 / 软链（指向本地源码，装下去会断开
+  开发预览）、安装位置不在 `npm prefix -g` 下（pnpm / yarn 装的）。三种都打印该敲的命令并退出 1。
+- 10 分钟超时、npm 起不来、退出码非 0、装完版本没前进，一律退出 1。
+- 装完不重启：`bin` 是另一个进程，重新敲 `numa` 就是新版。
 
 ## 插件命令
 
@@ -43,11 +60,14 @@ numa plugin revoke-version <包名@版本> --dsh-version <运行时版本>
 版本闸不过的包也一样：`add` 装得上，但启动时那一行会被跳过，模型这边看到的是「少了一个工具」。
 要放行得由用户自己跑 `allow-version ... --accept-risk`——那是知情授权，模型不能代答。
 
+`numa update` 同理：它在内核起来之前跑完就退出，**不会**替用户重启 TUI，也不会碰 `~/.dsc` 里的会话。
+
 ## Known Limitations
 
 - 它是库包，没有装配行，也不出现在插件中心的开关列表里。
-- 两个脚本在顶层读 `process.argv` 并 `process.exit`，不能当函数 import（`index.ts` 只导出入口表）。
-- 只覆盖 `config`（migrate / show）与 `plugin`（add / remove / list / version-exemptions /
-  allow-version / revoke-version）；其余子命令仍归 `bin/dsc.js`。
+- 三个入口脚本都在顶层读 `process.argv` 并 `process.exit`，不能当函数 import（`index.ts` 只导出入口表）；
+  `update` 的判定逻辑单独拆在 `update-flow.ts`（IO 注入，分支可在测试里跑），入口只负责装配。
+- 只覆盖 `config`（migrate / show）、`plugin`（add / remove / list / version-exemptions /
+  allow-version / revoke-version）与 `update`；其余子命令仍归 `bin/dsc.js`。
 - 豁免按包名放行，不是按「包 + 版本」放行；精确到版本要改 `core/plugin-bundle.ts` 的读取口径，
   这一轮没做。

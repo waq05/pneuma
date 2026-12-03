@@ -6,8 +6,8 @@
   "os": "win32",
   "counts": {
     "core": 11,
-    "ui": 49,
-    "uiE2e": 8,
+    "ui": 48,
+    "uiE2e": 7,
     "p0": 19
   },
   "lists": {
@@ -45,7 +45,6 @@
       "ui-models-page-test.mjs",
       "ui-native-bridge-test.mjs",
       "ui-page-switch-test.mjs",
-      "ui-phone-command-test.mjs",
       "ui-pin-icon-test.mjs",
       "ui-plugin-disable-test.mjs",
       "ui-prompt-cards-test.mjs",
@@ -81,7 +80,6 @@
       "ui-cordis-test.mjs",
       "ui-dsh-card-e2e.mjs",
       "ui-plugin-disable-e2e.mjs",
-      "ui-remote-web-e2e.mjs",
       "ui-third-party-hot-mount-e2e.mjs",
       "ui-two-halves-e2e.mjs"
     ],

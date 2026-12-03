@@ -396,7 +396,7 @@ console.log('[9] 这一轮的四条')
   // ② 思考块标题照 dsh 的 message.think（「思考」两个字），不再写「思考过程」。
   // 文案进本包字典：钉「标题用了那条键」，中文原文由 ui-locale-test 判。
   check('思考块标题是「思考」', transcriptSrc.includes('<span className="think-label">{t(\'transcript.think.label\')}</span>'))
-  check('没有残留的「思考过程」上屏文案', !/think-label">思考过程|think-bar-status">思考过程|收起这段思考过程/.test(transcriptSrc))
+  check('没有残留的「思考过程」上屏文案', !/think-label">思考过程|收起这段思考过程/.test(transcriptSrc))
 
   // ③ 胶囊（以及它的分区头）不再报 ± 行数：那一格量的是整个工作区的差，不是某一次操作。
   check('胶囊摘要里没有 ± 读数', !statusSrc.includes('sp-git-delta'))

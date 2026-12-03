@@ -1,19 +1,18 @@
 /**
  * 界面壳侧的帧归并：把宿主推来的全量/增量帧并进一份快照。
  *
- * 线协议与遥控端（`remote-web/src/lib/reduce.ts`）是**同一份**（`core/remote/frames.ts` 定的
- * 契约：全量 `{type:'snapshot', seq, full:true, ...字段铺平}`、增量
- * `{type:'delta', seq, full:false, meta, added, updated, removedIds, liveEntries}`）。
+ * 线协议由 `core/remote/frames.ts` 定：全量 `{type:'snapshot', seq, full:true, ...字段铺平}`、
+ * 增量 `{type:'delta', seq, full:false, meta, added, updated, removedIds, liveEntries}`。
  *
- * 与遥控端那份的区别只有一个，而且是有意的：**这里是严格版**。遥控端要容忍版本漂移
- * （客户端的页面可能是旧构建、宿主可能是旧版本，字段形状对不上也得画出来），所以它有一整套
- * `normalize*` 兜底；界面壳与宿主永远同一次构建一起发（壳就是从宿主的 `/` 里取回来的），
- * 认不出的帧直接当错误处理——把「容忍」换成「早暴露」，省掉的兜底代码不再需要维护两遍口径。
+ * 这里只有**严格版**一份实现：界面壳与宿主永远同一次构建一起发（壳就是从宿主的 `/` 里取回来的），
+ * 认不出的帧直接当错误处理——把「容忍」换成「早暴露」，省掉的兜底代码不必维护两遍口径。
+ * （历史上还有一份「容忍版本漂移」的归并实现，是给已删除的经典档手机界面用的，2026-11-23
+ * 随经典档一起删了；现在手机加载的也是这份壳，严格版对两边同时生效。）
  *
  * 条目按 id 合并后统一按 id 升序：宿主发号递增，id 序就是时间序，比维护插入序少一处状态。
  *
  * 另外这里**认帧号**（`seq`）：首帧必须是全量、游标只许前进、增量不许跳号。
- * 遥控端那份只看内容不看序号，所以漏帧要等下一帧全量锚才发现；壳这边当场就能发现。
+ * 漏帧当场就能发现，不必等下一帧全量锚。
  *
  * @module dsc/ui/frames
  */
@@ -137,11 +136,32 @@ export function applyHostFrame(previous: HostSnapshot | null, raw: unknown): Hos
 
   const meta = asRecord(frame['meta'])
   if (meta === null) throw new HostFrameError('增量帧缺少 meta')
+  const removedIds = readRemovedIds(frame['removedIds'])
+  const updated = readEntries(frame['updated'])
+  const added = readEntries(frame['added'])
+  /**
+   * 条目一条没变时**沿用上一帧的数组引用**（2026-12-02「切会话切换延迟巨大」）。
+   *
+   * 为什么这条值得单独写：宿主在流式期间每 80ms 推一帧，而其中绝大多数帧只带 meta
+   * （状态、用量、时钟）与 liveEntries（直播尾），已定稿条目一条没动。以前这里无条件
+   * 重建数组，`useHostSelector(readEntries)` 每次都拿到新引用，于是**整个对话流每帧重渲染**
+   * ——一屏几百条工具行，每 80ms 重算一遍轮次与折叠组。静息时看不出，一开多个会话
+   * （后台回合不停推帧）就变成「点什么都要等一下」。
+   *
+   * 只判「三张表都空」就够：那时合并结果与上一帧逐条相同（removedIds / updated / added
+   * 各自为空，既不删也不改也不加），引用复用不改变语义。
+   */
+  const touched = removedIds.length > 0 || updated.length > 0 || added.length > 0
+  if (!touched && previous !== null) {
+    // liveEntries 仍按帧取（它本来就是每帧全量）；meta 里的字段照旧铺在顶层。
+    const liveEntries = 'liveEntries' in frame ? readEntries(frame['liveEntries']) : (previous.liveEntries ?? [])
+    return { ...previous, ...meta, seq, liveEntries }
+  }
   const byId = new Map<number, HostEntry>()
   for (const entry of previous?.entries ?? []) byId.set(entry.id, entry)
-  for (const id of readRemovedIds(frame['removedIds'])) byId.delete(id)
-  for (const entry of readEntries(frame['updated'])) byId.set(entry.id, entry)
-  for (const entry of readEntries(frame['added'])) byId.set(entry.id, entry)
+  for (const id of removedIds) byId.delete(id)
+  for (const entry of updated) byId.set(entry.id, entry)
+  for (const entry of added) byId.set(entry.id, entry)
   const entries = [...byId.values()].sort((left, right) => left.id - right.id)
   // liveEntries 每帧全量给：缺这个字段时保留旧值（兜底，契约里不缺）。
   const liveEntries = 'liveEntries' in frame ? readEntries(frame['liveEntries']) : (previous?.liveEntries ?? [])

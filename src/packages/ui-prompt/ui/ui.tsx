@@ -366,6 +366,15 @@ function isGenericReason(reason: string): boolean {
   return GENERIC_REASONS.has(reason)
 }
 
+/**
+ * 交上去之后等卡片消失的宽限。
+ *
+ * 正常路径是「invoke 成功 → 宿主销卡 → 下一帧快照里 pendingApproval 变 null → 这张卡卸载」，
+ * 一帧之内的事。超了这个宽限卡还在，就是**界面这一帧落后了**（宿主侧的卡已经销掉，
+ * 界面还画着）：这时必须自己收场，不能干等。
+ */
+const GHOST_CARD_GRACE_MS = 1500
+
 /** 审批卡：挂起的工具审批，四个决定照后端授权的三档语义。 */
 const ApprovalCard = memo(function ApprovalCard({ request }: { request: ApprovalRequestView }): ReactNode {
   const channel = useHostChannel()
@@ -376,6 +385,8 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
   const [diffOpen, setDiffOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState<string | null>(null)
+  /** 等卡片消失的兜底计时器；卡片正常卸载时由下面的 cleanup 收掉。 */
+  const ghostTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cwd = useHostSelector(readCwd)
   const owner = useHostSelector(readOwnerLabel)
   const modeLine = useHostSelector(readModeLine)
@@ -393,11 +404,36 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
     if (busy) return
     setBusy(true)
     setFault(null)
-    void channel.invoke('answerApproval', [choice]).catch((reason: unknown) => {
-      setBusy(false)
-      setFault(reasonOf(reason))
-    })
+    void channel.invoke('answerApproval', [choice]).then(
+      () => {
+        // 成功不等于收场：宿主回 ok 只是说「这个决定收到了」，卡片要在下一帧快照里
+        // 才会消失。卡真没销掉时（宿主那边已经找不到这张卡、界面还画着），按钮会一直
+        // disabled——disabled 的按钮连 onClick 都不触发，用户看到的就是「点了没反应」，
+        // 而且 fault 那句话也不会出现（根本没走到 catch）。所以这里挂一个宽限：
+        // 到点卡还在，就放开按钮、说清原因、并主动重开数据通道拉一帧全量把旧卡刷掉。
+        ghostTimer.current = setTimeout(() => {
+          setBusy(false)
+          setFault(t('card.stale'))
+          channel.reconnect()
+        }, GHOST_CARD_GRACE_MS)
+      },
+      (reason: unknown) => {
+        setBusy(false)
+        setFault(reasonOf(reason))
+      },
+    )
   }
+
+  /**
+   * 卡片卸载（= 宿主真把卡销掉了）时收掉兜底计时器。
+   *
+   * 不征依赖：只登记一次清理，读到的是 ref 里那个具体实例。
+   */
+  useEffect(() => {
+    return () => {
+      if (ghostTimer.current !== null) clearTimeout(ghostTimer.current)
+    }
+  }, [])
 
   /**
    * 快捷键：window 级监听（与旧实现同一个层面），但看清焦点、并且拦下默认行为。

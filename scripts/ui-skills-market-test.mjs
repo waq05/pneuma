@@ -668,6 +668,9 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 每轮缓存明细（P2b）：TurnUsageView 给 text/tool 条目的 usage 加 cacheHitTokens /
   // cacheMissTokens 两个可选字段，只是加法，不动已有字段与口径。
   'src/contract/transcript.ts',
+  // 侧栏排序（2026-12-02）：SessionSummary 加可选 `lastTurnAt`（最近一轮的开始时刻）。
+  // 纯加法：老消费方读不到这个字段就按 `updatedAt` 兜底，已有字段一个没动。
+  'src/contract/session.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)

@@ -147,12 +147,15 @@ beforeAll(async () => {
   const mod: ComposerModule = await import('./Composer.js')
   // 先清空再渲：`render()` 可能同步写出首帧，渲完再清会把首帧一起清掉。
   output = ''
-  instance = render(createElement(mod.Composer, { disabled: false, models: MODELS, onSubmit: (text) => submitted.push(text) }), {
-    stdin: stdin as unknown as NodeJS.ReadStream,
-    stdout: stdout as unknown as NodeJS.WriteStream,
-    exitOnCtrlC: false,
-    patchConsole: false,
-  })
+  instance = render(
+    createElement(mod.Composer, { disabled: false, width: 110, models: MODELS, onSubmit: (text) => submitted.push(text) }),
+    {
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    },
+  )
   await settleFrame()
   initialFrame = output
 })
@@ -173,7 +176,7 @@ describe('① 空输入', () => {
 })
 
 describe('② 输入 / 弹出命令面板', () => {
-  /** 敲了 `/` 之后的那一帧（下面四条共用）。 */
+  /** 敲了 `/` 之后的那一帧（下面几条共用）。 */
   let frame = ''
 
   beforeAll(async () => {
@@ -181,32 +184,37 @@ describe('② 输入 / 弹出命令面板', () => {
   })
 
   test('面板出现（新会话 / 恢复会话都在）', () => {
-    expect(frame.includes('新会话 new')).toBe(true)
-    expect(frame.includes('恢复会话 resume')).toBe(true)
+    expect(frame.includes('/new')).toBe(true)
+    expect(frame.includes('/resume')).toBe(true)
   })
 
-  test('面板每行是中文名 + 英文名', () => {
-    // 2026-10-29 改版：英文名不再带斜杠——斜杠只留在输入框里。
-    expect(frame.includes('新会话 new')).toBe(true)
-    expect(frame.includes('模型 model')).toBe(true)
+  test('选项与提示分两栏：左栏只有命令名，右栏是中文说明', () => {
+    expect(frame.includes('/new')).toBe(true)
+    expect(frame.includes('新建一个空会话')).toBe(true)
+    expect(frame.includes('/model')).toBe(true)
+    expect(frame.includes('选择本会话使用的模型')).toBe(true)
   })
 
-  test('参数占位不再进面板（选中后宿主已补空格）', () => {
+  test('参数占位不进面板（选中后宿主已补空格）', () => {
     expect(frame.includes('<[端点/]模型名>')).toBe(false)
   })
 
-  test('面板含操作提示', () => {
-    expect(frame.includes('Tab 补全')).toBe(true)
+  test('键位提示不再混进面板（面板底边只报窗口计数）', () => {
+    expect(frame.includes('Tab 补全')).toBe(false)
+    expect(frame.includes('↑↓ 选择')).toBe(false)
+  })
+
+  test('标题写进顶边（命令 · 共 N 项）', () => {
+    expect(/命令 · 共 \d+ 项/.test(frame)).toBe(true)
   })
 })
 
 describe('③ ↑↓ 选择移动', () => {
-  test('↓↓↓ 后选中项变为「压缩 compact」', async () => {
+  test('↓↓↓ 后选中项变为「/compact」', async () => {
     const frame = await press(KEY.down + KEY.down + KEY.down)
-    // 认「面板里被选中那一行」：行首是 ❯ 且还带着中文名（输入框那行只有一个 ❯ /）。
-    const selected = frame.split('\n').find((line) => line.includes('❯') && line.includes('压缩'))
+    // 认「面板里被选中那一行」：行首是 ❯ 且是命令名（输入框那行只有 ❯ /）。
+    const selected = frame.split('\n').find((line) => line.includes('❯ /compact'))
     expect(selected).toBeDefined()
-    expect(selected).toContain('压缩 compact')
   })
 })
 
@@ -218,20 +226,20 @@ describe('④ Tab 补全无参命令', () => {
 
 describe('⑤ Esc 关闭面板，且输入变化前不再出现', () => {
   test('Esc 后面板消失', async () => {
-    expect(await press(KEY.esc)).not.toContain('恢复历史会话')
+    expect(await press(KEY.esc)).not.toContain('/resume')
   })
 
   test('输入变化前面板保持关闭', async () => {
-    expect(await press('q')).not.toContain('新建会话')
+    expect(await press('q')).not.toContain('/resume')
   })
 })
 
 describe('⑥ 命令前缀过滤', () => {
-  test('/mo 命令过滤只剩「模型 model」', async () => {
+  test('/mo 命令过滤只剩「/model」', async () => {
     await clearInput()
     const frame = await press('/mo')
-    expect(frame.includes('模型 model')).toBe(true)
-    expect(frame.includes('新会话')).toBe(false)
+    expect(frame.includes('/model')).toBe(true)
+    expect(frame.includes('/new')).toBe(false)
   })
 })
 
@@ -310,33 +318,38 @@ describe('⑪ 命令唯一前缀展开', () => {
   })
 })
 
-describe('⑫ 补全面板窗口（0.6.64）：候全量入面板，视口 10 行越缘滑动', () => {
+describe('⑫ 补全面板窗口：候全量入面板，视口 5 行越缘滑动（对齐 dsh）', () => {
   /** 敲 `/` 之后的首屏帧。 */
   let frame = ''
 
   beforeAll(async () => {
+    await clearInput()
     frame = await press('/')
   })
 
-  test('首屏塞满 10 行（新会话 … 思考显示在、分叉已滑出）', () => {
-    expect(frame.includes('新会话')).toBe(true)
-    expect(frame.includes('权限预设')).toBe(true)
-    expect(frame.includes('思考显示')).toBe(true)
-    expect(frame.includes('分叉')).toBe(false)
+  test('首屏塞满 5 行（前 5 条命令在、第 6 条已滑出）', () => {
+    expect(frame.includes('/new')).toBe(true)
+    expect(frame.includes('/resume')).toBe(true)
+    expect(frame.includes('/agents')).toBe(true)
+    expect(frame.includes('/compact')).toBe(true)
+    expect(frame.includes('/model')).toBe(true)
+    expect(frame.includes('/policy')).toBe(false)
   })
 
-  test('footer 带窗口计数（1–10/总数）', () => {
-    expect(/1–10\/\d+ 条/.test(frame)).toBe(true)
+  test('底边只报窗口计数（下方还有 N 条）', () => {
+    expect(/↓\d+/.test(frame)).toBe(true)
+    expect(frame.includes('/条')).toBe(false)
   })
 
-  test('↓×11 窗口滑动（新会话滚出、分叉入窗）', async () => {
-    const moved = await press(KEY.down.repeat(11))
-    expect(moved.includes('新会话')).toBe(false)
-    expect(moved.includes('分叉')).toBe(true)
+  test('↓↓↓↓↓ 窗口滑动（/new 滚出、/policy 入窗、底边两向计数）', async () => {
+    const moved = await press(KEY.down.repeat(5))
+    expect(moved.includes('/new')).toBe(false)
+    expect(moved.includes('/policy')).toBe(true)
+    expect(/↑\d+/.test(moved)).toBe(true)
   })
 
   test('Esc 关面板', async () => {
-    expect(await press(KEY.esc)).not.toContain('↑↓ 选择')
+    expect(await press(KEY.esc)).not.toContain('/resume')
   })
 })
 

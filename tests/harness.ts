@@ -105,13 +105,26 @@ function escapeRegExp(text: string): string {
 // ── 6.1 tempHome ─────────────────────────────────────────────────────────────
 
 /**
- * 建一个临时主目录，并把 `HOME` / `USERPROFILE` 指过去。
+ * 建一个临时主目录，并把 `HOME` / `USERPROFILE` / `DSC_HOME` 指过去。
  *
- * ## 为什么两个环境变量都改
+ * ## 为什么三个环境变量都改
  *
  * `os.homedir()` 在 POSIX 认 `HOME`、在 Windows 认 `USERPROFILE`。只改一个，另一半平台上
  * 隔离就是空的——而这种漏法在 Linux CI 上永远看不出来（CI 只有 Linux 时，Windows 那条
  * 路径根本没人跑）。两个都改，漏改一个就会在另一个平台上立刻暴露。
+ *
+ * ## 为什么还要接管 `DSC_HOME`
+ *
+ * `core/path-policy.ts:20` 是 `DSC_HOME = process.env.DSC_HOME ?? join(homedir(), '.dsc')`：
+ * **环境变量优先**。开发机的 shell 里一旦设了 `DSC_HOME=D:\waqData\dsc`（真实目录），
+ * 换 HOME 就完全无效——`dscPath()` 照样指真实目录。2026-12-02 的真实事故：
+ * `src/packages/session-core/tests/hooks.spec.ts` 只有临时 HOME，于是它写 `HOOKS_FILE`
+ * 时把开发者真实的 `hooks.json` 整份覆盖成了一条指向临时目录的脚本，并把信任名单写成
+ * `{ 坏掉的`；临时目录一清，numa 每次思考都报「钩子脚本文件不存在」。
+ *
+ * 指向 `join(home, '.dsc')` 而不是删掉：删掉只是「碰巧」让 `homedir()` 落到临时目录，
+ * 任何静态 import 提前算定的模块仍会拿到真实值；显式设一个临时值，才是「隔离」而不是
+ * 「等回落」。
  *
  * ## 为什么 `restore` 还原成原值，而不是删掉目录或设成空串
  *
@@ -140,11 +153,17 @@ export function tempHome(prefix = 'dsc-test-'): { home: string; restore: () => v
     throw new Error(`tempHome：prefix 不能包含路径分隔符或 ".."（收到 ${JSON.stringify(prefix)}）`)
   }
   // 先记住原值：restore 要还成「原来是什么」，包括「原来根本没设」。
-  const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  const original = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    DSC_HOME: process.env.DSC_HOME,
+  }
   // 不 try/catch：建不出来就让调用方看到原始错误，而不是带着未隔离的环境继续跑。
   const home = createTempDir(prefix)
   process.env.HOME = home
   process.env.USERPROFILE = home
+  // `dscPath()` 优先读它，不接管就等于没隔离（见上方 jsdoc 里的事故）。
+  process.env.DSC_HOME = join(home, '.dsc')
   let restored = false
   const restore = (): void => {
     // 幂等：`afterEach(h.restore)` 与 `afterAll(h.restore)` 同时注册是常见写法，
@@ -155,6 +174,8 @@ export function tempHome(prefix = 'dsc-test-'): { home: string; restore: () => v
     else process.env.HOME = original.HOME
     if (original.USERPROFILE === undefined) delete process.env.USERPROFILE
     else process.env.USERPROFILE = original.USERPROFILE
+    if (original.DSC_HOME === undefined) delete process.env.DSC_HOME
+    else process.env.DSC_HOME = original.DSC_HOME
   }
   return { home, restore }
 }

@@ -77,7 +77,7 @@
   "groupBy.flat": "单列表",
   "menu.sortBy": "排序方式",
   "sortBy.manual": "手动排序",
-  "sortBy.recent": "最近更新",
+  "sortBy.recent": "最近对话",
   "sortBy.created": "创建时间",
   "menu.filter": "筛选会话",
   "filter.hide": "隐藏已归档",

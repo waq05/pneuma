@@ -85,10 +85,12 @@
    `migrateFromDsh()`（幂等，只读 dsh）→ `readConfig()` → `readUiConfig()` → 读
    `DSC_RESUME_SESSION` 算恢复路径 → `createKernel({ config, resumeSessionPath, surface })` →
    `loadExternalPlugins()` → `emitStartupNotes()`。`src/boot.ts` 只传 `'tui'` 和它的报错前缀，
-   `src/headless.ts` 只传 `'headless'` 和它的报错前缀，两个文件里没有第二份流程。
+   `src/headless.ts` 只传 `'headless'` 和它的报错前缀，`src/dsh-sdk.ts` 只传 `'sdk'` 和它的报错前缀，
+   三个文件里没有第二份流程。
    `readUiConfig()` 只取 `config.yaml` 的 `plugins` 段（`ui` 段仍被解析，当前没有读者）；
-   界面形态由 `surface` 决定「不挂哪一行」（`SURFACE_ROW_SKIPS`：tui 不挂 `host-stdio`，
-   headless 不挂 `tui`），不是由入口自己挑要 import 哪个插件；
+   界面形态由 `surface` 决定「不挂哪一行」（`SURFACE_ROW_SKIPS`：tui 不挂 `host-stdio` 与
+   `dsh-sdk-bridge`，headless 不挂 `tui` 与 `dsh-sdk-bridge`，none 三个连接行全不挂，
+   sdk 只挂 `dsh-sdk-bridge`），不是由入口自己挑要 import 哪个插件；
 3. `--resume` 走 `DSC_RESUME_SESSION` 环境变量传给子进程（`bin/dsc.js:77` 裸 `--resume` 写 `1`，
    `src/host/launch.ts` 再把它译成 `auto` = 看 `.last-session` 指针；空串 = 开新会话）。
 
@@ -149,9 +151,9 @@ export const myPlugin: Plugin.Object = {
 | 自定义单文件 | `~/.dsc/plugins/*.js` | 可拨，默认开 | dsh 风格插件（走兼容层） |
 
 「运行内核」这一档不再存在：每个包都能停用，停了以后依赖它的行会挂不上并逐个报出原因。
-默认关的仍是那 11 个（见下），只是判据从元数据表换成了行上的 `disabled: true`。
+默认关的仍是那 13 个（见下），只是判据从元数据表换成了行上的 `disabled: true`。
 
-功能档一览（55 个包里默认关/开各半，这里是 16 个功能档（最后三个收在「实验」档，不在官方档里），钩子只占一个包与一个设置页）：
+功能档一览（85 个功能包里默认开 6 个、关 15 个；下表最后五个收在「实验」档，不在官方档里；钩子只占一个包与一个设置页）：
 
 | 插件 | 默认 | 设置分区 | 干什么 |
 | --- | --- | --- | --- |
@@ -171,8 +173,11 @@ export const myPlugin: Plugin.Object = {
 | `self-improve` 经验沉淀 | 关（实验） | `self-improve` | 三条闭环：纠正捕获候选、复盘产技能草稿（默认停用待人启用）、技能自修 + 台账回滚；`skill_write` 写入只问一次审批（卡上是技能名与动作） |
 | `dsh-compat` dsh 插件兼容 | 关（实验） | — | 挂载 dsh（DeepSeek Harness）外部插件：`logger` 服务、模块解析钩子、dsh 风格工具注册的形状适配 |
 | `ops` 文档与批量读取 | 关（实验） | `ops` | 十三个工具：七个只读（`ops_read_pdf` / `ops_read_docx` / `ops_read_table` / `ops_read_files` / `ops_diff` / `ops_stat` / `ops_inspect_local_file`）+ 六个写类（`ops_write_file` / `ops_edit_file` / `ops_copy` / `ops_move` / `ops_remove` / `ops_replace`，都带 SHA-256 修订锚；整写、多处替换、整目录替换三件另有 `dryRun`）。写类不自己判沙箱档位，授权统一走守卫链与审批卡；审批卡会按工具语义推演「将做的改动」（整写、多处替换、单文件替换、复制/移动的目标、整篇删除），目录替换退回参数摘要。内核是 dsh-ops 的 Rust worker（独立进程、JSON 进 JSON 出），装一次 `dsh-ops` 就有；没装就一个工具都不注册，设置页写清找过哪些位置 |
+| `media-gen` 图像 / 视频生成 | 关（实验） | `media-gen` | 配好服务商 API 后，模型能调 `generate_image` / `generate_video`，生成物落进附件仓库并以媒体卡出现在会话区（图片网格 + 灯箱、视频播放器、浏览器放不了的格式退成下载卡）。三个内置协议适配器 `openai-images` / `async-template` / `jimeng-seedance`，第三方插件可再注册新协议。限制：即梦 / Seedance 适配器**未实测**（没有可用账号）、`async-template` 的模板字段要手改 `~/.dsc/plugins.json`、视频没有百分比进度（只有里程碑通知）；默认关，密钥只进 `~/.dsc/credentials.yaml` 且只写不读 |
+| `ocr` OCR 识图 | 关（实验） | `ocr` | 一个 `ocr_image` 工具把本地图片里的文字读成纯文本：视觉模型 / Windows 本地 WinRT / 阿里云读光三引擎，默认引擎不可用时按配置的回落顺序自动换下一个，每次回落发一条通知说明原因。限制：阿里云引擎**未实测**（签名用官方验证向量钉住，服务端是否接受待有账号的人跑一次）、Windows 引擎要系统装了 OCR 语言包；默认关，密钥只写不读 |
+| `media-view` 媒体显示 | 开 | `media-view` | 两个工具。`display_media`：把本地文件或 http(s) 直链的图片 / 视频放进会话区媒体卡（图点开灯箱、视频就地播放、浏览器放不了的容器退成下载卡）；字节落附件仓库（内容寻址去重、图片 ≤20MiB、视频 ≤200MiB），卡片只带同源 `/api/attachments/<sha>` 引用，类型按文件头魔数判、不信扩展名。`view_video`：用 ffmpeg 在 10%–90% 区间抽 1–12 张静帧交给视觉模型（**模型真的能看到画面了**），抽出来的帧同时画成一张「关键帧」卡；依赖本机 ffmpeg，设置里可填路径、留空就找 PATH。图片格式 PNG / JPEG / WebP / GIF / BMP / SVG / ICO / AVIF，其中只有前四种能喂视觉端点：BMP 现场转成 PNG，SVG / ICO / AVIF 只显示不喂模型。大文件全程流式（本地视频入库、http(s) 下载、附件落盘都不整段进内存）。不连外部服务、不要密钥，所以默认开。限制：同一批只能是图片或只能是视频；帧与帧之间的运动看不到；没有 ffmpeg 时 `view_video` 直接报一句可操作的错。同批还改了三处现有界面：标准档 `read` 读到图片时出图卡（并额外带一份媒体卡数据，供不开放 dock 的手机端显示），dock 预览页签点开 mp4/webm/ogg 能直接播、mov/avi 给下载入口，手机端媒体卡在 390px 宽度下网格两列、视频不超屏、点图开全屏 |
 
-默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 11 个：`subagent`（含任务板）、`computer-use`、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 workspace-write 不挡正常的工作区读写。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
+默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 13 个：`subagent`（含任务板）、`computer-use`、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`、`media-gen`、`ocr`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 workspace-write 不挡正常的工作区读写。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
 
 行清单在 `src/packages/<id>/cordis.patch.yml`，包元数据（标题、描述、默认关、设置分区、行序）在同一个目录的 `package.json` 的 `pneuma` 段。新增一个功能包的三步写在 [plugin-development.md §3.4](plugin-development.md)。
 
@@ -186,7 +191,7 @@ export const myPlugin: Plugin.Object = {
 启动跳过它；`profile 的 compatibility.json` 里登记包名可以放行。dsh 包的 `engines.dsh` 只在整包那一次判，
 否则老插件的 `peerDependencies: @deepseek-ai/dsh ^0.1` 会在行级被误杀。
 
-**清单快照**：`docs/baseline/0.9.0/inventory.json`（55 插件 / 24 设置分区 / 19 界面单元）。改完插件清单跑
+**清单快照**：`docs/baseline/0.9.0/inventory.json`（83 插件 / 28 设置分区 / 22 界面单元）。改完插件清单跑
 `node scripts/plugin-inventory-check.mjs`，它逐项 diff，不一致就红；确认变化是有意的再 `--write` 重写快照。
 
 ### 界面壳那侧也走 cordis（2026-10-26 起）
@@ -522,7 +527,7 @@ system 条目）带 `command: true`：壳的空会话欢迎态原先把首屏 sy
 `log` 的采集口对这份配置带一层 250 ms 的内存缓存（`src/packages/log/index.ts` 的 `config()`）：
 设置分区保存时先主动失效，下一行日志就按新值走，不依赖计时；人手改 `plugins.json` 没有事件
 可听，最多晚 250 ms 生效。`resolvePluginConfig` 本身不缓存，缓存只在这一层。
-界面上就能改的：`log`（级别、目录、保留天数、单文件与总量上限，保存后下一行日志就按新值走）、`compact`（压缩保留条数、自动压缩触发线、锚点索引与用户原话两个字符预算）、`goal`（缺省轮次、一次加几轮）、`approval-floor`、`spill`、`session-search`、`hooks`（外部命令那一组）、`mcp`、`tool-search`、`subagent`、`computer-use`、`web-search`——插件贡献的分区都排在**插件中心**那个插件的详情页里（功能包在 `package.json` 的 `pneuma.settingsSection` 声明分区 id），设置面板只列内核自己的六个分区。
+界面上就能改的：`log`（级别、目录、保留天数、单文件与总量上限，保存后下一行日志就按新值走）、`compact`（压缩保留条数、自动压缩触发线、锚点索引与用户原话两个字符预算）、`goal`（缺省轮次、一次加几轮）、`approval-floor`、`spill`、`session-search`、`hooks`（外部命令那一组）、`mcp`、`tool-search`、`subagent`、`computer-use`、`web-search`、`media-view`（ffmpeg 路径、`view_video` 的抽帧数量与帧宽）——插件贡献的分区都排在**插件中心**那个插件的详情页里（功能包在 `package.json` 的 `pneuma.settingsSection` 声明分区 id），设置面板只列内核自己的六个分区。
 只能手写这个文件的：`approval.approvalTimeoutMs`（每次弹卡现读，改完下一张卡生效）、
 `ask.maxQuestions` / `ask.maxOptions`（每次提问现读）、`prompt.instructionBudget`（每次拼提示词现读）、
 `host-stdio.snapshotThrottleMs`（只在挂载时读一次，改完要重启）。
@@ -597,6 +602,8 @@ order 插队）；系统提示词不进消息流，由 agent 插件在每次请�
 | 加一个 `/命令` | `ctx.commands.register()` | 命令名撞内置的会被拒 |
 | 往系统提示加一段 | `ctx.prompt.register(id, 取文本, { order })` | 插件关着时这段话自动消失；order 决定段次（模式条款 30、模型信息 890） |
 | 加一个模型协议 | `ctx.llm.registerAdapter({ id, stream })` | 端点在 config.yaml 用 `api: <id>` 选择；未注册的协议发请求时响亮报错 |
+| 加一个图像 / 视频生成协议 | `ctx.get('mediaGen')?.registerAdapter({ id, label, kind, generate, test? })` | 可选服务：media-gen 默认关，**不能写进 `inject`**，`ctx.get` 读不到就当没开；注册后设置页协议下拉多一项。接口与限制见 [media-gen README](../src/packages/media-gen/README.md) |
+| 加一个 OCR 引擎 | `ctx.get('ocr')?.registerEngine({ id, label, available, recognize })` | 可选服务：ocr 默认关，同样用 `ctx.get` 读、不写 `inject`；内置三个引擎与回落链不变，注册的引擎可以进回落顺序。接口与限制见 [ocr README](../src/packages/ocr/README.md) |
 | 改写发给模型的消息 | `ctx.prompt.registerProjection(id, fn, { order })` | **命名纯投影**：同一输入永远同一输出；模型可见 ⟺ 日志原文 + 投影链（旧截图裁剪用的就是它）。往请求里塞日志上没有的内容时必须配 `session.appendNote` |
 | 工具动手之前拦一道 | `ctx.guards.register({ id, order, decide })` | 内置刻度：灾难地板 5、沙箱 8、协作模式 10、LSP 写前留底 7、安全钩子 20、浏览器域名 20、生命周期钩子 25、审批 30；守卫自己抛错按「拒」处理。桥接工具在 `ToolEntry.gateAs` 里报出被调工具的真名与真实风险，守卫链只问一遍、看到的是真实身份 |
 | 改写工具的输出 | `ctx.guards.registerObserver({ id, order, observe })` | 内置刻度：密钥遮红 10、LSP 诊断注入 46、外部命令钩子 45、长输出转存 50；order 小的先加工，后一位看到的是前一位的输出 |
@@ -694,6 +701,8 @@ node desktop/shots/_verify-core-loop-packaged.mjs  # 发一句话 → 假端点�
 node desktop/shots/_verify-features-packaged.mjs   # 思考 Markdown / 紧凑命令卡 / 设置页
 node desktop/shots/_verify-pages-packaged.mjs      # 设置、插件、技能三页，每页新起一个进程
 node desktop/shots/_verify-sandbox-write-packaged.mjs  # 命令真在系统级沙箱里跑：写根内成、写根外 EPERM
+node desktop/shots/_verify-media-packaged.mjs      # 媒体卡：display_media → 卡片真解码出图 + 设置「媒体显示」分区
+# 媒体这条默认打 `desktop/dist/win-unpacked`；要验装到别处的包，用 `DSC_PKG_EXE=<目录>/Pneuma.exe` 指过去。
 # 共用壳 `desktop/shots/_pkg-harness.mjs`：隔离 HOME + 本地假端点 + CDP + 截图。
 # 新场景写成它的一个 `withApp({id, fake}, ctx => …)` 函数，不要再抄一遍启动逻辑。
 # 经 withApp 起的场景，HOME 落在系统临时目录（C 盘）：受限令牌后端要给可写根设完整性标签，
@@ -1148,6 +1157,15 @@ dock 的操作名：`term-spawn` / `term-input` / `term-kill` / `fs-list` / `fs-
 `Dock.tsx` 四个 tab（terminal / browser / files / git），宽度夹在 300~820，双击复位 420；
 shell 候选 5 个，选中的存 renderer 的 `localStorage['dsc.dockShell']`。
 
+`fs-read` 的回包有五种：`text` / `image`（≤5MB，base64 进回包；按扩展名认 png / jpg / jpeg / gif / webp / bmp / ico / svg / avif）/ `binary` / `bytes`（PDF、xlsx，
+≤10MB）/ `video`（2026-11-23 起）。视频按文件头魔数认（mp4 / mov / m4v / webm / avi，不信扩展名；读头 1024 字节——
+SVG 这类根元素可能落在 XML 声明、注释之后的格式靠它才认得出来），≤200MiB 时**流式**落附件仓库
+（`AttachmentStore.saveFile`：边读边算 sha、内核态 `copyFile` 进对象目录，不整段读进内存），只回
+`/api/attachments/<sha>?name=…` 同源地址给 `<video>` 播——几十 MB 的 base64 走 fs-read 回包会顶内存与界面通道请求体上限；
+超过 200MiB 回 `tooLarge`，连文件头都不读。预览页签（`src/packages/ui-preview/ui/ui.tsx`）按这个回包画
+`<video controls playsInline preload="metadata">`（拖动进度条靠附件路由的 Range），
+mov / avi 这类浏览器不认的容器退成一句说明 + 下载入口，不画空播放器。
+
 ### 审查与 Git 改动预览都走预览页签（2026-11-08 起）
 
 「审查」与「Git 面板点一行文件」过去各自画自己的 diff：前者是并排面板
@@ -1421,8 +1439,8 @@ const t = hostT(import.meta.dirname)   // 语言读 config.yaml，字典读本�
 
 ### 浏览器底线（界面壳要跑在别人的内核上）
 
-桌面窗口那侧永远是新的 Electron，但**同一份壳产物还要伺服给手机**（远程页 `remote-web`），
-对面的内核可能比桌面旧好几年。2026-10-14 的手机报障就是撞在这条线上：侧栏与浮层点开是
+桌面窗口那侧永远是新的 Electron，但**同一份壳产物还要伺服给手机**（远程页没有第二份界面，
+手机端只有壳一档，经典档已于 2026-11-23 删除），对面的内核可能比桌面旧好几年。2026-10-14 的手机报障就是撞在这条线上：侧栏与浮层点开是
 透明的、跟会话叠在一起、文字全一个白度——根因是那个内核**不认 `color-mix()`**
 （页面里留下的另一条报错 `AbortSignal.timeout is not a function` 把版本钉在 2022 年前后，
 而 `color-mix()` 要 Chromium 111）。

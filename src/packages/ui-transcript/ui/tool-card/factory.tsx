@@ -22,6 +22,7 @@ import {
   diffLines,
   DiffRows,
   createT,
+  getHostNative,
   IconChevronDown,
   IconChevronUp,
   openTrace,
@@ -43,6 +44,8 @@ import { ReadBody, ReadRange } from './read-view'
 import { readCallOf, readPreviewOf } from './read-model'
 import { ReadImageBadge, ReadImageBody } from './read-image-view'
 import { readImageCallOf, readImageFactsOf } from './read-image-model'
+import { MediaBadge, MediaBody } from './media-view'
+import { mediaCallOf, mediaResultOf } from './media-model'
 import { SearchBody, SearchCount } from './search-view'
 import { searchCallOf, searchResultOf } from './search-model'
 import { TodoBody, TodoProgress } from './todo-view'
@@ -244,6 +247,22 @@ function ToolCard(props: FactoryComponentProps<typeof TOOLCARD_FACTORY>): ReactN
 const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'pwsh'])
 
 /**
+ * 当前宿主是不是有原生桥的桌面窗口。
+ *
+ * 判据就是 `getHostNative().available`：桌面窗口的 preload 会挂 `window.dscNative`，
+ * 手机 / 浏览器 / 插件壳里没有。为什么包一层 try：`getHostNative` 只读全局对象、正常
+ * 不抛，但工具卡也可能在 TUI / 单测一类非浏览器环境被渲染，那里取桥失败要按「非桌面」
+ * 降级——宁可让媒体卡顶上，也不要一次取桥异常把整张卡渲染带崩。
+ */
+function isDesktopShell(): boolean {
+  try {
+    return getHostNative().available === true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 工具卡视图（纯展示）：一行头（状态点 + 图标 + 动词 + 摘要 + 状态）+ 展开后的额外块 /
  * 参数 / 结果。局部组件由调用方传入；**没有槽上下文的那条路直接渲染它**。
  *
@@ -287,7 +306,8 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
   const searchCall = useMemo(() => searchCallOf(call.name, call.argsText), [call.name, call.argsText])
   const todoCall = useMemo(() => todoCallOf(call.name, call.argsText), [call.name, call.argsText])
   /**
-   * 后两张卡（2026-11-12，差距清单 S4 第三批）：`web`（web_search / webfetch）与 `read_image`。
+   * 后两张卡（2026-11-12，差距清单 S4 第三批）：`web`（web_search / webfetch）与图片卡
+   * （`read_image` / `read`，见 `read-image-model.ts` 的文件头）。
    *
    * 判据与前面四张**逐字同一套**，但两张卡各有一处必须说清的地方：
    *
@@ -295,17 +315,23 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
    *   （`presentation.result`，见 `web-model.ts`），那种调用名字通常不叫 `web_search`。
    *   所以「名字 + 参数」与「卡片数据」任一条成立就算这张卡——两条都走同一个模型，
    *   渲染体不关心数据是解析出来的还是插件给的；
-   * - `read_image` 的头行路径靠 `fileTargetOf` 的白名单（下面加了这个名字），卡片自己
-   *   只画「格式 + 体积」那枚读数与展开体里那张图。
+   * - 图片卡的头行路径靠 `fileTargetOf` 的白名单（`read` 与 `read_image` 都在里面），卡片自己
+   *   只画「格式 + 体积」那枚读数与展开体里那张图。`read` 要带着结果原文一起判（它既能读文本
+   *   也能读图），所以这个 memo 比其它几张多一个 `resultText` 依赖。
    *
    * 与前面四张一样，两条判据都带 `variant === 'chat'`：轨迹页要看原样参数与结果原文。
    */
-  const readImageCall = useMemo(() => readImageCallOf(call.name, call.argsText), [call.name, call.argsText])
+  const readImageCall = useMemo(
+    () => readImageCallOf(call.name, call.argsText, call.resultText),
+    [call.name, call.argsText, call.resultText],
+  )
   const webCall = useMemo(() => webCallOf(call.name, call.argsText), [call.name, call.argsText])
-  const readCard = readCall !== null && variant === 'chat'
+  // read 读图时两张卡会同时认领（`readCallOf` 只看名字 + path，不看读的是文本还是图）：
+  // 图片卡优先，普通 read 卡让位——否则头行会同时出现「第 1 行起」与「PNG · 12 KB」两枚读数，
+  // 展开体也会按分支顺序先画成文本预览。
+  const readCard = readCall !== null && variant === 'chat' && readImageCall === null
   const searchCard = searchCall !== null && variant === 'chat'
   const todoCard = todoCall !== null && variant === 'chat'
-  const readImageCard = readImageCall !== null && variant === 'chat'
   // web 卡：结果一律按「结构化优先、文本兜底」解析一次（模型是纯函数，代价可忽略）。
   // 轨迹页一次都不解析——那一页的判据与数据面无关。
   const webResult = useMemo(
@@ -321,9 +347,44 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
     [readCard, call.resultText],
   )
   const readImageFacts = useMemo(
-    () => (readImageCard ? readImageFactsOf(call.resultText) : null),
-    [readImageCard, call.resultText],
+    () => (readImageCall !== null && variant === 'chat' ? readImageFactsOf(call.resultText) : null),
+    [readImageCall, variant, call.resultText],
   )
+  /**
+   * 第七张卡（2026-11-22，图像 / 视频生成）：判据**只看卡片数据**，与前面几张都不同。
+   *
+   * 为什么不能像 read_image 那样按名字认：生成侧是两个工具（`generate_image` /
+   * `generate_video`），将来第三方插件也能交同一种卡，而卡片数据里已经写清了 `card: 'media'`
+   * 与 `kind`——名字反而是不可靠的那一份。所以与 web 卡的「卡片数据」那条判据同源：
+   *
+   * - **调用阶段卡片**（`presentation.call`）：宿主把「准备生成什么」先交出来时认领，
+   *   展开体画「生成中」；
+   * - **结果卡片**（`presentation.result`）：生成物清单 / 失败原因，头行徽章与展开体都读它。
+   *
+   * 坏形状（`card` 不是 media、`items` 里有一条字段不对）由模型返回 null——**回落通用卡**，
+   * 原样参数与结果原文都还在。与前面六张一样带 `variant === 'chat'`：轨迹页要取证原样数据。
+   */
+  const mediaCall = useMemo(() => mediaCallOf(call.presentation), [call.presentation])
+  const mediaResult = useMemo(
+    () => (variant === 'chat' ? mediaResultOf(call.presentation) : null),
+    [variant, call.presentation],
+  )
+  /**
+   * 读图卡与媒体卡的优先级（2026-11-23，图片格式适配批）。
+   *
+   * `read` 读到图片时也会交一份 `card: 'media'` 的卡片数据，那份是**给没有 dock 的终端**
+   * 准备的：手机端跑的是插件壳，`dock` 不在方法白名单（`src/packages/remote/index.ts:16-18`），
+   * 读图卡展开体按路径现读像素这条路在手机上走不通，只会画出一张空卡。桌面端反过来：
+   * 读图卡有 dock、还能点路径开预览，观感一直是那样，不能被媒体卡顶掉，也不该两张卡叠着画。
+   *
+   * 所以按宿主能力挑**一张**：有原生桥（桌面窗口）→ 读图卡优先；没有（手机 / 浏览器）→
+   * 媒体卡优先。只有一张卡认领时不用挑，各画各的。
+   */
+  const desktopShell = isDesktopShell()
+  const readImageDetected = readImageCall !== null && variant === 'chat'
+  const mediaDetected = variant === 'chat' && (mediaCall !== null || mediaResult !== null)
+  const readImageCard = readImageDetected && (desktopShell || !mediaDetected)
+  const mediaCard = mediaDetected && (!desktopShell || !readImageDetected)
   const searchResult = useMemo(
     () => (searchCard && searchCall !== null ? searchResultOf(searchCall.kind, call.resultText) : null),
     [searchCard, searchCall, call.resultText],
@@ -496,18 +557,21 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
                 - 检索：命中了多少（`3 处 · 2 个文件`，或者「没有匹配」）；
                 - 待办：完成了几条 + 正在做的那一条；
                 - web：搜到几条 / 抓取的 HTTP 状态码（卡片数据没回来时是空的，跑完才出现）；
-                - 图片：什么格式、多大（`PNG · 128 KB`，从结果第一句读，不必先把图读进来）。 */}
+                - 图片：什么格式、多大（`PNG · 128 KB`，从结果第一句读，不必先把图读进来）；
+                - 媒体：生成了几张图 / 一个视频、什么格式多大（`2 张图 · PNG 128 KB` /
+                  `视频 · MP4 3.2 MB`，从卡片数据读）。 */}
           {readCard && readCall !== null ? <ReadRange call={readCall} preview={readPreview} /> : null}
           {searchCard && searchResult !== null ? <SearchCount result={searchResult} /> : null}
           {todoCard && todoList !== null ? <TodoProgress list={todoList} /> : null}
           {webCard ? <WebCount result={webResult} /> : null}
           {readImageCard ? <ReadImageBadge facts={readImageFacts} /> : null}
+          {mediaCard ? <MediaBadge result={mediaResult} /> : null}
         </span>
         {/* 还有几行没摊出来：把「点开能看到更多」写在明面上（codex 的「+ N lines」）。
             只在收起态、且确实有截断时出现；不占焦点，点整行照旧是展开。
             专用卡不再画它：它们的头行已经有读数（区间 / 命中数 / 进度 / 结果条数 / 图片体积），
             再叠一个「+N 行」就是把同一件事说两遍。 */}
-        {tail !== null && tail.hidden > 0 && !readCard && !searchCard && !todoCard && !webCard && !readImageCard ? (
+        {tail !== null && tail.hidden > 0 && !readCard && !searchCard && !todoCard && !webCard && !readImageCard && !mediaCard ? (
           <span className="tc-more" title={t('transcript.tool.moreTip', { count: tail.hidden })}>
             {t('transcript.tool.moreLines', { count: tail.hidden })}
           </span>
@@ -574,10 +638,18 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
                没有卡片数据的旧会话才回头解析结果文本（见 `web-model.ts`）。 */
             <WebBody call={call} kind={webKind} result={webResult} />
           ) : readImageCard && readImageCall !== null ? (
-            /* 图片（对话页）：头行说格式与体积，展开体按路径**现读**这一次的图。
-               字节不进会话快照的理由写在 `read-image-view.tsx` 的文件头（一张图 8MB 的
-               base64 会随每次快照重发一遍），所以这里只可能读到「现在盘上那张」。 */
+            /* 图片（对话页）：头行说格式与体积，展开体按路径**现读**这一次的图。两个入口共用
+               这一支——极简档的 `read_image`，以及标准档读到图片的 `read`（`readCard` 已让位，
+               见它上面那行注释）。字节不进会话快照的理由写在 `read-image-view.tsx` 的文件头
+               （一张图 8MB 的 base64 会随每次快照重发一遍），所以这里只可能读到「现在盘上那张」。 */
             <ReadImageBody call={call} image={readImageCall} cwd={cwd} />
+          ) : mediaCard ? (
+            /* 媒体（对话页）：头行说生成了几张什么格式，展开体按每件生成物的 MIME 分画法
+               （图片网格 / 视频播放器 / 播不了的降级成下载卡）。数据全部来自宿主交来的卡片
+               数据（`presentation`），卡片数据认不出时才把结果原文摊出来——生成物的地址与
+               体积不在结果文本里，去反解散文只会画错图（见 `media-model.ts` 的文件头）。
+               轨迹页不走这一支（见上面 isTerminalCall 的注释与各卡的判据）。 */
+            <MediaBody call={call} result={mediaResult} />
           ) : variant === 'trace' ? (
             /* 轨迹页看的是**原始参数与原始结果**（它的职责是取证，不是速读）：这一支
                与改造前逐字一致——标签 + prettyJson + 结果原文。别把对话页那张

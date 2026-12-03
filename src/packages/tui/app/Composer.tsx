@@ -34,10 +34,22 @@ import { measuredSpan, useClickRegion, type RegisterClick } from './click.js'
 import { displayWidth } from './display-width.js'
 import { loadHistory, recordHistory } from './history-store.js'
 import { settingsWindowStart } from './settings-model.js'
-import { ACCENT, BORDER, GAP, MARK, PAD, SEP, STATUS_COLOR, TEXT } from './theme.js'
+import { SuggestionCard, type SuggestionRow } from './SuggestionCard.js'
+import { ACCENT, BORDER, GAP, PAD, STATUS_COLOR, TEXT } from './theme.js'
 
-/** 补全面板视口行数：候选再多也只画这行窗口，聊天区不被挤没（选中越缘窗口跟滑）。 */
-const PANEL_ROWS = 10
+/** 补全面板视口行数：候选再多也只画这行窗口，聊天区不被挤没（选中越缘窗口跟滑）。
+ *  5 行对齐 dsh-TUI 的命令面板（用户截图口径）。 */
+const PANEL_ROWS = 5
+
+/**
+ * 补全面板最坏情况下占的行数：上边框 1 + 窗口行 + 底边页脚 1 + 下边框 1。
+ *
+ * 首页（`Home`）要按它给整块版面**预留高度**：面板一开，输入框上方凭空多出 8 行，
+ * 按「输入框只有 3 行」算的版面就会超出可用高度，ink 的 flex 会把带边框的输入盒压扁——
+ * 表现是上下两根边框挤到同一行、文字压在边框上（2026-11 用户实机截图）。对话页不需要
+ * 预留：那里面板往上顶的是会话流，不用保位置。
+ */
+export const PANEL_RESERVE_ROWS = PANEL_ROWS + 3
 
 /** fs-list 透传回包的最小形状（desktop-dock 插件定义，这里只认形状）。 */
 export type DirLister = (dir: string) => Promise<{ entries: { name: string; dir: boolean }[] }>
@@ -51,6 +63,14 @@ export interface ComposerAttachment {
 
 export interface ComposerProps {
   disabled: boolean
+  /**
+   * 输入框（连同补全卡片）的总宽，单位列。
+   *
+   * 必须由调用方给：首页的输入框是居中的定宽卡片（`Home` 按 dsh 的
+   * `min(内容列-4, 72)` 算，宽屏封顶 72 列），对话页是整幅内容宽。补全卡片要跟输入框
+   * 同宽才能读作「挂在框上的下拉」，而 Composer 自己拿不到父盒的列数。
+   */
+  width: number
   /** 可切换模型列表（/model 参数阶段的候选）。 */
   models: readonly ModelChoiceView[]
   /** 占位提示（输入为空时以暗淡色显示，例如计划卡的「带反馈退回」模式）。 */
@@ -145,6 +165,7 @@ function AttachmentChip({
 
 export function Composer({
   disabled,
+  width,
   models,
   placeholder,
   completionsEnabled = true,
@@ -195,6 +216,30 @@ export function Composer({
   /** 面板视口：候选超过 PANEL_ROWS 时只画选中项附近的窗口（纯派生，无新状态）。 */
   const panelStart = settingsWindowStart(safeIndex, PANEL_ROWS, completions.length)
   const panelVisible = completions.slice(panelStart, panelStart + PANEL_ROWS)
+  /** 卡片标题的类别：三类候选共用一套行样式，只有标题与右栏内容不同。 */
+  const panelKind = mention !== null ? '文件' : value.startsWith('/model ') ? '模型' : '命令'
+  /** 窗口之外还有几条：底边只报这个（`↑2 · ↓4`），0 的那一侧不画（dsh 同款）。 */
+  const panelAbove = panelStart
+  const panelBelow = completions.length - (panelStart + panelVisible.length)
+  const panelFooter = [panelAbove > 0 ? `↑${String(panelAbove)}` : '', panelBelow > 0 ? `↓${String(panelBelow)}` : '']
+    .filter((part) => part !== '')
+    .join(' · ')
+  /**
+   * 候选行 → 卡片行：左栏只放要敲的 token，右栏放中文说明。
+   * 命令候选的 label 是 `/名字 参数占位`：名字取第一段，**参数占位不进面板**（宿主
+   * 补全时已经补了空格，接着打参数即可；这也是 2026-10-29 定下的旧规矩）。模型候选的
+   * label 就是「端点/模型名」，文件提及的候选名本身就是路径。
+   */
+  const panelRows: SuggestionRow[] = panelVisible.map((item, position) => {
+    const selected = panelStart + position === safeIndex
+    if (mention !== null) return { key: item.label, name: item.label, description: '', selected }
+    return {
+      key: item.label,
+      name: item.label.split(' ')[0] ?? item.label,
+      description: item.description,
+      selected,
+    }
+  })
 
   useEffect(() => {
     onPanelOpenChange?.(panelOpen)
@@ -407,35 +452,14 @@ export function Composer({
   })
 
   return (
-    <Box flexDirection="column" gap={GAP.none}>
+    <Box flexDirection="column" gap={GAP.none} width={width}>
       {panelOpen ? (
-        <Box borderStyle="single" borderColor={BORDER.frame} paddingX={PAD.inline} flexDirection="column" gap={GAP.none}>
-          {panelVisible.map((item, position) => {
-            const selected = panelStart + position === safeIndex
-            // 命令候选带中文短名（宿主给，见 CommandSpec.label）：第一列读中文，英文名跟在后头；
-            // 英文名取 label 的第一段（`/diff [文件]` → `/diff`）——菜单里不摆参数占位，
-            // 选中后宿主已补一个空格，接着打参数就行。模型候选没有 title，照旧只画 label。
-            // 英文名取 label 的第一段并去掉斜杠：三端（桌面 / 手机 / 终端）显示的同一个名字。
-            const english =
-              item.title === undefined ? '' : (item.label.split(' ')[0] ?? item.label).replace(/^\//, '')
-            return (
-              <Text key={item.label} color={selected ? ACCENT : undefined} wrap="truncate">
-                {selected ? MARK.selected : MARK.idle}
-                {item.title === undefined ? item.label : `${item.title} ${english}`}
-                <Text {...TEXT.secondary}>
-                  {SEP.gap}
-                  {item.description}
-                </Text>
-              </Text>
-            )
-          })}
-          <Text {...TEXT.secondary}>
-            {completions.length > panelVisible.length
-              ? `${panelStart + 1}–${panelStart + panelVisible.length}/${completions.length} 条 · `
-              : ''}
-            ↑↓ 选择 · Tab 补全 · Esc 关闭
-          </Text>
-        </Box>
+        <SuggestionCard
+          title={`${panelKind} · 共 ${completions.length} 项`}
+          rows={panelRows}
+          columns={width}
+          {...(panelFooter === '' ? {} : { footer: panelFooter })}
+        />
       ) : null}
       {attachments !== undefined && attachments.length > 0 ? (
         <Box gap={PAD.field} flexWrap="wrap">

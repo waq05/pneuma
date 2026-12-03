@@ -17,13 +17,31 @@
  *
  * @module dsc-ui-settings/ui/usage-layout.spec
  */
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import type { UsageDayView } from '@dsc/ui'
 import { UsageGroup } from './usage.js'
 
-afterEach(cleanup)
+/**
+ * 钉住「今天」。
+ *
+ * `buildCells` 的窗口从「今天」回溯 364 天、再对齐到周日，而网格结尾是最后一条数据
+ * （固定 2026-11-15），所以格子数 = 3 + (2026-11-13 − 对齐后的起点)，随真实日期漂移：
+ * 2026-11-20 跑是 365 格，2026-12-03 跑就是 351 格。下面的 365 只在 2026-11-20 成立，
+ * 不钉时钟的话这条用例每个星期都会换一个结果（2026-12-03 发版时撞到）。
+ */
+const FROZEN_NOW = new Date('2026-11-20T12:00:00')
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(FROZEN_NOW)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 /** 三天用量（默认近一年档会全画出来）。 */
 const daysOf = (): UsageDayView[] => [

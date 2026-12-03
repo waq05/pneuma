@@ -1,0 +1,13 @@
+{
+  "section.title": "Media display",
+  "section.subtitle": "Configure ffmpeg and frame extraction so the model can actually see video frames via view_video; changes take effect on the next call.",
+  "field.ffmpegPath.label": "ffmpeg path",
+  "field.ffmpegPath.placeholder": "Leave empty to auto-detect; e.g. C:\\Users\\me\\bin\\ffmpeg.exe",
+  "field.ffmpegPath.help": "Leave empty to auto-detect ffmpeg in PATH (the DSC_FFMPEG environment variable is also read). If ffmpeg is installed but not found, put its full path here.",
+  "field.frameCount.label": "Frames per call",
+  "field.frameCount.help": "How many frames view_video extracts by default (1–12). More frames show more of the action but also add more images to the request and cost more.",
+  "field.frameWidth.label": "Frame width / pixels",
+  "field.frameWidth.help": "Extracted frames are scaled to at most this width (320–1280). Narrower video keeps its own width and is never upscaled.",
+  "save.notNumber": "Enter a number here.",
+  "save.unknownKey": "This section has no such setting: {key}"
+}

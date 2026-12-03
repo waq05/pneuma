@@ -25,7 +25,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { PromptSectionView } from '@pneuma/runtime/contract.js'
 import { userHome } from '@pneuma/runtime/core/path-policy.js'
-import { readShellChoice, shellLabel } from '@pneuma/runtime/core/terminal-env.js'
+import { executorShellChoice, readShellChoice, shellLabel } from '@pneuma/runtime/core/terminal-env.js'
 import { wrapUntrusted } from '@pneuma/runtime/core/untrusted.js'
 
 /** 一段可装配的提示词贡献（插件与内核共用同一套顺序刻度）。 */
@@ -302,7 +302,10 @@ function gitText(cwd: string, args: string[]): string | null {
  * 按 PowerShell 写，而实际执行的是 bash。
  */
 function platformLine(): string {
-  const shell = shellLabel(readShellChoice())
+  // 用**实际执行器**而不是配置值（2026-12-02）：沙箱档位下 Git Bash 起不来，bash 工具
+  // 已经换成 PowerShell（core/terminal-env.ts 的 executorShellChoice）。这一行还写 Git Bash
+  // 的话，提示词和工具说明互相打架，模型会照上一句写 POSIX。
+  const shell = shellLabel(executorShellChoice())
   if (process.platform === 'win32') return `Windows（bash 工具跑的是 ${shell}）`
   return `${process.platform}（bash 工具跑的是 ${shell}）`
 }

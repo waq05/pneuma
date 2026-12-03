@@ -87,6 +87,14 @@ export interface MemoryEvalInput {
   pruneAfterDays: number
   /** 现在时刻（毫秒）。 */
   now: number
+  /**
+   * 核对台账的读数（M3；没有核对过的库不传）。
+   *
+   * `keys` 是 `.verify.json` 里全部条目指纹，评估时按当前条目过滤；三个计数是判定流水的
+   * 累计次数。不传时 `verifiedEntries = 0`、`verifyCoverage = 1`、`wrongRate = 0`
+   * （与空库口径一致：没东西可评不报偏差）。
+   */
+  verify?: { keys: readonly string[]; confirmed: number; corrected: number; dropped: number }
 }
 
 /** 单格（target）的读数。 */
@@ -114,6 +122,12 @@ export interface MemoryEvalReport {
   coverage: number
   /** `citedEntries / injectedEntries`；注入数为 0（含空库）时按 1 记。 */
   citationRate: number
+  /** 当前条目里被核对过的条数（`.verify.json` 里有判定记录的）。 */
+  verifiedEntries: number
+  /** `verifiedEntries / entries`；没有条目（或没传核对读数）时按 1 记。 */
+  verifyCoverage: number
+  /** `(corrected + dropped) / (confirmed + corrected + dropped)`；没核对过记 0。 */
+  wrongRate: number
   /** 注入过 >= 3 轮、一次也没被引用的条目 key（清理首选）。 */
   deadWeight: string[]
   /** `turns > 0` 但从没进过提示词的条目 key（被预算挤掉，或刚写进来还没轮到注入）。 */
@@ -221,6 +235,14 @@ export function evaluateMemory(input: MemoryEvalInput): MemoryEvalReport {
   const budgetRatio = input.limitChars <= 0 ? 0 : Math.min(1, Math.max(0, input.usedChars / input.limitChars))
   const storageBytes = entries.reduce((sum, entry) => sum + utf8Bytes(entry.text), 0)
   const grade = gradeOf(coverage, citationRate, deadWeight.length, budgetRatio)
+  // M3 核对读数：没传核对台账时按「没东西可评」处理（覆盖率 1、判错率 0），
+  // 否则空库第一次评估会被报成「一条都没核对」的偏差。
+  const verify = input.verify
+  const verifyKeys = verify?.keys ?? []
+  const verifiedEntries = verify === undefined ? 0 : entries.filter((entry) => verifyKeys.includes(entry.key)).length
+  const verifyCoverage = verify === undefined || total === 0 ? 1 : verifiedEntries / total
+  const verdictTotal = verify === undefined ? 0 : verify.confirmed + verify.corrected + verify.dropped
+  const wrongRate = verify === undefined || verdictTotal === 0 ? 0 : (verify.corrected + verify.dropped) / verdictTotal
 
   const targets: string[] = []
   for (const entry of entries) if (!targets.includes(entry.target)) targets.push(entry.target)
@@ -247,6 +269,8 @@ export function evaluateMemory(input: MemoryEvalInput): MemoryEvalReport {
     `未注入 ${String(uninjected.length)} 条${uninjected.length === 0 ? '' : `：${uninjected.join(' ')}`}`,
     `预算占用 ${pct(budgetRatio)}`,
     `体量 ${String(storageBytes)} 字节`,
+    `核对 ${String(verifiedEntries)}/${String(total)} 条`,
+    `判错率 ${pct(wrongRate)}`,
     `等级 ${GRADE_LABELS[grade]}`,
   ]
   for (const cell of byTarget) {
@@ -259,6 +283,9 @@ export function evaluateMemory(input: MemoryEvalInput): MemoryEvalReport {
     citedEntries: cited.length,
     coverage,
     citationRate,
+    verifiedEntries,
+    verifyCoverage,
+    wrongRate,
     deadWeight,
     uninjected,
     budgetRatio,
@@ -308,6 +335,9 @@ export function formatMemoryReport(report: MemoryEvalReport, previous?: MemoryEv
     `引用 ${String(report.citedEntries)}（${signed(report.citedEntries - previous.citedEntries)}）`,
     `覆盖率 ${pct(report.coverage)}（${signedPct(report.coverage - previous.coverage)}）`,
     `引用率 ${pct(report.citationRate)}（${signedPct(report.citationRate - previous.citationRate)}）`,
+    // M3：旧版本的 `.eval.json` 没有这两项，`previous` 读出来的字段可能是 undefined。
+    `核对 ${String(report.verifiedEntries)}/${String(report.entries)}（${signed(report.verifiedEntries - (previous.verifiedEntries ?? 0))}）`,
+    `判错率 ${pct(report.wrongRate)}（${signedPct(report.wrongRate - (previous.wrongRate ?? 0))}）`,
     `死重 ${String(report.deadWeight.length)}（${signed(report.deadWeight.length - previous.deadWeight.length)}）`,
     `未注入 ${String(report.uninjected.length)}（${signed(report.uninjected.length - previous.uninjected.length)}）`,
     `预算占用 ${pct(report.budgetRatio)}（${signedPct(report.budgetRatio - previous.budgetRatio)}）`,

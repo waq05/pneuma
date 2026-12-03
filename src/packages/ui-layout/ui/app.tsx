@@ -291,7 +291,7 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     return () => setRootVar('--dsc-thread-user-max', null)
   }, [threadWidth])
 
-  // 窄屏（手机浏览器，含「手机端 remote-web 切壳」后的形态）：侧栏默认收起成 56px
+  // 窄屏（手机浏览器里加载插件壳的形态）：侧栏默认收起成 56px
   // 窄栏——展开态在窄屏下是浮层（styles.css 的窄屏段），正文拿全宽。
   // 只在**跨进窄屏**那一刻收一次：收不收的决定权随后仍在用户手里（Ctrl+B / 窄栏 logo）。
   //

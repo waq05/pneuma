@@ -9,13 +9,13 @@
     },
     {
       "file": "src/packages/remote/index.ts",
-      "line": 338,
+      "line": 304,
       "reason": "远程插件把浏览端发来的方法名转发给宿主：方法名由远端传入，这一层只做转发",
       "owner": "插件-remote"
     },
     {
       "file": "src/packages/remote/tests/wiring.spec.ts",
-      "line": 292,
+      "line": 290,
       "reason": "测试桩透传：用例覆盖「宿主拒绝 / 覆盖实现」两条路，转发本身不带方法名",
       "owner": "插件-remote"
     },
@@ -54,12 +54,6 @@
       "line": 861,
       "reason": "ipcMain.handle('dsc:invoke') 的转发：目标方法名来自渲染器，主进程只把白名单判断交给宿主",
       "owner": "桌面"
-    },
-    {
-      "file": "remote-web/src/pages/ChatPage.tsx",
-      "line": 68,
-      "reason": "远程网页的卡片动作转发：方法名与参数由工单卡片传入，与桌面宿主同一条协议",
-      "owner": "远程界面"
     }
   ]
 }

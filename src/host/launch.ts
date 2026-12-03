@@ -23,11 +23,11 @@ import { emitStartupNotes, readUiConfig } from './startup.js'
 /**
  * 入口能传的界面形态：`ApplicationSurface` 去掉 `'none'`。
  *
- * 用 `Extract` 从 `ApplicationSurface` 派生，而不是另抄一份 `'tui' | 'headless'`：
+ * 用 `Extract` 从 `ApplicationSurface` 派生，而不是另抄一份 `'tui' | 'headless' | 'sdk'`：
  * `'none'` 的意思是「自检宿主，界面行都不挂」，它不是入口；将来 surface 改名或删值，
  * 这里会编译报错，而不是留一份没人对得上的复制品。
  */
-export type LaunchSurface = Extract<ApplicationSurface, 'tui' | 'headless'>
+export type LaunchSurface = Extract<ApplicationSurface, 'tui' | 'headless' | 'sdk'>
 
 /**
  * 跑完整条启动流程：迁移 → 读配置 → 算恢复路径 → 建内核 → 装外部插件 → 写启动提示。

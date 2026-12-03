@@ -195,12 +195,11 @@ beforeAll(async () => {
     lan: false,
     // 节流调到最小：下面要连造 121 帧把环形缓冲滚一圈，靠它才跑得快
     throttleMs: 1,
-    assetsDir: join(home.home, '没有这个目录'),
     pairing: httpPairing,
     tickets: httpTickets,
     // shellUi 显式给 null（探针第 12 节没传这个键：JS 不查必填，这一段只打 /api/* 与 /ws
     // 路由才没炸）。理由与探针第 6 节的注释相同：路由按 `!== null` 判空，undefined 会掉进
-    // 壳档分支，类型上也必填。
+    // 壳分支，类型上也必填。
     shellUi: null,
     uploads,
     invoke: async () => null,

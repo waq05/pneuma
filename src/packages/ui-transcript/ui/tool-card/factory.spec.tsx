@@ -32,7 +32,6 @@ import type { ToolCallView } from '@dsc/ui'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import type { ToolEntry } from '../shared.js'
 import { IntendedPreview, ToolCardView } from './factory.js'
-import type { ReadImageCall } from './read-image-model.js'
 
 // ── 渲染的桩与环境 ─────────────────────────────────────────────────────────────
 
@@ -106,7 +105,11 @@ function expand(card: ReturnType<typeof render>): void {
   fireEvent.click(card.container.querySelector('.tool-click') as HTMLElement)
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  // 桌面桥是测试里临时挂上去的全局桩：每个用例结束都要摘掉，否则后面的用例会误判成桌面端。
+  Reflect.deleteProperty(globalThis, 'dscNative')
+})
 
 // ── 对话页：五张专用卡各自被选中（判据 = 名字 + 参数 + 对话页） ───────────────
 
@@ -232,10 +235,69 @@ test('工具名是空串（宿主把 null 修成空串）→ 通用卡照画，�
   expect(card.container.querySelector('.tool-body')).not.toBeNull()
 })
 
-test('图片卡的名字判据只认 read_image（名字不匹配不走这张卡）', () => {
-  const wrong = renderCard(entryOf({
+// ── read 读到图片时也走图片卡（标准档读图；两个入口共用同一张卡） ─────────────
+
+test('read + 图片回执 → 图片卡：头行有格式读数、普通 read 卡的区间读数让位', () => {
+  const shot = entryOf({
     name: 'read',
-    argsText: JSON.stringify({ path: 'shot.png' } satisfies ReadImageCall),
-  }))
-  expect(wrong.container.querySelector('.tc-shot-badge')).toBeNull()
+    argsText: JSON.stringify({ path: 'shot.png' }),
+    resultText: '已加载图片 D:\\work\\shot.png（image/png，12288 字节），图在附件里。',
+  })
+  const card = renderCard(shot)
+  expect(card.container.querySelector('.tc-shot-badge')?.textContent).toContain('PNG')
+  // 两张卡不叠画：区间读数与普通 read 卡体都不该出现。
+  expect(card.container.querySelector('.tc-range')).toBeNull()
+  expand(card)
+  expect(card.container.querySelector('.tc-shot')).not.toBeNull()
+  expect(card.container.querySelector('.tc-read')).toBeNull()
+})
+
+test('read + 文本结果 → 仍是普通 read 卡（图片卡不认领文本读取）', () => {
+  const card = renderCard(readEntry)
+  expect(card.container.querySelector('.tc-shot-badge')).toBeNull()
+  expand(card)
+  expect(card.container.querySelector('.tc-read-lines')).not.toBeNull()
+  expect(card.container.querySelector('.tc-shot')).toBeNull()
+})
+
+// ── read 图卡 vs 媒体卡：按宿主有没有原生桥挑一张 ───────────────────────────────
+
+/** read 读到图片时的两份数据：读图卡靠固定回执文案认领，媒体卡来自 presentation。 */
+const SHOT_SHA = 'a'.repeat(64)
+const readImageWithMediaEntry = entryOf({
+  name: 'read',
+  argsText: JSON.stringify({ path: 'shot.png' }),
+  resultText: '已加载图片 D:\\work\\shot.png（image/png，12288 字节），图在附件里。',
+  presentation: {
+    call: { card: 'media', kind: 'image' },
+    result: {
+      card: 'media',
+      kind: 'image',
+      items: [{ sha: SHOT_SHA, url: `/api/attachments/${SHOT_SHA}?name=shot.png`, mime: 'image/png', bytes: 12288, name: 'shot.png' }],
+    },
+  },
+})
+
+/** 桌面窗口的原生桥桩：`getHostNative().available` 只认 `globalThis.dscNative.call` 是函数。 */
+function stubDesktopBridge(): void {
+  Object.assign(globalThis, { dscNative: { version: 3, call: async () => null } })
+}
+
+test('桌面端（有原生桥）：read 图卡优先，媒体卡让位——不能叠出第二张卡', () => {
+  stubDesktopBridge()
+  const card = renderCard(readImageWithMediaEntry)
+  expect(card.container.querySelector('.tc-shot-badge')?.textContent).toContain('PNG')
+  expect(card.container.querySelector('.tc-media-badge')).toBeNull()
+  expand(card)
+  expect(card.container.querySelector('.tc-shot')).not.toBeNull()
+  expect(card.container.querySelector('.tc-media')).toBeNull()
+})
+
+test('手机 / 浏览器（没有原生桥）：媒体卡优先——读图卡取不到像素，不能画一张空卡', () => {
+  const card = renderCard(readImageWithMediaEntry)
+  expect(card.container.querySelector('.tc-shot-badge')).toBeNull()
+  expect(card.container.querySelector('.tc-media-badge')?.textContent).toContain('1 张图')
+  expand(card)
+  expect(card.container.querySelector('.tc-media')).not.toBeNull()
+  expect(card.container.querySelector('.tc-shot')).toBeNull()
 })

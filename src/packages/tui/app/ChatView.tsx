@@ -15,7 +15,7 @@
 import { memo, useRef } from 'react'
 import { Box, Text, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
-import type { JSX, ReactNode, Ref } from 'react'
+import type { JSX, Ref } from 'react'
 import type { SubagentCardView, TranscriptEntry } from '@pneuma/runtime/contract.js'
 import { MarkdownView } from './MarkdownView.js'
 import { ToolCard } from './ToolCard.js'
@@ -545,7 +545,6 @@ export function ChatView({
   turnState,
   expandThinking,
   empty,
-  welcome,
   maxWidth,
   columns,
   railCenterLines,
@@ -570,12 +569,6 @@ export function ChatView({
   expandThinking: boolean
   /** 全会话一条都没有（和「窗口恰好翻空」区分开，只有前者画开场提示）。 */
   empty: boolean
-  /**
-   * 挂在会话流最顶上的头部（启动欢迎页）：**随内容一起从顶上滚走**（对齐 codex 的
-   * session header / dsh 的 LogoHeader——不独占屏幕，也不永久占位），所以它是流里的
-   * 第一个「条目」，不是固定表头。
-   */
-  welcome?: ReactNode
   /** 没画刻度栏时可用的内容宽度（列）。 */
   maxWidth: number
   /** 终端总列数（刻度栏门槛）。 */
@@ -603,18 +596,12 @@ export function ChatView({
 }): JSX.Element {
   // 直播尾（负 id）与最后定稿 text 条目才带光标闪烁位。
   const lastId = entries[entries.length - 1]?.id
-  // 流头部（欢迎页 + 一句开场提示）当流里的第一块，跟着内容一起滚
-  const leading =
-    welcome === undefined && !empty ? undefined : (
-      <>
-        {welcome}
-        {empty ? (
-          <Box marginLeft={INDENT.detail}>
-            <Text {...TEXT.secondary}>{HINT.empty}</Text>
-          </Box>
-        ) : null}
-      </>
-    )
+  // 空会话在首页（Home）就把话说完了，这里只兜底一条开场提示（防御：正常路径进不来）。
+  const leading = empty ? (
+    <Box marginLeft={INDENT.detail}>
+      <Text {...TEXT.secondary}>{HINT.empty}</Text>
+    </Box>
+  ) : undefined
   return (
     <TranscriptViewport
       ref={viewportRef}

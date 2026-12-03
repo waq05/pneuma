@@ -895,6 +895,8 @@ export const sandboxPlugin: Plugin.Object = {
             label: t('field.problems.label'),
             text: problems.join('；'),
             help: t('field.problems.help'),
+            // 插件详情页默认不画只读行；坏配置这条必须留。
+            alert: true,
           })
         }
         return list

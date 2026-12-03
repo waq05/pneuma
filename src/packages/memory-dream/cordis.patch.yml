@@ -1,0 +1,4 @@
+# 做梦器
+- insert:
+    - id: memory-dream
+      name: '@pneuma/memory-dream'

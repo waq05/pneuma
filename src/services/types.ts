@@ -17,7 +17,7 @@ import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from '../cont
 import type { AuditRecord } from '../core/audit.js'
 import type { HookJudgement, HooksDoc, HookTrust } from '@pneuma/session-core/hooks.js'
 import type { HostBrowserLink } from '../core/host-browser-link.js'
-import type { MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
+import type { DreamBrief, DreamRecord, DreamVerdictTally, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
 import type { ProviderConfig } from '../core/config.js'
 import type { Session, InboxOrigin, SessionNotice, SessionTranscriptMark } from '../core/session.js'
 import type { UserFileAttachment } from '../core/attachments.js'
@@ -135,8 +135,12 @@ export interface LlmService {
   /**
    * 按**指定会话**组装路由（2026-10-28 起模型与档位按会话存）。
    * 后台 agent / 压缩 / 起标题 / 审批判官用它，不会拿「用户正在看的会话」的模型。
+   *
+   * @param options.withOutputCap - 是否叠加 SDK 设的会话输出上限（缺省 true）。
+   *   压缩摘要这类**辅助请求**传 `false`：上限原本只该 caps 对话模型的输出，
+   *   摘要被压到几个 token 会把历史压坏（`src/packages/compact/index.ts`）。
    */
-  routeForSession(session: Session): LlmRoute
+  routeForSession(session: Session, options?: { withOutputCap?: boolean }): LlmRoute
   /** 某个会话现在生效的端点名（会话归因/用量记账用）。 */
   providerOf(session: Session): string
   /** 某个会话现在生效的模型名（用量记账用；避免把后台请求记到当前会话的模型上）。 */
@@ -146,8 +150,11 @@ export interface LlmService {
   /**
    * 按指定端点/模型/思考强度组路由，不改动当前选择。
    * 子智能体用它跑角色自己指定的模型；端点或模型不存在时抛错。
+   *
+   * @param session - 给了就把这条会话的 SDK 输出上限叠上（同样与模型声明取 min）：
+   *   SDK 创建的子代理按规范继承父会话的上限。省略 = 不叠（老调用点语义不变）。
    */
-  routeTo(provider: string, model: string, effort: EffortLevel): LlmRoute
+  routeTo(provider: string, model: string, effort: EffortLevel, session?: Session): LlmRoute
   /**
    * 注册一个模型协议适配器；端点在 config.yaml 里用 `api: <id>` 选择它。
    * 重复 id 抛错（装配错误不许静默顶替）；返回卸载函数，插件卸载时一并撤销。
@@ -175,6 +182,19 @@ export interface LlmService {
    *   档位本来就在 chip 上显示，读得见。/effort 命令仍走默认值，它要那行回执。
    */
   setEffort(effort: EffortLevel, quiet?: boolean): void
+  /**
+   * 设置**按会话**的请求输出上限（0.9.1，DSH SDK 的 `initialize.maxTokens` 落点）。
+   *
+   * 只影响这条会话经 `route()` / `routeForSession()` / 带 session 的 `routeTo()` 组出来的
+   * 请求：请求里的 `maxTokens` 取「上限」与「模型自己声明的 maxTokens」中更小的那个；
+   * 模型没声明上限时直接用上限。辅助请求（压缩摘要）可以用
+   * `routeForSession(session, { withOutputCap: false })` 显式绕开。
+   * 值写进会话状态（独立条目，不碰 `setModel` 那份 `model` 记录），所以恢复会话后仍然生效。
+   *
+   * @param maxTokens - 正整数上限；`null` = 清掉上限，回落到模型配置。
+   * @param session - 要设哪条会话；省略 = 当前会话。
+   */
+  setOutputCap(maxTokens: number | null, session?: Session): void
   /** 可切换模型列表（/model 补全与校验数据源）。 */
   listModels(): ModelChoiceView[]
 }
@@ -303,6 +323,33 @@ export interface MemoryService {
    * 不传 target 就整理全部启用的格子。返回给用户看的一句话（没有可整理的也要说清）。
    */
   prune(target?: MemoryTarget): string
+  /**
+   * 做梦轮开工：把当前三格的条目快照交出去（{@link DreamBrief}），供做梦器喂给模型。
+   *
+   * 为什么由记忆服务给料、而不是让做梦器自己读文件：额度、启用开关、条目类型前缀这些
+   * 口径只在这里有一份；做梦器只负责驱动模型，永远不直接碰磁盘上的记忆文件。
+   * 同时把这一轮标记成「做梦进行中」：写入方据此做静默重算、不挂过期提醒。
+   */
+  beginDream(input: { sessionId: string; cwd: string }): DreamBrief
+  /**
+   * 做梦轮收工：清掉「做梦进行中」标记，并返回这一轮被接受的核对判定计数。
+   *
+   * 不管成功、跳过、被打断还是出错都要调。`isDreaming` 按会话 id 精确匹配，用户会话
+   * 不会被误当成做梦写入，所以标记驻留不会直接改用户的写入行为；真实后果是状态一直停在
+   * 「上一轮还没收工」（M2 的候选键集跟着驻留），下一次 `beginDream` 之前也没人确认上一轮
+   * 真结束了。记成「不进这个状态」比事后猜更省事。
+   *
+   * 返回的计数由做梦器写进账本（`DreamRecord.verdicts`）：这一轮确认 / 纠正 / 删除各几条。
+   * 没有做梦在跑时返回全 0。
+   */
+  endDream(): DreamVerdictTally
+  /**
+   * 做梦历史（`/dream list` 与界面读）。
+   *
+   * 为什么放在记忆服务而不是做梦器：账本 `~/.dsc/memory/.dreams.json` 属于记忆目录，
+   * 做梦器只是写账的人；读账留一个入口就够了。最近的在前。
+   */
+  dreams(): DreamRecord[]
 }
 
 // ── mode（协作模式）────────────────────────────────────────────────────────────
@@ -466,6 +513,17 @@ export interface GoalService {
    * 只要还有卡片在等用户做决定，或轮次跑到上限，就返回 null（不隔着一张卡硬推）。
    */
   takeGoalRound(): string | null
+  /**
+   * 把当前目标快照写进**会话日志**（`state('goal')` 条目），恢复会话靠它。
+   *
+   * 为什么要单独暴露：target 的写口（`goals.create` / `editByUser` / `goalAction`）
+   * 只改内存状态；不改日志的话，进程重启或恢复会话后目标就没了。
+   * **空目标也要写**：清空后追加一条 `goal = null` 盖掉上一份真目标，否则恢复时又把
+   * 清掉的目标读回来（`src/packages/goal/index.ts` 的 `persist` 注释记了这次报障）。
+   *
+   * @param session - 要写哪条会话；省略 = 当前会话。
+   */
+  persist(session?: Session): void
 }
 
 // ── guards / surfaces / waiting（三个内核扩展点）────────────────────────────────
@@ -1841,6 +1899,34 @@ declare module '@deepseek-ai/cordis' {
      * 挂着等审批卡；idle = 完全闲下来（转录层据此把刚收工且没在看的会话标成 just-finished）。
      */
     'dsc/agent-status'(payload: AgentStatusPayload): void
+    /**
+     * 新建了一条子代理会话（subagent 插件在**派活**时发出，0.9.1）。
+     *
+     * 只在「新派」这一刻发：复活一位已经收工的队友（`reviveTeammate`）加载的是同一条
+     * 会话，再发一次会让客户端的会话树把同一个子节点挂两遍。
+     * `childSessionId` 是子会话的 `meta.id`（它同时也是子代理的 agentId）。
+     */
+    'dsc/subagent-started'(payload: { parentSessionId: string; childSessionId: string }): void
+    /**
+     * 一次子代理 run 结束（subagent 插件在 `settle` 里发出，0.9.1）。
+     *
+     * `provider` 固定 `'spawn'`：numa 的队友是「新建一条不继承父上下文的子会话」，
+     * 对应 DSH 的 spawn 后端。`stopReason` 直接透传子代理的停止原因（`completed` /
+     * `aborted` / `error`，恰好都是 `SubagentStopReasonMap` 的合法成员）。
+     *
+     * `lastAssistantMessage` 这里是**纯文本**（numa 的 `teammate.lastText`），不是
+     * ContentBlock 数组：numa 只在子代理收工时留下最后一段正文，由桥在发线上帧时
+     * 转成 `[{ type: 'text', text }]`。没产出正文时省略这个键（不是空字符串）。
+     */
+    'dsc/subagent-ended'(payload: {
+      provider: string
+      agentId: string
+      parentSessionId: string
+      childSessionId: string
+      status: 'ok' | 'error'
+      stopReason: 'completed' | 'aborted' | 'error'
+      lastAssistantMessage?: string
+    }): void
     /**
      * 历史刚被压缩掉（compact 插件发出）。
      * 加载时冻结的东西要重算：记忆栏就是靠这个换新的一份，不然压缩后模型还在读旧事实。

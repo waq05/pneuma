@@ -1,6 +1,12 @@
 /**
- * `read_image` 工具卡的纯逻辑（差距清单 S4 的剩余项）：这次看的是哪张图、宿主回执里说它是什么
+ * 图片工具卡的纯逻辑（差距清单 S4 的剩余项）：这次看的是哪张图、宿主回执里说它是什么
  * MIME、多少字节。
+ *
+ * 认领这张卡的工具名有两个：极简档专用的 `read_image`（`image-tool.ts:34`），以及标准档的
+ * `read`（`fs-tools.ts:80`）——标准档里 `read` 读到图片时同样返回图片附件与那句固定回执
+ * （`fs-tools.ts:103-113`），此前只认 `read_image`，于是标准档读图只在会话区落一段文字，
+ * 看不到图卡。这里把两个入口并到同一张卡上，判据仍然是「名字对得上 + 参数里有路径」，
+ * `read` 再加一道「结果里是图片回执」（理由见 {@link readImageCallOf}）。
  *
  * 为什么这张卡只解析「元信息」、不碰图片本身：一张 6MB 的图 base64 之后约 8MB（`image-tool.ts:30-31`
  * 那条红线正是按这个比例定的），把字节塞进界面契约，等于每次会话快照都要驮着 8MB。所以这里只
@@ -9,8 +15,10 @@
  * `src/packages/desktop-dock/index.ts:467-489`）。
  *
  * 两条判据与 read 卡同源（`read-model.ts:107`）：
- *   1. **名字是 `read_image`，且参数里真有非空路径**。只有名字对上、参数键却是别的，就回落通用卡：
- *      宁可少一张图片卡，也不画一张没有图可看的空壳；
+ *   1. **名字是 `read_image` 或 `read`，且参数里真有非空路径**。只有名字对上、参数键却是别的，
+ *      就回落通用卡：宁可少一张图片卡，也不画一张没有图可看的空壳。
+ *      对 `read` 还多一道结果判据：它既能读文本也能读图，必须看到结果里那句图片回执才认领
+ *      （见 {@link readImageCallOf}），否则一次文本读取也会被画成一张空图片卡；
  *   2. 结果只认宿主那句固定回执（`src/packages/tools-default/image-tool.ts:58` 的
  *      `已加载图片 <路径>（<mime>，<字节数> 字节），图在附件里。`）。工具抛错时结果是另一句散文
  *      （超 6MB、不是图片、路径被拦截），解析不出就返回 null——绝不猜成「0 字节」，
@@ -29,11 +37,12 @@
 /**
  * 走这张卡的工具名。
  *
- * 只认这一个名字：Pneuma 自己注册的就是它（`image-tool.ts:34`）。`look_at_image` 之类的名字
- * 本批不认——认了它，头行那条可点路径却出不来（`factory.tsx:729-730` 的 `fileTargetOf` 白名单里
- * 还没有它），那会变成半张卡；不认它就照旧走通用卡，一个字的信息都不丢。
+ * 只认这两个：Pneuma 自己注册的 `read_image`（极简档，`image-tool.ts:34`）与标准档的
+ * `read`（`fs-tools.ts:80`）。`read_file` / `look_at_image` 之类的名字本批**不认**——认了它，
+ * 头行那条可点路径却出不来（`factory.tsx:814` 的 `fileTargetOf` 白名单里还没有它），
+ * 那会变成半张卡；不认它就照旧走通用卡，一个字的信息都不丢。
  */
-const READ_IMAGE_TOOL_NAME = 'read_image'
+const READ_IMAGE_TOOL_NAMES = new Set(['read_image', 'read'])
 
 /** 一张图片卡要用到的参数：图片路径原文（可能相对会话工作目录）。 */
 export interface ReadImageCall {
@@ -50,9 +59,19 @@ export interface ReadImageFacts {
 }
 
 /**
- * 参数是不是一张图片卡：**名字对得上**且**参数里真有非空路径**。
+ * 参数是不是一张图片卡：**名字对得上**且**参数里真有非空路径**；`read` 还要求**结果里真有
+ * 那句图片回执**。
  *
- * 两个参数名都认，理由与 `factory.tsx:724-735` 的 `fileTargetOf` 相同：Pneuma 自己注册的
+ * 为什么 `read` 多一道结果判据：`read_image` 只认图片（`image-tool.ts:48-50`，不是图片直接
+ * 抛错），名字本身就是判据；而 `read` 既能读文本也能读图（`fs-tools.ts:102-114`），只按
+ * 「名字 read + 有 path」认领会把每一次文本读取都画成一张没有图可看的图片卡。回执形状与
+ * `read_image` 逐字相同，所以复用 {@link readImageFactsOf} 判断——两边只有一份真源。
+ *
+ * 结果还没到（`resultText` 是 undefined，调用还在跑）时 `read` 暂不认领：这一刻分不出它在读
+ * 文本还是读图，先让普通 read 卡顶上，落地后再换成图片卡。那张普通 read 卡只是短暂的中间态，
+ * 不会丢信息。
+ *
+ * 两个参数名都认，理由与 `factory.tsx:813` 的 `fileTargetOf` 相同：Pneuma 自己注册的
  * `read_image` 用 `path`（`image-tool.ts:38`），dsh 那边的 `tool-fs` 用 `file_path`。同一个工具
  * 在两套装配下参数名不同，界面若只认一个，换一套装配这张卡就永远出不来。
  *
@@ -64,10 +83,13 @@ export interface ReadImageFacts {
  *
  * @param name 工具名（宿主原样交来的）
  * @param argsText 模型产出的原始 arguments JSON 字符串
+ * @param resultText 工具结果原文（`read` 靠它区分读图还是读文本；`read_image` 不需要）
  * @returns 参数视图；不是这张卡的形态时 null（回落通用卡）
  */
-export function readImageCallOf(name: string, argsText: string): ReadImageCall | null {
-  if (name !== READ_IMAGE_TOOL_NAME) return null
+export function readImageCallOf(name: string, argsText: string, resultText?: string): ReadImageCall | null {
+  if (!READ_IMAGE_TOOL_NAMES.has(name)) return null
+  // read 的额外判据见函数头：结果里没有那句图片回执，就当它读的是文本。
+  if (name === 'read' && readImageFactsOf(resultText) === null) return null
   if (typeof argsText !== 'string' || argsText === '') return null
   let parsed: unknown
   try {

@@ -16,7 +16,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// 包根用 argv[1]（**调用路径**）算，不用 import.meta.url：ESM 会先把模块路径 realpath，
+// 于是「numa 是指向别处的目录联接」这件事在进程里就看不见了——`numa update` 靠这个判
+// 开发联接，看不见就会把联接当普通安装去覆盖。argv[1] 是 shim 原样传进来的路径，能保留联接。
+const invoked = process.argv[1] !== undefined && process.argv[1] !== '' ? resolve(process.argv[1]) : fileURLToPath(import.meta.url)
+const PKG_ROOT = resolve(dirname(invoked), '..')
 const BOOT = join(PKG_ROOT, 'lib', 'boot.js')
 
 function fail(message) {
@@ -49,15 +53,19 @@ if (first === '--help' || first === '-h') {
       '插件（dsh 生态的组合包）：\n' +
       '  numa plugin add <包名|tarball|路径> [--profile 名字]   装一个组合包并登记到 profile\n' +
       '  numa plugin remove <包名> [--profile 名字]            卸掉\n' +
-      '  numa plugin list [--profile 名字]                     列出已装组合包与版本闸状态\n',
+      '  numa plugin list [--profile 名字]                     列出已装组合包与版本闸状态\n' +
+      '\n' +
+      '更新：\n' +
+      '  numa update             检查 npm 上的最新版并安装\n' +
+      '  numa update --check     只查不装\n',
   )
   process.exit(0)
 }
 
-// ── 子命令：config / plugin（交给 @pneuma/cli 包里那两个脚本） ───────────────
-// 路径从包目录来（lib/packages/cli/），不是 lib/tools/：两个脚本 2026-11-04 搬进包了。
-if (first === 'config' || first === 'plugin') {
-  const tool = first === 'config' ? 'config-cli.js' : 'plugin-cli.js'
+// ── 子命令：config / plugin / update（交给 @pneuma/cli 包里那几个脚本） ──────
+// 路径从包目录来（lib/packages/cli/），不是 lib/tools/：脚本 2026-11-04 搬进包了。
+if (first === 'config' || first === 'plugin' || first === 'update') {
+  const tool = first === 'config' ? 'config-cli.js' : first === 'plugin' ? 'plugin-cli.js' : 'update-cli.js'
   const child = spawn(process.execPath, [join(PKG_ROOT, 'lib', 'packages', 'cli', tool), ...process.argv.slice(3)], {
     stdio: 'inherit',
     env: process.env,
@@ -88,7 +96,7 @@ if (first === 'config' || first === 'plugin') {
   // 或忽略它们，那是它自己的契约；`--resume` 的取值已在上面吃掉，不会走到这里。
   const unknown = passthrough.find((arg) => !arg.startsWith('-'))
   if (unknown !== undefined) {
-    fail(`不认识的子命令「${unknown}」。可用：config / plugin（--help 看全部）`)
+    fail(`不认识的子命令「${unknown}」。可用：config / plugin / update（--help 看全部）`)
   }
 
   const child = spawn(process.execPath, [BOOT, ...passthrough], {

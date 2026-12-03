@@ -11,12 +11,19 @@
  * @module dsc/packages/session-core/tests/hooks.spec
  */
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { ToolGuardInput } from '@pneuma/runtime/core/tool-guards.js'
 import { tempHome } from '../../../../tests/harness.js'
 
 const home = tempHome('dsc-hooks-engine-')
+
+/** 路径是否在系统临时目录之下（`HOOKS_FILE` 写坏真实配置的判据）。 */
+function isUnderTmp(path: string): boolean {
+  const rel = relative(resolve(tmpdir()), resolve(path))
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
 
 type HooksModule = typeof import('../hooks.js')
 type HookRule = import('../hooks.js').HookRule
@@ -28,6 +35,14 @@ let hooks: HooksModule
 
 beforeAll(async () => {
   hooks = await import('../hooks.js')
+  // 防回归：`HOOKS_FILE` / `HOOK_TRUST_FILE` 在 import 期由 `dscPath()` 算定，本文件后面
+  // 多处直接写盘。只要它们落在系统临时目录之外，这些写操作就会改开发者真实的配置——
+  // 2026-12-02 的真实事故：真实 `hooks.json` 被覆盖成一条指向临时目录的脚本，信任名单
+  // 写成 `{ 坏掉的`，临时目录一清，numa 每次思考都报「钩子脚本文件不存在」。
+  // 宁可红在这里，也不要绿着写坏用户数据。
+  for (const file of [hooks.HOOKS_FILE, hooks.HOOK_TRUST_FILE]) {
+    expect(isUnderTmp(file), `钩子配置必须落在临时目录里，实际是 ${file}`).toBe(true)
+  }
 })
 
 afterAll(() => {

@@ -53,7 +53,7 @@ import { ApprovalCard, type ApprovalAction } from './ApprovalCard.js'
 import { AskCard, SKIPPED_ANSWER } from './AskCard.js'
 import { readClipboardImage, type ClipboardResult } from './clipboard-image.js'
 import { ChatView } from './ChatView.js'
-import { Composer, type ComposerAttachment, type DirLister } from './Composer.js'
+import { Composer, PANEL_RESERVE_ROWS, type ComposerAttachment, type DirLister } from './Composer.js'
 import { renderImageBlock, type ImageSource } from './image-blocks.js'
 import { HINT } from './keymap.js'
 import { ModelPicker } from './ModelPicker.js'
@@ -81,7 +81,8 @@ import {
 import { shortId, StatusBar } from './StatusBar.js'
 import { RAIL_WIDTH } from './scroll-model.js'
 import { TaskStrips } from './TaskStrips.js'
-import { Welcome } from './Welcome.js'
+import { Home } from './Home.js'
+import { KEYS } from './keymap.js'
 import { extractImages, readImageAsDataUrl } from './attach.js'
 import { BORDER, GAP, PAD, PALETTE, STATUS_COLOR, TEXT } from './theme.js'
 
@@ -101,8 +102,18 @@ const matchesSettingsPattern = (pattern: string, value: string): boolean => {
 const PEEK_REFRESH_MS = 400
 /** 子代理只读转录的提示行（比主回看多一句「只读」）。 */
 const PEEK_HINT = HINT.peek
-/** 欢迎页只挂在短会话顶上（resume 长会话再画只是把历史往下顶，dsh skipIntro 同款）。 */
-const WELCOME_MAX_ENTRIES = 30
+/**
+ * 首页 Tips 行：键名一律从 keymap 取（改键位时这行跟着变），与旧的欢迎页那两行
+ * 提示同源；首页只留这一条常驻，`@` 提文件/多行输入这类说明交给 `/help`。
+ */
+const HOME_TIPS = `/help 看命令 · 双击 ${KEYS.escape} 撤回上一轮 · ${KEYS.transcript} 回看全文 · ${KEYS.thinking} 展开思考 · ${KEYS.paste} 贴图`
+/** 首页输入框的占位提示（对齐 dsh 落地页的「说点什么」口吻）。 */
+const HOME_PLACEHOLDER = '说点什么，或输入 / 看命令…'
+/**
+ * 空会话里 system 条目的上限：启动期只写几条横幅（迁移说明 / 启动提示 / 会话横幅 /
+ * 远程待命…）。超过这个数说明是 resume/重放回来的历史，哪怕全是 system 注记也不该当首页。
+ */
+const STARTUP_ENTRY_BUDGET = 8
 /** 选择器框的固定行数：上下边框 2 + 标题 1 + 筛选行 1 + 提示行 1（改名行与提示行 1:1 互换）。 */
 const PICKER_CHROME = 5
 
@@ -205,6 +216,28 @@ export function App({
   useEffect(() => {
     setExpandedTools((previous) => (previous.size === 0 ? previous : new Set()))
   }, [sessionKey])
+  /**
+   * 首页（落地页）开关：启动时在，第一次真正落地内容就退场。
+   *
+   * 判定不能看「条目为空」——启动横幅本身就是 system 条目，空会话并不空。规则：
+   * - 提交消息 → 关；落地型命令（不弹浮层的）→ 关；
+   * - 只开浮层的命令（`/model`、`/resume`…）→ 留着，Esc 回来还是首页；
+   * - 会话流里出现任何**对话内容**（非 system 条目）→ 关；
+   * - 条目比启动横幅多得多 → 关（resume 回来的历史，哪怕全是 system 注记）；
+   * - 换会话按新会话重新判：`/new` 之后回到首页，`/resume` 到有历史的会话直接进对话页。
+   */
+  const [homeOpen, setHomeOpen] = useState(true)
+  const hasConversation = snapshot.entries.length > STARTUP_ENTRY_BUDGET || snapshot.entries.some((entry) => entry.kind !== 'system')
+  const homeSessionRef = useRef(sessionKey)
+  useEffect(() => {
+    if (homeSessionRef.current !== sessionKey) {
+      homeSessionRef.current = sessionKey
+      setHomeOpen(!hasConversation)
+      return
+    }
+    if (hasConversation) setHomeOpen(false)
+  }, [sessionKey, hasConversation])
+  const home = homeOpen && !hasConversation
   const [notice, setNotice] = useState<string | null>(null)
   /** 审批卡内嵌 diff 的展开态（v 切换；换卡即复位）。 */
   const [approvalExpanded, setApprovalExpanded] = useState(false)
@@ -229,6 +262,12 @@ export function App({
   const [chatAwayFrom, setChatAwayFrom] = useState<number | null>(null)
   /** Composer 补全面板开合（Esc 打断与「关面板」的分流依据）。 */
   const [panelOpen, setPanelOpen] = useState(false)
+  /**
+   * 草稿行数（首页按输入框真实高度留版面）：只在换行 / 清空时变，不逐字触发首页重渲染。
+   * 逐字改的话首页整块每敲一个字都重排一次，白烧帧。
+   */
+  const [draftRows, setDraftRows] = useState(1)
+  const draftRowsRef = useRef(1)
   /** ---- 0.6.57：双击 Esc 撤回 / 剪贴板贴图 / 子代理浮层 / 图片预览 ---- */
   /** 上一次 Esc 的时刻（撤回的 prime 判定；任何非 Esc 按键清零）。 */
   const lastEsc = useRef(0)
@@ -413,9 +452,14 @@ export function App({
     }
   }, [stdout])
 
-  /** Composer 草稿镜像（双击 Esc 撤回判断输入框是否为空）。 */
+  /** Composer 草稿镜像（双击 Esc 撤回判断输入框是否为空）+ 行数镜像（首页留版面）。 */
   const handleDraftChange = useCallback((text: string) => {
     draftRef.current = text
+    const rows = text === '' ? 1 : text.split('\n').length
+    if (rows !== draftRowsRef.current) {
+      draftRowsRef.current = rows
+      setDraftRows(rows)
+    }
   }, [])
 
   // notice 8 秒自动过期：提示盒常驻会挡住后续操作语义（用户反馈：命令提示
@@ -500,7 +544,7 @@ export function App({
     advanceAsk()
   }
 
-  // ---- 会话选择器的数据整形：置顶优先、最近更新在前，输入即筛选 ----
+  // ---- 会话选择器的数据整形：置顶优先、最近一轮在前，输入即筛选 ----
   const pickerSource: SessionSummary[] = useMemo(() => {
     const source: SessionSummary[] =
       pickerPage === 'active'
@@ -512,8 +556,10 @@ export function App({
             updatedAt: item.updatedAt,
             ...(item.title !== undefined ? { title: item.title } : {}),
           }))
+    // 排序键与侧栏同一把尺子（`lastTurnAt` = 最近一轮的开始时刻，缺省退回 `updatedAt`）：
+    // 按最后写入排的话，一条跑着长回合的会话会一直把自己顶在最前（2026-12-02）。
     source.sort(
-      (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt,
+      (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || (b.lastTurnAt ?? b.updatedAt) - (a.lastTurnAt ?? a.updatedAt),
     )
     return source
   }, [pickerPage, snapshot.sessions, archivedList])
@@ -522,12 +568,13 @@ export function App({
   const workspaceEntries = useMemo(() => {
     const buckets = new Map<string, { cwd: string; count: number; latest: number }>()
     for (const session of pickerSource) {
+      const latestOf = (item: SessionSummary): number => item.lastTurnAt ?? item.updatedAt
       const bucket = buckets.get(session.cwd)
       if (bucket === undefined) {
-        buckets.set(session.cwd, { cwd: session.cwd, count: 1, latest: session.updatedAt })
+        buckets.set(session.cwd, { cwd: session.cwd, count: 1, latest: latestOf(session) })
       } else {
         bucket.count += 1
-        bucket.latest = Math.max(bucket.latest, session.updatedAt)
+        bucket.latest = Math.max(bucket.latest, latestOf(session))
       }
     }
     const currentCwd = snapshot.status.cwd ?? null
@@ -1770,19 +1817,31 @@ export function App({
       return
     }
     if (text.startsWith('/')) {
+      /**
+       * 这条命令是不是只开了个浮层：是就留在首页（Esc 关掉浮层回来还是落地页，
+       * 例如 `/model` 看一眼模型）；不是（`/help`、`/compact`、`/new`…）就退场，
+       * 免得命令的回执落在会话流里却看不见。
+       */
+      let overlayOpened = false
       dispatch(text, runtime, {
-        openPicker: openSessionPicker,
+        openPicker: () => {
+          overlayOpened = true
+          openSessionPicker()
+        },
         openModels: () => {
+          overlayOpened = true
           setModelPicker(true)
           setModelIndex(0)
           setModelQuery('')
         },
         openPresets: () => {
+          overlayOpened = true
           setPresetPicker(true)
           setPresetIndex(0)
           setPresetQuery('')
         },
         openSkills: () => {
+          overlayOpened = true
           setSkillsPicker(true)
           setSkillsIndex(0)
           setSkillsQuery('')
@@ -1792,12 +1851,20 @@ export function App({
           setExpandThinking(next)
           setNotice(next ? '思考块已展开（Ctrl+T 随时切换）' : '思考块已折叠（Ctrl+T 随时切换）')
         },
-        openAgents,
-        openSettings,
+        openAgents: () => {
+          overlayOpened = true
+          openAgents()
+        },
+        openSettings: () => {
+          overlayOpened = true
+          openSettings()
+        },
         notice: setNotice,
       })
+      if (!overlayOpened) setHomeOpen(false)
       return
     }
+    setHomeOpen(false)
     // 图片合流：附件芯片（剪贴板贴图）先读成 data URL，正文里的图片路径交给
     // extractImages；两类失败一起提示。发完即清空芯片。
     const fromChips: string[] = []
@@ -1834,6 +1901,33 @@ export function App({
 
   /** 子代理转录的条数（标题用；切片与滚动都在 TranscriptViewport 里按行算）。 */
   const agentTotal = agentEntries?.length ?? 0
+  /** 对话页输入框宽度：整幅内容宽（与 ChatView 的 maxWidth 同口径）。 */
+  const chatComposerWidth = Math.max(20, columns - PAD.page * 2)
+  /**
+   * 输入框：对话页整幅、首页居中定宽——两处只差宽度与占位文案，其余 props 同源
+   * （补全面板、附件芯片、会话按钮、快捷键全走同一份）。
+   */
+  const renderComposer = (width: number, placeholder?: string): JSX.Element => (
+    <Composer
+      disabled={modal}
+      width={width}
+      models={models}
+      {...(placeholder === undefined ? {} : { placeholder })}
+      completionsEnabled={!planFeedback}
+      lister={dockLister}
+      roots={mentionRoots}
+      onPanelOpenChange={setPanelOpen}
+      onDraftChange={handleDraftChange}
+      preset={composerPreset}
+      attachments={attachments}
+      onRemoveAttachment={removeAttachment}
+      onPreviewAttachment={previewAttachment}
+      onOpenSessions={openSessionPicker}
+      working={snapshot.status.turnState !== 'idle'}
+      registerClick={registerClick}
+      onSubmit={handleSubmit}
+    />
+  )
 
   return (
     <Box height={frameRows} width="100%" flexDirection="column" overflow="hidden" paddingX={PAD.page}>
@@ -1915,6 +2009,21 @@ export function App({
           section={settingsSection}
           group={settingsGroup}
         />
+      ) : home ? (
+        // 首页（落地页）：品牌块 + 居中定宽输入框 + 框下参数行 + Tips + 双角铭牌；
+        // 状态栏在这一屏不画（模型/强度/模式/权限已由参数行承载）。
+        <Home
+          model={snapshot.status.model}
+          effort={snapshot.status.effort ?? '-'}
+          surfaces={snapshot.surfaces}
+          cwd={snapshot.status.cwd}
+          tips={HOME_TIPS}
+          // 输入框之外的高度都要算进版面：补全面板 8 行、多行草稿每行 1、附件芯片 1 行。
+          // 漏算的后果不是显示不全，而是 ink 的 flex 把带边框的输入盒压扁（边框与文字挤一行）。
+          reserveRows={(panelOpen ? PANEL_RESERVE_ROWS : 0) + (draftRows - 1) + (attachments.length > 0 ? 1 : 0)}
+        >
+          {(width) => renderComposer(width, HOME_PLACEHOLDER)}
+        </Home>
       ) : (
         <>
           <Box flexDirection="column" flexGrow={1} minHeight={0}>
@@ -1925,15 +2034,6 @@ export function App({
               compactingSince={snapshot.status.compactingSince}
               expandThinking={expandThinking}
               empty={snapshot.entries.length === 0}
-              welcome={
-                snapshot.entries.length < WELCOME_MAX_ENTRIES ? (
-                  <Welcome
-                    model={snapshot.status.model}
-                    effort={snapshot.status.effort ?? '-'}
-                    cwd={snapshot.status.cwd}
-                  />
-                ) : undefined
-              }
               maxWidth={Math.max(20, columns - PAD.page * 2)}
               columns={columns}
               // 刻度栏居中按「帧高 − 状态栏」（只在终端改尺寸时才变）：聊天区可用高度会随
@@ -1997,6 +2097,7 @@ export function App({
             ) : null}
             <Composer
               disabled={modal}
+              width={chatComposerWidth}
               models={models}
               placeholder={planFeedback ? '反馈原话（Enter 退回计划，Esc 取消）' : undefined}
               completionsEnabled={!planFeedback}
@@ -2016,17 +2117,19 @@ export function App({
           </Box>
         </>
       )}
-      <Box flexShrink={0}>
-        <StatusBar
-          status={snapshot.status}
-          surfaces={snapshot.surfaces}
-          subagents={snapshot.subagents ?? []}
-          queued={(snapshot.queued ?? []).length + (snapshot.notices ?? []).length}
-          config={statusBarPrefs}
-          onOpenAgent={handleOpenAgent}
-          registerClick={registerClick}
-        />
-      </Box>
+      {home ? null : (
+        <Box flexShrink={0}>
+          <StatusBar
+            status={snapshot.status}
+            surfaces={snapshot.surfaces}
+            subagents={snapshot.subagents ?? []}
+            queued={(snapshot.queued ?? []).length + (snapshot.notices ?? []).length}
+            config={statusBarPrefs}
+            onOpenAgent={handleOpenAgent}
+            registerClick={registerClick}
+          />
+        </Box>
+      )}
     </Box>
   )
 }

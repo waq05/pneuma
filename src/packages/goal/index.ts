@@ -137,7 +137,7 @@ export const goalPlugin: Plugin.Object = {
      * 日志里上一条真目标；不写的话日志最后一条仍是清空前那份，重启重放又把它读回来
      * （2026-11-02 报障「目标关闭后重启又会出现」）。
      */
-    const persist = (session: Session): void => {
+    const persistInto = (session: Session): void => {
       const goals = storeFor(session)
       session.appendState('goal', goals.snapshot)
       touch()
@@ -180,7 +180,7 @@ export const goalPlugin: Plugin.Object = {
                 ? goals.clearByUser()
                 : goals.editByUser({ maxRounds: (goals.snapshot?.maxRounds ?? config.defaultMaxRounds) + config.extendRoundsBy })
         if (!result.ok) return { ok: false, error: result.error ?? '目标操作失败' }
-        persist(ctx.session.current())
+        persistInto(ctx.session.current())
         ctx.emit(
           'dsc/notice',
           `目标：${action === 'pause' ? '已暂停' : action === 'resume' ? '已继续' : action === 'clear' ? '已清空' : '轮次上限已放宽'}`,
@@ -195,7 +195,7 @@ export const goalPlugin: Plugin.Object = {
         // 审批卡不该把这里的目标永久钉死（P0-6）。全进程口径的 `any` 留给界面。
         if (ctx.waiting.anyFor(session.meta.id)) return null
         const snapshot = goals.countRound()
-        persist(session)
+        persistInto(session)
         if (snapshot === null || snapshot.phase !== 'active') {
           ctx.emit('dsc/notice', `目标跑满 ${snapshot?.maxRounds ?? 0} 轮上限，自动停下等用户处理`)
           return null
@@ -205,6 +205,10 @@ export const goalPlugin: Plugin.Object = {
           '对照目标看还差什么，继续往下推进；全部做完并用证据验证过，才调用 goal(action=complete)；' +
           '真的卡住了就 goal(action=blocked, reason=…) 说清需要什么。别因为已经跑了几轮就收手。'
         )
+      },
+      persist(session?: Session) {
+        // 缺省写当前查看的那条：桥（SDK 形态）与界面命令都没有更准确的会话在手。
+        persistInto(session ?? ctx.session.current())
       },
     }
     ctx.provide('goal', service)
@@ -242,19 +246,19 @@ export const goalPlugin: Plugin.Object = {
             String(args.objective ?? ''),
             typeof args.maxRounds === 'number' ? args.maxRounds : undefined,
           )
-          persist(session)
+          persistInto(session)
           if (!result.ok) throw new Error(result.error)
           return `目标已建立：${result.snapshot.objective}（上限 ${result.snapshot.maxRounds} 轮，到点自动 blocked）`
         }
         if (action === 'complete') {
           const result = goals.complete()
-          persist(session)
+          persistInto(session)
           if (!result.ok) throw new Error(result.error)
           return '目标已标记完成，自动续跑已停止。'
         }
         if (action === 'blocked') {
           const result = goals.block(String(args.reason ?? ''))
-          persist(session)
+          persistInto(session)
           if (!result.ok) throw new Error(result.error)
           return '目标已标记阻塞，自动续跑已停止，等用户处理。'
         }
@@ -295,7 +299,7 @@ export const goalPlugin: Plugin.Object = {
           ui.notice(result.error ?? '目标建立失败')
           return
         }
-        persist(ctx.session.current())
+        persistInto(ctx.session.current())
         ui.notice(`目标已建立：${result.snapshot.objective}（上限 ${result.snapshot.maxRounds} 轮）`)
       },
     ), 'goal: commands.register')
@@ -340,6 +344,7 @@ export const goalPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'defaultMaxRounds',
+        advanced: false,
         label: t('field.defaultMaxRounds.label'),
         min: 1,
         max: 256,
@@ -349,6 +354,7 @@ export const goalPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'extendRoundsBy',
+        advanced: false,
         label: t('field.extendRoundsBy.label'),
         min: 1,
         max: 64,

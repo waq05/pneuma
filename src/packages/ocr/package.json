@@ -1,0 +1,42 @@
+{
+  "name": "@pneuma/ocr",
+  "version": "0.9.4",
+  "description": "把图片里的文字读成纯文本：视觉模型 / Windows 本地 / 阿里云读光三种引擎，可切可回落",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 3786,
+    "resolution": "overridable",
+    "title": "OCR 识图",
+    "description": "把图片里的文字读成纯文本：视觉模型 / Windows 本地 / 阿里云读光三种引擎，可切可回落",
+    "settingsSection": "ocr",
+    "toggleable": true,
+    "experimental": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

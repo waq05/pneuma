@@ -48,6 +48,9 @@ function chooseShell(choice: string | null): void {
 
 afterEach(() => {
   chooseShell(null)
+  // 沙箱档位也会影响工具说明（沙箱开着时 MSYS 系被换成 PowerShell）：每条之后还原，
+  // 免得后面某条用例读到上一条留下的 danger-full-access。
+  registry.writePluginConfig('sandbox', { mode: 'workspace-write' })
 })
 
 /** 临时改平台跑一段（跑完还原；已有 lockfile.spec 同款做法）。 */
@@ -202,6 +205,10 @@ describe('工具说明里的终端名', () => {
   })
 
   test('sh 档写「shell」（不带平台默认的误导）', () => {
+    // 把沙箱调到不设围栏的那一档：`sh` 在 Windows 上属于 MSYS 家，沙箱档下会被换成
+    // PowerShell（见 core/terminal-env.ts 的 executorShellChoice），那时文案本来就该是
+    // PowerShell。这一条钉的是「选 sh 时不要写成平台的默认终端」。
+    registry.writePluginConfig('sandbox', { mode: 'danger-full-access' })
     chooseShell('sh')
     const tool = bash.createBashTool()
     expect(tool.description).toContain('执行 shell 命令')

@@ -345,6 +345,7 @@ export const todoPlugin: Plugin.Object = {
       {
         type: 'number',
         key: 'everyRounds',
+        advanced: false,
         label: t('field.everyRounds.label'),
         min: 1,
         max: 100,

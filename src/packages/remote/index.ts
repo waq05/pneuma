@@ -31,24 +31,20 @@
  *     否则 `hello` + 一帧全量；
  *   - 上行（invoke）与静态资源一如既往；上传与推送订阅走 HTTP，不进 invoke 白名单。
  *
- * 静态资源目录是 `lib/remote/assets`（批 B 的 vite 产物落点，见 remote-web/vite.config.ts）；
- * 目录不存在（还没构建界面）时 `/` 返回一张「资产未构建」的占位页。
- *
- * **手机端切壳（对齐计划 8c）**：默认伺服的界面是**同一份插件壳**（`lib/ui/assets`，
- * 与桌面同源）——静态产物、启动图（`/boot.js`）、数据通道（`/api/events` + `/api/invoke`，
- * 方法面是 `REMOTE_SHELL_METHODS` 子集）三件都从这一侧出；未配对的浏览器先落在配对页
- * （`POST /api/pair` 换 HttpOnly 设备 Cookie，EventSource 带不了自定义头，只能靠它）。
- * 经典档（remote-web 自己的移动端应用）保留在 `DSC_REMOTE_UI=classic` 或插件配置
- * `ui: 'classic'` 后面，也作为壳产物缺失时的回落。
+ * **手机端只有壳一档（对齐计划 8c；2026-11-23 删掉经典档）**：伺服的界面就是**同一份插件壳**
+ * （`lib/ui/assets`，与桌面同源）——静态产物、启动图（`/boot.js`）、数据通道（`/api/events` +
+ * `/api/invoke`，方法面是 `REMOTE_SHELL_METHODS` 子集）三件都从这一侧出；未配对的浏览器先落在
+ * 配对页（`POST /api/pair` 换 HttpOnly 设备 Cookie，EventSource 带不了自定义头，只能靠它）。
+ * 壳产物还没构建时不再回落任何旧界面：`/` 给一张说明占位页（写清 `pnpm run build:ui` 与重启），
+ * 同一句在对话流里也说一声（见 routes.ts 的 SHELL_MISSING_HTML）。
  *
  * @module dsc/plugins/remote
  */
 import { createServer, type Server } from 'node:http'
 import { existsSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
-import { fileURLToPath } from 'node:url'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { WebSocket, WebSocketServer } from 'ws'
 import { bootNoticeOnce } from '@pneuma/runtime/core/boot-notices.js'
@@ -116,36 +112,6 @@ const ESCALATE_MAX = 3
  * 只拦「完成」这一条：失败推送不设门槛——短轮跑挂恰恰是最该知道的事。
  */
 const TURN_NOTIFY_MIN_MS = 15_000
-
-/**
- * 静态资源目录：编译产物是 `lib/plugins/remote.js`，界面产物在 `lib/remote/assets`
- * （由 remote-web 的 vite 配置直接写进去）。
- */
-export function remoteAssetsDir(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..', 'remote', 'assets')
-}
-
-/**
- * 取静态资源目录：默认就是 {@link remoteAssetsDir}，
- * 插件配置里的 `assetsDir` 可以指到别处（自检脚本用它验「目录不存在」的兜底页）。
- */
-function readAssetsDir(passed: unknown): string {
-  const raw = resolvePluginConfig(CONFIG_KEY, passed)
-  const dir = raw.assetsDir
-  return typeof dir === 'string' && dir.trim() !== '' ? resolve(dir) : remoteAssetsDir()
-}
-
-/**
- * 手机端伺服哪份界面：`'shell'` = 插件壳产物（默认，切壳后的形态）；
- * `'classic'` = remote-web 自己的移动端应用（回落档）。
- * 环境变量优先（自检与回退用，不必改用户配置）；壳产物缺失时由调用方再降级。
- */
-function readUiMode(passed: unknown): 'shell' | 'classic' {
-  const env = process.env['DSC_REMOTE_UI']
-  if (env === 'classic' || env === 'shell') return env
-  const raw = resolvePluginConfig(CONFIG_KEY, passed).ui
-  return raw === 'classic' ? 'classic' : 'shell'
-}
 
 /** 本机的局域网 IPv4（设置页显示「手机该输哪个地址」；找不到给 null）。 */
 function lanAddress(): string | null {
@@ -585,25 +551,22 @@ export const remotePlugin: Plugin.Object = {
       return key
     }
 
-    // ── 壳档（手机端切壳）：静态产物 + 启动图 + 数据通道 ───────────────────────
+    // ── 手机壳：静态产物 + 启动图 + 数据通道 ──────────────────────────────────
 
     /**
-     * 壳档的伺服面：第一次真起服务时造一次（没开远程就不造）；经典档、或壳产物还
-     * 没构建时给 null（路由层退回经典资产）。数据通道的方法面是
+     * 手机壳的伺服面：第一次真起服务时造一次（没开远程就不造）。
+     * 壳产物还没构建时给 null——路由层不再回落任何旧界面，`/` 直接给说明占位页
+     * （见 routes.ts 的 SHELL_MISSING_HTML）。数据通道的方法面是
      * {@link REMOTE_SHELL_METHODS}，实参过 `validateUiArgs`（与本地界面通道同一份规格）。
      */
     let shellUiBuilt: RemoteShellUi | null | undefined = undefined
     const shellUiOf = (): RemoteShellUi | null => {
       if (shellUiBuilt !== undefined) return shellUiBuilt
-      if (readUiMode(passed) === 'classic') {
-        shellUiBuilt = null
-        return shellUiBuilt
-      }
       const assetsDir = uiAssetsDir()
       if (!existsSync(join(assetsDir, 'index.html'))) {
         ctx.emit(
           'dsc/notice',
-          `远程壳产物不存在（${join(assetsDir, 'index.html')}）：手机端先按远程经典界面伺服；构建 ui-shell 后重启宿主即可切回`,
+          `手机端界面产物不存在（${join(assetsDir, 'index.html')}）：先跑 pnpm run build:ui 再重启宿主，手机上就有界面了`,
         )
         shellUiBuilt = null
         return shellUiBuilt
@@ -685,7 +648,7 @@ export const remotePlugin: Plugin.Object = {
     // 插件卸载时把通道停掉（SSE 连接断开、退订会话流）。
     ctx.effect(() => () => {
       shellUiBuilt?.events.stop()
-    }, 'remote: 停掉壳档数据通道')
+    }, 'remote: 停掉手机壳数据通道')
 
     // ── 推送：Web Push 与通知 Webhook 同一触发点同时发，互不影响 ─────────────
 
@@ -886,7 +849,6 @@ export const remotePlugin: Plugin.Object = {
         port: prefs.port,
         lan: prefs.lan,
         throttleMs,
-        assetsDir: readAssetsDir(passed),
         pairing,
         tickets,
         uploads,

@@ -77,7 +77,7 @@
   "groupBy.flat": "Single list",
   "menu.sortBy": "Sort by",
   "sortBy.manual": "Manual order",
-  "sortBy.recent": "Recently updated",
+  "sortBy.recent": "Recent conversation",
   "sortBy.created": "Created time",
   "menu.filter": "Filter sessions",
   "filter.hide": "Hide archived",

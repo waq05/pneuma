@@ -674,6 +674,55 @@ ctx.prompt.registerProjection('my-inject', (messages) => {
 （`(scope?) => string` / `(ids, scope?) => ids`），`ctx.prompt.systemPrompt(cwd, scope?)` 把它
 一路传下去。不传按当前查看的会话算。模式（预设）就是靠这一格做到「每个会话记自己那一档」。
 
+### 4.11 media-gen / ocr —— 可选服务上的协议与引擎注册
+
+`@pneuma/media-gen`（图像 / 视频生成）与 `@pneuma/ocr`（识图）都用 `provide()` 对外开了一个**可选服务**。这两个包**默认关**，所以第三方插件读它们要遵守一条：用 `ctx.get('名字')` 读，**不要写进 `inject`**——写进 `inject` 等于声明「本插件依赖它」，它没开时你的插件会跟着装不上；用 `ctx.get` 读不到就当主包没开，跳过注册，自己的功能照常可用。
+
+```js
+// media-gen：注册一种生成协议。注册后设置页协议下拉多一项，服务行 protocol 列可选它。
+const mediaGen = ctx.get('mediaGen') // { registerAdapter, listAdapters } | undefined
+mediaGen?.registerAdapter({
+  id: 'my-protocol', // 唯一；与内置 openai-images / async-template / jimeng-seedance 撞名会抛错
+  label: '我的协议', // 设置页下拉里显示的名字
+  kind: 'video', // 'image' | 'video'
+  async generate(input, c) {
+    // input：{ prompt, size?, count?, durationSeconds?, negativePrompt?, referenceImage? }
+    // c：{ baseUrl, model, apiKey, options, signal, onProgress?, timeoutSeconds, fetchImpl? }
+    // 返回 { items: [{ bytes, mime, name }], text: '给模型看的一句结论' }，落盘与卡片由主包做
+    return { items: [{ bytes: Buffer.from('…'), mime: 'video/mp4', name: 'clip.mp4' }], text: '已生成 1 段视频' }
+  },
+  async test(c) {
+    return '端点与鉴权正常' // 可选：设置页「测试连接」，别发真生成请求（那是花钱的）
+  },
+})
+```
+
+```js
+// ocr：注册一个识别引擎。注册后设置页引擎下拉与工具参数 engine 都能选它，也能排进回落顺序。
+const ocr = ctx.get('ocr') // { registerEngine, listEngines } | undefined
+const offEngine = ocr?.registerEngine({
+  id: 'my-engine', // 唯一；与内置 vision / windows / cloud 撞名会抛错
+  label: '我的引擎',
+  async available() {
+    return true // 只回答「现在能不能用」，不要在这里读图
+  },
+  async unavailableReason() {
+    return '缺了什么、怎么装' // 可选：不可用时给人看的原因（进设置页「测试」与回落通知）
+  },
+  async recognize(input, c) {
+    // input：{ imagePath, mime, lang? }；c：{ signal }
+    return { text: '识别到的文字', engine: 'my-engine', ms: 12 }
+  },
+}) // 返回退订函数，插件卸载时调它
+```
+
+几条规矩：
+
+- **所有权归主包**：注册项住在主包的注册表里（注册顺序决定下拉顺序，内置的排在前面）；主包卸载时服务消失，第三方注册的项随之不可用。`registerEngine` 返回退订函数，建议在 `ctx.effect` 或插件的 `dispose` 里调；`registerAdapter` 没有退订函数，第三方插件卸载后它的协议名仍留在表里直到宿主重启。
+- **id 撞名当场抛错**，不静默覆盖内置项——两个插件抢一个 id 属于装配错误。
+- **别在注册时联网或读密钥**：探测放到 `available()` / `test()` 里；密钥走 `resolveCredentialRef` 从 `~/.dsc/credentials.yaml` 读，别自己找文件。
+- 完整接口、内置实现与已知限制见 [media-gen README](../src/packages/media-gen/README.md) 与 [ocr README](../src/packages/ocr/README.md)。
+
 ## 5. 事件
 
 `ctx.on(事件名, 处理器)` 监听、`ctx.emit(事件名, 载荷)` 发布（插件可发布自定义事件，
