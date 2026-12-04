@@ -279,9 +279,12 @@ console.log('\n[5] 壳侧接线')
   const nameAt = composer.indexOf('className="slash-name"')
   const descAt = composer.indexOf('className="slash-desc"')
   check('行内次序：中文名 → 英文名 → 说明', labelAt > 0 && labelAt < nameAt && nameAt < descAt, `${labelAt}/${nameAt}/${descAt}`)
-  // 终端面板：中文名取 title，英文名取 label 的第一段（菜单里不摆参数）。
+  // 终端面板：2026-11-21 起对齐 dsh，候选卡片是**两栏**——左栏只放要敲的 token
+  // （`/name`，参数占位不摆），右栏放中文说明；`title`（中文短名）终端不再读，
+  // 那是桌面壳三栏那一套。旧断言钉的是改版前的「title 当第一列」，已作废。
   const tui = read('src/packages/tui/app/Composer.tsx')
-  check('TUI 面板用 title 当第一列', tui.includes('item.title === undefined ? item.label :') && tui.includes("item.label.split(' ')[0]"), '')
+  check('TUI 面板第一列只放要敲的 token（取 label 第一段，不摆参数）', tui.includes("name: item.label.split(' ')[0] ?? item.label"), '')
+  check('TUI 两栏：不再把 title 当第一列（2026-11-21 改版的刻意取舍）', !tui.includes('item.title === undefined'), '')
   const menu = read('src/packages/ui-composer/ui/command-menu.ts')
   check('清单一次取、模块级缓存（打字每一拍不问宿主）', menu.includes('let cache: ShellCommandView[] | null = null') && menu.includes('if (cache !== null)'), '')
   check('取不到时整会话不反复问（并给一句提示）', menu.includes('let unavailable = false') && composer.includes("t('error.commandChannel')"), '')
