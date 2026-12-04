@@ -100,6 +100,9 @@ export function buildMediaViewSection(deps: SettingsDeps): SettingsSectionSpec {
     subtitle: t('section.subtitle'),
     // media-gen 是 12、ocr 是 13，14 是下一个空位：媒体显示紧跟在生成 / 识图后面。
     order: 14,
+    // 不单占左栏一格：并进「通用」页末尾（与「终端环境」同一个手法，壳只认 parent 声明）。
+    // 三项加起来只有三行控件，用户一个月也未必改一次，为它单开一页反而把左栏撑长。
+    parent: 'general',
     fields,
     values,
     save,

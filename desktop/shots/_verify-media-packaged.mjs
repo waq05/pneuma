@@ -7,11 +7,12 @@
  *
  * 做法：一次性 HOME + 本地假 OpenAI 端点，第一轮返回一次 `display_media` 工具调用、第二轮
  * 返回正文；界面里逐层点开折叠（整轮过程 → 过程组「已显示媒体」→ 工具卡），等 `<img>`
- * 真解码出像素再取证据；最后点开设置页，确认左栏有 `media-view` 的「媒体显示」分区。
+ * 真解码出像素再取证据；最后点开设置页，确认「通用」页末尾有 `media-view` 的「媒体显示」那一段
+ * （2026-12-04 起它不再单占左栏一格，声明了 `parent: 'general'`）。
  *
  * 判据（10 条）：首屏起得来 / 输入框可写 / 假端点收到两轮请求 / 回复渲染 / 媒体卡 `<img>`
  * `naturalWidth > 0` / 图走同源附件地址 / 卡片是 `.tc-media` 形态 / 无错误条目 / 设置页点得开 /
- * 设置页有「媒体显示」分区。
+ * 设置页（默认的「通用」页）里有「媒体显示」那一段。
  *
  * 运行：
  *   node desktop/shots/_verify-media-packaged.mjs
@@ -266,7 +267,7 @@ const chat = await evaluate(`
 `)
 const chatShot = await shotTo(join(OUT, '_pkg-media-chat.png'))
 
-// ── 5. 设置页：左栏有 media-view 的「媒体显示」分区才算包真挂上了 ──────────────
+// ── 5. 设置页：默认页（「通用」）末尾有 media-view 的「媒体显示」一段才算包真挂上了 ──
 const settings = await evaluate(`
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const hit = [...document.querySelectorAll('button, a, [role="button"], li')].find((n) => (n.textContent ?? '').trim() === '设置')
@@ -295,7 +296,7 @@ check('媒体卡走同源附件地址', (chat.media ?? []).some((i) => i.src.inc
 check('工具卡是媒体形态（.tc-media 在）', chat.hasMediaCardClass === true, String(chat.hasMediaCardClass))
 check('没有错误条目', (chat.errors ?? []).length === 0, JSON.stringify(chat.errors))
 check('设置页点得开', settings?.clicked === true, JSON.stringify(settings).slice(0, 300))
-check('设置页有「媒体显示」分区（media-view 挂上了）', settings?.hasSection === true, String(settings?.text ?? '').slice(0, 400))
+check('设置页里能看到「媒体显示」那一段（media-view 挂上了，画在通用页末尾）', settings?.hasSection === true, String(settings?.text ?? '').slice(0, 400))
 console.log('  截图: ' + chatShot)
 console.log('  截图: ' + settingsShot)
 

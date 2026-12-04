@@ -53,7 +53,10 @@ const sectionOf = (id: string, title: string, order: number, custom = false): Se
   fields: [],
 })
 
-/** 宿主发来的分区表：技能还在（TUI / 旧桌面版还消费它），外加一个非 builtin 的插件分区。 */
+/**
+ * 宿主发来的分区表：技能与运行日志都还在（TUI 的设置浮层与旧桌面版还消费这张表），
+ * 外加一个非 builtin 的插件分区。
+ */
 const sectionsOf = (): SettingsSectionView[] => [
   sectionOf('general', '通用', 10),
   sectionOf('skills', '技能', 20, true),
@@ -61,6 +64,7 @@ const sectionsOf = (): SettingsSectionView[] => [
   sectionOf('presets', '模式', 40, true),
   sectionOf('usage', '用量统计', 50, true),
   sectionOf('archive', '归档', 60, true),
+  sectionOf('log', '运行日志', 880),
   { ...sectionOf('about', '关于', 900), fields: [{ type: 'button', action: 'check-update', label: '检查更新' }] },
   { ...sectionOf('plugin-x', '插件分区', 70), builtin: false },
 ]
@@ -175,10 +179,12 @@ afterEach(() => {
 })
 
 describe('导航列表：宿主发着技能分区，壳不列', () => {
-  test('技能不在导航里；通用 / 模型 / 模式 / 用量统计 / 归档 / 关于在；非 builtin 分区也不在', async () => {
+  test('技能与运行日志不在导航里；通用 / 模型 / 模式 / 用量统计 / 归档 / 关于在；非 builtin 分区也不在', async () => {
     const { container } = await openPanel()
     const names = labels(container)
     expect(names).not.toContain('技能')
+    // 运行日志分区照旧由宿主发着，壳按 HIDDEN_SECTIONS 滤掉（日志参数属排障面）。
+    expect(names).not.toContain('运行日志')
     expect(names).toEqual(['通用', '模型', '模式', '用量统计', '归档', '关于'])
     expect(names).not.toContain('插件分区')
   })

@@ -527,7 +527,7 @@ system 条目）带 `command: true`：壳的空会话欢迎态原先把首屏 sy
 `log` 的采集口对这份配置带一层 250 ms 的内存缓存（`src/packages/log/index.ts` 的 `config()`）：
 设置分区保存时先主动失效，下一行日志就按新值走，不依赖计时；人手改 `plugins.json` 没有事件
 可听，最多晚 250 ms 生效。`resolvePluginConfig` 本身不缓存，缓存只在这一层。
-界面上就能改的：`log`（级别、目录、保留天数、单文件与总量上限，保存后下一行日志就按新值走）、`compact`（压缩保留条数、自动压缩触发线、锚点索引与用户原话两个字符预算）、`goal`（缺省轮次、一次加几轮）、`approval-floor`、`spill`、`session-search`、`hooks`（外部命令那一组）、`mcp`、`tool-search`、`subagent`、`computer-use`、`web-search`、`media-view`（ffmpeg 路径、`view_video` 的抽帧数量与帧宽）——插件贡献的分区都排在**插件中心**那个插件的详情页里（功能包在 `package.json` 的 `pneuma.settingsSection` 声明分区 id），设置面板只列内核自己的六个分区。
+界面上就能改的：`log`（级别、目录、保留天数、单文件与总量上限，保存后下一行日志就按新值走）、`compact`（压缩保留条数、自动压缩触发线、锚点索引与用户原话两个字符预算）、`goal`（缺省轮次、一次加几轮）、`approval-floor`、`spill`、`session-search`、`hooks`（外部命令那一组）、`mcp`、`tool-search`、`subagent`、`computer-use`、`web-search`、`media-view`（ffmpeg 路径、`view_video` 的抽帧数量与帧宽）——插件贡献的分区都排在**插件中心**那个插件的详情页里（功能包在 `package.json` 的 `pneuma.settingsSection` 声明分区 id）。桌面设置面板只列内核自己的分区加少数显式声明进来的（`remote` 远程控制、`terminal-env` 终端环境、`media-view` 媒体显示、`desktop-dock-workspaces` 额外工作区根）；后三个声明了 `parent: 'general'`，不单占左栏一格，画在「通用」页末尾。`log` 分区**有意不列**（日志参数属排障面），只在插件中心的卡上与终端 `/settings` 里改。
 只能手写这个文件的：`approval.approvalTimeoutMs`（每次弹卡现读，改完下一张卡生效）、
 `ask.maxQuestions` / `ask.maxOptions`（每次提问现读）、`prompt.instructionBudget`（每次拼提示词现读）、
 `host-stdio.snapshotThrottleMs`（只在挂载时读一次，改完要重启）。
@@ -701,7 +701,7 @@ node desktop/shots/_verify-core-loop-packaged.mjs  # 发一句话 → 假端点�
 node desktop/shots/_verify-features-packaged.mjs   # 思考 Markdown / 紧凑命令卡 / 设置页
 node desktop/shots/_verify-pages-packaged.mjs      # 设置、插件、技能三页，每页新起一个进程
 node desktop/shots/_verify-sandbox-write-packaged.mjs  # 命令真在系统级沙箱里跑：写根内成、写根外 EPERM
-node desktop/shots/_verify-media-packaged.mjs      # 媒体卡：display_media → 卡片真解码出图 + 设置「媒体显示」分区
+node desktop/shots/_verify-media-packaged.mjs      # 媒体卡：display_media → 卡片真解码出图 + 设置「通用」页里的「媒体显示」分区
 # 媒体这条默认打 `desktop/dist/win-unpacked`；要验装到别处的包，用 `DSC_PKG_EXE=<目录>/Pneuma.exe` 指过去。
 # 共用壳 `desktop/shots/_pkg-harness.mjs`：隔离 HOME + 本地假端点 + CDP + 截图。
 # 新场景写成它的一个 `withApp({id, fake}, ctx => …)` 函数，不要再抄一遍启动逻辑。

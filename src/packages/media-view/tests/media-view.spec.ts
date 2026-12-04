@@ -439,6 +439,8 @@ describe('插件装配（index.ts）', () => {
   test('apply 注册 display_media / view_video 与设置分区；effect 与 disposer 都回收（2026-11-23 加 view_video 时同步）', () => {
     const registered: ToolEntry[] = []
     const sections: string[] = []
+    /** 收下分区声明本体：parent / order 这些「摆在哪」的位要一起钉（2026-12-04 并进通用）。 */
+    const specs: Array<{ id: string; order?: number; parent?: string }> = []
     const effects: (() => void)[] = []
     let offCalls = 0
     const tracker = (): (() => void) => () => {
@@ -452,8 +454,9 @@ describe('插件装配（index.ts）', () => {
         },
       },
       settings: {
-        registerSection: (section: { id: string }) => {
+        registerSection: (section: { id: string; order?: number; parent?: string }) => {
           sections.push(section.id)
+          specs.push(section)
           return tracker()
         },
       },
@@ -466,6 +469,8 @@ describe('插件装配（index.ts）', () => {
     const dispose = mediaViewPlugin.apply?.(ctx as never, {} as never) as (() => void) | undefined
     expect(registered.map((tool) => tool.name)).toEqual(['display_media', 'view_video'])
     expect(sections).toEqual(['media-view'])
+    // 不单占左栏一格：分区声明了 parent=general，order 14 不变（并进「通用」页末尾）。
+    expect(specs[0]).toMatchObject({ id: 'media-view', order: 14, parent: 'general' })
     expect(effects).toHaveLength(3)
     dispose?.()
     expect(offCalls).toBe(3)

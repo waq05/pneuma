@@ -44,7 +44,7 @@ const shell = read(resolveUiHalf('settings') + '/ui.tsx')
 // ── [1] 三处都过筛选 ─────────────────────────────────────────────────────────
 console.log('[1] 滤掉的分区清单，三处都过')
 {
-  check("有一份壳自己的「不列」清单", /const HIDDEN_SECTIONS: ReadonlySet<string> = new Set\(\['skills'\]\)/.test(shell))
+  check("有一份壳自己的「不列」清单", /const HIDDEN_SECTIONS: ReadonlySet<string> = new Set\(\['skills', 'log'\]\)/.test(shell))
   check('导航列表过筛选', /\.filter\(\(section\) => !HIDDEN_SECTIONS\.has\(section\.id\)\)/.test(shell))
   check(
     '选中分区查找也过（否则点开就是「未知分区」）',

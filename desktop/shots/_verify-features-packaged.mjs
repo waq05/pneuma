@@ -10,7 +10,7 @@
  *   3. `/doctor` 一条命令查九项（**终端侧**命令，桌面输入框只跑白名单，见下）
  *   4. `/log` 看日志状况（同上）
  *   5. `/doctor --bundle` 导出诊断包（同上）
- *   6. 设置里能看到「运行日志」那一组
+ *   6. 设置里**看不到**「运行日志」那一组（2026-12-04 起有意隐藏，改在插件中心）
  *
  * 3/4/5 在桌面输入框里不执行：桌面壳只转 7 条 `shell: true` 命令进终端
  * （`src/packages/commands-core/commands-completion.ts:256` 的 `shellHelpText`），
@@ -144,15 +144,15 @@ skip('/log 日志状况', '终端侧斜杠命令，桌面输入框不执行（sh
 console.log('[5] /doctor --bundle 导出诊断包')
 skip('/doctor --bundle 诊断包', '终端侧斜杠命令，桌面输入框不执行（shell 白名单 7 条）')
 
-// ── 6. 设置里的日志配置 ──────────────────────────────────────────────────────
-console.log('[6] 设置 → 运行日志')
+// ── 6. 设置里不再列日志配置 ──────────────────────────────────────────────────
+console.log('[6] 设置页不列「运行日志」（日志参数属排障面，改在插件中心）')
 await withApp({ id: 'settings-log', index: 6 }, async (ctx) => {
   const clicked = await ctx.clickText('设置')
   check('侧栏能点开设置', clicked === true)
   const ok = await ctx.waitText('通用', 20000)
   check('设置面板画出来了', ok === true)
   const text = await ctx.body()
-  check('有「运行日志」入口或分组', /运行日志|日志级别|日志/.test(text), text.slice(0, 400))
+  check('设置页里没有「运行日志」入口', !/运行日志/.test(text), text.slice(0, 400))
   await ctx.shot('feat-settings.png')
 })
 
