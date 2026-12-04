@@ -164,7 +164,7 @@ export function createViewVideoTool(deps: ViewVideoDeps): ToolEntry {
       '你看不到帧与帧之间的运动过程：两帧之间发生了什么只能靠前后画面推断，所以 count / at 要按需要选。',
       '想把视频显示给用户看（播放器），用 display_media；这个工具是给模型自己看画面的。',
       'source 支持本地路径（绝对或相对当前目录）与 http(s) 直链；count 1–12，默认取设置里的值；at 可以指定精确秒数（给了 at 就不用 count）。',
-      '需要本机装 ffmpeg（PATH 里有就行；找不到时在设置 → 媒体显示 里填完整路径）。',
+      '需要本机装 ffmpeg（PATH 里有就行；找不到时在设置 → 通用 → 媒体显示 里填完整路径）。',
     ].join(''),
     parameters: {
       type: 'object',

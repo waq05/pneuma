@@ -80,19 +80,30 @@ check(
   ),
 )
 
-console.log('\n── 终端环境并进「通用」页（parent） ──')
+console.log('\n── 并进「通用」页的三个分区（parent） ──')
+/**
+ * 并进「通用」的分区名单：终端环境（tools-default，order 6）、媒体显示（media-view，14）、
+ * 额外工作区根（desktop-dock，42）。它们都不单占左栏一格，内容画在通用页末尾。
+ */
+const EMBEDDED_IDS = ['terminal-env', 'media-view', 'desktop-dock-workspaces']
 const terminalView = sectionsBefore.find((section) => section.id === 'terminal-env')
 const generalView = sectionsBefore.find((section) => section.id === 'general')
 check('终端环境仍注册着（内容没被删）', terminalView !== undefined, JSON.stringify(sectionsBefore.map((section) => section.id)))
 check('终端环境声明了 parent=general（不再单开一页）', terminalView?.parent === 'general', String(terminalView?.parent))
+const mediaView = sectionsBefore.find((section) => section.id === 'media-view')
+check('媒体显示仍注册着（三项参数没被删）', mediaView !== undefined, JSON.stringify(sectionsBefore.map((section) => section.id)))
+check('媒体显示声明了 parent=general（不再单开一页）', mediaView?.parent === 'general', String(mediaView?.parent))
+const workspacesView = sectionsBefore.find((section) => section.id === 'desktop-dock-workspaces')
+check('额外工作区根仍注册着（授权入口没被删）', workspacesView !== undefined, JSON.stringify(sectionsBefore.map((section) => section.id)))
+check('额外工作区根声明了 parent=general（不再单开一页）', workspacesView?.parent === 'general', String(workspacesView?.parent))
 check('「通用」自己不在任何页里', generalView?.parent === undefined, String(generalView?.parent))
 check(
-  '其余分区都没有 parent（没有第二个被误并的）',
-  sectionsBefore.every((section) => section.id === 'terminal-env' || section.parent === undefined),
-  JSON.stringify(sectionsBefore.filter((section) => section.parent !== undefined).map((section) => section.id)),
+  '只有这三个分区有 parent（没有第四个被误并的）',
+  sectionsBefore.every((section) => (EMBEDDED_IDS.includes(section.id) ? section.parent === 'general' : section.parent === undefined)),
+  JSON.stringify(sectionsBefore.filter((section) => section.parent !== undefined).map((section) => `${section.id}→${section.parent}`)),
 )
 const visibleSections = sectionsBefore.filter((section) => section.parent === undefined).map((section) => section.id)
-check('按壳的规则算导航：没有 terminal-env', !visibleSections.includes('terminal-env'), JSON.stringify(visibleSections))
+check('按壳的规则算导航：三个并进的分区都不在', EMBEDDED_IDS.every((id) => !visibleSections.includes(id)), JSON.stringify(visibleSections))
 check('按壳的规则算导航：general 还在', visibleSections.includes('general'))
 
 console.log('\n── 远程控制：插件代管，但要进设置页 ──')

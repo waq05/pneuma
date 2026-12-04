@@ -153,7 +153,7 @@ export async function findFfmpeg(configured: string, options: FindFfmpegOptions 
     if (result.code === 0 && result.stdout.trim() !== '') return candidate
   }
   throw new Error(
-    '找不到 ffmpeg。装一个并加进 PATH，或者在设置 → 媒体显示 里填 ffmpeg 的完整路径。' +
+    '找不到 ffmpeg。装一个并加进 PATH，或者在设置 → 通用 → 媒体显示 里填 ffmpeg 的完整路径。' +
       `（试过：${tried.join('、')}）`,
   )
 }

@@ -176,13 +176,15 @@ afterEach(() => {
 // ── 装配 ─────────────────────────────────────────────────────────────────────
 
 describe('装配面', () => {
-  test('apply：provide dock 服务，注册「额外工作区根」分区（inSettings、order 42）', () => {
+  test('apply：provide dock 服务，注册「额外工作区根」分区（inSettings、order 42、并进通用）', () => {
     const harness = mount({ sessionCwd: SESSION })
     expect(typeof harness.service.handle).toBe('function')
     expect(harness.sections).toHaveLength(1)
     const { spec, options } = harness.sections[0]!
     expect(spec.id).toBe('desktop-dock-workspaces')
     expect(spec.order).toBe(42)
+    // 并进「通用」页末尾：不单占左栏一格（壳只认 parent 声明）。
+    expect(spec.parent).toBe('general')
     expect(options).toEqual({ inSettings: true })
     expect(spec.fields()[0]).toMatchObject({ type: 'text', key: 'workspaceRoots' })
     harness.dispose()

@@ -307,6 +307,9 @@ const WORKSPACE_ROOTS_SECTION = 'desktop-dock-workspaces'
  *
  * 这里是**宿主侧**的授权入口：写进配置的根，`fs-list` 才能切过去；界面本身
  * 没有任何办法凭空加一个根。分区只渲染一个文本字段（每行一个绝对路径）。
+ *
+ * 它并进「通用」页末尾（`parent`），不单占左栏一格：会话目录永远是第一个根，
+ * 这份清单只在「同时盯着好几个目录」时才要动。
  */
 function workspaceRootsSection(): SettingsSectionSpec {
   const fields: SettingsField[] = [
@@ -324,6 +327,7 @@ function workspaceRootsSection(): SettingsSectionSpec {
     title: t('section.workspaceRoots.title'),
     subtitle: t('section.workspaceRoots.subtitle'),
     order: 42,
+    parent: 'general',
     fields: () => fields,
     values: (): SettingsValues => ({ workspaceRoots: readWorkspaceRootsConfig().raw.join('\n') }),
     save: (key, value): string | void => {
