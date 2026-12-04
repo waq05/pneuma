@@ -43,6 +43,13 @@ export interface DesktopState {
   /** 上次查到的最新版本号；开窗时先用它把更新按钮画出来，不必等网络回来。 */
   lastUpdateVersion?: string
   /**
+   * 上次下载好的安装器文件名（发布资产的 basename）。
+   *
+   * 「稍后安装」之后重启应用时要靠它找回 `userData/updates/` 里那个包——只记版本号的话，
+   * 界面只能再下一次，离线时更是完全装不了。
+   */
+  lastUpdateAsset?: string
+  /**
    * 界面形态档案：宿主伺服哪份界面资产。
    * `'shell'` = 插件壳产物（`lib/ui/assets`），`'legacy'` 或缺省 = 旧渲染层产物
    * （`desktop/out/renderer`）。这是「打包 profile」的落点——迁移期改这一个字段就能在

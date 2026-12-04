@@ -65,7 +65,7 @@
   "field.statusBar.session.label": "Show session ID",
   "field.version.label": "Pneuma version",
   "field.checkUpdate.label": "Check for updates",
-  "field.checkUpdate.help": "Compares against the latest version at the update source; offers “Update now” when it can install in place, otherwise opens the release page",
+  "field.checkUpdate.help": "Opens the update dialog: latest version, download progress, and whether to install now or later",
   "field.updateCheck.label": "Automatic checks",
   "field.updateCheck.help": "When update checks run automatically; the desktop app follows this after launch",
   "field.updateSource.label": "Update source",

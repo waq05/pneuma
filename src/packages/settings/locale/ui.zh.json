@@ -65,7 +65,7 @@
   "field.statusBar.session.label": "显示会话 ID",
   "field.version.label": "Pneuma 版本",
   "field.checkUpdate.label": "检查更新",
-  "field.checkUpdate.help": "对比更新源上的最新版本；能就地装就给「立即更新」，否则打开发布页",
+  "field.checkUpdate.help": "打开更新弹窗：查最新版本、看下载进度，再决定现在装还是稍后装",
   "field.updateCheck.label": "自动检查",
   "field.updateCheck.help": "自动检查更新源的时机；桌面端在启动后按这一档执行",
   "field.updateSource.label": "更新源",

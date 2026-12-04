@@ -678,18 +678,20 @@ describe('info 行与 button 动作', () => {
         throw new Error('系统浏览器起不来')
       },
     })
-    const { container } = await openFields([{ type: 'button', action: 'check-update', label: '检查更新' }], {
+    // 用别的动作名：`check-update` 在桌面窗口里开的是更新弹窗（见下面那条用例），
+    // 而「回执带 URL → 系统浏览器打开」是所有按钮动作共用的那条路。
+    const { container } = await openFields([{ type: 'button', action: 'open-release', label: '打开发布页' }], {
       runSettingAction: () => ({ ok: true, data: { kind: 'url', url: 'https://example.com/releases' } }),
     })
     await act(async () => {
-      fireEvent.click(buttonOf(container, '检查更新') as HTMLButtonElement)
+      fireEvent.click(buttonOf(container, '打开发布页') as HTMLButtonElement)
       await Promise.resolve()
       await Promise.resolve()
     })
     expect(noteText(container)).toBe('打开链接失败：系统浏览器起不来')
   })
 
-  test('回执带可装版本：就地给「立即更新」；无桥说明、有桥失败写原因', async () => {
+  test('没有原生桥：回执带可装版本，只写一句「用桌面版」，不摆按不动的按钮', async () => {
     const routes = {
       runSettingAction: () => ({ ok: true, notice: '发现新版 1.2.3', data: { kind: 'update', version: '1.2.3' } }),
     }
@@ -699,27 +701,25 @@ describe('info 行与 button 动作', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(noteText(container)).toContain('发现新版 1.2.3')
-    await act(async () => {
-      fireEvent.click(buttonOf(container, '立即更新') as HTMLButtonElement)
-      await Promise.resolve()
-    })
-    expect(noteText(container)).toContain('就地更新要用桌面外壳的原生桥')
+    expect(noteText(container)).toContain('桌面版')
+    expect(buttonOf(container, '立即更新')).toBeUndefined()
+  })
 
-    cleanup()
-    fakeNative({ installUpdate: () => ({ ok: false, error: '下载失败' }) })
-    const second = await openFields([{ type: 'button', action: 'check-update', label: '检查更新' }], routes)
+  test('有原生桥：点「检查更新」开更新弹窗，不走宿主动作', async () => {
+    const native = fakeNative({ checkUpdate: () => ({ status: 'latest', current: '1.0.0', version: '1.0.0' }) })
+    const { container, calls } = await openFields(
+      [{ type: 'button', action: 'check-update', label: '检查更新' }],
+      { runSettingAction: () => ({ ok: true, notice: '不该走到这里' }) },
+    )
     await act(async () => {
-      fireEvent.click(buttonOf(second.container, '检查更新') as HTMLButtonElement)
+      fireEvent.click(buttonOf(container, '检查更新') as HTMLButtonElement)
       await Promise.resolve()
       await Promise.resolve()
     })
-    await act(async () => {
-      fireEvent.click(buttonOf(second.container, '立即更新') as HTMLButtonElement)
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(noteText(second.container)).toBe('更新失败：下载失败')
+    expect(document.querySelector('.update-card')).toBeTruthy()
+    expect(document.querySelector('.update-title')?.textContent).toBe('已是最新版本')
+    expect(native.calls.some((call) => call.op === 'checkUpdate' && call.args[0] === true)).toBe(true)
+    expect(calls.some((call) => call.method === 'runSettingAction')).toBe(false)
   })
 
   test('回执带配对码：弹「手机连接」；重新生成的三条失败路径与 X 关闭', async () => {

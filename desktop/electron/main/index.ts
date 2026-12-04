@@ -36,7 +36,7 @@ import {
 } from './dock.js'
 import { dscHome, readState, resolveHeadlessEntry, settingsPath, writeState } from './dsc-core.js'
 import { readSessionUsage } from './session-usage.js'
-import { ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
+import { applyNow, checkNow, downloadNow, ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
 
 let mainWindow: BrowserWindow | null = null
 let protocol: HostProtocol | null = null
@@ -1236,9 +1236,13 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   browserClose: ([id]) => {
     closeDockBrowser(String(id))
   },
-  /** 问一次更新状态（本次运行还没问过就顺手补一次，见 update.ts 的 ensureChecked）。 */
-  checkUpdate: () => ensureChecked(),
-  /** 就地更新：下载安装器 → 起安装程序 → 退出应用。返回 { ok } 或 { ok:false, error }。 */
+  /** 问一次更新状态。传 `true` = 强制现问（设置页「检查更新」按钮），否则懒检查见 update.ts 的 ensureChecked。 */
+  checkUpdate: ([force]) => (force === true ? checkNow() : ensureChecked()),
+  /** 只下载安装器（进度经 update-progress 推）；失败回 { ok:false, error }。 */
+  downloadUpdate: () => downloadNow(),
+  /** 启动已下载的安装程序并退出应用；包不在或起不来都回原因，不退出。 */
+  applyUpdate: () => applyNow(),
+  /** 就地更新（下载 + 安装一步到位）：老调用方语义。 */
   installUpdate: () => installNow(),
 }
 

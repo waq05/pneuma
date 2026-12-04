@@ -91,7 +91,7 @@ describe('白名单里不许有的东西', () => {
   })
 
   test('每个操作名都由既定动作动词开头（冒出 exec/spawn/write 就当场红）', () => {
-    const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check']
+    const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'download', 'apply', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check']
     const odd = NATIVE_OPS.filter((op) => !ACTION_VERBS.some((verb) => op.toLowerCase().startsWith(verb)))
     expect(odd).toEqual([])
   })
@@ -140,19 +140,23 @@ describe('内嵌浏览器五件套（页签可多开，一台视图一个 id）'
   })
 })
 
-describe('检查更新两件套（检查与安装都归主进程）', () => {
-  test('桥里有 checkUpdate / installUpdate（都不收实参）', () => {
-    for (const op of ['checkUpdate', 'installUpdate']) {
+describe('检查更新四件套（检查 / 下载 / 安装 / 一步到位都归主进程）', () => {
+  test('桥里有 checkUpdate / downloadUpdate / applyUpdate / installUpdate', () => {
+    for (const op of ['checkUpdate', 'downloadUpdate', 'applyUpdate', 'installUpdate']) {
       expect(NATIVE_OP_SET.has(op)).toBe(true)
-      expect(nativeSpecs[op]).toHaveLength(0)
+      expect(Object.hasOwn(nativeSpecs, op)).toBe(true)
     }
   })
 
-  test('两个都不接受任何实参（地址由主进程定，页面递不进 URL）', () => {
+  test('checkUpdate 的 force 只收布尔且可省略；其余三条不收实参', () => {
     expect(validateNativeCall('checkUpdate', []).ok).toBe(true)
+    expect(validateNativeCall('checkUpdate', [true]).ok).toBe(true)
+    expect(rejects('checkUpdate', ['yes'])).toBe(true)
     expect(rejects('checkUpdate', ['https://evil.test/x.exe'])).toBe(true)
-    expect(validateNativeCall('installUpdate', []).ok).toBe(true)
-    expect(rejects('installUpdate', ['https://evil.test/x.exe'])).toBe(true)
+    for (const op of ['downloadUpdate', 'applyUpdate', 'installUpdate']) {
+      expect(validateNativeCall(op, []).ok).toBe(true)
+      expect(rejects(op, ['https://evil.test/x.exe'])).toBe(true)
+    }
   })
 
   test('事件白名单里有 update-status 与 update-progress', () => {

@@ -317,7 +317,7 @@ export interface LinkShareData {
  * 界面据此在行内给一颗「立即更新」。
  *
  * 与 {@link LinkShareData} 的分工：挑得出安装器就就地更新（下载与启动安装程序由桌面主进程做，
- * 见原生桥的 `installUpdate`）；挑不出安装器才退回打开发布页。
+ * 见原生桥的 `downloadUpdate` / `applyUpdate`）；挑不出安装器才退回打开发布页。
  */
 export interface UpdateShareData {
   kind: 'update'

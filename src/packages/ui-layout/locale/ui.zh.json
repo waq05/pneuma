@@ -101,12 +101,7 @@
   "layout.review.close": "关闭",
   "layout.review.empty": "这一轮没有可审查的改动。",
   "layout.review.truncated": "改动较大，这里只显示了前一部分（完整改动以文件当前内容为准）。",
-  "layout.update.downloading": "正在下载安装包…",
-  "layout.update.downloadingPercent": "正在下载安装包… {percent}%",
-  "layout.update.available": "发现新版本{version}{size}，点击下载并安装。",
+  "layout.update.available": "发现新版本{version}{size}，点击查看。",
   "layout.update.size": "（{size}）",
-  "layout.update.failed": "更新失败",
-  "layout.update.failedDetail": "更新失败：{message}",
-  "layout.update.busy": "更新中",
   "layout.update.action": "更新"
 }
