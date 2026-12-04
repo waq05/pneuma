@@ -719,8 +719,9 @@ export interface CompletionItem {
   label: string
   description: string
   /**
-   * 中文短名（命令候选才有；模型候选没有）。终端面板拿它当第一列，
-   * `label` 退到第二列——与桌面壳、手机端同一套读法。
+   * 中文短名（命令候选才有；模型候选没有）。桌面壳与手机端拿它当第一列，
+   * `label` 退到第二列；终端面板 2026-11-21 起对齐 dsh 改成两栏（左栏 token、
+   * 右栏中文说明），不再读这一位。
    */
   title?: string
 }

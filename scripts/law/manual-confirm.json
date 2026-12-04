@@ -51,7 +51,7 @@
     },
     {
       "file": "desktop/electron/main/index.ts",
-      "line": 861,
+      "line": 845,
       "reason": "ipcMain.handle('dsc:invoke') 的转发：目标方法名来自渲染器，主进程只把白名单判断交给宿主",
       "owner": "桌面"
     }
