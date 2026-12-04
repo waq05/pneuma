@@ -9,8 +9,10 @@
  *
  * ## 点击之后
  *
- * 调 `installUpdate`：主进程下载安装器（进度经 `update-progress` 推上来，按钮就地显示百分比）
- * → 启动安装程序 → 退出本应用。所以按钮在这条链上要能表达三种状态：可点、正在下、下完等退出。
+ * 开的是共享的 `UpdateDialog`（`@dsc/ui-primitives` 的 `update-dialog.tsx`）：检查、
+ * 下载进度、「立即退出并安装 / 稍后安装」、失败重试都在那张卡里，与设置 → 关于的
+ * 「检查更新」是同一份实现。这颗按钮自己不再下载、不再画百分比——两个入口各画一套状态，
+ * 迟早出现「侧栏还在下载、弹窗说已就绪」这种互相打架的画面。
  *
  * 浏览器页签与远程页面里没有原生桥（`native.available === false`），整块不渲染——
  * 「检查更新」是桌面端的事，那些形态里连主进程都没有。
@@ -18,7 +20,7 @@
  * @module dsc-ui-shell/update-button
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { useHostNative } from '@dsc/ui-primitives'
+import { UpdateDialog, useHostNative, type UpdateStatusView } from '@dsc/ui-primitives'
 // 取词器与字典：本文件随布局插件的 bundle 走，`@dsc/ui` 在那个 bundle 里是 external
 // （运行期拿壳里那一份），与 `ui.tsx` 同一理由。
 import { createT } from '@dsc/ui'
@@ -27,23 +29,6 @@ import en from '../locale/ui.en.json'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
-
-/** 主进程推上来的更新状态（形状与 `NATIVE_EVENTS` 的 `update-status` 一致）。 */
-interface UpdateStatusView {
-  status: 'idle' | 'checking' | 'latest' | 'available' | 'error'
-  version?: string
-  pageUrl?: string
-  assetName?: string
-  size?: number
-  error?: string
-}
-
-/** 下载进度（`update-progress`）。 */
-interface UpdateProgressView {
-  received: number
-  total: number
-  percent: number | null
-}
 
 /** 体积读数：MB 一位小数；不到 1MB 给 KB。未知（0）给空串。 */
 function sizeText(bytes: number | undefined): string {
@@ -55,9 +40,7 @@ function sizeText(bytes: number | undefined): string {
 export function UpdateButton(): ReactNode {
   const native = useHostNative()
   const [status, setStatus] = useState<UpdateStatusView | null>(null)
-  const [percent, setPercent] = useState<number | null>(null)
-  const [installing, setInstalling] = useState(false)
-  const [fault, setFault] = useState('')
+  const [open, setOpen] = useState(false)
 
   useEffect(() => {
     if (!native.available) return undefined
@@ -72,62 +55,51 @@ export function UpdateButton(): ReactNode {
       })
     const offStatus = native.on('update-status', (data) => {
       setStatus(data as UpdateStatusView)
-      // 状态一换（例如「有新版」变成别的）就把上一轮的失败话术清掉，别让旧错挂在新状态上。
-      setFault('')
-    })
-    const offProgress = native.on('update-progress', (data) => {
-      const progress = data as UpdateProgressView
-      setPercent(progress.percent)
     })
     return () => {
       alive = false
       offStatus()
-      offProgress()
     }
   }, [native])
 
-  if (!native.available || status === null || status.status !== 'available') return null
+  if (!native.available) return null
 
-  const version = status.version ?? ''
-  const size = sizeText(status.size)
-  const tip =
-    fault !== ''
-      ? fault
-      : installing
-        ? percent === null
-          ? t('layout.update.downloading')
-          : t('layout.update.downloadingPercent', { percent })
-        : t('layout.update.available', {
-            version: version === '' ? '' : ` ${version}`,
-            size: size === '' ? '' : t('layout.update.size', { size }),
-          })
+  const available = status !== null && status.status === 'available'
+  // 弹窗自己开着时，后台状态可能先翻成「已最新 / 下载完成」：这时不能把已经打开的窗
+  // 连同按钮一起连根拔掉，等用户关掉它再由下一帧决定。
+  if (!available && !open) return null
+
+  const version = status?.version ?? ''
+  const size = sizeText(status?.size)
+  const tip = t('layout.update.available', {
+    version: version === '' ? '' : ` ${version}`,
+    size: size === '' ? '' : t('layout.update.size', { size }),
+  })
 
   return (
-    <button
-      type="button"
-      className="update-btn"
-      data-update-version={version}
-      data-tip={tip}
-      title={tip}
-      disabled={installing}
-      onClick={() => {
-        setFault('')
-        setInstalling(true)
-        void native
-          .invoke<{ ok: boolean; error?: string }>('installUpdate')
-          .then((result) => {
-            if (result.ok) return
-            // 下载或起安装程序失败：按钮退回可点，并把原因挂在 tooltip 上（这一行没有放提示条的地方）。
-            setFault(result.error ?? t('layout.update.failed'))
-            setInstalling(false)
-          })
-          .catch((error: unknown) => {
-            setFault(t('layout.update.failedDetail', { message: error instanceof Error ? error.message : String(error) }))
-            setInstalling(false)
-          })
-      }}
-    >
-      {installing ? (percent === null ? t('layout.update.busy') : `${String(percent)}%`) : t('layout.update.action')}
-    </button>
+    <>
+      {available ? (
+        <button
+          type="button"
+          className="update-btn"
+          data-update-version={version}
+          data-tip={tip}
+          title={tip}
+          onClick={() => {
+            setOpen(true)
+          }}
+        >
+          {t('layout.update.action')}
+        </button>
+      ) : null}
+      {open ? (
+        <UpdateDialog
+          initial={status}
+          onClose={() => {
+            setOpen(false)
+          }}
+        />
+      ) : null}
+    </>
   )
 }

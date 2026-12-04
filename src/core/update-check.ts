@@ -6,8 +6,9 @@
  *   - 自托管的简化回包 `{ "version": "0.6.18", "url": "https://…" }`（没有资产，只能打开发布页）。
  *
  * 这一层只做「问 + 比 + 挑」：最新版本、发布页地址、安装器资产。**下载与安装不在这里**
- * ——那要 Electron 主进程（落临时文件、起安装程序、退出应用），走原生桥的 `installUpdate`
- * （见 `desktop/electron/main/update.ts`）。宿主侧只用得上「有没有新版、能不能就地装」。
+ * ——那要 Electron 主进程（落临时文件、起安装程序、退出应用），走原生桥的
+ * `downloadUpdate` / `applyUpdate`（见 `desktop/electron/main/update.ts`）。宿主侧只用得上
+ * 「有没有新版、能不能就地装」。
  *
  * @module dsc/core/update-check
  */

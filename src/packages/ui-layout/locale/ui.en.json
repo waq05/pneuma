@@ -101,12 +101,7 @@
   "layout.review.close": "Close",
   "layout.review.empty": "No reviewable changes in this round.",
   "layout.review.truncated": "The change is large; only the first part is shown (the file's current contents are the source of truth).",
-  "layout.update.downloading": "Downloading the installer…",
-  "layout.update.downloadingPercent": "Downloading the installer… {percent}%",
-  "layout.update.available": "Version{version}{size} is available. Click to download and install.",
+  "layout.update.available": "Version{version}{size} is available. Click to view.",
   "layout.update.size": " ({size})",
-  "layout.update.failed": "Update failed",
-  "layout.update.failedDetail": "Update failed: {message}",
-  "layout.update.busy": "Updating",
   "layout.update.action": "Update"
 }

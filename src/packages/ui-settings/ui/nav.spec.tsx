@@ -221,7 +221,7 @@ describe('其余四个手画分区照旧在链上', () => {
 })
 
 describe('设置页「关于」的 kind:update 分出口（ui-update-button [5]）', () => {
-  test('查到可装新版：就地给「立即更新」；无原生桥时如实说明去哪做', async () => {
+  test('没有原生桥：只写一句「用桌面版」，不摆一颗按下去只会报错的按钮', async () => {
     const { container } = await openPanel()
     await act(async () => {
       fireEvent.click(navItem(container, '关于'))
@@ -236,11 +236,7 @@ describe('设置页「关于」的 kind:update 分出口（ui-update-button [5]�
       await Promise.resolve()
     })
     const update = [...container.querySelectorAll('button')].find((node) => node.textContent === '立即更新')
-    expect(update).toBeTruthy()
-    await act(async () => {
-      fireEvent.click(update as HTMLButtonElement)
-      await Promise.resolve()
-    })
-    expect(container.querySelector('.settings-note.error')?.textContent).toContain('就地更新要用桌面外壳的原生桥')
+    expect(update).toBeUndefined()
+    expect(container.querySelector('.settings-note')?.textContent).toContain('桌面版')
   })
 })

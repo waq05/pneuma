@@ -171,6 +171,9 @@ export const NATIVE_OPS = [
   /**
    * 检查更新：问一次更新源，返回当前状态（形状见 {@link NATIVE_EVENTS} 里的 `update-status`）。
    *
+   * 第一个实参 `force`（可选）：`true` = 不管「自动检查」排到什么档都立刻问一次
+   * （设置页那颗「检查更新」按钮走这条）；省略 = 懒检查（本次运行还没问过才问）。
+   *
    * 为什么整套更新住在桥而不是界面通道：**检查**宿主做得来（`core/update-check`），
    * **装**做不了——下载要落文件、装要起安装程序、装完要退出应用，三件都是 Electron
    * 主进程的事。把「检查」放一边、「安装」放另一边，两边各存一份状态迟早对不上；
@@ -179,10 +182,25 @@ export const NATIVE_OPS = [
    */
   'checkUpdate',
   /**
-   * 就地更新：下载安装器（进度经 `update-progress` 推）→ 启动安装程序 → 退出本应用。
+   * 只下载安装器：进度经 `update-progress` 推，完成后 `update-status` 的 `downloaded` 变真。
    *
-   * 下载地址由主进程从**它自己拉到的发布资产**里挑，页面只说「装」、递不进任何 URL——
-   * 与 `installPlugin` 那几条同一取向：能执行外部代码的入口只认既定动作，不收任意地址。
+   * 为什么不和下面的 `applyUpdate` 合成一条：下载完要让用户自己决定「现在退出装」还是
+   * 「稍后再装」，合成一条就只能下完立刻退，那个「稍后」的选项根本存在不了。
+   *
+   * 下载地址由主进程从**它自己拉到的发布资产**里挑，页面递不进任何 URL——与
+   * `installPlugin` 那几条同一取向：能执行外部代码的入口只认既定动作，不收任意地址。
+   */
+  'downloadUpdate',
+  /**
+   * 启动已经下载好的安装程序，并退出本应用。
+   *
+   * 安装包不在盘上就如实报错（不偷偷替用户再下一遍）：那一刻用户刚看过「还没下载完」
+   * 的提示，界面里出现一次无声的完整下载会让他以为点错了。
+   */
+  'applyUpdate',
+  /**
+   * 就地更新（下载 + 安装一步到位）：保持老调用方的语义，内部就是 `downloadUpdate`
+   * 接着 `applyUpdate`。新界面不用它——它没有「稍后安装」这一步。
    */
   'installUpdate',
 ] as const
@@ -204,9 +222,11 @@ export const NATIVE_EVENTS = [
    */
   'browser-open-requested',
   /**
-   * 更新状态：`{ status, version?, pageUrl?, assetName?, size?, error? }`。
+   * 更新状态：`{ status, current?, version?, pageUrl?, assetName?, size?, downloaded?, error? }`。
    *
    * `status` 五档：`idle`（这一档不自动查）/ `checking` / `latest` / `available` / `error`。
+   * `current` 是本地版本（界面画「当前版本 x」用）；`downloaded` 为真表示安装包已经落在
+   * 盘上、`applyUpdate` 能直接起安装程序（「稍后安装」之后再打开弹窗就靠它）。
    * 排期检查与手动 `checkUpdate` 的结果都从这里推；壳挂载时先 `checkUpdate` 取一次当前值
    * （事件是「之后的变化」，错过开机那一次就再也没有了），再订阅这条。
    */
@@ -425,9 +445,13 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   ],
   /** 关掉一台内嵌浏览器视图：`[id]`（页签关了 / 切会话了就真的销毁，别只藏起来）。 */
   browserClose: [{ shape: { kind: 'string', max: MAX_ID } }],
-  /** 检查更新：无实参。更新源与本地版本都由主进程定，页面无从指定。 */
-  checkUpdate: [],
-  /** 就地更新：无实参（地址由主进程从自己拉到的发布资产里挑）。 */
+  /** 检查更新：`[force?]`。更新源与本地版本都由主进程定，页面无从指定。 */
+  checkUpdate: [{ shape: { kind: 'bool' }, optional: true }],
+  /** 只下载安装器：无实参（地址由主进程从自己拉到的发布资产里挑）。 */
+  downloadUpdate: [],
+  /** 启动已下载的安装程序并退出：无实参（装哪个包由主进程的状态决定）。 */
+  applyUpdate: [],
+  /** 就地更新（下载 + 安装 + 退出）：无实参。 */
   installUpdate: [],
 }
 

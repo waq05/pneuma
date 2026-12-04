@@ -93,6 +93,7 @@ import {
   Select,
   Skeleton,
   SkeletonText,
+  UpdateDialog,
   errText as text,
   humanErrorText,
   playCompletionSound,
@@ -473,15 +474,15 @@ function GenericFields({
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   /**
-   * 刚查到的那一版（非空 = 能就地装）：在说明旁边给一颗「立即更新」。
-   * 只在这一屏有效——关掉设置面板再打开，那颗按钮就没了（那时看品牌行那颗）。
-   */
-  const [updateReady, setUpdateReady] = useState('')
-  /**
    * 挂着的「手机连接」弹窗：宿主动作带回配对数据时打开，关掉置空。
    * 连触发它的动作名一起记下来——弹窗里的「重新生成」要再调一次同一个动作。
    */
   const [pair, setPair] = useState<{ action: string; data: PairShareData } | null>(null)
+  /**
+   * 挂着的「更新」弹窗：桌面窗口里点「检查更新」时打开（检查、下载、安装都在主进程，
+   * 弹窗只画状态）。浏览器页签没有原生桥，仍走宿主动作那条老路。
+   */
+  const [updateOpen, setUpdateOpen] = useState(false)
 
   useEffect(() => {
     setDraft({})
@@ -543,7 +544,6 @@ function GenericFields({
 
   const act = (action: string): void => {
     setNote(null)
-    setUpdateReady('')
     void channel
       .invoke<SettingsMutation>('runSettingAction', [section.id, action])
       .then((result) => {
@@ -563,7 +563,11 @@ function GenericFields({
         } else {
           if (result.notice !== undefined) setNote({ tone: 'ok', text: result.notice })
           if (data?.kind === 'url') openExternal(data.url)
-          if (data?.kind === 'update') setUpdateReady(data.version)
+          // `kind: 'update'` 只在没有原生桥时走到这里（桌面窗口在按钮那一步就开了更新弹窗）：
+          // 浏览器页签装不了，补一句「去桌面版」，不摆一颗按下去只会说「没有原生桥」的按钮。
+          if (data?.kind === 'update') {
+            setNote({ tone: 'ok', text: t('settings.ui.updateDesktopOnly') })
+          }
         }
         reload()
         onChanged?.()
@@ -990,6 +994,14 @@ function GenericFields({
             type="button"
             className={field.style === 'ghost' ? 'btn-ghost' : 'btn-primary'}
             onClick={() => {
+              // 桌面窗口里「检查更新」开更新弹窗：检查 / 下载 / 安装 / 退出都由主进程做，
+              // 弹窗只负责把「检查中 → 可更新 → 下载中 → 就绪 → 安装中」画出来。
+              // 浏览器页签没有原生桥，仍走宿主动作那条老路（行内说明 + 打开发布页），
+              // 不弹一个按下去什么都做不了的窗。
+              if (field.action === 'check-update' && getHostNative().available) {
+                setUpdateOpen(true)
+                return
+              }
               act(field.action)
             }}
           >
@@ -1128,30 +1140,6 @@ function GenericFields({
         )
       })}
       {note === null ? null : <div className={`settings-note${note.tone === 'error' ? ' error' : ''}`}>{note.text}</div>}
-      {/* 查到能就地装的新版：说明旁边就地给一颗「立即更新」。点下去是桌面主进程去下载、
-          起安装程序、退出应用——壳这边只报「装」这个意图（见 update-button.tsx 的说明）。 */}
-      {updateReady === '' ? null : (
-        <div className="settings-note">
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => {
-              setUpdateReady('')
-              const native = getHostNative()
-              if (!native.available) {
-                setNote({ tone: 'error', text: t('settings.ui.updateNoBridge') })
-                return
-              }
-              setNote({ tone: 'ok', text: t('settings.ui.updateDownloading', { version: updateReady }) })
-              void native.invoke<{ ok: boolean; error?: string }>('installUpdate').then((result) => {
-                if (!result.ok) setNote({ tone: 'error', text: t('settings.ui.updateFailed', { message: result.error ?? t('settings.ui.unknownReason') }) })
-              })
-            }}
-          >
-            {t('settings.ui.updateNow')}
-          </button>
-        </div>
-      )}
       {/* 配对码弹窗：自己 createPortal 挂到 body（面板祖先有 overflow/backdrop-filter），
           所以摆在这儿只借用状态，位置不受这层容器影响。 */}
       {pair === null ? null : (
@@ -1164,6 +1152,17 @@ function GenericFields({
           }}
         />
       )}
+      {/* 更新弹窗：自己 createPortal 挂到 body（理由同 PairModal），这里只借用状态。
+          打开即强制查一次（autoCheck），之后「立即更新 / 立即退出并安装 / 稍后安装 / 重试」
+          都在弹窗里走，主进程那段见 desktop/electron/main/update.ts。 */}
+      {updateOpen ? (
+        <UpdateDialog
+          autoCheck
+          onClose={() => {
+            setUpdateOpen(false)
+          }}
+        />
+      ) : null}
       {extra}
     </div>
   )
