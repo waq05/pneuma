@@ -12,11 +12,12 @@
  * @module dsc-ui-shell/plugins/composer/branch-menu
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { HUMAN_WAIT_TIMEOUT_MS, IconBranch, IconCheck, IconChevronDown, IconPlus, IconSearch, toastOk, useHostChannel, type GitSurface } from '@dsc/ui'
+import { HUMAN_WAIT_TIMEOUT_MS, IconBranch, IconCheck, IconChevronDown, IconGitGraph, IconPlus, IconSearch, openDockTab, toastOk, useHostChannel, type GitSurface } from '@dsc/ui'
 import { createT } from '@dsc/ui'
 // 本包自己的中英对照：中文原文是语义真源，英文是译本（构建时内联进插件 bundle）。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
+import { BranchCreateDialog } from './branch-create-dialog'
 import { filteredBranches, wouldOverwrite, type GitBranchRow } from './git-branch'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定。 */
@@ -52,10 +53,20 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
   const [branchQuery, setBranchQuery] = useState('')
   /** 有分支动作在跑（切换 / 新建）：期间整个菜单禁用，免得连点两下切两次。 */
   const [branchBusy, setBranchBusy] = useState(false)
-  /** 「新建分支…」那一格展开没有（ZCode 用弹框，壳这边就地展开一格输入框）。 */
-  const [branchCreateOpen, setBranchCreateOpen] = useState(false)
-  const [newBranchName, setNewBranchName] = useState('')
+  /** 「创建并检出…」那张弹框开着没有（弹框自己持有输入的名字）。 */
+  const [createOpen, setCreateOpen] = useState(false)
   const branchRows = useRef<HTMLDivElement | null>(null)
+
+  /**
+   * 当前分支那一行底下的第二行小字（照 zcode 的形态：当前行是「名字 + 一句现状」）。
+   *
+   * 只在**有未提交改动**时出这一行：干净仓库里这句话没有信息量，而当前行与其它行
+   * 等高时整张清单更整齐。HEAD 分离时清单里根本没有「当前」那一行可挂，
+   * 那句现状改挂在分组名右边（见下面的 `git-group-note`）。
+   */
+  const currentNote = git.dirtyFileCount > 0 ? t('branch.row.note.dirty', { count: git.dirtyFileCount }) : ''
+  /** HEAD 分离的现状提示：分组名右边那半句。 */
+  const detachedNote = git.detached || branchList?.detached === true ? t('branch.row.note.detached') : ''
 
   /**
    * 分支菜单展开时读一次本地分支清单（`dock git-branches`，读类 op 直接放行）。
@@ -67,8 +78,6 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
     if (!open) return undefined
     let alive = true
     setBranchQuery('')
-    setBranchCreateOpen(false)
-    setNewBranchName('')
     void channel
       .invoke<GitBranchList>('dock', ['git-branches', {}])
       .then((list) => {
@@ -121,17 +130,16 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
   }
 
   /** 新建分支并切过去：`dock git-branch-create`（同样是写类 op，过审批）。 */
-  const createBranch = (): void => {
-    const name = newBranchName.trim()
-    if (name === '') return
+  const createBranch = (name: string): void => {
     setBranchBusy(true)
     onFault(null)
+    // 菜单先收起来：接下来可能弹审批卡，卡才是这一刻该看的东西（菜单盖在卡上面会让人点不到）。
+    // 弹框**不收**：失败时名字还在，改一个字符就能再来一次（见 branch-create-dialog.tsx 的注释）。
     onOpenChange(false)
     void channel
       .invoke('dock', ['git-branch-create', { branch: name }], { timeoutMs: HUMAN_WAIT_TIMEOUT_MS })
       .then(() => {
-        setBranchCreateOpen(false)
-        setNewBranchName('')
+        setCreateOpen(false)
         toastOk(t('branch.created', { name }))
       })
       .catch((reason: unknown) => {
@@ -175,15 +183,6 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
               }}
             />
             <div className="model-pop git-pop" role="menu" aria-label={t('branch.menu.aria')}>
-              <div className="pop-label">
-                {t('branch.menu.label')}
-                <span className="pop-note">
-                  {branchList?.detached === true
-                    ? t('branch.note.detached')
-                    : t('branch.note.current', { branch: branchList?.current ?? git.branch })}
-                  {git.dirtyFileCount > 0 ? t('branch.note.dirty', { count: git.dirtyFileCount }) : ''}
-                </span>
-              </div>
               <div className="git-search">
                 <IconSearch size={13} />
                 <input
@@ -196,6 +195,10 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
                     setBranchQuery(event.target.value)
                   }}
                 />
+              </div>
+              <div className="pop-group git-group">
+                {t('branch.group')}
+                {detachedNote === '' ? null : <span className="git-group-note">{detachedNote}</span>}
               </div>
               <div className="model-list git-branch-list" ref={branchRows}>
                 {branchList === null ? (
@@ -215,7 +218,7 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
                       role="menuitemradio"
                       aria-checked={row.current}
                       key={row.name}
-                      className={`pop-item${row.current ? ' on' : ''}`}
+                      className={`pop-item git-row${row.current ? ' on current' : ''}`}
                       title={
                         row.current ? t('branch.row.current', { name: row.name }) : t('branch.row.switch', { name: row.name })
                       }
@@ -226,60 +229,62 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
                       }}
                     >
                       <IconBranch size={13} className="git-item-icon" />
-                      <span className="name">{row.name}</span>
+                      <span className="git-row-text">
+                        <span className="name">{row.name}</span>
+                        {row.current && currentNote !== '' ? (
+                          <span className="git-row-note">{currentNote}</span>
+                        ) : null}
+                      </span>
                       {row.current ? <IconCheck size={14} className="check" /> : null}
                     </button>
                   ))
                 )}
               </div>
               <div className="git-foot">
-                {branchCreateOpen ? (
-                  <form
-                    className="git-create"
-                    onSubmit={(event) => {
-                      event.preventDefault()
-                      createBranch()
-                    }}
-                  >
-                    <input
-                      type="text"
-                      value={newBranchName}
-                      placeholder={t('branch.create.placeholder')}
-                      aria-label={t('branch.create.aria')}
-                      autoFocus
-                      disabled={branchBusy}
-                      onChange={(event) => {
-                        setNewBranchName(event.target.value)
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Escape') {
-                          event.preventDefault()
-                          setBranchCreateOpen(false)
-                        }
-                      }}
-                    />
-                    <button type="submit" disabled={branchBusy || newBranchName.trim() === ''}>
-                      {t('branch.create.submit')}
-                    </button>
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    className="git-foot-btn"
-                    disabled={branchBusy}
-                    onClick={() => {
-                      setBranchCreateOpen(true)
-                    }}
-                  >
-                    <IconPlus size={13} />
-                    {t('branch.create.open')}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="git-foot-btn"
+                  disabled={branchBusy}
+                  onClick={() => {
+                    // 先收菜单再开卡：菜单自己也是半透明的浮层，两张卡叠在一起会糊成一片
+                    // （实机截图里字压字）。卡挂在 `.composer-git` 这一层，菜单收掉它还在。
+                    onOpenChange(false)
+                    setCreateOpen(true)
+                  }}
+                >
+                  <IconPlus size={13} />
+                  {t('branch.create.open')}
+                </button>
+                {/* 照 zcode：底部第二条是「Git 图谱」——开右侧栏那张提交图页签。
+                    读类 op（`git-log { graph: true }`）直接放行，不过审批。 */}
+                <button
+                  type="button"
+                  className="git-foot-btn"
+                  onClick={() => {
+                    openDockTab('git-graph')
+                    onOpenChange(false)
+                  }}
+                >
+                  <IconGitGraph size={13} />
+                  {t('branch.graph.open')}
+                </button>
               </div>
             </div>
           </>
         ) : null}
       </div>
+      {/* 弹框挂在按钮这一层而不是菜单里面：菜单收起（提交时）它要留下，失败时能接着改。 */}
+      {createOpen ? (
+        <BranchCreateDialog
+          busy={branchBusy}
+          onClose={() => {
+            setCreateOpen(false)
+          }}
+          onSubmit={(name) => {
+            createBranch(name)
+          }}
+        />
+      ) : null}
       {trailing ?? null}
     </div>
   ) : null

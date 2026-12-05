@@ -202,11 +202,11 @@ test('新建分支：git-branch-create 带长超时发出；空名不发', async
   const page = mount({ channel, open: true })
   await waitFor(() => expect(page.page.container.querySelector('[data-branch-current="true"]')).not.toBeNull())
   fireEvent.click(page.page.container.querySelector('.git-foot-btn') as HTMLElement)
-  const input = page.page.container.querySelector('.git-create input') as HTMLInputElement
+  const input = page.page.container.querySelector('.branch-create-input') as HTMLInputElement
   // 空名：提交钮禁用，不发。
-  expect(page.page.container.querySelector('.git-create button')).toHaveProperty('disabled', true)
+  expect(page.page.container.querySelector('.branch-create-dialog .btn-primary')).toHaveProperty('disabled', true)
   fireEvent.change(input, { target: { value: 'feat/new-thing' } })
-  fireEvent.click(page.page.container.querySelector('.git-create button') as HTMLElement)
+  fireEvent.click(page.page.container.querySelector('.branch-create-dialog .btn-primary') as HTMLElement)
   await waitFor(() => expect(page.onOpenChange).toHaveBeenCalledWith(false))
   const create = calls.find((call) => call.args[0] === 'git-branch-create')
   expect(create?.args[1]).toEqual({ branch: 'feat/new-thing' })

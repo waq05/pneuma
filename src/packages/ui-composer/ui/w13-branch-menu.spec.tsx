@@ -6,7 +6,7 @@
  *  - 清单请求失败：`onFault` 收到「读取分支列表失败」文案，清单回到 null（菜单显示「正在读取」），
  *    且这条回执不被 `alive` 早退吞掉；
  *  - 新建分支失败：`onFault` 收到通道报的原文（组件不再包一层）；
- *  - 点遮罩关菜单（`onOpenChange(false)`）；搜索框输入筛行；新建输入框按 Esc 收起这一格。
+ *  - 点遮罩关菜单（`onOpenChange(false)`）；搜索框输入筛行；弹框里按 Esc 只关弹框。
  *
  * @module dsc-ui-composer/ui/w13-branch-menu.spec
  */
@@ -67,10 +67,10 @@ interface Harness {
   onFault: ReturnType<typeof vi.fn<(text: string | null) => void>>
 }
 
-function mount(channel: HostChannel, open = true): Harness {
+function mount(channel: HostChannel, open = true, git: GitSurface = repo): Harness {
   const onOpenChange = vi.fn<(next: boolean) => void>()
   const onFault = vi.fn<(text: string | null) => void>()
-  const page = render(<BranchMenu open={open} onOpenChange={onOpenChange} git={repo} channel={channel} onFault={onFault} />)
+  const page = render(<BranchMenu open={open} onOpenChange={onOpenChange} git={git} channel={channel} onFault={onFault} />)
   return { page, onOpenChange, onFault }
 }
 
@@ -85,17 +85,47 @@ test('清单请求失败：fault 收到「读取失败」文案，菜单回到�
   expect(page.container.querySelector('.git-branch-list .pop-item')?.textContent).toBe('正在读取分支…')
 })
 
-test('新建分支失败：fault 收到通道原文（实例错误走 message）', async () => {
+test('当前分支那一行挂一句现状：有未提交改动报个数，干净时不出第二行，分离 HEAD 时说清', async () => {
+  const list = { current: 'main', detached: false, branches: rows }
+  // 1. 有改动：第二行报个数。
+  const dirty = fakeChannel({ 'git-branches': list })
+  const dirtyPage = mount(dirty.channel, true, { ...repo, dirtyFileCount: 2 }).page
+  await waitFor(() => expect(dirtyPage.container.querySelector('[data-branch-current="true"]')).not.toBeNull())
+  expect(dirtyPage.container.querySelector('.git-row-note')?.textContent).toBe('未提交的更改：2 个文件')
+  cleanup()
+  // 2. 干净：不出第二行（当前行与其它行等高）。
+  const clean = fakeChannel({ 'git-branches': list })
+  const cleanPage = mount(clean.channel).page
+  await waitFor(() => expect(cleanPage.container.querySelector('[data-branch-current="true"]')).not.toBeNull())
+  expect(cleanPage.container.querySelector('.git-row-note')).toBeNull()
+  cleanup()
+  // 3. HEAD 分离：清单里没有「当前」那一行可以挂，现状改挂到分组名右边。
+  const detachedList = { current: '', detached: true, branches: [{ name: 'main', current: false }] }
+  const detached = fakeChannel({ 'git-branches': detachedList })
+  const detachedPage = mount(detached.channel, true, { ...repo, branch: '', detached: true, dirtyFileCount: 3 }).page
+  await waitFor(() => expect(detachedPage.container.querySelector('.git-group-note')).not.toBeNull())
+  expect(detachedPage.container.querySelector('.git-group-note')?.textContent).toBe('HEAD 已分离')
+  expect(detachedPage.container.querySelector('.git-row-note')).toBeNull()
+})
+
+test('清单上方有一条「分支」分组名（照 zcode：搜索框下面先说是哪一类东西）', async () => {
+  const { channel } = fakeChannel({ 'git-branches': { current: 'main', detached: false, branches: rows } })
+  const { page } = mount(channel)
+  await waitFor(() => expect(page.container.querySelector('.git-branch-list')).not.toBeNull())
+  expect(page.container.querySelector('.git-group')?.textContent).toBe('分支')
+})
+
+test('新建分支失败：fault 收到通道原文（实例错误走 message），弹框留着等改名', async () => {
   const { channel } = fakeChannel({ 'git-branch-create': new Error('branch exists') })
   const { page, onFault } = mount(channel)
   await waitFor(() => expect(page.container.querySelector('.git-foot-btn')).not.toBeNull())
   fireEvent.click(page.container.querySelector('.git-foot-btn') as HTMLElement)
-  const input = page.container.querySelector('.git-create input') as HTMLInputElement
+  const input = page.container.querySelector('.branch-create-input') as HTMLInputElement
   fireEvent.change(input, { target: { value: 'feat/dup' } })
-  fireEvent.click(page.container.querySelector('.git-create button') as HTMLElement)
+  fireEvent.click(page.container.querySelector('.branch-create-dialog .btn-primary') as HTMLElement)
   await waitFor(() => expect(onFault).toHaveBeenCalledWith('branch exists'))
-  // 失败时不收这一格（输入还在，用户可改名再来）。
-  expect(page.container.querySelector('.git-create input')).not.toBeNull()
+  // 失败不关弹框（名字还在，改一个字符就能再来一次）。
+  expect(page.container.querySelector('.branch-create-input')).not.toBeNull()
 })
 
 test('点遮罩关菜单；搜索框输入按内容筛行；搜索无匹配给空态', async () => {
@@ -116,15 +146,16 @@ test('点遮罩关菜单；搜索框输入按内容筛行；搜索无匹配给�
   expect(onOpenChange).toHaveBeenCalledWith(false)
 })
 
-test('新建输入框按 Esc 收起这一格（不提交、不关整张菜单）', async () => {
+test('弹框：点开时先把菜单收掉（别两张卡叠着）；卡里按 Esc 只关卡', async () => {
   const { channel } = fakeChannel({ 'git-branches': { current: 'main', detached: false, branches: rows } })
   const { page, onOpenChange } = mount(channel)
   await waitFor(() => expect(page.container.querySelector('.git-foot-btn')).not.toBeNull())
   fireEvent.click(page.container.querySelector('.git-foot-btn') as HTMLElement)
-  const input = page.container.querySelector('.git-create input') as HTMLInputElement
+  // 开卡顺手收菜单：菜单也是半透明浮层，叠在卡下面字压字。
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  const input = page.container.querySelector('.branch-create-input') as HTMLInputElement
   fireEvent.keyDown(input, { key: 'Escape' })
-  expect(page.container.querySelector('.git-create input')).toBeNull()
-  expect(page.container.querySelector('.git-foot-btn')).not.toBeNull()
-  // Esc 只收这一格，不关菜单。
-  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(page.container.querySelector('.branch-create-input')).toBeNull()
+  // Esc 只关这一张卡，不再动菜单（开关只发生了「收起」那一次）。
+  expect(onOpenChange).toHaveBeenCalledTimes(1)
 })

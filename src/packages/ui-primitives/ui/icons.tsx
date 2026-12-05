@@ -429,6 +429,20 @@ export function IconBranch(props: IconProps): JSX.Element {
   )
 }
 
+/** Git 图谱：左边一列提交点、右边一条分叉线（分支菜单的「Git 图谱」入口与页签图标共用）。 */
+export function IconGitGraph(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <circle cx="6" cy="5.5" r="2" />
+      <circle cx="6" cy="18.5" r="2" />
+      <circle cx="18" cy="5.5" r="2" />
+      <path d="M6 7.5v9" />
+      <path d="M18 7.5v2.6a3.4 3.4 0 0 1-3.4 3.4H9.4A3.4 3.4 0 0 0 6 16.9" />
+    </>,
+    props,
+  )
+}
+
 /** 变更（文件 + 加减号）：状态面板「Git 工具」区的「更改」行与胶囊的变更档共用。 */
 export function IconDiff(props: IconProps): JSX.Element {
   return base(
