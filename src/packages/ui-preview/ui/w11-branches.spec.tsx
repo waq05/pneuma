@@ -7,12 +7,24 @@
  *
  * @module dsc-ui-preview/ui/w11-branches.spec
  */
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import { dockSurface, dockTabMeta, setDockFileView, setDockPreview } from '@dsc/ui-dockkit'
 import type { ChangedFileView, DockTabBodyProps, HostSnapshot, UiPluginApi } from '@dsc/ui'
 import plugin from './ui.js'
+
+// Word / PPT 的渲染库换成替身：本文件只钉「按 MIME 分到了哪个视图」，
+// 真渲染由 ui-primitives 的 w13-office-view.spec 负责。
+vi.mock('docx-preview', () => ({ renderAsync: vi.fn(async () => undefined) }))
+vi.mock('@aiden0z/pptx-renderer/browser', () => ({
+  PptxViewer: class {
+    async open(): Promise<void> {
+      await Promise.resolve()
+    }
+    destroy(): void {}
+  },
+}))
 
 const offPlugin = plugin.apply({} as UiPluginApi) as () => void
 
@@ -348,6 +360,42 @@ describe('预览分流：二进制与 bytes', () => {
     // 稳定判据是占位最终消失（落到表格或「解析失败」，两者都说明走了表格视图）。
     await waitFor(() => {
       expect(textOf(query(container, '.file-preview-body'))).not.toContain('解析中')
+    })
+  })
+
+  test('bytes + Word MIME：走 Word 视图，不是表格视图', async () => {
+    const docx: ReadResult = {
+      path: 'C:/repo/report.docx',
+      kind: 'bytes',
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      base64: 'QUJDRA==',
+      tooLarge: false,
+    }
+    const { container } = mount(harnessOf(() => Promise.resolve(docx)), PreviewTab, {
+      id: 'docx-tab',
+      kind: 'preview',
+      path: 'C:/repo/report.docx',
+    })
+    await waitFor(() => {
+      expect(container.querySelector('.file-docx')).not.toBeNull()
+    })
+  })
+
+  test('bytes + PowerPoint MIME：走 PPT 视图', async () => {
+    const pptx: ReadResult = {
+      path: 'C:/repo/deck.pptx',
+      kind: 'bytes',
+      mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      base64: 'QUJDRA==',
+      tooLarge: false,
+    }
+    const { container } = mount(harnessOf(() => Promise.resolve(pptx)), PreviewTab, {
+      id: 'pptx-tab',
+      kind: 'preview',
+      path: 'C:/repo/deck.pptx',
+    })
+    await waitFor(() => {
+      expect(container.querySelector('.file-pptx')).not.toBeNull()
     })
   })
 })

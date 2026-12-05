@@ -11,6 +11,8 @@
  *   - markdown（md/mdx/markdown）→ `MarkdownView`（react-markdown + 代码块 shiki
  *     + 相对路径图片走 fs-read 转 base64）；
  *   - PDF（kind:'bytes' + application/pdf）→ `PdfView`（pdfjs 逐页渲染）；
+ *   - Word（kind:'bytes' + wordprocessingml）→ `DocxView`（docx-preview 直排 DOM）；
+ *   - PowerPoint（kind:'bytes' + presentationml）→ `PptxView`（pptx-renderer 逐页画）；
  *   - xlsx/xlsm（kind:'bytes' 其余 mime）→ `XlsxView`（SheetJS，多 sheet 页签）；
  *   - csv/tsv → `CsvView`（papaparse，首行当表头，500 行 × 100 列截断）；
  *   - 代码/文本 → `CodeView`（shiki 按扩展名高亮，装不上语法回落纯文本）；
@@ -18,8 +20,8 @@
  *     浏览器不认的容器（mov/avi）只给一句说明 + 下载入口，不画空播放器；
  *   - 图片 → `<img>`；二进制 / 超限 → 占位。
  *
- * markdown / shiki / pdf / 表格四件来自 `@dsc/ui` 的壳内置平台层（重依赖只有壳
- * vendor 里那一份，插件 bundle 不自带）。
+ * markdown / shiki / pdf / word / pptx / 表格六件来自 `@dsc/ui` 的壳内置平台层
+ * （重依赖只有壳 vendor 里那一份，插件 bundle 不自带，且都是懒加载）。
  *
  * @module dsc-ui-shell/plugins/preview
  */
@@ -29,11 +31,13 @@ import {
   createT,
   CsvView,
   DiffRows,
+  DocxView,
   FileIcon,
   IconCode,
   IconWrapLines,
   MarkdownView,
   PdfView,
+  PptxView,
   XlsxView,
   defineUiPlugin,
   getHostNative,
@@ -54,6 +58,10 @@ import en from '../locale/ui.en.json'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
+
+/** 两种 OOXML 家族的 MIME：宿主 `fs-read` 按扩展名给，这里按它分到对应的渲染器。 */
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
 /** `fs-read` 回来的形状（宿主 `desktop-dock` 插件的契约）。 */
 interface ReadResult {
@@ -414,11 +422,13 @@ function renderBody(
     return <div className="file-preview-empty">{t('preview.binary', { size: formatBytes(read.size ?? 0) })}</div>
   }
   if (read.kind === 'bytes') {
-    // bytes 只有两种宿主会给：application/pdf 走逐页渲染，其余（xlsx/xlsm）走
-    // SheetJS 表格视图——与旧界面 previewKindFor 的口径一致。
+    // bytes 由宿主按扩展名给：PDF 逐页渲染；Word / PPT 交给各自的 OOXML 渲染器；
+    // 其余（xlsx/xlsm）仍旧走 SheetJS 表格视图。
     if (read.mime === 'application/pdf' && read.base64 !== undefined) {
       return <PdfView base64={read.base64} />
     }
+    if (read.mime === DOCX_MIME && read.base64 !== undefined) return <DocxView base64={read.base64} />
+    if (read.mime === PPTX_MIME && read.base64 !== undefined) return <PptxView base64={read.base64} />
     if (read.base64 !== undefined) return <XlsxView base64={read.base64} />
     return (
       <div className="file-preview-empty">
