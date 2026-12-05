@@ -781,11 +781,23 @@ B1-B3 与 V1-V2 互不依赖，可以并行；B4 与 V4 都动 `ui-composer/ui/u
 | `src/core/session.ts` | `SessionMeta.worktree`（含 `normalizeSessionWorktree` 容错）、`SessionSeeds.worktree`、`forkSession` 的 cwd 覆盖 |
 | 白名单 | `host-methods.ts` / `ui-methods.ts`（含实参规格）/ `services/types.ts`；手机远控不放行 |
 | 探针 | `scripts/worktree-test.mjs`（44 条）、`scripts/worktree-e2e-test.mjs`（30 条，真宿主 + 真 git）、`scripts/voice-test.mjs`（46 条） |
-| 单测 | `src/packages/worktree/tests/worktree.spec.ts`（13 条） |
+| 单测 | `src/packages/worktree/tests/worktree.spec.ts`（13 条）、`src/packages/voice/tests/voice.spec.ts`（10 条）、`src/packages/ui-composer/ui/voice-insert.spec.ts`（6 条） |
+
+**第二批（2026-12-05，界面与语音）**
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/packages/ui-sessions/ui/grouping.ts` | 侧栏按 `worktree.repo` 归组（+3 条行为测试） |
+| `src/packages/transcript/index.ts` + `contract/runtime.ts` | 快照加 `cwdMissing`；输入区据此换成只读说明 |
+| `src/packages/ui-composer/ui/ui.tsx` | 独立工作树复选框、创建进度卡、语音按钮与三态、发送走 `createWorktreeSession` |
+| `src/packages/voice/*` | 配置（`config.yaml` 的 `voice:` 段）、引擎（OpenAI 兼容 multipart）、服务（票据取消）、`surfaces.voice` |
+| `src/packages/ui-composer/ui/voice.ts` | 页面侧采集（AudioWorklet → PCM）、上传、`insertAtCaret` |
+| `src/core/config.ts` + `migrate.ts` | `voice:` 段的解析（只搬原文，判据在插件里） |
+| `desktop/electron/main/index.ts` | 主窗口的麦克风权限闸（只放 `media`） |
 
 ### 9.2 还没做
 
-界面入口（输入区复选框、创建进度卡、管理弹窗）、侧栏按工作树归组、cwd 不存在时的只读降级、语音的插件与采集层、`forkSession` 到新树的入口。
+分叉到新工作树的入口（`forkSession` 的 cwd 覆盖已经可用，界面菜单还没接）、工作树的管理弹窗（`listWorktrees` / `removeWorktree` 已可用，入口还没画）、录音波形、手机的语音链路。
 
 ### 9.3 五处设计修正（都是探针逼出来的）
 
@@ -806,3 +818,30 @@ B1-B3 与 V1-V2 互不依赖，可以并行；B4 与 V4 都动 `ui-composer/ui/u
 5. **Windows 上 `git worktree remove` 会偶发失败并留下半截目录。** 现在的做法：在**源仓库**里
    执行（工作树自己的 `.git` 可能已被删，以它为 cwd 会得到 `not a git repository`）、失败重试
    三次（隔 250ms）、登记没了就算成功、最后再 `cleanupWorktreeDirectory` 补一刀删残留。
+
+
+---
+
+## 10 第二批：界面与语音落地时的四处简化（2026-12-05）
+
+设计稿写的是「理想形态」，落地时为了把这一批收在同一条可验收的线上，改了四处。每一条都写清
+放弃了什么、为什么，免得下一批有人以为漏了。
+
+1. **不做「语音文字受管区间」（§4.7 作废）。** ZCode 那套 `beginVoiceText / setVoiceText /
+   endVoiceText` 是给**流式**服务的：临时结果要整段替换、还要和用户正在打的字抢同一个编辑器。
+   这一版是批量识别，一次只回来一段最终文本，插一次就完了——只需要 `insertAtCaret`（纯函数，
+   六条单测）。等做流式那天再回来补区间协议。
+2. **不做识别进度的 SSE 事件（§4.6 的 `voice-progress` 作废）。** 上传与识别都在页面这一侧
+   发起，本地状态（`recording` / `transcribing`）已经说得清「现在到哪一步」，再加一条事件通道
+   要多改五处（ui-events / webserver / remote / host-channel / remote-web），收益只有一个转圈。
+3. **WAV 头只在宿主拼。** 页面传裸 PCM + `format: { sampleRate, channels }`，宿主用
+   `core/voice.ts` 的 `buildWavHeader` 补 44 字节。理由：头只有一处实现（探针逐字节钉住）；
+   两份实现里错一份，本地听着完全正常、端点只回「不支持的格式」——这是最难查的一类失败。
+4. **配置放 `config.yaml` 的 `voice:` 段，不另做设置页。** 转写用的是你已经在用的 provider
+   （`baseUrl` + `apiKey`），而配端点本来就要打开这个文件；再教用户去 `plugins.json` 填一遍
+   模型名，等于为一个字段多造一个概念。设置页那种分区留给需要「只写不读」密钥的功能
+   （ocr / media-gen）。
+
+另外两处**没做**的，别当成 bug：录音波形（只有「正在录音」的提示）、手机的语音链路
+（`REMOTE_SHELL_METHODS` 不放行，手机端不画麦克风钮）。分叉到新工作树的入口与管理弹窗也还没接
+——宿主侧三个方法都已可用，缺的只是界面入口。
