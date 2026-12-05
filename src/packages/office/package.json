@@ -25,7 +25,7 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
-    "order": 3790,
+    "order": 3795,
     "resolution": "overridable",
     "title": "Office 文档生成",
     "description": "生成 Word / Excel / PowerPoint：三个工具在宿主进程里直接写 .docx/.xlsx/.pptx，不依赖 Python 或 LibreOffice",

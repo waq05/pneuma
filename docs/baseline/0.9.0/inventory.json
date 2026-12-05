@@ -731,6 +731,15 @@
       "bundle": null
     },
     {
+      "file": "voice",
+      "name": "语音输入",
+      "enabled": true,
+      "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "waiting",
       "name": "等人登记表",
       "enabled": true,
@@ -760,6 +769,15 @@
     {
       "file": "webserver",
       "name": "本机界面服务",
+      "enabled": true,
+      "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "worktree",
+      "name": "工作树",
       "enabled": true,
       "toggleable": false,
       "source": "builtin",

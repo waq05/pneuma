@@ -21,7 +21,7 @@
 
 ## 行与开关
 
-- 行 id `office`，包名 `@pneuma/office`，order 3790（package.json）。
+- 行 id `office`，包名 `@pneuma/office`，order 3795（package.json）。
 - resolution 是 overridable。
 - 默认关：`cordis.patch.yml` 第 5 行 `disabled: true`；`pneuma.experimental: true`，进插件中心的实验档。
 - inject 两个服务：`tools`、`prompt`（index.ts）。
