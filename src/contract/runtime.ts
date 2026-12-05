@@ -12,6 +12,7 @@ import type { AskUserView, BackgroundWorkView, GoalView, PlanEntryView, PlanView
 import type { ContextSegmentsView, TranscriptEntry } from './transcript.js'
 import type { TokenUsageView } from './usage.js'
 import type { WorktreeSurface } from './worktree.js'
+import type { VoiceSurface } from './voice.js'
 
 /**
  * 底部状态行数据：只放对话引擎自己的事实（哪条会话、哪个模型、这一轮在干什么）。
@@ -88,6 +89,16 @@ export interface StatusView {
    * 缺省（老宿主不给这一项）= 能输入，界面按正常输入框画。
    */
   acceptsInput?: boolean
+  /**
+   * 当前会话的工作目录已经不存在了（2026-12-05，工作树模式带来的第一类真实场景）。
+   *
+   * 会走到这一格的有两种人：用户在工作树里跑完一轮，然后在 numa 之外把那条工作树删了；
+   * 或者删了工作树但会话还留着。这时会话能打开、历史能看，但**发出去的话没有地方落**
+   * （文件工具、bash、checkpoint 都会当场报 ENOENT）。
+   *
+   * 缺省（老宿主不给这一项）= 目录还在，界面按正常输入框画。
+   */
+  cwdMissing?: boolean
 }
 
 /** 档位按钮的一项：档位 id + 按钮文字 + 悬浮说明。 */
@@ -473,6 +484,11 @@ export interface RuntimeSurfaces {
    * 也避免旧界面在新宿主上因为少一格而整块不画。
    */
   worktree?: WorktreeSurface
+  /**
+   * 语音输入（voice 插件贡献）。**可选**：插件被停用、或老宿主没有这片时，界面按
+   * 「语音不可用」处理——麦克风钮不画，不是画出来点了才报错。
+   */
+  voice?: VoiceSurface
 }
 
 /**

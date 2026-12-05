@@ -29,6 +29,7 @@ import type {
   ManagedWorktreeView,
   RemoveWorktreeInput,
 } from '../contract/worktree.js'
+import type { VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
 import type { CoreEvent } from '../core/events.js'
 import type { SkillDefinition, SkillSummary } from '../core/skills.js'
 import type { DscPrefs } from '../core/prefs.js'
@@ -1396,6 +1397,20 @@ export interface GitService {
   refresh(): void
 }
 
+// ── voice ────────────────────────────────────────────────────────────────────
+
+/**
+ * 语音识别（voice 插件提供）。
+ *
+ * 只做「一段字节 → 一句文本」：麦克风采集在页面里，宿主不碰设备权限。取消按页面生成的
+ * 票据对齐，所以分屏里两个输入框同时录音也各收各的。
+ */
+export interface VoiceService {
+  transcribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView>
+  /** 撤掉一次正在进行的转写；票据不认识（已结束）返回 false。 */
+  cancel(requestId: string): boolean
+}
+
 // ── worktree ─────────────────────────────────────────────────────────────────
 
 /**
@@ -1850,6 +1865,8 @@ declare module '@deepseek-ai/cordis' {
     git: GitService
     /** 受管工作树（worktree 插件提供；插件被停用时不存在，读它要用 `ctx.get('worktree')`）。 */
     worktree?: WorktreeService
+    /** 语音识别（voice 插件提供；插件被停用时不存在，读它要用 `ctx.get('voice')`）。 */
+    voice?: VoiceService
     /**
      * 后台作业与终端会话的收口（tools-default 提供；它停用时不存在，读它要用 `ctx.get`）。
      */

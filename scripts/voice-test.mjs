@@ -20,7 +20,6 @@ import { join } from 'node:path'
 const voice = await import(new URL('../src/core/voice.ts', import.meta.url).href)
 const {
   VOICE_CHUNK_SAMPLES,
-  VOICE_MESSAGE_KEY,
   VOICE_MIN_DURATION_MS,
   VOICE_SAMPLE_RATE,
   VOICE_SILENCE_PEAK,
@@ -31,7 +30,6 @@ const {
   classifyHttpStatus,
   normalizeTranscript,
   resolveVoiceLanguage,
-  voiceErrorNeedsSettings,
 } = voice
 
 let passed = 0
@@ -112,7 +110,7 @@ console.log('[3] 语言 / 设备 / HTTP 的归因')
   check('正常文本保留原文、只去首尾空白', normalizeTranscript('  你好 世界 ').text === '你好 世界', '')
 }
 
-console.log('[4] 文案键齐全（每个错误码都有词可取）')
+console.log('[4] 错误码清单稳定（界面与宿主共用同一套分类）')
 {
   const codes = [
     'unconfigured',
@@ -130,9 +128,22 @@ console.log('[4] 文案键齐全（每个错误码都有词可取）')
     'device_busy',
     'failed',
   ]
-  check('每个错误码都有文案键', codes.every((code) => typeof VOICE_MESSAGE_KEY[code] === 'string'), '')
-  check('键名不重复（重复会让一个码顶掉另一个）', new Set(Object.values(VOICE_MESSAGE_KEY)).size === codes.length, '')
-  check('配错端点/密钥才给「去设置」', voiceErrorNeedsSettings('unconfigured') && voiceErrorNeedsSettings('unauthorized') && !voiceErrorNeedsSettings('network'), '')
+  // 这一段的用处：分类函数只允许回这 14 个之一。界面按分类取词、宿主按分类写日志，
+  // 多出来一个没人认得的码就是「界面不响、日志也看不出」的那种失败。
+  const produced = new Set([
+    classifyCapture({ peak: 0, durationMs: 100, bytes: 0, allZero: true }),
+    classifyGetUserMediaError('NotAllowedError'),
+    classifyGetUserMediaError('NotFoundError'),
+    classifyGetUserMediaError('NotReadableError'),
+    classifyGetUserMediaError('Weird'),
+    classifyHttpStatus(undefined),
+    classifyHttpStatus(401),
+    classifyHttpStatus(429),
+    classifyHttpStatus(503),
+    classifyHttpStatus(400),
+  ])
+  check('分类函数只会回已知的码', [...produced].every((code) => codes.includes(code)), [...produced].join(','))
+  check('「一定失败」那种情况归到 failed（不是静音、不是网络）', classifyGetUserMediaError('Weird') === 'failed', '')
 }
 
 console.log('[5] 反向对照：静音线写成魔数 0.01 会误杀轻声说话')

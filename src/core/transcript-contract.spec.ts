@@ -425,6 +425,9 @@ describe('⑥ 快照与状态行', () => {
       sessionUnsaved: true,
       // 2026-11-19：谁在接这句话（这个假内核没有 agent 服务 → 缺省按能输入）。
       acceptsInput: true,
+      // 2026-12-05：工作目录还在不在（工作树被删之后输入区换成只读说明）。
+      // 这里的 cwd 是 `D:\ws`，假内核不建目录 → 判「不在」。
+      cwdMissing: true,
     })
     expect(snapshot.sessions).toStrictEqual([])
     expect(snapshot.sessionsLoading).toBe(false)

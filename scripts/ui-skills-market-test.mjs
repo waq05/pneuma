@@ -671,6 +671,15 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 侧栏排序（2026-12-02）：SessionSummary 加可选 `lastTurnAt`（最近一轮的开始时刻）。
   // 纯加法：老消费方读不到这个字段就按 `updatedAt` 兜底，已有字段一个没动。
   'src/contract/session.ts',
+  // 工作树（2026-12-05）：新建 `contract/worktree.ts`（进度面与三个动作的签名），并在
+  // `contract/runtime.ts` 的 RuntimeSurfaces 加一格可选 `worktree`、在 `contract.ts` 的
+  // 转出口加一行。三处全是加法：老宿主不给这一格时界面按「没有在创建」画。
+  'src/contract/worktree.ts',
+  'src/contract/runtime.ts',
+  'src/contract.ts',
+  // 语音输入（2026-12-05）：新建 `contract/voice.ts`（一次转写 + 一次取消 + 那片界面投影）。
+  // 同样是加法：RuntimeSurfaces 里那一格是可选的，老宿主不给时界面不画麦克风钮。
+  'src/contract/voice.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)

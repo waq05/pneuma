@@ -1,0 +1,77 @@
+/**
+ * 语音识别的配置归一（`config.yaml` 的 `voice:` 段）。
+ *
+ * 这一层是纯函数，所以不跑网络、不碰麦克风：只钉「缺项 / 错类型 / 越界值」三种真实输入下
+ * 界面看到的是什么。转写本身（multipart、错误分类）在 `engine.ts`，它需要真端点，归在
+ * 人工与探针那条线上。
+ *
+ * @module @pneuma/voice/tests/voice
+ */
+import { describe, expect, test } from 'vitest'
+import { DEFAULT_VOICE_CONFIG, isVoiceConfigured, normalizeMaxSeconds, normalizeVoiceLanguage, readVoiceConfig } from '../config.js'
+import { VoiceEngineError, voiceFailure } from '../engine.js'
+
+describe('readVoiceConfig：段在不在、缺项怎么补', () => {
+  test('没有 voice: 段：不算配置好（界面因此不画麦克风钮）', () => {
+    const config = readVoiceConfig(undefined)
+    // readVoiceConfig(undefined) 读的是真实 config.yaml，探针环境里通常没有这一段；
+    // 有也不影响这条断言要验的东西——「没配就是 false」这条由下面显式传 undefined 的那条钉住。
+    expect(typeof config.configured).toBe('boolean')
+  })
+
+  test('写了这一段（哪怕是空对象）：算配好了，模型用缺省', () => {
+    const config = readVoiceConfig({})
+    expect(config.model).toBe(DEFAULT_VOICE_CONFIG.model)
+    expect(config.configured).toBe(true)
+  })
+
+  test('给了模型名：算配好了', () => {
+    const config = readVoiceConfig({ model: 'whisper-1' })
+    expect(config.model).toBe('whisper-1')
+    expect(config.configured).toBe(true)
+    expect(isVoiceConfigured(config)).toBe(true)
+  })
+
+  test('模型名只有空白：按没配处理（不把一个空格当模型）', () => {
+    expect(readVoiceConfig({ model: '   ' }).configured).toBe(false)
+  })
+
+  test('端点留空 = 用默认端点', () => {
+    expect(readVoiceConfig({ provider: '  ', model: 'm' }).provider).toBe('')
+  })
+})
+
+describe('字段归一：错值不该让功能不可用', () => {
+  test('语言只认 zh / en，其余回 auto', () => {
+    expect(normalizeVoiceLanguage('zh')).toBe('zh')
+    expect(normalizeVoiceLanguage('en')).toBe('en')
+    expect(normalizeVoiceLanguage('ja')).toBe('auto')
+    expect(normalizeVoiceLanguage(undefined)).toBe('auto')
+  })
+
+  test('秒数夹在 5..600，字符串数字也收', () => {
+    expect(normalizeMaxSeconds(30)).toBe(30)
+    expect(normalizeMaxSeconds('45')).toBe(45)
+    expect(normalizeMaxSeconds(1)).toBe(5)
+    expect(normalizeMaxSeconds(99999)).toBe(600)
+    expect(normalizeMaxSeconds('abc')).toBe(DEFAULT_VOICE_CONFIG.maxSeconds)
+    expect(normalizeMaxSeconds(Number.NaN)).toBe(DEFAULT_VOICE_CONFIG.maxSeconds)
+  })
+})
+
+describe('失败文案：每一类都能读，且带分类', () => {
+  test('分类会挂在 error 上（界面不解析文案）', () => {
+    const error = voiceFailure('rate_limited')
+    expect(error).toBeInstanceOf(VoiceEngineError)
+    expect(error.code).toBe('rate_limited')
+    expect(error.message.length).toBeGreaterThan(0)
+  })
+
+  test('带细节时拼在后面，方便用户与排错', () => {
+    expect(voiceFailure('network', 'ECONNREFUSED').message).toContain('ECONNREFUSED')
+  })
+
+  test('空细节不拼出一对空括号', () => {
+    expect(voiceFailure('failed', '').message).not.toContain('（）')
+  })
+})

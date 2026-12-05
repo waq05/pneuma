@@ -117,6 +117,20 @@ export {
 } from '../../contract/fonts.js'
 
 /**
+ * 语音输入的判断函数与文案键（`src/core/voice.ts`）。
+ *
+ * 为什么也走运行期导出：**「太短 / 静音 / 太轻」的阈值只该有一份**。页面拿到的是峰值与
+ * 时长，宿主拿到的是同一批数字；两边各写一套阈值，迟早出现「页面说能录、宿主说太轻」。
+ * 这一份零 import、几十行算术，打进浏览器包没有代价。
+ */
+export {
+  VOICE_SILENCE_PEAK,
+  VOICE_MIN_DURATION_MS,
+  classifyCapture,
+  classifyGetUserMediaError,
+} from '../../core/voice.js'
+
+/**
  * 宿主那些**界面要读的**视图类型的再导出。
  *
  * 为什么全是 `export type`：编译期就擦掉了，浏览器壳不会因为这一行把 `contract.ts`
@@ -143,6 +157,7 @@ export type {
   ConnectionTestOutcome,
   ConnectionTestView,
   ContextSegmentsView,
+  CreateWorktreeSessionInput,
   DiffHunkView,
   DiffLineView,
   EffortLevel,
@@ -150,6 +165,7 @@ export type {
   GitSurface,
   GoalView,
   LinkShareData,
+  ManagedWorktreeView,
   ModeSurface,
   ModelChoiceView,
   ModelConfigView,
@@ -203,4 +219,9 @@ export type {
   UsageModelView,
   UsageStatsView,
   UserFileAttachment,
+  VoiceSurface,
+  VoiceTranscribeInput,
+  VoiceTranscribeView,
+  WorktreeCreationView,
+  WorktreeSurface,
 } from '../../contract.js'

@@ -272,7 +272,7 @@ console.log('[9] 手机底栏一层：四颗 chip 只留图标、不换行、发
   check('发送键收矮到 32（跟旁边 28 的 chip 看着一样高）', block560 !== null && /--dsc-send: 32px;/.test(block560))
   check('chip 的文字在手机档藏掉（DOM 里还在，读屏读得到）', block560 !== null && /\.composer-bar \.chip-label,\s*\n\s*\.composer-bar \.model-name \{\s*\n\s*display: none;/.test(block560))
   check('图标态 chip 内距收到 6px（四颗 + 发送在 320 也排得下）', block560 !== null && /\.composer-bar \.model-btn \{\s*\n\s*padding: 0 6px;/.test(block560))
-  check('两颗原本没包 span 的文字各有一个 chip-label（不然 CSS 藏不掉裸文本）', (composer.match(/className="chip-label"/g) ?? []).length === 2)
+  check('三颗原本没包 span 的文字各有一个 chip-label（不然 CSS 藏不掉裸文本）', (composer.match(/className="chip-label"/g) ?? []).length === 3)
   check('文字藏掉之后 aria-label 顶上来（权限 / 模式各一条）', composer.includes("aria-label={t('preset.aria'") && composer.includes("aria-label={t('mode.aria'"))
   check('这两条只在 560 档（桌面底栏仍是一行、发送仍在组尾）', !hasRule(outside560, '.composer-bar .send-btn'))
   check('既有两条不回归：两组仍可收缩、chip 里名字不竖排', block560 !== null && /\.composer-bar \.bar-left,\s*\n\s*\.composer-bar \.bar-right \{\s*\n\s*min-width: 0;/.test(block560) && /\.model-btn \{[\s\S]*?white-space: nowrap/.test(block560))

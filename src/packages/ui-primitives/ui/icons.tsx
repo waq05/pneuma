@@ -144,6 +144,23 @@ export function IconStop(props: IconProps): JSX.Element {
   return base(<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />, props)
 }
 
+/**
+ * 麦克风（语音输入）。
+ *
+ * 画法与这一套里其他图标一致：24 格、1.6 描边、只用 currentColor——这样它在任何按钮的
+ * 悬停/禁用态下都跟着变色，不需要第二条样式规则。
+ */
+export function IconMic(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M6 11a6 6 0 0 0 12 0" />
+      <path d="M12 19v2" />
+    </>,
+    props,
+  )
+}
+
 export function IconCopy(props: IconProps): JSX.Element {
   return base(
     <>

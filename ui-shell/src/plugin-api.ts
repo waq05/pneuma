@@ -489,6 +489,13 @@ export { CsvView, XlsxView } from '@dsc/ui-primitives'
 // 插件的失败不能再「静默什么都没发生」，破坏性动作动手前先过确认框。
 export { toastOk, toastErr } from '@dsc/ui-primitives'
 export { confirmAction, type ConfirmSpec } from '@dsc/ui-primitives'
+// 语音输入的判断函数：页面与宿主必须用同一套阈值（见 ui-core 里那段注释）。
+export {
+  VOICE_MIN_DURATION_MS,
+  VOICE_SILENCE_PEAK,
+  classifyCapture,
+  classifyGetUserMediaError,
+} from '@dsc/ui-core'
 // 宿主视图类型原样转出去：插件按它们写渲染，宿主改字段时插件这边编不过（而不是线上画空）。
 export type {
   ApprovalAnswer,
@@ -508,6 +515,7 @@ export type {
   CollaborationMode,
   ConnectionTestView,
   ContextSegmentsView,
+  CreateWorktreeSessionInput,
   DiffHunkView,
   DiffLineView,
   EffortLevel,
@@ -515,6 +523,7 @@ export type {
   GitSurface,
   GoalView,
   LinkShareData,
+  ManagedWorktreeView,
   ModeSurface,
   ModelChoiceView,
   ModelConfigView,
@@ -567,4 +576,9 @@ export type {
   UsageModelView,
   UsageStatsView,
   UserFileAttachment,
+  VoiceSurface,
+  VoiceTranscribeInput,
+  VoiceTranscribeView,
+  WorktreeCreationView,
+  WorktreeSurface,
 } from '@dsc/ui-core'

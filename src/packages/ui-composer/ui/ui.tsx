@@ -53,8 +53,8 @@
  *
  * @module dsc-ui-shell/plugins/composer
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { IconArrowUp, IconCheck, IconChevronDown, IconClose, IconLayers, IconPackage, IconShield, IconStop } from '@dsc/ui'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconLayers, IconMic, IconPackage, IconShield, IconStop, classifyCapture, classifyGetUserMediaError } from '@dsc/ui'
 import {
   createT,
   defineUiPlugin,
@@ -90,7 +90,8 @@ import { BranchMenu } from './branch-menu'
 import { useModelControls } from './model-controls'
 import { NoticeStrip } from './notice-strip'
 import { QueueDock } from './queue-dock'
-import { readAcceptsInput, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, samePermissionPresets, samePresetSurface } from './surfaces'
+import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
+import { insertAtCaret, startVoiceCapture, uploadPcm, type VoiceCapture } from './voice'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
@@ -150,6 +151,50 @@ export default defineUiPlugin({
   },
 })
 
+/**
+ * 创建进度卡片上那一行：git 输出的**最后一条非空行**，压到 120 字。
+ *
+ * 为什么只给一行：卡片是单行的（`composer-readonly-body`），整段 git 输出（大仓库能上百行）
+ * 只能给「它还在动」这一个信息。要看全文就去面板里翻——创建结束后会话首条记录里也有。
+ */
+function lastOutputLine(output: string): string {
+  const lines = output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+  const last = lines.at(-1) ?? ''
+  return last.length > 120 ? `${last.slice(0, 120)}…` : last
+}
+
+/**
+ * 采集侧那几个错误码的中文（**字面量取词**）。
+ *
+ * 为什么不用一张「码 → 键」的表再 `t(表[码])`：界面文案闸门（`ui-locale-test`）只认源码里
+ * 字面的 `t('...')`，动态拼出来的键在它眼里就是「没人用的键」，会当场红。
+ *
+ * 只列界面真会遇到的八类；其余（网络、限流、密钥…）由宿主直接回一句能读的话，界面原样显示。
+ */
+function voiceFaultText(code: string): string {
+  switch (code) {
+    case 'audio_too_short':
+      return t('voice.error.tooShort')
+    case 'silent':
+      return t('voice.error.silent')
+    case 'quiet':
+      return t('voice.error.quiet')
+    case 'audio_too_long':
+      return t('voice.error.tooLong')
+    case 'permission_denied':
+      return t('voice.error.permissionDenied')
+    case 'device_missing':
+      return t('voice.error.deviceMissing')
+    case 'device_busy':
+      return t('voice.error.deviceBusy')
+    default:
+      return t('voice.error.failed')
+  }
+}
+
 function ComposerBox(): ReactNode {
   const channel = useHostChannel()
   const turnState = useHostSelector(readTurnState)
@@ -164,6 +209,24 @@ function ComposerBox(): ReactNode {
    * 「敲完发现被吞」的输入框。
    */
   const acceptsInput = useHostSelector(readAcceptsInput)
+  /**
+   * 这条会话的工作目录还在不在（2026-12-05）：工作树被删之后，会话仍能打开、历史仍能看，
+   * 但发出去的话没有地方落。为真时整张输入卡换成一行说明。
+   */
+  const cwdMissing = useHostSelector(readCwdMissing)
+  /** 工作树的创建进度（宿主 `surfaces.worktree`）；插件没开 / 老宿主时是 undefined。 */
+  const worktreeSurface = useHostSelector(readWorktree, sameWorktree)
+  /** 语音输入那片：配没配、单次上限多少。缺席 = 插件没开，麦克风钮不画。 */
+  const voice = useHostSelector(readVoice, sameVoice)
+  /**
+   * 「这次发送要不要新建一条独立工作树」。
+   *
+   * 只属于这一份草稿、不记住上次的选择：这是「这一条要隔离」的一次性决定，记住它会让人
+   * 在某天莫名发现自己在工作树里改了一整天。
+   */
+  const [worktreeOn, setWorktreeOn] = useState(false)
+  /** 正在创建的那一条（同一时刻最多一条：一次发送只建一条树）。 */
+  const creating = worktreeSurface?.creations[0] ?? null
 
   const [text, setText] = useState('')
   const [fault, setFault] = useState<string | null>(null)
@@ -293,6 +356,13 @@ function ComposerBox(): ReactNode {
   }
 
   const working = turnState !== 'idle'
+  /**
+   * 工作树那颗钮什么时候出现：宿主有这一片（插件装着）+ 当前目录确实是 git 仓库 + 这一轮没在跑。
+   *
+   * 三个条件缺一不可：非 git 项目建不出树；正在跑的时候建树会把当前回合和新建的会话搅在
+   * 一起（首条消息不知道该进哪条）。写在 `working` 之后是必须的——它要用这个值。
+   */
+  const worktreeAvailable = worktreeSurface !== undefined && git.repo && !working
 
   /**
    * 挂回来时先捡回进程存档里那一份（只捡一次）。
@@ -380,6 +450,9 @@ function ComposerBox(): ReactNode {
     const value = picked ?? typed
     // 正文为空但有附件也算能发（只发一张图不写字是常见用法）。
     if ((value === '' && attachments.length === 0) || blocked || sending) return
+    // 正在识别：这时候发出去的是「还没收到识别结果」的那一版，等它回来再说。
+    // （按钮同时是禁用的；这里再拦一道是因为回车与快捷键也会走到这条路径。）
+    if (voiceState === 'transcribing') return
     // 要收输入的命令（`/review`）：回车只把 `/<名字> ` 补进输入框并给一行提示，**不执行**。
     // 用户接着写要求，再按一次回车才带着要求跑。带附件时不走这条路：命令没有图可带，
     // 用户贴了图就是在发内容（与下面那条规矩一致）。
@@ -419,6 +492,45 @@ function ComposerBox(): ReactNode {
     // 还有附件在传：这一刻发出去只能发个半成品，明确拦下。
     if (attachments.some((item) => item.uploading !== null)) {
       setFault(t('error.uploading'))
+      return
+    }
+    // 独立工作树：这次发送先建树、在树里开会话、再把首条消息发出去（宿主一步做完）。
+    // 为什么不走 submit 再补建：会话已经切过去了才建树，等于把首条消息发在旧目录里。
+    if (worktreeOn) {
+      if (value.startsWith('/')) {
+        // 首条消息是 slash 命令时宿主没法在树里跑它（命令要读的配置属于项目主目录）。
+        setFault(t('worktree.noCommand'))
+        return
+      }
+      const payload = composeSubmit(attachments)
+      setSending(true)
+      setFault(null)
+      void (async () => {
+        try {
+          await channel.invoke('createWorktreeSession', [
+            {
+              repo: draftCwd,
+              text: value,
+              ...(payload.images.length > 0 ? { images: payload.images } : {}),
+              ...(payload.files.length > 0 ? { files: payload.files } : {}),
+            },
+          ])
+          // 首条消息已经跟着建树一起发出去了：这里只清输入框，会话由宿主切过去。
+          if (value !== '') {
+            history.current = [...history.current.filter((item) => item !== value), value].slice(-HISTORY_LIMIT)
+          }
+          setHistoryAt(null)
+          setText('')
+          clearDraftAttachments()
+          // 开关是一次性的：下一次发送回到「在当前目录」，不偷偷延续上一次的选择。
+          setWorktreeOn(false)
+          void channel.invoke('refreshSessions').catch(() => undefined)
+        } catch (reason) {
+          setFault(reason instanceof Error ? reason.message : String(reason))
+        } finally {
+          setSending(false)
+        }
+      })()
       return
     }
     const payload = composeSubmit(attachments)
@@ -605,6 +717,9 @@ function ComposerBox(): ReactNode {
    * 命令位里不提文件：`/review 关注点` 的参数阶段才有 @，那时菜单自己已经关了。
    */
   const onTextChange = (value: string, caret: number): void => {
+    // 用户开始打字就收尾（与宿主那边的「单写者」口径一致：编辑器只有一个人能写）。
+    // 语音这一版是批量识别，没有「临时结果」，所以这里不必像流式那样判断谁改了什么。
+    if (voiceState === 'recording') void stopVoice()
     setText(value)
     setHistoryAt(null)
     command.track(value, caret)
@@ -613,6 +728,130 @@ function ComposerBox(): ReactNode {
   }
 
   const sendable = text.trim() !== '' || attachments.length > 0
+  // ── 语音输入（2026-12-05）───────────────────────────────────────────────────
+  // 三档、没有「部分结果」：第一版是批量转写，识别结果一次性回来（设计稿 §4.1）。
+  // 因此也不需要 ZCode 那套「语音文字受管区间」——结果只在最后插一次，用 insertAtCaret。
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const voiceCaptureRef = useRef<VoiceCapture | null>(null)
+  const voiceAttemptRef = useRef<string>('')
+  /** 识别结果插在哪：按下麦克风那一刻的光标（说话期间光标或内容都可能被别人挪走）。 */
+  const voiceCaretRef = useRef<number>(0)
+  /** 插入之后要把光标放回哪里：受控 textarea 写入后光标会跳到末尾，靠它拉回来。 */
+  const pendingCaretRef = useRef<number | null>(null)
+  const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const voiceAvailable = voice?.configured === true
+
+  const clearVoiceTimer = (): void => {
+    if (voiceTimerRef.current !== null) {
+      clearTimeout(voiceTimerRef.current)
+      voiceTimerRef.current = null
+    }
+  }
+
+  /** 结束录音并转写：点停止、开始打字、到时长上限三条路都走这里。 */
+  const stopVoice = async (): Promise<void> => {
+    const capture = voiceCaptureRef.current
+    if (capture === null) return
+    voiceCaptureRef.current = null
+    clearVoiceTimer()
+    setVoiceState('transcribing')
+    try {
+      const { pcm, stats } = await capture.stop()
+      // 「太短 / 全静音 / 太轻」的阈值与宿主共用同一份（core/voice.ts）：界面先挡一道，
+      // 省一次上传与一次必然失败的请求。
+      const failure = classifyCapture(stats)
+      if (failure !== null) {
+        setFault(voiceFaultText(failure))
+        return
+      }
+      const audioRef = await uploadPcm(pcm)
+      const result = await channel.invoke<{ text: string }>('voiceTranscribe', [
+        { audioRef, requestId: voiceAttemptRef.current, format: { sampleRate: 16000, channels: 1 } },
+      ])
+      const caret = voiceCaretRef.current
+      setText((current) => {
+        const inserted = insertAtCaret(current, result.text, caret)
+        pendingCaretRef.current = inserted.caret
+        return inserted.value
+      })
+    } catch (reason) {
+      setFault(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      voiceAttemptRef.current = ''
+      setVoiceState('idle')
+    }
+  }
+
+  /** 放弃这次录音：不放结果、通知宿主撤掉可能在跑的转写。 */
+  const cancelVoice = (): void => {
+    const capture = voiceCaptureRef.current
+    voiceCaptureRef.current = null
+    clearVoiceTimer()
+    capture?.abort()
+    if (voiceAttemptRef.current !== '') {
+      void channel.invoke('voiceCancel', [voiceAttemptRef.current]).catch(() => undefined)
+    }
+    voiceAttemptRef.current = ''
+    setVoiceState('idle')
+  }
+
+  const startVoice = async (): Promise<void> => {
+    setFault(null)
+    const attempt = crypto.randomUUID()
+    voiceAttemptRef.current = attempt
+    voiceCaretRef.current = area.current?.selectionStart ?? text.length
+    setVoiceState('recording')
+    try {
+      const capture = await startVoiceCapture(
+        () => undefined, // 波形这一版没做（README 的已知限制里写着）
+        () => {
+          // 录音中设备被拔掉：按「正常结束」收尾，让宿主去说「没识别到」。
+          void stopVoice()
+        },
+      )
+      // 等权限的这段时间里用户可能已经按了 Esc：那个 attempt 已经不是当前的了。
+      if (voiceAttemptRef.current !== attempt) {
+        capture.abort()
+        return
+      }
+      voiceCaptureRef.current = capture
+      voiceTimerRef.current = setTimeout(() => {
+        void stopVoice()
+      }, voice?.maxSeconds === undefined ? 120_000 : voice.maxSeconds * 1000)
+    } catch (error) {
+      const name = error instanceof DOMException ? error.name : 'UnknownError'
+      setFault(voiceFaultText(classifyGetUserMediaError(name)))
+      voiceAttemptRef.current = ''
+      setVoiceState('idle')
+    }
+  }
+
+  // 录音或识别中按 Escape 只取消语音，不触发「停止生成」那一类 Escape 行为。
+  // 捕获阶段注册：外层还有别的 Escape 监听，抢在它们前面。
+  useEffect(() => {
+    if (voiceState === 'idle') return undefined
+    const onEscape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      cancelVoice()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+    // cancelVoice 每次渲染都是新的，但它只读 ref 与 setState——用 voiceState 当依赖就够。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceState])
+
+  // 把光标放回识别结果之后：受控 textarea 一 setText，浏览器就把光标弹到末尾。
+  useLayoutEffect(() => {
+    if (pendingCaretRef.current === null) return
+    const caret = pendingCaretRef.current
+    pendingCaretRef.current = null
+    const node = area.current
+    if (node === null) return
+    node.focus()
+    node.setSelectionRange(caret, caret)
+  }, [text])
   /**
    * 输入框下方的「这条命令要收一段输入」提示：只有当前输入正好是这种命令、且还没写参数
    * 时才有（宿主给的 `hint`，壳不自己编文案）。
@@ -694,11 +933,29 @@ function ComposerBox(): ReactNode {
     if (rejected) setFault(t('error.imageUnsupported'))
   }
 
-  const placeholder = blocked
-    ? t('placeholder.blocked')
-    : working
-      ? t('placeholder.working')
-      : t('placeholder.idle')
+  const placeholder =
+    voiceState === 'recording'
+      ? t('voice.recording')
+      : voiceState === 'transcribing'
+        ? t('voice.transcribing')
+        : blocked
+          ? t('placeholder.blocked')
+          : working
+            ? t('placeholder.working')
+            : t('placeholder.idle')
+
+  // 工作目录没了（工作树被删 / 目录被挪走）：不给输入框。发出去也只会得到一串 ENOENT，
+  // 而历史还能看、还能归档改名——所以只换掉输入位，不整块藏起来。
+  if (cwdMissing) {
+    return (
+      <div className="composer-stack" style={{ marginTop: 10 }}>
+        <div className="composer composer-readonly" role="note" data-composer-cwd-missing="">
+          <span className="composer-readonly-title">{t('cwdMissing.title')}</span>
+          <span className="composer-readonly-body">{t('cwdMissing.body', { path: draftCwd })}</span>
+        </div>
+      </div>
+    )
+  }
 
   // 没有接话人的会话（收工的队友 / 一次性子智能体）：输入卡片整块换成一行说明。
   // 照 dsh 的 SubagentReadOnlyComposer——那边也是把输入位换成一句解释，不给输入框。
@@ -721,6 +978,16 @@ function ComposerBox(): ReactNode {
     // （用户报「git 管理按钮，需要与输入框作出区分」）。参考实现里这一行也在输入框上方的
     // 框外。`.composer-zone` 的「与正文列同宽」打在插件根节点上，所以这一层要接住它。
     <div className="composer-stack" style={{ marginTop: 10 }}>
+      {/* 正在创建工作树：这一块是创建期间唯一的数据源（会话那时还不存在）。
+          git 的输出实时滚在下面那一行，用户看得见它在动，而不是点完发送没反应。 */}
+      {creating === null ? null : (
+        <div className="composer composer-readonly" role="status" data-worktree-creating="">
+          <span className="composer-readonly-title">{t('worktree.creating')}</span>
+          <span className="composer-readonly-body">
+            {lastOutputLine(creating.output) || t('worktree.preparing')}
+          </span>
+        </div>
+      )}
       {/* 分支控制（输入框上方那一行）：读数 / 开关 / 写口都在 branch-menu.tsx。 */}
       <BranchMenu
         open={branchOpen}
@@ -1044,11 +1311,50 @@ function ComposerBox(): ReactNode {
                 </>
               ) : null}
             </div>
+            {/* 独立工作树（2026-12-05）：勾上之后这次发送先建一条树，会话就落在树里。
+                只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择
+                （见 worktreeOn 的注释）。 */}
+            {worktreeAvailable ? (
+              <button
+                type="button"
+                className={`model-btn worktree-toggle${worktreeOn ? ' open' : ''}`}
+                aria-pressed={worktreeOn}
+                aria-label={t('worktree.aria')}
+                data-tip={t('worktree.tip')}
+                onClick={() => {
+                  setWorktreeOn((on) => !on)
+                  setPermOpen(false)
+                  controls.close()
+                  setBranchOpen(false)
+                }}
+              >
+                <IconLayers size={13} />
+                <span className="chip-label">{worktreeOn ? t('worktree.on') : t('worktree.label')}</span>
+              </button>
+            ) : null}
             {/* 模式（预设）旋钮 2026-11-06 搬到顶栏标题旁（`PresetChip`，走 `shell.header.lead`
                 槽 order 20）：底栏这一格留给输入本身。见文件头与那一段的注释。 */}
           </div>
 
           <div className="bar-right">
+            {/* 语音输入：录完把结果填进输入框（不自动发送）。只在宿主说「配好了」时画；
+                识别中转圈，再点与 Esc 都不放结果。 */}
+            {voiceAvailable ? (
+              <button
+                type="button"
+                className={`icon-btn voice-btn${voiceState === 'idle' ? '' : ' on'}`}
+                aria-label={voiceState === 'recording' ? t('voice.stop') : t('voice.start')}
+                data-tip={voiceState === 'recording' ? t('voice.stopTip') : t('voice.tip')}
+                disabled={blocked || sending || voiceState === 'transcribing'}
+                onClick={() => {
+                  if (voiceState === 'idle') void startVoice()
+                  else if (voiceState === 'recording') void stopVoice()
+                }}
+              >
+                {voiceState === 'transcribing' ? <IconClock size={14} /> : <IconMic size={14} />}
+              </button>
+            ) : null}
+
             {controls.node}
 
             {working ? (
@@ -1067,7 +1373,7 @@ function ComposerBox(): ReactNode {
                 type="button"
                 className="send-btn"
                 aria-label={working ? t('send.queueAria') : t('send.aria')}
-                disabled={!sendable || blocked || sending}
+                disabled={!sendable || blocked || sending || voiceState === 'transcribing'}
                 data-tip={working ? t('send.queueTip') : t('send.tip')}
                 onClick={() => {
                   send(false)

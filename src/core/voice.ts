@@ -10,6 +10,9 @@
  *   2. WAV 头是端点唯一能读懂的东西，错一个字节端点就报「不支持的格式」，而本地听着完全正常；
  *   3. 错误码到文案的映射如果散在界面里，加一个端点就要改三处。
  *
+ * 为什么这一份留在 core 而不是界面里：宿主侧的失败分类（`packages/voice/engine.ts`）要用同一套
+ * 码，两边各写一份枚举迟早对不上。
+ *
  * @module dsc/core/voice
  */
 
@@ -207,32 +210,4 @@ export function buildWavHeader(dataBytes: number): Uint8Array {
   writeAscii(36, 'data')
   view.setUint32(40, dataBytes, true)
   return header
-}
-
-/**
- * 每个错误码对应的界面文案键。
- *
- * 键名集中在一处，界面只做 `t(VOICE_MESSAGE_KEY[code])`：加一个错误码时编译器会逼着
- * 这里补一行，而不是等到用户看见一句空白。
- */
-export const VOICE_MESSAGE_KEY: Readonly<Record<VoiceErrorCode, string>> = {
-  unconfigured: 'voice.error.unconfigured',
-  network: 'voice.error.network',
-  unauthorized: 'voice.error.unauthorized',
-  rate_limited: 'voice.error.rateLimited',
-  unavailable: 'voice.error.unavailable',
-  no_speech: 'voice.error.noSpeech',
-  silent: 'voice.error.silent',
-  quiet: 'voice.error.quiet',
-  audio_too_short: 'voice.error.tooShort',
-  audio_too_long: 'voice.error.tooLong',
-  permission_denied: 'voice.error.permissionDenied',
-  device_missing: 'voice.error.deviceMissing',
-  device_busy: 'voice.error.deviceBusy',
-  failed: 'voice.error.failed',
-}
-
-/** 哪些错误该带一个「去设置」的动作（配错端点 / 密钥）。 */
-export function voiceErrorNeedsSettings(code: VoiceErrorCode): boolean {
-  return code === 'unconfigured' || code === 'unauthorized'
 }

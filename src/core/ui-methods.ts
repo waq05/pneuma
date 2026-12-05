@@ -196,6 +196,11 @@ export const UI_METHODS = [
   'createWorktreeSession',
   'listWorktrees',
   'removeWorktree',
+  // 语音输入：录完把音频交给宿主转写、放弃时撤掉。
+  // 手机远控暂不放行（`REMOTE_SHELL_METHODS` 不加）：手机上的录音链路这一版没有验收过，
+  // 放上去等于把没测过的路径交给最难排查的一端。
+  'voiceTranscribe',
+  'voiceCancel',
 ] as const satisfies readonly InvokableMethod[]
 
 /** 界面通道认得的方法名。 */
@@ -487,6 +492,12 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   // 列 / 删：一个 `{ repo }` 或 `{ path, force? }`，都是路径加一点元数据。
   listWorktrees: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
   removeWorktree: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
+  // ── 语音识别 ──────────────────────────────────────────────────────────────
+  // 转写：`{ audioRef, language?, requestId }`。音频本体早就走附件口落盘了，这里只有一个
+  // 短引用 + 两个短串，所以按 MAX_TICKET_JSON 这一档收。
+  voiceTranscribe: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 取消：一张票据（uuid），长度与旁问的 requestId 同档。
+  voiceCancel: [{ shape: { kind: 'string', max: MAX_TICKET } }],
 }
 
 /** 校验结果：过了一条新实参数组（尾部空值已去掉），没过给一句能读的错。 */

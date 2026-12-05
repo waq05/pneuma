@@ -1348,6 +1348,25 @@ function createWindow(): void {
   // dock.ts 通过全局引用向 renderer 推送事件（pty 数据 / 浏览器状态）
   ;(globalThis as { __dscMainWindow?: BrowserWindow }).__dscMainWindow = mainWindow
 
+  /**
+   * 麦克风权限：主窗口只放 media，其余一律拒（2026-12-05，语音输入要它）。
+   *
+   * 为什么必须显式写：Electron 默认不弹权限框、也不放行 `getUserMedia`——不注册这个处理器，
+   * 页面里点麦克风只会拿到一个 `NotAllowedError`，界面上表现为「点了没反应」。
+   *
+   * 边界：只给**主窗口**、只给 `media` 这一类。摄像头、地理、通知、剪贴板读取都走不到这里
+   * （同一个 session 里 dock 的浏览器视图另有自己的处理器，见 `dock.ts` 那句「一律拒绝」）。
+   * `setPermissionCheckHandler` 也要一起给：`getUserMedia` 之前浏览器会先做一次同步检查，
+   * 只注册请求处理器会在检查那一步就被拒。
+   */
+  const mainSession = mainWindow.webContents.session
+  mainSession.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(permission === 'media' && contents === mainWindow?.webContents)
+  })
+  mainSession.setPermissionCheckHandler((contents, permission) => {
+    return permission === 'media' && contents === mainWindow?.webContents
+  })
+
   // 主窗口只跑界面，绝不许自己换页。
   //
   // 为什么要有这两道闸：正文里的链接（markdown 里的 `<a href>`）以前就是裸链接，点一下

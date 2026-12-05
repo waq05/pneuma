@@ -28,6 +28,7 @@ import type {
   RemoveWorktreeInput,
   SettingsMutation,
   UiPrefsView,
+  VoiceTranscribeInput,
 } from '@pneuma/runtime/contract.js'
 import {
   FONT_SIZE_PX_DEFAULT,
@@ -189,6 +190,19 @@ export const runtimePlugin: Plugin.Object = {
         const worktree = ctx.get('worktree')
         if (worktree === undefined) throw new Error('工作树插件没开，删不了工作树')
         return worktree.remove(input)
+      },
+
+      // 语音两条：宿主只做转写，采集在页面里。插件缺席时说清楚为什么不灵。
+      async voiceTranscribe(input: VoiceTranscribeInput) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.transcribe(input)
+      },
+
+      async voiceCancel(requestId: string) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) return false
+        return voice.cancel(requestId)
       },
 
       async compact() {

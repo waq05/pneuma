@@ -184,7 +184,13 @@ export function buildWorkGroups(input: GroupInput): WorkGroup[] {
   if (archived !== 'only') for (const dir of recentCwds) map.set(dir, [])
   for (const session of sessions) {
     if (!keepArchived(session, archived)) continue
-    const key = session.cwd || t('group.unspecified')
+    // 工作树会话按**源仓库**归组，不按它自己的 cwd。
+    //
+    // 不这么做的话，同一个项目会变成两组：主检出一条、工作树一条
+    // （`<DSC_HOME>/worktrees/<bucket>/<仓库名>`），组名还都叫仓库名——用户看到两个
+    // 一模一样的项目，点进去才发现只有第二个能改代码。归属写在会话 meta 的
+    // `worktree.repo` 里，是删掉工作树之后也还在的那一格。
+    const key = session.worktree?.repo || session.cwd || t('group.unspecified')
     const list = map.get(key) ?? []
     list.push(session)
     map.set(key, list)

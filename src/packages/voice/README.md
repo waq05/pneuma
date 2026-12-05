@@ -1,0 +1,43 @@
+# voice（语音输入）
+
+一句话：语音包把页面录好的一段音频换成文字——麦克风在页面里，转写在你配好的端点上，结果直接填进输入框。
+
+## Model Experience（模型体验）
+
+- **不注册任何工具**：模型看不见「语音」这件事。它只会发现用户这一轮的输入里多了一句话。
+- **提示词贡献为零**：没有 `ctx.prompt` 调用。识别出来的文本就是普通用户消息，走的是输入框那条路。
+- **不改变权限**：这个包不碰文件、不起进程，只读一份附件字节、发一次 HTTP 请求。
+- **停用之后**：麦克风钮消失（界面读不到 `surfaces.voice`），其余一切照旧。
+
+## Known Limitations（已知限制）
+
+- **第一版是「说完再识别」，没有边说话边出字**：批量转写只回一次最终文本。要流式得先有一个带 VAD 与断句的实时 ASR 服务，numa 目前没有（设计稿 §4.1 写了权衡）。
+- **不能分段编辑识别结果**：文本一次性插入光标处，插进去之后就是普通文本；说错了重新录一次，或者手动改。
+- **没有波形**：录音时只有「正在录音」的提示与占位文案，没有 ZCode 那种按音量跳动的竖条。
+- **手机远控不放行**：`REMOTE_SHELL_METHODS` 里没有这两个方法，手机端不画麦克风钮（那条链路这一版没有验收过）。
+- **不走 HTTP 代理**：转写用的是 Node 的原生 `fetch`，没有接宿主网络 transport 的代理与自定义 CA。端点在内网、或必须要代理才能出网时，这条会失败并明确报「连不上」。
+- **一次录音只发一次请求**：超时（60 秒）与用户取消都会让这次录音作废，不自动重试。
+- **桌面端需要在主进程放行麦克风**：`desktop/electron/main/index.ts` 里注册了只放 `media` 的权限处理器；旧版本桌面端没有这一条时，点麦克风会拿到 `NotAllowedError`。
+
+## 配置
+
+在 `~/.dsc/config.yaml` 里加一段（端点与密钥复用你已经在用的 provider，不需要第二套凭据）：
+
+```yaml
+voice:
+  provider: openai        # 省略 = 默认端点
+  model: whisper-1        # 转写模型名；省略时按 whisper-1
+  language: auto          # auto / zh / en；省略 = auto（跟随界面语言）
+  maxSeconds: 120         # 5~600；到点自动停止，不报错
+```
+
+没有这一段时麦克风钮不画（界面读 `surfaces.voice.configured`），不会出现「点了才发现没配」。
+
+## 行与开关
+
+- 行 id `voice`，包名 `@pneuma/voice`，order 3790。
+- resolution 是 overridable，默认开：它不注册工具、不改仓库，没配好时也只回一句指路。
+- provide 一个 `voice`（`transcribe` / `cancel`）与一片快照面 `surfaces.voice`（`configured` / `maxSeconds`）。
+- 两个宿主方法 `voiceTranscribe` / `voiceCancel`：进 `core/host-methods.ts` 与 `core/ui-methods.ts`（含实参规格）。
+- 音频走宿主的裸字节口 `POST /api/attachments` 落盘（内容寻址），转写只收一个 `/api/attachments/<sha>` 引用。
+- WAV 头只有一处实现：`core/voice.ts` 的 `buildWavHeader`。页面传裸 PCM + `format`，宿主补头。

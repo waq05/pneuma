@@ -186,3 +186,53 @@ describe('组内顺序只认「最近一轮的开始时间」', () => {
     expect(ids(GROUP, 'recent')).toEqual(['D:/g/a.jsonl', 'D:/g/c.jsonl', 'D:/g/b.jsonl'])
   })
 })
+
+describe('工作树会话归回源项目', () => {
+  /** 同一个项目：一条主检出的会话 + 一条工作树里的会话。 */
+  const REPO = 'D:\\dsc'
+  const WORKTREE_ROOT = 'C:\\Users\\waq\\.dsc\\worktrees\\3f2a\\dsc'
+  const MIXED = [
+    { id: 'main', cwd: REPO, createdAt: now - 9000, updatedAt: now - 1000, title: '主检出里' },
+    {
+      id: 'wt',
+      cwd: WORKTREE_ROOT,
+      createdAt: now - 9000,
+      updatedAt: now - 2000,
+      title: '工作树里',
+      worktree: { repo: REPO, root: WORKTREE_ROOT, ref: 'dev', sha: 'abc1234' },
+    },
+  ] as unknown as SessionSummary[]
+
+  const groups = (sessions: SessionSummary[]) =>
+    buildWorkGroups({
+      sessions,
+      recentCwds: [],
+      cwd: REPO,
+      sort: 'manual',
+      group: 'workspace',
+      archived: 'hide',
+      trimmed: '',
+      aliases: {},
+      order: [],
+      sessionOrder: {},
+    })
+
+  test('两条会话在同一组，组名是源仓库（不是工作树目录）', () => {
+    const built = groups(MIXED)
+    expect(built).toHaveLength(1)
+    expect(built[0]?.cwd).toBe(REPO)
+    expect(built[0]?.sessions.map((session) => session.id).sort()).toEqual(['main', 'wt'])
+  })
+
+  test('反向对照：只按 cwd 分桶会裂成两个项目组（本用例不是空转）', () => {
+    const naive = new Map<string, number>()
+    for (const session of MIXED) naive.set(session.cwd, (naive.get(session.cwd) ?? 0) + 1)
+    expect(naive.size).toBe(2)
+    expect(groups(MIXED)).toHaveLength(1)
+  })
+
+  test('普通会话仍然按自己的 cwd 归组（没有 worktree 字段不受影响）', () => {
+    const plain = [MIXED[0] as SessionSummary, SESSIONS[2] as SessionSummary]
+    expect(groups(plain).map((group) => group.cwd).sort()).toEqual([REPO, 'C:\\Users\\waq'].sort())
+  })
+})

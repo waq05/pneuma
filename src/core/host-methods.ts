@@ -78,6 +78,9 @@ export const INVOKABLE_METHODS = [
   'createWorktreeSession',
   'listWorktrees',
   'removeWorktree',
+  // 语音：一次转写 + 一次取消。手机远控也放行——手机上录一段语音比打字方便。
+  'voiceTranscribe',
+  'voiceCancel',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问
   'setMode',

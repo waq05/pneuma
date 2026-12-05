@@ -64,6 +64,18 @@ export interface DscCoreConfig {
    * 见 core/plugin-locale）：`en` 开头取 `locale/en.json`，其余用清单原文。
    */
   language?: string
+  /**
+   * 语音识别那一段（`config.yaml` 的 `voice:`）。
+   *
+   * 只做「原文搬过来」：字段归一（语言白名单、秒数夹取）在 `packages/voice/config.ts`，
+   * 那边才是这套配置的唯一读者——core 不该为了一个插件把判据也复制一份。
+   */
+  voice?: {
+    provider?: string
+    model?: string
+    language?: string
+    maxSeconds?: number
+  }
 }
 
 /**
@@ -428,6 +440,7 @@ export function readConfig(): DscCoreConfig {
   let temperature: number | undefined
   // 语言没配就是中文：清单原文（pneuma.title/description）本来就是中文写的。
   let language: string = DEFAULT_LANGUAGE
+  let voice: DscCoreConfig['voice']
 
   if (existsSync(file)) {
     const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as FileConfig
@@ -435,6 +448,7 @@ export function readConfig(): DscCoreConfig {
     if (typeof doc.default?.model === 'string') defaultModel = doc.default.model
     if (typeof doc.temperature === 'number') temperature = doc.temperature
     language = languageOfConfig(doc)
+    voice = voiceSectionOf(doc.voice)
     for (const [name, raw] of Object.entries(doc.providers ?? {})) {
       const provider = toProvider(name, raw)
       if (provider !== null) providers[name] = provider
@@ -470,6 +484,27 @@ export function readConfig(): DscCoreConfig {
     defaultModel = providers[defaultProvider].models[0]?.id ?? ''
   }
 
-  return { providers, defaultProvider, defaultModel, temperature, language }
+  return { providers, defaultProvider, defaultModel, temperature, language, ...(voice === undefined ? {} : { voice }) }
+}
+
+/**
+ * `voice:` 段的原文搬运：只认四个已知键、类型不对就当没写。
+ *
+ * 不做语言白名单与秒数夹取——那是 `packages/voice/config.ts` 的事，它才是唯一读者。
+ */
+function voiceSectionOf(raw: unknown): DscCoreConfig['voice'] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  const text = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+  const out: NonNullable<DscCoreConfig['voice']> = {}
+  const provider = text(record.provider)
+  const model = text(record.model)
+  const language = text(record.language)
+  if (provider !== undefined) out.provider = provider
+  if (model !== undefined) out.model = model
+  if (language !== undefined) out.language = language
+  if (typeof record.maxSeconds === 'number' && Number.isFinite(record.maxSeconds)) out.maxSeconds = record.maxSeconds
+  return Object.keys(out).length === 0 ? undefined : out
 }
 

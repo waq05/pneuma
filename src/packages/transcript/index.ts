@@ -12,6 +12,7 @@
  * @module dsc/plugins/transcript
  */
 import type { Plugin } from '@deepseek-ai/cordis'
+import { existsSync } from 'node:fs'
 import { Transcript } from '@pneuma/runtime/adapter/transcript.js'
 import { estimateSessionCostCny, isDeepseekProvider, isPeakHour, type CostBuckets } from '@pneuma/runtime/core/pricing.js'
 import { readSessionCostBuckets, readSessionUsage } from '@pneuma/runtime/core/usage-log.js'
@@ -384,6 +385,11 @@ export const transcriptPlugin: Plugin.Object = {
             // agent 不在 inject 里（转录层不依赖循环插件），走 ctx.get 取；缺席按「能输入」，
             // 免得把「没装 agent 插件」也画成只读。
             acceptsInput: ctx.get('agent')?.acceptsInput(ctx.session.current().meta.id) ?? true,
+            // 会话的目录还在不在（2026-12-05）：工作树被删之后，这条会话仍然打得开、历史也
+            // 看得见，但发出去的话没有地方落。界面据此把输入框换成一行说明。
+            // 每次取帧 stat 一次：一帧最多几次、stat 是微秒级，比为一个随时会被外部改动的
+            // 事实做缓存（还要处理缓存失效）便宜得多。
+            cwdMissing: !existsSync(ctx.session.current().meta.cwd),
           },
           surfaces,
           sessions: ctx.session.sessions,
