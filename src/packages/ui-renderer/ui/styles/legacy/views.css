@@ -945,6 +945,103 @@
   line-height: 1.6;
 }
 
+/* 工作树管理弹窗：与分叉选择器同一套浮层语言，宽度放宽到放得下「分支 · 提交 · 状态」一行。 */
+.worktree-picker {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: var(--dsc-z-modal);
+  display: flex;
+  flex-direction: column;
+  width: 480px;
+  max-width: calc(100vw - 32px);
+  max-height: 62vh;
+  padding: 14px;
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: var(--dsc-r-block);
+  background: var(--dsc-bg-card);
+  box-shadow: var(--dsc-shadow-md);
+  transform: translate(-50%, -50%);
+}
+
+.worktree-repo {
+  margin-bottom: 8px;
+  color: var(--dsc-text-quaternary);
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-tool);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.worktree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--dsc-r-row);
+}
+
+.worktree-row:hover {
+  background: var(--dsc-row-hover-bg);
+}
+
+.worktree-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.worktree-name {
+  color: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktree-meta {
+  color: var(--dsc-text-quaternary);
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-tool);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktree-act {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--dsc-r-row);
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+}
+
+.worktree-act:hover {
+  background: var(--dsc-row-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.worktree-act.danger:hover {
+  background: color-mix(in srgb, var(--dsc-red) 14%, transparent);
+  color: var(--dsc-red);
+}
+
+.worktree-act:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .sidebar-footer {
   padding: 8px 12px 12px;
   border-top: 1px solid var(--dsc-stroke-4);

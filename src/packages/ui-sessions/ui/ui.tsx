@@ -43,6 +43,7 @@ import {
   IconVSCodeColor,
   IconGear,
   IconFlatList,
+  IconLayers,
   IconMore,
   IconNewChat,
   IconPin,
@@ -75,6 +76,7 @@ import {
   useShellPage,
   type ActionsHandle,
   type HostSnapshot,
+  type ManagedWorktreeView,
   type SessionRunState,
   type SessionSummary,
   useTodayUsage,
@@ -228,6 +230,14 @@ function SessionList() {
   const [fault, setFault] = useState<string | null>(null)
   /** 正在挑"从哪条消息分叉"（null = 没在挑）。 */
   const [forking, setForking] = useState<{ id: string; messages: string[] } | null>(null)
+  /**
+   * 工作树管理弹窗：`rows === null` 表示还在读，`busy` 是正在删的那条路径。
+   *
+   * 为什么要一个独立弹窗而不是塞进右键菜单：删一棵树要看得到「它有没有未提交改动、
+   * 里面有几条会话」才敢点，菜单里一行字给不了这些。读的是宿主现算的清单
+   * （`listWorktrees`），不是快照——树会在 numa 之外被人改动，读一次算一次更靠得住。
+   */
+  const [worktrees, setWorktrees] = useState<{ repo: string; rows: ManagedWorktreeView[] | null; busy: string | null } | null>(null)
   /** 界面偏好（分组/排序/筛选/别名/展开态）：mount 时读宿主，选项改动写回。 */
   const [prefs, setPrefs] = useState<SidebarPrefs>(DEFAULT_PREFS)
   /** 搜索框：开关 + 关键词。 */
@@ -465,6 +475,56 @@ function SessionList() {
         toastOk(t('toast.workspaceDeleted', { count }))
       } catch {
         toastErr(t('toast.archiveFailed'))
+      }
+    })()
+  }
+
+  /**
+   * 读一次某个仓库下的受管工作树。
+   *
+   * 写回时核对仓库名：读是异步的，用户完全可能在回包之前关掉弹窗、又打开另一个仓库的。
+   * 只比 `current.repo` 不看时刻表，是因为同一仓库连按两次刷新也只需要最后一次的结果。
+   */
+  const loadWorktrees = (repo: string): void => {
+    void (async () => {
+      try {
+        const rows = await channel.invoke<ManagedWorktreeView[]>('listWorktrees', [{ repo }])
+        setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, rows }))
+      } catch (reason) {
+        setWorktrees((current) => (current === null || current.repo !== repo ? current : null))
+        toastErr(t('worktree.listFailed', { message: humanErrorLine(reason) }))
+      }
+    })()
+  }
+
+  const openWorktrees = (repo: string): void => {
+    setWorktrees({ repo, rows: null, busy: null })
+    loadWorktrees(repo)
+  }
+
+  /**
+   * 删一棵工作树。
+   *
+   * 脏树要 `force` 才放行，所以这里先问一次——但这个问题只是让用户知道自己在删什么，
+   * 不是许可：宿主那边会独立再判一遍（有会话在跑就一律拒），界面说了不算。
+   */
+  const removeWorktreeRow = (repo: string, row: ManagedWorktreeView): void => {
+    void (async () => {
+      const ok = await confirmAction({
+        title: t('worktree.removeTitle', { name: row.name }),
+        detail: row.dirty ? t('worktree.removeDirtyDetail') : t('worktree.removeDetail', { path: row.path }),
+        confirmLabel: t('common.delete'),
+      })
+      if (!ok) return
+      setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, busy: row.path }))
+      try {
+        await channel.invoke('removeWorktree', [{ path: row.path, force: row.dirty }])
+        toastOk(t('worktree.removeDone'))
+        loadWorktrees(repo)
+      } catch (reason) {
+        toastErr(t('worktree.removeFailed', { message: humanErrorLine(reason) }))
+      } finally {
+        setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, busy: null }))
       }
     })()
   }
@@ -1397,6 +1457,16 @@ function SessionList() {
                         })
                       }}
                     />
+                    {/* 工作树管理：跟「打开资源管理器」放一起，都属于「这个目录还能怎么用」。
+                        不判断是不是 git 仓库——不是的话弹窗里会讲清楚，少一条分支少一处漏判。 */}
+                    <MenuItem
+                      icon={<IconLayers size={15} />}
+                      text={t('menu.worktrees')}
+                      onClick={() => {
+                        setMenu(null)
+                        openWorktrees(cwdOf)
+                      }}
+                    />
                     <MenuItem
                       icon={<IconEdit size={15} />}
                       text={t('menu.renameGroup')}
@@ -1470,6 +1540,66 @@ function SessionList() {
               ))}
             </div>
             <p className="fork-note">{t('fork.note')}</p>
+          </div>
+        </>
+      )}
+
+      {/* 工作树管理（分组右键 →「工作树…」）：列出这个仓库下 numa 建的树，可跳会话、可删。 */}
+      {worktrees === null ? null : (
+        <>
+          <div className="menu-backdrop" onClick={() => setWorktrees(null)} />
+          <div className="worktree-picker" role="dialog" aria-label={t('worktree.title')}>
+            <div className="fork-head">{t('worktree.title')}</div>
+            <div className="worktree-repo" title={worktrees.repo}>
+              {lastSegment(worktrees.repo) || worktrees.repo}
+            </div>
+            {worktrees.rows === null ? (
+              <p className="fork-note">{t('worktree.loading')}</p>
+            ) : worktrees.rows.length === 0 ? (
+              <p className="fork-note">{t('worktree.empty')}</p>
+            ) : (
+              <div className="worktree-list">
+                {worktrees.rows.map((row) => (
+                  <div className="worktree-row" key={row.path}>
+                    <div className="worktree-main">
+                      <span className="worktree-name">{row.name}</span>
+                      {/* 一行说清「在哪条分支、停在哪个提交、脏不脏、谁在用」：删之前该知道的都在这里。 */}
+                      <span className="worktree-meta" title={row.path}>
+                        {row.branch ?? t('worktree.detached')} · {row.head}
+                        {row.dirty ? ` · ${t('worktree.dirty')}` : ''}
+                        {row.sessions.length > 0 ? ` · ${t('worktree.sessionCount', { count: row.sessions.length })}` : ''}
+                        {row.missing ? ` · ${t('worktree.missing')}` : ''}
+                      </span>
+                    </div>
+                    {row.sessions.length === 0 ? null : (
+                      <button
+                        type="button"
+                        className="worktree-act"
+                        onClick={() => {
+                          const target = row.sessions[0]
+                          setWorktrees(null)
+                          if (target !== undefined) open(target)
+                        }}
+                      >
+                        {t('worktree.openSession')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="worktree-act danger"
+                      aria-label={t('worktree.remove')}
+                      disabled={worktrees.busy !== null}
+                      onClick={() => {
+                        removeWorktreeRow(worktrees.repo, row)
+                      }}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="fork-note">{t('worktree.note')}</p>
           </div>
         </>
       )}
