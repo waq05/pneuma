@@ -74,6 +74,21 @@ export function reportsDir(roots: FlywheelRoots = defaultRoots()): string {
   return join(roots.flywheel, 'reports')
 }
 
+/** 导出目录（`/flywheel export` 往这里写 JSON 与 markdown）。 */
+export function exportsDir(roots: FlywheelRoots = defaultRoots()): string {
+  return join(roots.flywheel, 'exports')
+}
+
+/**
+ * 本机安装标识的文件。
+ *
+ * 它是**唯一**一个会跨天识别同一个人的东西，所以单独放一个文件：看得见、删得掉、
+ * 想换身份就删了它（下一次导出会重新生成）。
+ */
+export function installIdFile(roots: FlywheelRoots = defaultRoots()): string {
+  return join(roots.flywheel, 'install-id')
+}
+
 /**
  * 时刻落在哪一天（本地时区）。
  *

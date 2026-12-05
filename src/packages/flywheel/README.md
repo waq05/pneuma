@@ -39,7 +39,7 @@
 
 ## Known Limitations（已知限制）
 
-- **默认开，但它只写自己的目录**：`~/.dsc/flywheel/` 下的 `turns/<日期>.jsonl`、`feedback.jsonl`、`index.json`、`reports/`、`bench/`。不碰会话日志、不碰记忆、不碰技能。
+- **默认开，但它只写自己的目录**：`~/.dsc/flywheel/` 下的 `turns/<日期>.jsonl`、`feedback.jsonl`、`index.json`、`reports/`、`exports/`、`install-id`、`bench/`。不碰会话日志、不碰记忆、不碰技能。
 - 取不到 `aborted`：会话日志里没有「用户中断」这种记录，所以 `end` 只有 `completed` / `error` 两态（`core/flywheel.ts` 文件头）。
 - `dur` 是**活跃时长**，不是墙钟：相邻记录间隔逐段累加，单段超过 5 分钟按 5 分钟算。会话隔夜续跑时那段「人走开了」不该算成跑了一整天（真数据上曾把一轮算成 46 天）。
 - 取不到单个工具的耗时：`tool` 记录只带结果写入时刻。
@@ -75,11 +75,37 @@
 | `/flywheel index` | 全量回填：扫一遍会话库，新闭合的回合入账 |
 | `/flywheel status` | 账面：几个分片、多少轮、覆盖几天、打标几轮 |
 | `/flywheel report [天数]` | 出周报（默认 7 天），写到 `~/.dsc/flywheel/reports/<日期>.md` |
+| `/flywheel export [天数]` | 导出计数表（默认 7 天），写到 `~/.dsc/flywheel/exports/`，用户自己决定发给谁 |
+| `/flywheel export reset` | 删掉安装标识，下一次导出换一个身份 |
 | `/fb up` | 上一轮干得好 |
 | `/fb down <原因> [备注]` | 上一轮不行，原因取 `wrong` / `incomplete` / `overreach` / `slow` / `other` |
 | `/fb list` | 最近十条打标 |
 
 验证闸不在命令里（跑题要拉进程、每题几分钟），入口是 `scripts/flywheel-bench/run.mjs`。
+
+## 导出（M4a）
+
+`/flywheel export [天数]` 产出两份文件：`<起>_<止>.json`（机器读）与 `.md`（人读）。
+
+**只发计数**：没有会话 id、没有文件路径、没有用户原话、没有模型回复、没有错误堆栈。唯一的稳定标识是
+`install`——`~/.dsc/flywheel/install-id` 里的 8 位随机十六进制，`/flywheel export reset` 删掉就换一个。
+用它而不是机器指纹（MAC / 硬盘序列号），理由很简单：**文件用户看得见、删得掉；指纹他既看不见也改不了**。
+
+一天的计数长这样（`DailyStat`）：
+
+```json
+{"day":"2026-12-05","turns":37,"sessions":6,
+ "ends":{"completed":34,"error":3},
+ "tools":{"bash":{"calls":120,"fails":3},"edit":{"calls":88,"fails":7}},
+ "models":{"deepseek-v4.1-flash":30},
+ "tokens":{"input":120000,"output":8000,"cacheHit":90000,"cacheMiss":30000,"turnsWithUsage":31},
+ "feedback":{"up":4,"down":2,"reasons":{"wrong":2}},
+ "skills":{"diagnose-windows-sandbox-acl":2}}
+```
+
+数据缺口会写进 `notes`：没打标、没有 token 账、认不出模型——**不许把「没记」显示成「0」**。
+
+这一版没有自动上报。要不要接端点、发原始轨迹还是只发计数，是产品信任问题，不在这版里。
 
 ## 行与开关
 

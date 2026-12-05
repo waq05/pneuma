@@ -35,6 +35,7 @@
  * @module dsc/core/flywheel-mine
  */
 import type { TurnRecord } from './flywheel-index.js'
+import { tally } from './flywheel-collect.js'
 
 /** 一天的毫秒数。 */
 const DAY_MS = 86_400_000
@@ -207,23 +208,22 @@ export function mine(turns: readonly TurnRecord[], options: MineOptions = {}): M
   const window = turns.filter((turn) => turn.ts >= from && turn.ts <= now)
 
   const notes: string[] = []
-  const sessions = new Set(window.map((turn) => turn.sid)).size
 
   const durs = window
     .map((turn) => turn.dur)
     .filter((dur): dur is number => typeof dur === 'number' && dur >= 0)
     .sort((left, right) => left - right)
 
-  const downs = window.filter((turn) => turn.fb === 'down').length
-  const marked = window.filter((turn) => turn.fb !== undefined).length
-  const toolCalls = window.reduce((sum, turn) => sum + turn.tc, 0)
-  const toolFails = window.reduce((sum, turn) => sum + turn.tf, 0)
+  // 数数走共用口径（`flywheel-collect.ts` 的 `tally`）：周报与导出必须得到同一组数字。
+  const counted = tally(window)
+  const downs = counted.downs
+  const marked = counted.marked
 
   const baseline: MineBaseline = {
-    turns: window.length,
-    sessions,
+    turns: counted.turns,
+    sessions: counted.sessions,
     downRate: marked === 0 ? null : downs / marked,
-    failRate: toolCalls === 0 ? null : toolFails / toolCalls,
+    failRate: counted.toolCalls === 0 ? null : counted.toolFails / counted.toolCalls,
     p50Dur: quantile(durs, 0.5),
     p95Dur: quantile(durs, 0.95),
   }
@@ -239,16 +239,7 @@ export function mine(turns: readonly TurnRecord[], options: MineOptions = {}): M
 
   /* ── 1. 工具失败 ──────────────────────────────────────────────────────── */
   {
-    const stats = new Map<string, { calls: number; fails: number }>()
-    for (const turn of window) {
-      for (const tool of turn.tools) {
-        const row = stats.get(tool.n) ?? { calls: 0, fails: 0 }
-        row.calls += 1
-        if (!tool.ok) row.fails += 1
-        stats.set(tool.n, row)
-      }
-    }
-    const ranked = [...stats.entries()]
+    const ranked = [...counted.byTool.entries()]
       .filter(([, row]) => row.calls >= TOOL_MIN_CALLS)
       .map(([name, row]) => ({ name, ...row, rate: row.fails / row.calls }))
       .sort((left, right) => right.rate - left.rate || right.fails - left.fails)
@@ -409,13 +400,8 @@ export function mine(turns: readonly TurnRecord[], options: MineOptions = {}): M
 
   /* ── 5. 踩的原因集中 ──────────────────────────────────────────────────── */
   {
-    const reasons = new Map<string, number>()
-    for (const turn of window) {
-      if (turn.fb !== 'down') continue
-      const key = turn.fbr ?? '(没写原因)'
-      reasons.set(key, (reasons.get(key) ?? 0) + 1)
-    }
-    const ranked = [...reasons.entries()].sort((left, right) => right[1] - left[1])
+    // 原因分布也走共用口径：`tally` 把「踩了没写原因」归到 `(未写)`，这里照用。
+    const ranked = [...counted.reasons.entries()].sort((left, right) => right[1] - left[1])
     const top = ranked[0]
     if (top !== undefined && downs >= REASON_MIN_DOWNS && top[1] / downs >= REASON_SHARE) {
       signatures.push({
@@ -425,7 +411,7 @@ export function mine(turns: readonly TurnRecord[], options: MineOptions = {}): M
         summary: `${String(downs)} 踩里有 ${String(top[1])} 踩是「${top[0]}」（${percent(top[1], downs)}）。`,
         evidence: ranked.map(([reason, count]) => `${reason}：${String(count)}`),
         pointers: window
-          .filter((turn) => turn.fb === 'down' && (turn.fbr ?? '(没写原因)') === top[0])
+          .filter((turn) => turn.fb === 'down' && (turn.fbr ?? '(未写)') === top[0])
           .slice(0, MAX_POINTERS)
           .map((turn) => pointOf(turn, `被踩：${top[0]}`)),
       })
@@ -453,7 +439,7 @@ export function mine(turns: readonly TurnRecord[], options: MineOptions = {}): M
     return left.id.localeCompare(right.id)
   })
 
-  return { from, to: now, days, turns: window.length, sessions, baseline, signatures, notes }
+  return { from, to: now, days, turns: counted.turns, sessions: counted.sessions, baseline, signatures, notes }
 }
 
 /** 一条签名的 markdown 片段。 */

@@ -15,7 +15,7 @@
  *
  * @module dsc/packages/flywheel
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Plugin } from '@deepseek-ai/cordis'
 import {
@@ -24,7 +24,9 @@ import {
   attachFeedback,
   dayOf,
   defaultRoots,
+  exportsDir,
   indexSessions,
+  installIdFile,
   listShardFiles,
   readFeedback,
   readTurns,
@@ -33,6 +35,7 @@ import {
   type FeedbackReason,
   type IndexReport,
 } from '@pneuma/runtime/core/flywheel-index.js'
+import { buildExport, ensureInstallId, formatExportMarkdown } from '@pneuma/runtime/core/flywheel-collect.js'
 import { formatReport, mine } from '@pneuma/runtime/core/flywheel-mine.js'
 import { DSC_VERSION } from '@pneuma/runtime/core/version.js'
 
@@ -98,7 +101,7 @@ export const flywheelPlugin: Plugin.Object = {
     })
 
     ctx.effect(() => ctx.commands.register(
-      { name: 'flywheel', args: '<index | status | report [天数]>', description: '数据飞轮：回合流水与问题周报（本地，不上传）' },
+      { name: 'flywheel', args: '<index | status | report [天数] | export [天数|reset]>', description: '数据飞轮：回合流水、问题周报、导出计数（本地，不上传）' },
       ({ args, ui }) => {
         const head = args[0] ?? 'status'
         if (head === 'index') {
@@ -140,6 +143,54 @@ export const flywheelPlugin: Plugin.Object = {
             high.length === 0
               ? `最近 ${String(days)} 天：${String(report.turns)} 轮，本周无高置信项。周报：${file}`
               : `最近 ${String(days)} 天：${String(report.turns)} 轮，${String(high.length)} 条高置信项——${high.map((signature) => signature.title).join('；')}\n周报：${file}`,
+          )
+          return
+        }
+        if (head === 'export') {
+          const roots = defaultRoots()
+          // `/flywheel export reset`：删掉安装标识，下一次导出重新生成（换一个身份）。
+          if ((args[1] ?? '') === 'reset') {
+            try {
+              rmSync(installIdFile(roots), { force: true })
+            } catch (error) {
+              ui.notice(`重置失败：${error instanceof Error ? error.message : String(error)}`)
+              return
+            }
+            ui.notice('安装标识已删掉，下一次 /flywheel export 会重新生成一个。')
+            return
+          }
+          const given = Number.parseInt(args[1] ?? '', 10)
+          const days = Number.isFinite(given) && given > 0 ? Math.min(given, 365) : 7
+          const turns = readTurns(roots)
+          if (turns.length === 0) {
+            ui.notice('飞轮还是空的，没有东西可导。先敲 /flywheel index 回填已有会话。')
+            return
+          }
+          const now = Date.now()
+          const from = now - days * 24 * 3_600_000
+          const window = turns.filter((turn) => turn.ts >= from && turn.ts <= now)
+          const marked = attachFeedback(window, readFeedback(roots))
+          const install = ensureInstallId(installIdFile(roots))
+          const payload = buildExport(marked, {
+            install,
+            app: DSC_VERSION,
+            from: dayOf(from),
+            to: dayOf(now),
+          })
+          const dir = exportsDir(roots)
+          const stem = `${payload.from}_${payload.to}`
+          try {
+            mkdirSync(dir, { recursive: true })
+            writeFileSync(join(dir, `${stem}.json`), `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+            writeFileSync(join(dir, `${stem}.md`), formatExportMarkdown(payload), 'utf8')
+          } catch (error) {
+            ui.notice(`导出没写成：${error instanceof Error ? error.message : String(error)}`)
+            return
+          }
+          ui.notice(
+            `导出好了：${String(payload.days.length)} 天、${String(window.length)} 轮、安装标识 ${install}。\n` +
+            `文件：${join(dir, stem)}.json 与 .md\n` +
+            '里面只有计数，没有你的对话内容与文件路径。删掉 install-id 可以换一个身份（/flywheel export reset）。',
           )
           return
         }

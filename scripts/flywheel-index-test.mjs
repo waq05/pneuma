@@ -233,6 +233,45 @@ await check('/flywheel report 30 能换窗口', async () => {
   return '窗口可调'
 })
 
+/* ── 六、导出（M4a）────────────────────────────────────────────────────────── */
+
+await check('/flywheel export 写出 JSON 与 markdown，且不含原文与会话 id', async () => {
+  const notices = await runCommand(captured, 'flywheel', ['export'])
+  const dir = join(DSC, 'flywheel', 'exports')
+  assert.ok(existsSync(dir), `导出目录没建出来（回执：${notices.join(' / ')}）`)
+  const others = readdirSync(dir).filter((name) => name.endsWith('.json'))
+  assert.equal(others.length, 1, `应写出 1 份 JSON，实际 ${String(others.length)}`)
+  const stem = others[0].replace(/\.json$/, '')
+
+  const json = readFileSync(join(dir, `${stem}.json`), 'utf8')
+  const payload = JSON.parse(json)
+  assert.match(payload.install, /^[0-9a-f]{8}$/, `安装标识应是 8 位十六进制，实际 ${String(payload.install)}`)
+  assert.equal(payload.v, 1)
+  assert.ok(payload.days.length >= 1, '应至少有一天')
+  assert.equal(json.includes(SECRET), false, '导出里出现了用户原文')
+  assert.equal(json.includes('probe-1'), false, '导出里出现了会话 id')
+  assert.equal(json.includes('D:\\\\work'), false, '导出里出现了 cwd 原文')
+  // 计数确实数进去了：夹具里 bash 成功一次、edit 失败一次。
+  const tools = Object.assign({}, ...payload.days.map((day) => day.tools))
+  assert.equal(tools.bash?.calls, 1, `bash 应被调 1 次，实际 ${JSON.stringify(tools.bash)}`)
+  assert.equal(tools.edit?.fails, 1, `edit 应失败 1 次，实际 ${JSON.stringify(tools.edit)}`)
+
+  const md = readFileSync(join(dir, `${stem}.md`), 'utf8')
+  assert.ok(md.includes('numa 使用摘要'), 'markdown 缺标题')
+  assert.ok(md.includes(payload.install), 'markdown 要带安装标识')
+  assert.equal(md.includes(SECRET), false, 'markdown 里出现了用户原文')
+  return `${stem}.json + .md`
+})
+
+await check('/flywheel export reset 删掉安装标识', async () => {
+  const idFile = join(DSC, 'flywheel', 'install-id')
+  assert.ok(existsSync(idFile), '导出之后应当有 install-id 文件')
+  const notices = await runCommand(captured, 'flywheel', ['export', 'reset'])
+  assert.equal(existsSync(idFile), false, 'reset 之后文件应被删掉')
+  assert.ok(notices.join(' ').includes('安装标识'), `回执应提到安装标识，实际「${notices.join(' / ')}」`)
+  return '已删除，下次导出会重新生成'
+})
+
 /* ── 五、收口 ──────────────────────────────────────────────────────────────── */
 
 mounted.dispose()
