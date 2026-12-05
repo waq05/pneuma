@@ -60,6 +60,7 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { currentRunPid, isInside, isTempDirName, normalize, registerRunDir, runDirsPath } from './run-registry.js'
 
 /** `createTempDir` 的默认前缀。新建的目录应该用它，清理靠 `TEMP_PREFIXES` 统一认领。 */
 export const TEMP_PREFIX = 'dsc-'
@@ -67,18 +68,10 @@ export const TEMP_PREFIX = 'dsc-'
 /**
  * 清理时认领的全部前缀。
  *
- * 为什么不止 `dsc-`：`src/packages` 下各包的 `tests/` 与 `scripts/*.mjs` 里有一批历史目录
- * 直接用 `mkdtempSync(join(tmpdir(), 'numa-…'))` 建（`cli.spec.ts:38`、
- * `subagent.spec.ts:86`、`law-test.mjs:48` 等），绕过了 `createTempDir`。
- * 只认 `dsc-` 时它们既不进登记表、也不进 24 小时兜底，实测在开发机上攒下
- * 496 个目录 / 80MB。`pneuma-` 是老项目名，同理。
+ * 实现搬到了 `run-registry.ts`（那儿不碰 `import.meta.url`，setupFiles 能安全 import），
+ * 这里 re-export 保持既有调用方不变。
  */
-export const TEMP_PREFIXES = ['dsc-', 'numa-', 'pneuma-'] as const
-
-/** 目录名是否在清理的认领范围内。 */
-export function isTempDirName(name: string): boolean {
-  return TEMP_PREFIXES.some((prefix) => name.startsWith(prefix))
-}
+export { TEMP_PREFIXES, isTempDirName, isInside, normalize } from './run-registry.js'
 
 /** 过期门槛：24 小时。 */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000
@@ -92,25 +85,6 @@ export interface TempDirInfo {
    * 此时退回 `mtimeMs`——目录里刚写过文件，mtime 也会靠近创建时刻。
    */
   createdMs: number
-}
-
-/**
- * 路径 `target` 是否在 `dir` 之内（含 `dir` 本身）。
- *
- * Windows 路径大小写不敏感，统一折成小写再比；`resolve` 先把 `..` 与相对路径拍平，
- * 免得 `a/../..` 这类写法绕过判断。
- */
-export function isInside(target: string, dir: string): boolean {
-  const left = normalize(target)
-  const right = normalize(dir)
-  if (left === right) return true
-  const prefix = right.endsWith(sep) ? right : right + sep
-  return left.startsWith(prefix)
-}
-
-function normalize(path: string): string {
-  const abs = resolve(path)
-  return process.platform === 'win32' ? abs.toLowerCase() : abs
 }
 
 /**
@@ -541,51 +515,12 @@ export function otherRunActive(selfPid: number, root = tmpdir()): boolean {
 }
 
 // ── 本轮目录清单（跨轮兜底） ────────────────────────────────────────────────
-
-/**
- * 本轮主进程 pid。
- *
- * `globalSetup` 把它写进 `DSC_RUN_PID`，worker 继承；没有 globalSetup 的配置
- * （直接用 `--config` 跑单层）退回 `process.ppid`——forks 池里 worker 的父进程就是主进程。
- */
-export function currentRunPid(): number {
-  const fromEnv = Number(process.env.DSC_RUN_PID)
-  if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv
-  return process.ppid
-}
-
-/** `DSC_KEEP_TMP=1`：明确要求保留现场，不登记（下一轮也就不该替它清）。 */
-function keepTmpRequested(): boolean {
-  return process.env.DSC_KEEP_TMP === '1'
-}
-
-/** 本轮目录清单路径。 */
-export function runDirsPath(runPid: number, root = tmpdir()): string {
-  return join(root, `dsc-run-${String(runPid)}.dirs`)
-}
-
-/**
- * 登记一个本轮建的临时目录。
- *
- * 由 `tmp-dir.ts` 的 `createTempDir` 调用：**不写目录内的标记文件**，而是集中记在
- * 临时根下的 `dsc-run-<pid>.dirs`。为什么不在目录里放 `.dsc-run-pid`：`createTempDir`
- * 也用来建临时 git 仓库（`harness.tempRepo()`），多一个未跟踪文件会改变
- * `git status` 的读数，把 `turnDiff` / env-facts 这类用例带歪。登记表在目录外，
- * 对被测工作区零影响。
- */
-export function registerRunDir(dir: string, runPid: number, root = tmpdir()): void {
-  if (keepTmpRequested()) return
-  // 只登记「临时根顶层的可认领目录」（createTempDir 的产物一定长这样）：
-  // 清单被篡改或路径写错时，下一轮也不会拿它去删别的位置。
-  if (!isInside(dir, root)) return
-  if (normalize(dirname(resolve(dir))) !== normalize(root)) return
-  if (!isTempDirName(basename(resolve(dir)))) return
-  try {
-    appendFileSync(runDirsPath(runPid, root), `${dir}\n`, 'utf8')
-  } catch {
-    // 临时根不可写：没有登记表就退回「24 小时过期清扫」这条老路。
-  }
-}
+//
+// `currentRunPid` / `runDirsPath` / `registerRunDir` 的实现也在 `run-registry.ts`：
+// `setupFiles` 里的 `canonical-tmp.ts` 要调 `registerRunDir`，而本文件顶层用
+// `import.meta.url` 定位 `rm-release.mjs`，在那边 import 会抛
+// `TypeError: The URL must be of scheme file`。这里 re-export，调用方不用改。
+export { currentRunPid, runDirsPath, registerRunDir } from './run-registry.js'
 
 /** 读某个登记表里的目录清单。 */
 function readDirManifest(path: string): string[] {
