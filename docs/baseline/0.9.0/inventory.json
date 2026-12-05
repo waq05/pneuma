@@ -119,6 +119,15 @@
       "bundle": null
     },
     {
+      "file": "flywheel",
+      "name": "数据飞轮",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "git",
       "name": "Git 只读快照面",
       "enabled": true,
@@ -382,7 +391,7 @@
     {
       "file": "self-improve",
       "name": "经验沉淀",
-      "enabled": false,
+      "enabled": true,
       "toggleable": true,
       "source": "builtin",
       "settingsSection": "self-improve",
@@ -865,6 +874,12 @@
       "id": "sandbox",
       "title": "文件与命令围栏",
       "order": 31,
+      "builtin": false
+    },
+    {
+      "id": "self-improve",
+      "title": "经验沉淀",
+      "order": 35,
       "builtin": false
     },
     {

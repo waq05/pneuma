@@ -16,7 +16,7 @@
 
 ## Known Limitations（已知限制）
 
-- 默认关：`cordis.patch.yml` 第 5 行 `disabled: true`，理由是会写技能文件与提示词面（文件头 2）。
+- 默认**开**（2026-12-05 起）：`cordis.patch.yml` 里已经没有 `disabled` 行。改开的原因是数据飞轮的第二段（候选 → 确认 → 写技能）靠它，关着的话挖出来的候选永远没人 promote。它会写技能文件与提示词面，心里要有数（文件头 2）；不想要就在插件中心或设置里关掉。
 - 复盘轮、定时任务、子智能体发起的 `skill_write` 一律直接拒；判不出来时退回「走审批」那一侧（文件头 23-27）。
 - 自修订只由「读过技能 + 这一轮 turn-end 为 error」触发，不做定时主动复盘；一轮读了多个技能时只取第一个（index.ts:745-754）。
 - 自修订的「失败现场」只取最后一条助手正文与最后一条工具报错（各截 800 字符）；请求级失败没有工具报错时这一项为空（index.ts:232-247）。
@@ -29,7 +29,7 @@
 
 - 行 id `self-improve`，包名 `@pneuma/self-improve`，order 3760。
 - resolution 是 overridable（package.json 的 `pneuma.resolution`）。
-- 默认关：`cordis.patch.yml` 第 5 行 `disabled: true`。
+- 默认开：`cordis.patch.yml` 没有 `disabled` 行（2026-12-05 改，见「已知限制」第一条）。
 - inject 十一个服务：`tools`、`guards`、`commands`、`settings`、`transcript`、`skills`、`approval`、`session`、`agent`、`prompt`、`memory`（index.ts:372）。
 - 设置分区 id `self-improve`，order 35；五项可调：总开关、复盘迭代下限、是否要审批、候选保留天数、候选条数上限（index.ts:114-133、1290）。
 - 默认值：复盘在 12 次工具迭代后触发，保留天数与条数取 `DEFAULT_STORE_OPTIONS`（index.ts:114-120）。
