@@ -27,6 +27,7 @@ import {
   saveLastSession,
   trashRoot,
 } from '@pneuma/runtime/core/session.js'
+import type { SessionSeeds } from '@pneuma/runtime/core/session.js'
 import { patchSessionMeta } from '@pneuma/runtime/core/session-meta.js'
 import { uuidOf, type SessionListItem } from '@pneuma/runtime/core/session.js'
 import { errText } from '@pneuma/runtime/adapter/transcript.js'
@@ -90,7 +91,7 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
       get startupNote() {
         return startupNote
       },
-      async open(filePath?: string, cwd?: string) {
+      async open(filePath?: string, cwd?: string, seeds?: SessionSeeds) {
         // 已经在看这条会话：no-op（对齐 dsh 的会话实例常驻 + openState 短路）。
         // 重开一遍不是无害的刷新——它会重建 Session（加载时的中断修复给还在跑的回合
         // 补「结果未知」合成件），紧接着把正在跑的 agent 的会话顶掉，日志里同一 callId
@@ -118,7 +119,7 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
           // 同一文件的两个内存副本。0.6.48 常驻多 agent 的关键接缝。
           const next =
             filePath === undefined
-              ? Session.create(dir ?? startupCwd)
+              ? Session.create(dir ?? startupCwd, undefined, seeds)
               : (ctx.get('agent')?.sessionFor(filePath) ?? Session.load(filePath))
           session = next
           // 队友的会话不进「上次会话」指针：它是别人派活的运行记录，不是用户正在写的那条。
@@ -410,6 +411,7 @@ function toSummary(item: SessionListItem, archivedAt?: number): SessionSummary {
     ...(item.title !== undefined ? { title: item.title } : {}),
     ...(item.pinnedAt !== undefined ? { pinnedAt: item.pinnedAt } : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {}),
+    ...(item.worktree === undefined ? {} : { worktree: item.worktree }),
   }
 }
 

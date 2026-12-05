@@ -22,7 +22,26 @@ import { dscPath } from './path-policy.js'
 import { fileHandleText, parseAttachmentUrl, resolveImageForRequest, type UserFileAttachment } from './attachments.js'
 import { REVIEW_FINDINGS_OPEN, TEAMMATE_REPORT_OPEN } from './team-board.js'
 
-/** 会话元数据（jsonl 首行 + 列表投影）。 */
+/**
+ * 会话所在的工作树。
+ *
+ * 只记**出生那一刻的事实**，不记状态：脏不脏、目录还在不在、HEAD 现在指向哪，
+ * 一律现问 git。多存一份快照的唯一结果是它迟早和 git 对不上。
+ */
+export interface SessionWorktree {
+  /** 源仓库根（绝对路径）：删掉工作树之后，只有它能回答「这曾是哪个项目的会话」。 */
+  repo: string
+  /** 工作树根目录（绝对路径）。 */
+  root: string
+  /** 检出起点：分支名 / tag / `null` = 当时的 HEAD。 */
+  ref: string | null
+  /** 起点 commit（完整 SHA）。 */
+  sha: string
+}
+
+/**
+ * 会话元数据（jsonl 首行 + 列表投影）。
+ */
 export interface SessionMeta {
   id: string
   cwd: string
@@ -40,6 +59,35 @@ export interface SessionMeta {
   origin?: 'subagent'
   /** 派出这条队友会话的父会话 id（`meta.id`）；只在 `origin === 'subagent'` 时有值。 */
   parentSession?: string
+  /**
+   * 这条会话跑在 numa 管理的工作树里时才有值（docs/voice-input-and-worktree-design.md §5.6）。
+   *
+   * 为什么要存它、而不是「cwd 长在 worktrees 下就算工作树会话」：
+   *   - **删掉之后还得认得出项目**。目录被删，把 cwd 反推回源仓库这条路就断了；
+   *   - **侧栏要归组**。numa 没有工作区身份，侧栏按 cwd 分桶；不存这一格，
+   *     工作树会话会自己变成一个独立项目，用户看到两个一样的项目名。
+   *
+   * 存储位置不变：会话仍落在 `sessions/<slug(cwd)>/` 下——目录只是文件摆在哪，
+   * 不影响身份。改它会牵动归档、删除、指针、清理一串逻辑，收益为零。
+   */
+  worktree?: SessionWorktree
+}
+
+/**
+ * 把从磁盘读回来的 `worktree` 字段归一：字段不齐（缺 repo / root / sha）就当没有。
+ *
+ * 为什么不直接信：这一格是给人看的、也参与侧栏归组，一个半截值会让会话被归进一个
+ * 不存在的项目里。宁可少认一条工作树会话（当普通会话显示），也不要让它的身份悬空。
+ */
+export function normalizeSessionWorktree(value: unknown): SessionWorktree | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const repo = typeof record.repo === 'string' ? record.repo : ''
+  const root = typeof record.root === 'string' ? record.root : ''
+  const sha = typeof record.sha === 'string' ? record.sha : ''
+  if (repo === '' || root === '' || sha === '') return undefined
+  const ref = typeof record.ref === 'string' && record.ref !== '' ? record.ref : null
+  return { repo, root, ref, sha }
 }
 
 /**
@@ -51,6 +99,8 @@ export interface SessionSeeds {
   id?: string
   origin?: 'subagent'
   parentSession?: string
+  /** 出生就在某个工作树里（工作树模式新建的会话）。 */
+  worktree?: SessionWorktree
 }
 
 /** 一条请求注入备忘（note 记录的内存形状）。 */
@@ -692,6 +742,7 @@ export class Session {
       createdAt: Date.now(),
       ...(seeds.origin === undefined ? {} : { origin: seeds.origin }),
       ...(seeds.parentSession === undefined ? {} : { parentSession: seeds.parentSession }),
+      ...(seeds.worktree === undefined ? {} : { worktree: seeds.worktree }),
     }
     const target = file ?? join(sessionsRoot(), slugCwd(cwd), `${meta.id}.jsonl`)
     return new Session(meta, target, [], false, undefined, [], takeWriteLease(target))
@@ -738,15 +789,20 @@ export class Session {
         continue
       }
       switch (record.type) {
-        case 'meta':
+        case 'meta': {
+          // 手写坏的工作树字段按「不是工作树会话」读：宁可少认一条，也不要让一条会话
+          // 因为一个字段坏了打不开（删了目录之后它还要能只读查看）。
+          const worktree = normalizeSessionWorktree(record.worktree)
           meta = {
             id: record.id,
             cwd: record.cwd,
             createdAt: record.createdAt,
             ...(record.origin === 'subagent' ? { origin: record.origin } : {}),
             ...(typeof record.parentSession === 'string' ? { parentSession: record.parentSession } : {}),
+            ...(worktree === undefined ? {} : { worktree }),
           }
           break
+        }
         case 'user':
           messages.push({
             role: 'user',
@@ -1447,6 +1503,11 @@ export interface SessionListItem {
   origin?: 'subagent'
   /** 派出它的父会话 id；配合 {@link origin} 画谱系。 */
   parentSession?: string
+  /**
+   * 工作树归属（只在工作树会话上有值）。侧栏按 `worktree.repo` 把这条会话归回源项目，
+   * 否则它会因为 cwd 不同而变成一个独立的工作区分组。
+   */
+  worktree?: SessionWorktree
 }
 
 /** 归档区与回收站（都在 ~/.dsc 下，点开头的名字让正常列表自然跳过）。 */
@@ -1684,6 +1745,7 @@ function readSessionFileUncached(
           ? (JSON.parse(derived) as { text: string }).text.replace(/\s+/g, ' ').trim().slice(0, 60)
           : undefined)
       const turnAt = lastTurnAt(text.tail)
+      const worktree = normalizeSessionWorktree(record.worktree)
       return {
         id: record.id,
         cwd: record.cwd,
@@ -1694,6 +1756,7 @@ function readSessionFileUncached(
         ...(sidecar?.pinnedAt !== undefined ? { pinnedAt: sidecar.pinnedAt } : {}),
         ...(record.origin === 'subagent' ? { origin: record.origin } : {}),
         ...(typeof record.parentSession === 'string' ? { parentSession: record.parentSession } : {}),
+        ...(worktree === undefined ? {} : { worktree }),
         path: filePath,
       }
     }
@@ -1946,8 +2009,16 @@ function applyRewinds(lines: readonly string[]): string[] {
  *
  * @param filePath 源会话 jsonl 路径
  * @param beforeUserMessage 以 0 起算的用户消息序号，分叉结果不含这一条及其之后
+ * @param options.cwd - 落到的目录（省略 = 跟源会话同一个目录）。工作树模式下这条用来
+ *   把子会话放进新建的工作树；不传时保持历史行为。
+ * @param options.worktree - 目录对应的工作树归属。省略时**只在目录没变**的情况下
+ *   跟源会话继承——同一个目录却不带归属，子会话会被侧栏归成一个独立项目。
  */
-export function forkSession(filePath: string, beforeUserMessage: number): string {
+export function forkSession(
+  filePath: string,
+  beforeUserMessage: number,
+  options: { cwd?: string; worktree?: SessionWorktree } = {},
+): string {
   const source = assertLiveSessionFile(filePath)
   // 先应用 rewind：被作废的那段既不该出现在分叉菜单里，也不该被复制进新会话
   // （带着 rewind 记录复制的话，新会话重放时又会把自己截空——2026-11-03 审查抓到）。
@@ -1976,8 +2047,16 @@ export function forkSession(filePath: string, beforeUserMessage: number): string
     }
   }
   if (cut <= 1) throw new Error('分叉点之前没有任何消息，新会话会是空的')
-  const meta: SessionMeta = { id: randomUUID(), cwd: first.cwd, createdAt: Date.now() }
-  const target = join(sessionsRoot(), slugCwd(first.cwd), `${meta.id}.jsonl`)
+  const cwd = options.cwd ?? first.cwd
+  const worktree =
+    options.worktree ?? (cwd === first.cwd ? normalizeSessionWorktree(first.worktree) : undefined)
+  const meta: SessionMeta = {
+    id: randomUUID(),
+    cwd,
+    createdAt: Date.now(),
+    ...(worktree === undefined ? {} : { worktree }),
+  }
+  const target = join(sessionsRoot(), slugCwd(cwd), `${meta.id}.jsonl`)
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, `${JSON.stringify({ type: 'meta', ...meta })}\n${lines.slice(1, cut).join('\n')}\n`, 'utf8')
   patchSessionMeta(meta.id, { forkedFrom: first.id })

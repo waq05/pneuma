@@ -189,6 +189,13 @@ export const UI_METHODS = [
   'runUiCommand',
   // 工作区文件与 git（dock 通道的读 + 写两档；终端那档留在原生桥，见 core/dock-ops.ts）
   'dock',
+  // 工作树：建（勾了复选框发首条消息时）、列（管理弹窗打开时）、删（管理弹窗里点删除）。
+  // 三个都放行是因为它们**都是用户自己点的**，不是模型动手；删除的风险由「有会话在用就拒」
+  // 与「有改动要用户确认丢弃」两条规则兜，而不是靠审批卡。
+  // 手机远控端不放行（remote/types.ts 的 REMOTE_SHELL_METHODS 不加）：手机上看不到树的概念。
+  'createWorktreeSession',
+  'listWorktrees',
+  'removeWorktree',
 ] as const satisfies readonly InvokableMethod[]
 
 /** 界面通道认得的方法名。 */
@@ -296,6 +303,13 @@ const MAX_TICKET_JSON = MAX_TICKET_ID + 256
  * 另留对象键名的开销。超过它就不是一条需求了，是往宿主里灌数据。
  */
 const MAX_PUBLISH_JSON = MAX_TEXT + MAX_NAME + MAX_PATH
+/**
+ * 建工作树时首条消息的入参上限：正文按用户消息的上限算，另留 8KB 给图引用与文件元数据
+ * （图引用是 `/api/attachments/<sha>` 这样的短串；8KB 已经能装几十个）。
+ */
+const MAX_WORKTREE_CREATE_JSON = MAX_TEXT + 8 * 1024
+/** 列 / 删工作树的入参：一个绝对路径 + 两个可选字段，不需要消息那么大的额度。 */
+const MAX_WORKTREE_QUERY_JSON = MAX_PATH + 512
 
 /** 枚举取值直接绑到契约的类型上：契约改了而这里没跟上，编译期就报错。 */
 const EFFORT_LEVELS = ['default', 'off', 'low', 'high', 'max'] as const satisfies readonly EffortLevel[]
@@ -465,6 +479,14 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   superagentAnswer: [{ shape: { kind: 'json', maxBytes: MAX_PUBLISH_JSON } }],
   superagentCleanWorktree: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
   superagentPeekSession: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // ── 工作树 ────────────────────────────────────────────────────────────────
+  // 建树 + 开树里的会话 + 发首条消息，一个对象实参：`{ repo, ref?, text, images?, files? }`。
+  // 量级按「一条普通消息」算（正文上限 + 图引用与文件元数据的余量）；请求体本身另有
+  // 64KB 上限（core/web-http.ts），所以这里不往上报。
+  createWorktreeSession: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_CREATE_JSON } }],
+  // 列 / 删：一个 `{ repo }` 或 `{ path, force? }`，都是路径加一点元数据。
+  listWorktrees: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
+  removeWorktree: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
 }
 
 /** 校验结果：过了一条新实参数组（尾部空值已去掉），没过给一句能读的错。 */

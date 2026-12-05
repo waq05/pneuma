@@ -1,0 +1,5 @@
+# 工作树
+# 紧跟 git（320）之后：它读的是同一个仓库，只是把会话的 cwd 指到一条新的检出上。
+- insert:
+    - id: worktree
+      name: '@pneuma/worktree'

@@ -19,11 +19,16 @@ import type { HookJudgement, HooksDoc, HookTrust } from '@pneuma/session-core/ho
 import type { HostBrowserLink } from '../core/host-browser-link.js'
 import type { DreamBrief, DreamRecord, DreamVerdictTally, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
 import type { ProviderConfig } from '../core/config.js'
-import type { Session, InboxOrigin, SessionNotice, SessionTranscriptMark } from '../core/session.js'
+import type { Session, InboxOrigin, SessionNotice, SessionSeeds, SessionTranscriptMark } from '../core/session.js'
 import type { UserFileAttachment } from '../core/attachments.js'
 import type { ChatMessage, LlmAdapter, LlmRoute, StreamHandlers, StreamRequest, StreamResult } from '../core/llm.js'
 import type { FileChangeSummary, ToolEntry } from '../core/tools.js'
 import type { ReviewScope } from '../core/git-info.js'
+import type {
+  CreateWorktreeSessionInput,
+  ManagedWorktreeView,
+  RemoveWorktreeInput,
+} from '../contract/worktree.js'
 import type { CoreEvent } from '../core/events.js'
 import type { SkillDefinition, SkillSummary } from '../core/skills.js'
 import type { DscPrefs } from '../core/prefs.js'
@@ -214,8 +219,11 @@ export interface SessionService {
    *              不需要重启宿主。给了 `filePath` 时这一项无意义（会话的目录
    *              是它出生时写下的），忽略。
    * @throws 目录不可用（不是绝对路径 / 不存在 / 不是目录）时抛错，界面据此提示。
+   * @param seeds - 出厂身份（id / origin / 工作树归属）。只有新建时有意义：恢复会话时
+   *                身份已经写在 jsonl 里，传了也忽略。工作树模式用它把「这条会话在哪棵树里」
+   *                一起写进 meta 首行——删掉工作树之后，只有这一格还认得出源项目。
    */
-  open(filePath?: string, cwd?: string): Promise<void>
+  open(filePath?: string, cwd?: string, seeds?: SessionSeeds): Promise<void>
   /** refresh() 填充的会话列表缓存。 */
   readonly sessions: SessionSummary[]
   readonly loading: boolean
@@ -1388,6 +1396,24 @@ export interface GitService {
   refresh(): void
 }
 
+// ── worktree ─────────────────────────────────────────────────────────────────
+
+/**
+ * 受管工作树（worktree 插件提供）。
+ *
+ * 三个动作的语义在 `contract/worktree.ts` 里写死了（界面看着那份），这里只重复一句
+ * 宿主侧的约定：**建树与开会话是一步**——分两步会闪一个空会话，而且失败时界面要自己
+ * 收拾中间状态，那是插件该干的活。
+ */
+export interface WorktreeService {
+  /** 建树 → 在树里开新会话（cwd = 树）→ 发首条消息。任一步失败都清掉残留再抛错。 */
+  createSession(input: CreateWorktreeSessionInput): Promise<{ sessionPath: string }>
+  /** 列出某个源仓库下由 numa 管理的工作树（管理弹窗打开时拉一次，不进快照）。 */
+  list(input: { repo: string }): Promise<ManagedWorktreeView[]>
+  /** 删除一个受管工作树；有会话在用、或有改动而没要求丢弃时抛错。 */
+  remove(input: RemoveWorktreeInput): Promise<void>
+}
+
 // ── desktop-dock ─────────────────────────────────────────────────────────────
 
 /** dock 服务：桌面端面板的工作区文件系统 + git 能力（op/payload 透传协议）。 */
@@ -1822,6 +1848,8 @@ declare module '@deepseek-ai/cordis' {
     dock: DockService
     /** git 观测（当前工作区分支与改动读数；写类 op 落盘后调它催一拍）。 */
     git: GitService
+    /** 受管工作树（worktree 插件提供；插件被停用时不存在，读它要用 `ctx.get('worktree')`）。 */
+    worktree?: WorktreeService
     /**
      * 后台作业与终端会话的收口（tools-default 提供；它停用时不存在，读它要用 `ctx.get`）。
      */

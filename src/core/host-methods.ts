@@ -73,6 +73,11 @@ export const INVOKABLE_METHODS = [
   'usePermissionPreset',
   'setDefaultPermissionPreset',
   'dock',
+  // 工作树（worktree 插件）：在工作树里开一条新会话、列 / 删受管工作树。
+  // 三个都是用户自己点的动作，不走审批卡；删除的风险由「有会话在用就拒」兜住。
+  'createWorktreeSession',
+  'listWorktrees',
+  'removeWorktree',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问
   'setMode',

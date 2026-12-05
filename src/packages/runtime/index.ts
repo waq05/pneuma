@@ -22,7 +22,13 @@ import {
 import { buildUsageStats } from '@pneuma/runtime/core/usage-log.js'
 import { sideAskOnce } from '@pneuma/runtime/core/side-ask.js'
 import { shellCommandRejection, shellCommands } from '@pneuma/commands-core/commands-completion.js'
-import type { DscRuntime, SettingsMutation, UiPrefsView } from '@pneuma/runtime/contract.js'
+import type {
+  CreateWorktreeSessionInput,
+  DscRuntime,
+  RemoveWorktreeInput,
+  SettingsMutation,
+  UiPrefsView,
+} from '@pneuma/runtime/contract.js'
 import {
   FONT_SIZE_PX_DEFAULT,
   fontScaleFromTextSizePx,
@@ -163,6 +169,26 @@ export const runtimePlugin: Plugin.Object = {
 
       newSessionIn(cwd: string) {
         return ctx.session.open(undefined, cwd)
+      },
+
+      // 工作树三条：建（建树 + 在树里开会话 + 发首条消息，一步到位）、列、删。
+      // 服务可能缺席（插件被停用），按「没开就说清楚」处理，不要静默什么都不做。
+      async createWorktreeSession(input: CreateWorktreeSessionInput) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) throw new Error('工作树插件没开，建不了工作树')
+        return worktree.createSession(input)
+      },
+
+      async listWorktrees(input: { repo: string }) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) return []
+        return worktree.list(input)
+      },
+
+      async removeWorktree(input: RemoveWorktreeInput) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) throw new Error('工作树插件没开，删不了工作树')
+        return worktree.remove(input)
       },
 
       async compact() {

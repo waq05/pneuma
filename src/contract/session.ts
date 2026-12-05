@@ -38,6 +38,13 @@ export interface SessionSummary {
    * 文件还不存在，点了只会弹失败——这类动作对它一律不给。
    */
   unsaved?: boolean
+  /**
+   * 工作树归属（只在工作树会话上有值）。
+   *
+   * 侧栏据此把这一行归回源项目：不读它，工作树会话会因为 cwd 不同而变成一个独立的
+   * 工作区分组，用户会看到两个同名项目。`root` 用来在行上标出「哪棵树」。
+   */
+  worktree?: { repo: string; root: string; ref: string | null; sha: string }
 }
 
 /** 归档列表的一行（设置 → 归档）。 */

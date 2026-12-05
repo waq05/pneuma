@@ -11,6 +11,7 @@ import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, EffortLevel, 
 import type { AskUserView, BackgroundWorkView, GoalView, PlanEntryView, PlanView, ScheduledTaskView, TodoView } from './task.js'
 import type { ContextSegmentsView, TranscriptEntry } from './transcript.js'
 import type { TokenUsageView } from './usage.js'
+import type { WorktreeSurface } from './worktree.js'
 
 /**
  * 底部状态行数据：只放对话引擎自己的事实（哪条会话、哪个模型、这一轮在干什么）。
@@ -466,6 +467,12 @@ export interface RuntimeSurfaces {
    * 界面读到 `undefined` 按「未启动」画（与 `scheduled` 的缺席约定一致）。
    */
   superagent: SuperagentSurface
+  /**
+   * 正在创建的工作树（worktree 插件贡献）。**可选**：插件被停用或旧宿主没有这片，
+   * 界面读到 `undefined` 就当作「没有正在创建的任务」——这与 `scheduled` 的缺席约定一致，
+   * 也避免旧界面在新宿主上因为少一格而整块不画。
+   */
+  worktree?: WorktreeSurface
 }
 
 /**
