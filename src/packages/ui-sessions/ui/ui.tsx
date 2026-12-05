@@ -529,6 +529,23 @@ function SessionList() {
     })()
   }
 
+  /**
+   * 弹窗开着时按 Esc 收起（点遮罩是另一条路）。
+   *
+   * 捕获阶段并 stopPropagation：设置页、菜单这些浮层也在听 keydown，一次 Esc 只该关
+   * 最上面这一层，而不是连着往下关。
+   */
+  useEffect(() => {
+    if (worktrees === null) return undefined
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setWorktrees(null)
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [worktrees])
+
   /** 窄栏（壳画的 rail）上的「新会话」经事件请这里开：监听器常驻，读最新的 open。 */
   const newRef = useRef<(dir?: string) => void>(() => undefined)
   newRef.current = (dir) => {
@@ -1562,10 +1579,12 @@ function SessionList() {
                 {worktrees.rows.map((row) => (
                   <div className="worktree-row" key={row.path}>
                     <div className="worktree-main">
-                      <span className="worktree-name">{row.name}</span>
-                      {/* 一行说清「在哪条分支、停在哪个提交、脏不脏、谁在用」：删之前该知道的都在这里。 */}
+                      {/* 主标题给分支名。同一个仓库下的多棵树，目录名永远都等于仓库名（弹窗顶上
+                          已经写了一遍），拿它当标题一眼分不开；分支名才是每棵树真正不同的那一格，
+                          游离 HEAD 时退成「游离 HEAD」，靠下面的短提交号再看细分。 */}
+                      <span className="worktree-name">{row.branch ?? t('worktree.detached')}</span>
                       <span className="worktree-meta" title={row.path}>
-                        {row.branch ?? t('worktree.detached')} · {row.head}
+                        {row.name} · {row.head}
                         {row.dirty ? ` · ${t('worktree.dirty')}` : ''}
                         {row.sessions.length > 0 ? ` · ${t('worktree.sessionCount', { count: row.sessions.length })}` : ''}
                         {row.missing ? ` · ${t('worktree.missing')}` : ''}

@@ -204,12 +204,15 @@ describe('工作树管理弹窗', () => {
     await openPanel(container)
     const rows = treeRows()
     expect(rows).toHaveLength(2)
-    expect(textOf(rows[0]!)).toContain('feat/x')
+    // 主标题是分支名，不是目录名：同一个仓库下的树目录名都一样，拿它当标题分不开。
+    expect(textOf(rows[0]!.querySelector('.worktree-name'))).toBe('feat/x')
     expect(textOf(rows[0]!)).toContain('7393aa5')
     expect(textOf(rows[0]!)).toContain(zh['worktree.sessionCount'].replace('{count}', '1'))
     // 第二棵：没有分支名要给「游离 HEAD」，脏要说出来。
-    expect(textOf(rows[1]!)).toContain(zh['worktree.detached'])
+    expect(textOf(rows[1]!.querySelector('.worktree-name'))).toBe(zh['worktree.detached'])
     expect(textOf(rows[1]!)).toContain(zh['worktree.dirty'])
+    // 目录名退到第二行开头（顶上已经写过仓库名，这里是「这一棵」的标识）。
+    expect(textOf(rows[1]!.querySelector('.worktree-meta')).startsWith('demo')).toBe(true)
   })
 
   test('一棵都没有时给空态，并说清怎么建', async () => {
@@ -228,6 +231,17 @@ describe('工作树管理弹窗', () => {
     await openPanel(container)
     expect(panel()).toBeNull()
     expect(toastText()).toContain('宿主没装工作树插件')
+  })
+
+  test('按 Esc 收起弹窗（和点遮罩同一个结果）', async () => {
+    const harness = harnessOf()
+    const { container } = mount(harness)
+    await flush()
+    await openPanel(container)
+    expect(panel()).not.toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await flush()
+    expect(panel()).toBeNull()
   })
 
   test('点「打开」切到那棵树的会话，弹窗收起', async () => {
