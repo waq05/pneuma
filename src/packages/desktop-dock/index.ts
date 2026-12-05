@@ -3,7 +3,7 @@
  * （renderer 经 DscRuntime.dock(op, payload) 透传调用）。
  *
  * 安全边界：路径限定在**当前会话的工作目录**内（fs-read 文本 ≤512KB、图片 ≤5MB、
- * PDF/XLSX 整读 ≤10MB、二进制扩展名不读内容、视频 ≤200MB 且落附件仓库只回同源地址）；
+ * PDF/XLSX/DOCX/PPTX 整读 ≤10MB、二进制扩展名不读内容、视频 ≤200MB 且落附件仓库只回同源地址）；
  * git 全部 execFile 固定子命令 +
  * safeArg 参数净化（拒绝选项注入），无 shell。
  *
@@ -275,6 +275,9 @@ const BYTES_MIME: Record<string, string> = {
   pdf: 'application/pdf',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.ms-excel.sheet.macroenabled.12',
+  // Word / PowerPoint（OOXML）：renderer 侧 docx-preview / pptx-renderer 直接吃整包字节。
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 }
 
 /** 明确的二进制扩展名：不读内容，renderer 画「暂不支持预览」占位。 */
@@ -287,7 +290,8 @@ const BINARY_EXTS = new Set([
   'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv',
   'psd', 'ai', 'sketch', 'blend',
   'db', 'sqlite', 'sqlite3', 'mdb', 'accdb',
-  'doc', 'docx', 'ppt', 'pptx', 'xls', 'odt', 'ods',
+  // 老格式没有纯前端渲染器（OOXML 之外的二进制/容器），仍按不读内容处理；.docx/.pptx 走 BYTES_MIME。
+  'doc', 'ppt', 'xls', 'odt', 'ods',
 ])
 
 /** 文件名的自然序（数字按值、大小写不敏感），移植 dsh orderEntries 的排序器。 */
@@ -515,7 +519,7 @@ export const desktopDockPlugin: Plugin.Object = {
           }
           const bytesMime = BYTES_MIME[ext]
           if (bytesMime !== undefined) {
-            // PDF / XLSX 整读成 base64，renderer 侧再解析渲染（≤10MB，超限不读）
+            // PDF / XLSX / DOCX / PPTX 整读成 base64，renderer 侧再解析渲染（≤10MB，超限不读）
             if (stat.size > 10 * 1024 * 1024) return { path: file, kind: 'bytes', tooLarge: true, mime: bytesMime, base64: '', size: stat.size }
             return { path: file, kind: 'bytes', tooLarge: false, mime: bytesMime, base64: readFileSync(file).toString('base64'), size: stat.size }
           }

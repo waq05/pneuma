@@ -484,6 +484,9 @@ export { DiffRows } from '@dsc/ui-primitives'
 export { CodeView } from '@dsc/ui-primitives'
 export { MarkdownView, type FsRead } from '@dsc/ui-primitives'
 export { PdfView } from '@dsc/ui-primitives'
+// Word / PowerPoint：与 PDF 同一条平台层（重依赖懒加载，插件 bundle 不自带）。
+export { DocxView } from '@dsc/ui-primitives'
+export { PptxView } from '@dsc/ui-primitives'
 export { CsvView, XlsxView } from '@dsc/ui-primitives'
 // 一次性反馈与确认框（桌面端 components/toast.ts / confirm.ts 的同构移植）：
 // 插件的失败不能再「静默什么都没发生」，破坏性动作动手前先过确认框。

@@ -272,6 +272,15 @@
       "bundle": null
     },
     {
+      "file": "office",
+      "name": "Office 文档生成",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "ops",
       "name": "文档与批量读取",
       "enabled": false,
