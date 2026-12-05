@@ -101,7 +101,7 @@
   "menu.deleteWorkspace": "Delete workspace",
   "worktree.title": "Worktrees",
   "worktree.loading": "Reading worktrees…",
-  "worktree.empty": "No numa worktree under this directory yet. Tick \"Separate worktree\" in the composer to create one.",
+  "worktree.empty": "No numa worktree under this directory yet. Tick \"worktree\" in the composer to create one.",
   "worktree.detached": "detached HEAD",
   "worktree.dirty": "uncommitted changes",
   "worktree.sessionCount": "{count} session(s)",

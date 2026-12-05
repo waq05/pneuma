@@ -2537,6 +2537,52 @@
   /* 行搬到框外之后，这里要的是「与下面那个框的间隔」（往下留 6px），
      不再是原来框内的上内距。左边不缩进：钮的左缘与输入框左缘同一条起跑线。 */
   padding: 0 0 6px;
+  /* 这一行现在不止一颗钮（分支 + 工作树开关），两颗粒之间要留缝。 */
+  gap: 8px;
+}
+
+/* 工作树开关：与分支钮同排的「文字 + 右侧小方框」。
+   文字固定写 worktree、不随状态变（状态只由方框表达），这样点下去时行宽不跳。 */
+.worktree-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 10px;
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: 999px;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+  line-height: 1.6;
+}
+
+.worktree-check:hover {
+  border-color: var(--dsc-stroke-2);
+  color: var(--dsc-text-primary);
+}
+
+.worktree-check.on {
+  border-color: color-mix(in srgb, var(--dsc-accent) 55%, transparent);
+  color: var(--dsc-text-primary);
+}
+
+.worktree-check-name {
+  font-family: var(--dsc-font-mono);
+}
+
+.worktree-check-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: 3px;
+}
+
+.worktree-check.on .worktree-check-box {
+  border-color: var(--dsc-accent);
+  background: color-mix(in srgb, var(--dsc-accent) 16%, transparent);
+  color: var(--dsc-accent);
 }
 
 .model-btn.git-btn {

@@ -1001,6 +1001,28 @@ function ComposerBox(): ReactNode {
         git={git}
         channel={channel}
         onFault={setFault}
+        // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
+        // 只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择。
+        trailing={
+          worktreeAvailable ? (
+            <button
+              type="button"
+              className={`worktree-check${worktreeOn ? ' on' : ''}`}
+              aria-pressed={worktreeOn}
+              aria-label={t('worktree.aria')}
+              data-tip={t('worktree.tip')}
+              onClick={() => {
+                setWorktreeOn((on) => !on)
+                setBranchOpen(false)
+              }}
+            >
+              <span className="worktree-check-name">worktree</span>
+              <span className="worktree-check-box" aria-hidden="true">
+                {worktreeOn ? <IconCheck size={10} /> : null}
+              </span>
+            </button>
+          ) : null
+        }
       />
 
       {/* 输入框本体：这一层的描边 + 圆角说的才是「这里可以打字」。贴图 / 拖文件那三个
@@ -1311,29 +1333,8 @@ function ComposerBox(): ReactNode {
                 </>
               ) : null}
             </div>
-            {/* 独立工作树（2026-12-05）：勾上之后这次发送先建一条树，会话就落在树里。
-                只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择
-                （见 worktreeOn 的注释）。 */}
-            {worktreeAvailable ? (
-              <button
-                type="button"
-                className={`model-btn worktree-toggle${worktreeOn ? ' open' : ''}`}
-                aria-pressed={worktreeOn}
-                aria-label={t('worktree.aria')}
-                data-tip={t('worktree.tip')}
-                onClick={() => {
-                  setWorktreeOn((on) => !on)
-                  setPermOpen(false)
-                  controls.close()
-                  setBranchOpen(false)
-                }}
-              >
-                <IconLayers size={13} />
-                <span className="chip-label">{worktreeOn ? t('worktree.on') : t('worktree.label')}</span>
-              </button>
-            ) : null}
-            {/* 模式（预设）旋钮 2026-11-06 搬到顶栏标题旁（`PresetChip`，走 `shell.header.lead`
-                槽 order 20）：底栏这一格留给输入本身。见文件头与那一段的注释。 */}
+            {/* 独立工作树那颗钮搬到输入框上方的分支行里了（与 git 钮同排，见 BranchMenu 的 trailing）：
+                它管的是「这次发送落在哪」，和分支钮是同一类东西，放底栏反而像附件开关。 */}
           </div>
 
           <div className="bar-right">

@@ -101,7 +101,7 @@
   "menu.deleteWorkspace": "删除工作区",
   "worktree.title": "工作树管理",
   "worktree.loading": "正在读工作树…",
-  "worktree.empty": "这个目录下还没有 numa 建的工作树。发消息时在输入区勾上「独立工作树」就会建一棵。",
+  "worktree.empty": "这个目录下还没有 numa 建的工作树。发消息时在输入区勾上 worktree 就会建一棵。",
   "worktree.detached": "游离 HEAD",
   "worktree.dirty": "有未提交改动",
   "worktree.sessionCount": "{count} 条会话",

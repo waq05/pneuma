@@ -37,9 +37,16 @@ export interface BranchMenuProps {
   channel: ReturnType<typeof useHostChannel>
   /** 失败写到输入框下面那行（那颗钮就在输入框上方，用户的眼睛在那儿）。 */
   onFault: (text: string | null) => void
+  /**
+   * 渲染在分支钮右边的同一行（工作树开关用）。
+   *
+   * 为什么挂在这里而不是让调用方自己包一层：`.composer-git` 是「输入框上方那一行」，
+   * 多包一层 flex 容器会和它自己的内边距叠成两条基线，钮就对不齐了。
+   */
+  trailing?: ReactNode
 }
 
-export function BranchMenu({ open, onOpenChange, git, channel, onFault }: BranchMenuProps): ReactNode {
+export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing }: BranchMenuProps): ReactNode {
   /** 分支清单：null = 还没读到（菜单里显示「正在读取分支…」）。每次展开都重读一次。 */
   const [branchList, setBranchList] = useState<GitBranchList | null>(null)
   const [branchQuery, setBranchQuery] = useState('')
@@ -273,6 +280,7 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault }: Branch
           </>
         ) : null}
       </div>
+      {trailing ?? null}
     </div>
   ) : null
 }

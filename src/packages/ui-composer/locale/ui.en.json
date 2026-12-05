@@ -128,8 +128,6 @@
   "readonly.body": "Nobody is listening on this session any more (the teammate has finished). Scroll up to read the whole run; to keep the work going, spawn another one from the parent session.",
   "cwdMissing.title": "Working directory is gone",
   "cwdMissing.body": "This session ran in {path}, which no longer exists (the worktree was removed or the directory moved). You can still read the history and archive or rename it; to keep working, open a new session from the project root.",
-  "worktree.label": "Worktree",
-  "worktree.on": "Runs in a worktree",
   "worktree.aria": "Run this message in a separate git worktree",
   "worktree.tip": "When on, this send first creates a git worktree and opens the session there, leaving the main checkout's files and branch untouched. Dependencies (node_modules and friends) need to be installed once inside the worktree.",
   "worktree.creating": "Creating worktree",

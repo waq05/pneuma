@@ -128,8 +128,6 @@
   "readonly.body": "这条会话现在没有接话的人（队友已经收工）。往上翻能看完整过程；要它接着干活，回父会话重新派一个。",
   "cwdMissing.title": "工作目录已不存在",
   "cwdMissing.body": "这条会话的工作目录是 {path}，它已经不在了（工作树被删除或目录被移动）。历史还能看、能归档改名；要接着干活，回到项目主目录新开一条会话。",
-  "worktree.label": "独立工作树",
-  "worktree.on": "将在工作树中运行",
   "worktree.aria": "这次发送在独立的 git 工作树里运行",
   "worktree.tip": "勾上之后这次发送先建一条 git 工作树，会话就落在树里：主检出的文件与分支都不受影响。依赖（node_modules 等）需要在树里自己装一次。",
   "worktree.creating": "正在创建工作树",
