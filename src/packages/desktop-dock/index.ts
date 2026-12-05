@@ -686,6 +686,26 @@ export const desktopDockPlugin: Plugin.Object = {
           return { ok: true, branch: name }
         }
         case 'git-log': {
+          // `graph: true` = 「Git 图谱」页签要的那一份：`--graph` 画的图线 + 每条提交的读数，
+          // 一次取回，界面不自己推算泳道。
+          //
+          // `%x01` 是**哨兵**：`--graph` 会把纯图线（合并进来的那几行续线）也打成独立行，
+          // 那些行没有提交信息。拿一个不可能出现在 git 默认输出里的控制字符打头，
+          // 解析时「有没有 \x01」就等价于「这行是不是一条提交」，比按 `*` 猜稳。
+          if (payload.graph === true) {
+            const asked = Number(payload.limit)
+            const limit = Number.isFinite(asked) ? Math.min(Math.max(Math.trunc(asked), 1), 200) : 60
+            return {
+              graph: await git(cwd, [
+                'log',
+                '--graph',
+                '--pretty=format:%x01%h%x09%an%x09%ad%x09%s',
+                '--date=short',
+                '-n',
+                String(limit),
+              ]),
+            }
+          }
           return {
             log: await git(cwd, ['log', '--pretty=format:%h%x09%an%x09%ad%x09%s', '--date=short', '-n', '30']),
           }

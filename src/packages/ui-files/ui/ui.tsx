@@ -32,6 +32,7 @@ import {
   IconBranch,
   IconFolder,
   IconFolderOpen,
+  IconGitGraph,
   IconRefresh,
   createT,
   defineUiPlugin,
@@ -43,6 +44,7 @@ import {
 } from '@dsc/ui'
 import { formatBytes, joinPath, readCwd } from '@dsc/ui-primitives'
 import { ChangesPanel } from './changes'
+import { GitGraphPanel } from './git-graph-panel'
 import {
   getTree,
   needsLoad,
@@ -77,14 +79,23 @@ interface Listing {
 export default defineUiPlugin({
   name: t('files.plugin.name'),
   apply() {
-    // 报名两种页签界面：文件（工作区树）与 Git（变更面板）。开合/分栏归壳。
+    // 报名三种页签界面：文件（工作区树）、Git（变更面板）与 Git 图谱（提交图）。
     const offFiles = registerDockTab({ kind: 'files', label: t('files.tab.files'), icon: <IconFolder size={13} />, component: FilesTab })
     const offGit = registerDockTab({ kind: 'git', label: 'Git', icon: <IconBranch size={13} />, component: GitTab })
-    // 停用本插件时把**两种**页签的报名一起退掉：壳据此清掉已经开着的文件/Git 页签与
+    // Git 图谱是**伴读面**：入口不给「开始」页那张卡（那是主功能的位置），
+    // 从分支菜单底部的「Git 图谱」直接开（`openDockTab('git-graph')`）。
+    const offGraph = registerDockTab({
+      kind: 'git-graph',
+      label: t('files.graph.tab'),
+      icon: <IconGitGraph size={13} />,
+      component: GitGraphPanel,
+    })
+    // 停用本插件时把**三种**页签的报名一起退掉：壳据此清掉已经开着的文件/Git/图谱页签与
     // 开始页那两张卡（漏退任何一个，停用后都会留一张渲染着已停用插件的页签）。
     return () => {
       offFiles()
       offGit()
+      offGraph()
     }
   },
 })

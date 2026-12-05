@@ -113,7 +113,12 @@ console.log('[2] 输入框那颗钮的接线')
   check('四个过审批的 git 写口都带上了它（暂存 / 提交 / 切 / 建）', (changes.match(/timeoutMs: HUMAN_WAIT_TIMEOUT_MS/g) ?? []).length === 2 && (composer.match(/timeoutMs: HUMAN_WAIT_TIMEOUT_MS/g) ?? []).length === 2)
 
   // CSS：新加的规则只用 --dsc-* 令牌（拼错的幽灵令牌会静默透明）
-  const gitCss = shellCss.slice(shellCss.indexOf('.composer-git'), shellCss.indexOf('.git-create button:disabled'))
+  // 切片从 `.composer-git` 到创建分支弹框那块（状态面板那段的注释是它后面的稳定锚点）。
+  // 注释先剥掉：注释里提到一个不存在的令牌名（比如解释「为什么不用它」）不是幽灵令牌，
+  // 它不产生任何声明。
+  const gitCss = shellCss
+    .slice(shellCss.indexOf('.composer-git'), shellCss.indexOf('/* ══════════ 状态面板'))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
   check('新加的样式在壳的 styles.css 里（不是硬编码色值）', gitCss.includes('.composer-git') && gitCss.includes('.model-pop.git-pop'))
   // 令牌表在 legacy/tokens.css：把壳那一摞 CSS 合起来查，差集里的就是幽灵。
   const allCss = ['styles.css', 'legacy/tokens.css', 'legacy/base.css', 'legacy/primitives.css', 'legacy/views.css']
@@ -139,6 +144,28 @@ console.log('[2] 输入框那颗钮的接线')
     /\.model-btn\.git-btn:hover,\s*\n\.model-btn\.git-btn\.open \{[^}]*border-color: var\(--dsc-stroke-2\);/.test(shellCss),
   )
   check('菜单在输入框**左端**展开（右缘对齐会探出窗口）', /\.model-pop\.git-pop \{[^}]*left: 0[^}]*right: auto/.test(shellCss))
+
+  // 2026-12-05：分支弹窗对齐 zcode，并修掉「滚轮滑不动」。
+  check(
+    '分支清单显式可滚（滚轮那条：overflow-y: auto + 滚动不传给正文）',
+    /\.model-pop\.git-pop \.git-branch-list \{[^}]*overflow-y: auto;[^}]*overscroll-behavior: contain;/.test(shellCss),
+  )
+  check(
+    '设置页那条 .model-list 已限定，不再盖掉分支清单的滚动',
+    /\.models-page \.model-list,\s*\n\.model-list\[data-model-list\] \{/.test(read('src/packages/ui-renderer/ui/styles/legacy/views.css')),
+  )
+  check('菜单里有「分支」分组名（照 zcode：搜索框下面先说是哪一类）', menu.includes("t('branch.group')"))
+  check(
+    '当前分支那一行带一句现状（有未提交改动时才出第二行）',
+    menu.includes('git-row-note') && menu.includes("t('branch.row.note.dirty'") && menu.includes("t('branch.row.note.detached')"),
+  )
+  check(
+    '新建分支改弹框（菜单里不再就地展开，弹框单独成文件）',
+    menu.includes('BranchCreateDialog') &&
+      !menu.includes('git-create') &&
+      read('src/packages/ui-composer/ui/branch-create-dialog.tsx').includes('useDialogFocus'),
+  )
+  check('菜单里没有标题行（zcode 没有，那行是白白的高度开销）', !menu.includes('pop-label'))
 }
 
 // ── [3] op 分档与审批文案（真读宿主常量）────────────────────────────────────────

@@ -2603,15 +2603,86 @@
   white-space: nowrap;
 }
 
+/* 分支菜单的宽：320 → 400（照 zcode 那张卡的宽度）。分支名再长也基本一眼读完，
+   不用再靠省略号；窄窗口用 `max-width` 兜住，不会把菜单顶出屏幕。
+   左对齐与向上的方向不变（见上面那段注释：这颗钮在输入框左端）。 */
 .model-pop.git-pop {
   left: 0;
   right: auto;
-  width: 320px;
+  max-width: calc(100vw - 24px);
+  width: 400px;
 }
 
-/* 分支清单：比模型清单矮一档（分支多时那一列滚，菜单别长成一整屏）。 */
+/* 分支清单：比模型清单矮一档（分支多时那一列滚，菜单别长成一整屏）。
+   `overflow-y` 这里显式再写一遍：清单容器还带着 `.model-list` 这个类，设置页那份
+   「带描边的卡」曾经把它覆盖成 `overflow: hidden`（见 legacy/views.css 里那条的注释），
+   滚动就整条失效了。选择器比 `.model-list` 长一档，写在这里谁也盖不掉。
+   `overscroll-behavior` 让滚到尽头别把滚动传给底下的正文（用户滚分支滚到页面在动）。 */
 .model-pop.git-pop .git-branch-list {
   max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 清单上方的小标题「分支」（照 zcode：搜索框下面一条分组名，说明这片是分支而不是文件）。
+   与 `.pop-group` 同款字色字号，只改内距——搜索框自己已经留了下边距。
+   右端挂一句现状（只在 HEAD 分离时出现），左侧那句分组名永远是主角。 */
+.model-pop.git-pop .git-group {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 0 8px 4px;
+}
+
+.model-pop.git-pop .git-group-note {
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+  letter-spacing: 0;
+}
+
+/* 分支行：13px 名字、8px 上下内距（比 `.pop-item` 的 6px 松一档，行与行分得开）。
+   名字走 `.git-row-text` 这一列，是为了让当前分支那一行能挂第二行小字。 */
+.model-pop.git-pop .pop-item.git-row {
+  gap: 8px;
+  padding: 7px 8px;
+}
+
+.model-pop.git-pop .git-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.model-pop.git-pop .git-row-text .name {
+  color: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-body);
+}
+
+/* 当前分支：整行一块浅底（zcode 那一行的形态），名字提亮加粗，底下挂一句现状。 */
+.model-pop.git-pop .pop-item.current {
+  align-items: flex-start;
+  background: var(--dsc-control-hover-bg);
+  cursor: default;
+}
+
+.model-pop.git-pop .pop-item.current .git-item-icon {
+  margin-top: 2px;
+}
+
+.model-pop.git-pop .pop-item.current .name {
+  color: var(--dsc-text-primary);
+  font-weight: 600;
+}
+
+.model-pop.git-pop .git-row-note {
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-tool);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 搜索框：与侧栏那个 `.side-search` 同款（同一套底色与聚焦环），只是不带外边距——
@@ -2649,9 +2720,13 @@
   flex: none;
 }
 
-/* 菜单底部那一条：与清单之间一根分割线，「新建分支…」在它下面。 */
+/* 菜单底部那一条：与清单之间一根分割线，条目在它下面（照 zcode：底部是一列动作，
+   现在有「新建分支」和「Git 图谱」两条，竖排各占一行）。 */
 .git-foot {
   border-top: 1px solid var(--dsc-stroke-4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   margin-top: 6px;
   padding-top: 6px;
 }
@@ -2661,9 +2736,9 @@
   border-radius: var(--dsc-r-control);
   color: var(--dsc-text-secondary);
   display: flex;
-  font-size: var(--dsc-fs-ui);
+  font-size: var(--dsc-fs-body);
   gap: 6px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   text-align: left;
   transition: background var(--dsc-dur) var(--dsc-ease);
   width: 100%;
@@ -2678,45 +2753,131 @@
   opacity: 0.5;
 }
 
-/* 就地展开的「新分支名 + 创建并切换」那一行（参考实现用弹框，壳这边就地一格）。 */
-.git-create {
+/* 创建分支的弹框（照 zcode：从菜单底部那一格点开，是独立小卡，不再就地展开一格输入框）。
+   底衬、卡、头、脚全复用提交对话框那套 `.git-dialog-*`（legacy/views.css:5587），
+   这里只补「输入一格 + 一排按钮」这一段的排布与输入框本身的样式。 */
+.branch-create-form {
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.git-create input {
+.branch-create-input {
   background: var(--dsc-fill-quinary);
   border: 1px solid var(--dsc-stroke-3);
   border-radius: var(--dsc-r-control);
   color: var(--dsc-text-primary);
-  flex: 1;
   font-size: var(--dsc-fs-ui);
   min-width: 0;
   outline: none;
-  padding: 4px 8px;
+  padding: 6px 8px;
 }
 
-.git-create input:focus {
+.branch-create-input:focus {
   border-color: var(--dsc-accent);
 }
 
-.git-create button {
-  border: 1px solid var(--dsc-stroke-3);
-  border-radius: var(--dsc-r-control);
+/* 卡比提交对话框窄一档：这里只有一格输入，520px 会显得空。
+   底色显式给实色：`.git-dialog` 写的是 `var(--dsc-bg-elevated, …)`，而**令牌表里没有
+   `--dsc-bg-elevated`**，一直回落成 4% 的 `--dsc-fill-quaternary`——实机截图里整张卡
+   几乎透明，底下的正文透上来字压字。这张卡独立成弹框之后必须读得清，改用 96% 的
+   `--dsc-bg-popover`（与菜单同一档浮层底）。 */
+.branch-create-dialog {
+  background: var(--dsc-bg-popover);
+  width: min(360px, calc(100vw - 24px));
+}
+
+/* ══════════ Git 图谱页签（右侧栏）══════════
+   一条提交一行：左端是 git 自己画的图线（`* | / \ _` 原样渲染，等宽体 + `pre` 保空格），
+   右侧是短 hash、提交信息、作者·日期。
+
+   图线为什么原样画、不自己算泳道：`git log --graph` 已经把合并线画对了，重画一遍只会
+   引入「某一种合并画错线」的新 bug。这里只做一件事：**每一列一个循环色**，让分叉的
+   两条线一眼分得开（列号与颜色的对应由 `git-graph.ts` 的 `laneCells` 给）。
+
+   纯图线续行（合并进来的那几行，没有提交信息）压矮一半：它们只是把线接上，
+   不该与一条提交占同样的高度。 */
+.git-graph-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.git-graph-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 6px;
+  scrollbar-gutter: stable;
+}
+
+.git-graph-row {
+  align-items: baseline;
+  display: flex;
+  font-size: var(--dsc-fs-caption);
+  gap: 8px;
+  height: 22px;
+  white-space: nowrap;
+}
+
+/* 续线行没有字，高度压到 12px，图线才接得紧。 */
+.git-graph-row.lane-only {
+  height: 12px;
+}
+
+.git-graph-lanes {
+  color: var(--dsc-text-quaternary);
+  flex: none;
+  font-family: var(--dsc-font-mono);
+  white-space: pre;
+}
+
+/* 五条泳道的循环色（与 git-graph.ts 的 LANE_COLORS = 5 对齐）。 */
+.git-lane-0 {
+  color: var(--dsc-accent);
+}
+
+.git-lane-1 {
+  color: var(--dsc-green);
+}
+
+.git-lane-2 {
+  color: var(--dsc-purple);
+}
+
+.git-lane-3 {
+  color: var(--dsc-cyan);
+}
+
+.git-lane-4 {
+  color: var(--dsc-orange);
+}
+
+.git-graph-hash {
   color: var(--dsc-accent-text);
   flex: none;
-  font-size: var(--dsc-fs-ui);
-  padding: 4px 10px;
-  transition: background var(--dsc-dur) var(--dsc-ease);
+  font-family: var(--dsc-font-mono);
 }
 
-.git-create button:hover:not(:disabled) {
-  background: var(--dsc-row-hover-bg);
+.git-graph-msg {
+  color: var(--dsc-text-secondary);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.git-create button:disabled {
+/* 作者·日期两样都要留，但窄栏里先让它自己缩短：不缩的话整行比栏还宽，
+   右端那一截日期会被切成一半（实机截图里就是这样）。 */
+.git-graph-meta {
   color: var(--dsc-text-quaternary);
-  opacity: 0.6;
+  flex: 0 1 auto;
+  font-size: var(--dsc-fs-tool);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ══════════ 状态面板（正文右上角的进程 / 目标 / 智能体总览浮层）══════════

@@ -7438,7 +7438,14 @@ body.resizing iframe {
   animation: dsc-turn-spin 900ms linear infinite;
 }
 
-.model-list {
+/* 设置页「模型清单」那一条带描边的卡：**必须限定在 `.models-page` 之下**。
+   原来这里是裸 `.model-list`，而输入框上的分支菜单也用了这个类（`ui-composer/ui/branch-menu.tsx`
+   的分支清单），并且它比 `views.css:3939` 的 `.model-list { overflow-y: auto }` 写在后面——
+   同优先级下 `overflow: hidden` 把清单的滚动一起关掉了：分支一多，`.git-branch-list` 的
+   `max-height: 240px` 直接把内容裁断，滚轮怎么滚都不动（2026-12-05 用户报的）。
+   `data-model-list` 是设置页那张卡的私有属性，两条一起兜住。 */
+.models-page .model-list,
+.model-list[data-model-list] {
   border: 1px solid var(--dsc-stroke-4);
   border-radius: var(--dsc-r-overlay);
   display: flex;
