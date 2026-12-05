@@ -74,6 +74,8 @@ export * from './native'
 export * from './panels'
 export * from './paths'
 export * from './pdf-view'
+export * from './docx-view'
+export * from './pptx-view'
 // 「文件更改预览」通知：宿主那段多行 diff 纯文本的认法与画法（对话流与轨迹页共用一份）。
 export * from './review-notice'
 export * from './review-notice-card'

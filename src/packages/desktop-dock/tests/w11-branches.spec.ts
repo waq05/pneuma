@@ -238,6 +238,30 @@ test('fs-read：超大图片 / 超大 PDF 标 tooLarge；图片与二进制扩�
   expect(await h.service.handle('fs-read', { file: 'big.txt' })).toMatchObject({ kind: 'text', tooLarge: true })
 })
 
+test('fs-read：Word / PPT 走 bytes 并带 OOXML 的 MIME；老格式仍走 binary', async () => {
+  const repo = tempDir('fs-office-')
+  writeFileSync(join(repo, 'report.docx'), Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+  writeFileSync(join(repo, 'deck.pptx'), Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+  writeFileSync(join(repo, 'old.doc'), Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))
+  writeFileSync(join(repo, 'old.ppt'), Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))
+  const h = mount(repo)
+
+  expect(await h.service.handle('fs-read', { file: 'report.docx' })).toMatchObject({
+    kind: 'bytes',
+    tooLarge: false,
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    base64: Buffer.from([0x50, 0x4b, 0x03, 0x04]).toString('base64'),
+  })
+  expect(await h.service.handle('fs-read', { file: 'deck.pptx' })).toMatchObject({
+    kind: 'bytes',
+    tooLarge: false,
+    mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  })
+  // 老格式没有纯前端渲染器：仍按「不读内容」处理，界面给「暂不支持预览」。
+  expect(await h.service.handle('fs-read', { file: 'old.doc' })).toMatchObject({ kind: 'binary' })
+  expect(await h.service.handle('fs-read', { file: 'old.ppt' })).toMatchObject({ kind: 'binary' })
+})
+
 test('fs-read：视频按魔数认（不信扩展名）→ 落附件仓库回同源 url；超 200MiB 直接 tooLarge', async () => {
   const repo = tempDir('fs-video-')
   // mp4：`ftyp` 在偏移 4、品牌 `isom` 在偏移 8（与 core/attachments.ts 的 sniffMedia 同口径）。

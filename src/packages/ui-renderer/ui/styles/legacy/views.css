@@ -5426,6 +5426,45 @@ body.resizing iframe {
   background: var(--dsc-bg-raised);
 }
 
+/* Word：docx-preview 直排 DOM。样式容器只用来接它注入的 CSS，不占版面；
+   正文区自己滚动，页与页之间留缝（wrapper 的默认灰底换成面板底色）。 */
+.file-docx {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+}
+
+.file-docx-style {
+  display: none;
+}
+
+.file-docx-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.file-docx-body .docx-wrapper {
+  background: transparent;
+  padding: 0;
+}
+
+/* PowerPoint：逐页画进列表，页与页之间留缝 */
+.file-pptx {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+}
+
+.file-pptx-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
 /* 图片预览：格底衬托透明区，图片等比缩到预览框内，不撑破面板 */
 .file-preview-img {
   flex: 1;

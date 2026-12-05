@@ -1,0 +1,7 @@
+# Office 文档生成：默认关（实验）。
+# 它在宿主进程里直接写 .docx / .xlsx / .pptx（纯 JS 库，不拉起外部进程），
+# 但会往磁盘落文件、且依赖三个 npm 包；先放实验档，验收后再决定是否默认开。
+- insert:
+    - id: office
+      name: '@pneuma/office'
+      disabled: true
