@@ -1,0 +1,148 @@
+/**
+ * 语音输入纯逻辑的确定性探针（docs/voice-input-and-worktree-design.md §4）。
+ *
+ * 钉的是四类「错了但本地看不出来」的判断：
+ *   [1] WAV 头：端点唯一能读的东西，错一个字节它就报不支持的格式；
+ *   [2] 采集判定：静音 / 太轻 / 太短，三种提示对应三种完全不同的修法；
+ *   [3] 设备与 HTTP 错误归因：`network` 与 `failed` 不能混，混了修错地方；
+ *   [4] 文案键：每个错误码都得有文案，且界面能拿着它取到词。
+ *
+ * 第 [5] 段是反向对照：把静音线写成魔数 0.01，轻声说话会被判成静音——证明 -50 dBFS
+ * 这个具体值不是随手写的。
+ *
+ * 运行：node scripts/voice-test.mjs（纯 Node 类型擦除直读 .ts，零依赖）
+ *
+ * @module dsc/scripts/voice-test
+ */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const voice = await import(new URL('../src/core/voice.ts', import.meta.url).href)
+const {
+  VOICE_CHUNK_SAMPLES,
+  VOICE_MESSAGE_KEY,
+  VOICE_MIN_DURATION_MS,
+  VOICE_SAMPLE_RATE,
+  VOICE_SILENCE_PEAK,
+  VOICE_WAV_HEADER_BYTES,
+  buildWavHeader,
+  classifyCapture,
+  classifyGetUserMediaError,
+  classifyHttpStatus,
+  normalizeTranscript,
+  resolveVoiceLanguage,
+  voiceErrorNeedsSettings,
+} = voice
+
+let passed = 0
+let failures = 0
+const check = (name, condition, detail) => {
+  if (condition) {
+    passed += 1
+    console.log(`  ok  ${name}`)
+  } else {
+    failures += 1
+    console.log(`FAIL  ${name}${detail === undefined ? '' : `  <- ${detail}`}`)
+  }
+}
+
+/** 取一段 ASCII：第三个参数是**长度**（调用处都是「偏移 + 4 字节标记」的写法）。 */
+const ascii = (bytes, offset, length) => String.fromCharCode(...bytes.subarray(offset, offset + length))
+const u32 = (bytes, offset) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset, true)
+const u16 = (bytes, offset) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(offset, true)
+
+console.log('[1] WAV 头（16kHz 单声道 16 位）')
+{
+  const dataBytes = 32000 // 1 秒
+  const header = buildWavHeader(dataBytes)
+  check('头长度是 44 字节', header.length === VOICE_WAV_HEADER_BYTES, String(header.length))
+  check('RIFF / WAVE 标记', ascii(header, 0, 4) === 'RIFF' && ascii(header, 8, 4) === 'WAVE', ascii(header, 0, 12))
+  check('fmt / data 标记', ascii(header, 12, 4) === 'fmt ' && ascii(header, 36, 4) === 'data', `${ascii(header, 12, 4)}|${ascii(header, 36, 4)}`)
+  check('RIFF 块长度 = 36 + 数据长度', u32(header, 4) === 36 + dataBytes, String(u32(header, 4)))
+  check('fmt 块长度 16', u32(header, 16) === 16, String(u32(header, 16)))
+  check('格式是 1（未压缩 PCM）', u16(header, 20) === 1, String(u16(header, 20)))
+  check('单声道', u16(header, 22) === 1, String(u16(header, 22)))
+  check('采样率 16000', u32(header, 24) === 16000, String(u32(header, 24)))
+  check('字节率 = 采样率 × 2', u32(header, 28) === 32000, String(u32(header, 28)))
+  check('块对齐 = 2', u16(header, 32) === 2, String(u16(header, 32)))
+  check('位深 16', u16(header, 34) === 16, String(u16(header, 34)))
+  check('data 块长度 = 数据长度', u32(header, 40) === dataBytes, String(u32(header, 40)))
+  check('采样率与分块参数一致（100ms 一块）', VOICE_CHUNK_SAMPLES / VOICE_SAMPLE_RATE === 0.1, String(VOICE_CHUNK_SAMPLES / VOICE_SAMPLE_RATE))
+  const empty = buildWavHeader(0)
+  check('零长度数据也给出合法头（不能除零、不能负长度）', u32(empty, 40) === 0 && u32(empty, 4) === 36, '')
+}
+
+console.log('[2] 采集判定：静音 / 太轻 / 太短')
+{
+  const good = { peak: 0.2, durationMs: 2000, bytes: 64000, allZero: false }
+  check('正常录音放行', classifyCapture(good) === null, String(classifyCapture(good)))
+  check('点了就松手（200ms）判太短', classifyCapture({ ...good, durationMs: 200 }) === 'audio_too_short', '')
+  check('全是数字静音判 silent（权限或设备选错）', classifyCapture({ ...good, peak: 0, allZero: true }) === 'silent', '')
+  check('有声音但低于 -50 dBFS 判 quiet', classifyCapture({ ...good, peak: 0.002 }) === 'quiet', '')
+  check('刚好在静音线上不算静音（边界取严）', classifyCapture({ ...good, peak: VOICE_SILENCE_PEAK }) === null, '')
+  check('字节数为 0 判太短（不是上传空文件）', classifyCapture({ ...good, bytes: 0 }) === 'audio_too_short', '')
+  check('超过上限判 audio_too_long（宿主兜底）', classifyCapture({ ...good, durationMs: 999_999 }) === 'audio_too_long', '')
+  check(
+    '短 + 静音：先说「太短」（设备可能没问题）',
+    classifyCapture({ peak: 0, durationMs: 100, bytes: 3200, allZero: true }) === 'audio_too_short',
+    '',
+  )
+  check('阈值的量纲：静音线 ≈ 10^(-50/20)', Math.abs(VOICE_SILENCE_PEAK - 10 ** (-50 / 20)) < 1e-5, String(10 ** (-50 / 20)))
+  check('最小时长是 300ms', VOICE_MIN_DURATION_MS === 300, String(VOICE_MIN_DURATION_MS))
+}
+
+console.log('[3] 语言 / 设备 / HTTP 的归因')
+{
+  check('zh-CN → zh', resolveVoiceLanguage('zh-CN') === 'zh', '')
+  check('zh-TW → zh', resolveVoiceLanguage('zh-TW') === 'zh', '')
+  check('en-US → en', resolveVoiceLanguage('en-US') === 'en', '')
+  check('不认识的语言退回 en', resolveVoiceLanguage('ja-JP') === 'en', '')
+  check('空串退回 en（不抛错）', resolveVoiceLanguage('') === 'en', '')
+  check('NotAllowedError → 没权限', classifyGetUserMediaError('NotAllowedError') === 'permission_denied', '')
+  check('NotFoundError → 没设备', classifyGetUserMediaError('NotFoundError') === 'device_missing', '')
+  check('NotReadableError → 被占用', classifyGetUserMediaError('NotReadableError') === 'device_busy', '')
+  check('不认识的名字 → failed（不猜）', classifyGetUserMediaError('WeirdError') === 'failed', '')
+  check('没有状态码 = 请求没到端点 → network', classifyHttpStatus(undefined) === 'network', '')
+  check('401 → unauthorized', classifyHttpStatus(401) === 'unauthorized', '')
+  check('403 → unauthorized', classifyHttpStatus(403) === 'unauthorized', '')
+  check('429 → rate_limited', classifyHttpStatus(429) === 'rate_limited', '')
+  check('503 → unavailable', classifyHttpStatus(503) === 'unavailable', '')
+  check('400 → failed（不是网络问题）', classifyHttpStatus(400) === 'failed', '')
+  check('空白文本判空（不往输入框插空行）', normalizeTranscript('  \n\t ').empty === true, '')
+  check('正常文本保留原文、只去首尾空白', normalizeTranscript('  你好 世界 ').text === '你好 世界', '')
+}
+
+console.log('[4] 文案键齐全（每个错误码都有词可取）')
+{
+  const codes = [
+    'unconfigured',
+    'network',
+    'unauthorized',
+    'rate_limited',
+    'unavailable',
+    'no_speech',
+    'silent',
+    'quiet',
+    'audio_too_short',
+    'audio_too_long',
+    'permission_denied',
+    'device_missing',
+    'device_busy',
+    'failed',
+  ]
+  check('每个错误码都有文案键', codes.every((code) => typeof VOICE_MESSAGE_KEY[code] === 'string'), '')
+  check('键名不重复（重复会让一个码顶掉另一个）', new Set(Object.values(VOICE_MESSAGE_KEY)).size === codes.length, '')
+  check('配错端点/密钥才给「去设置」', voiceErrorNeedsSettings('unconfigured') && voiceErrorNeedsSettings('unauthorized') && !voiceErrorNeedsSettings('network'), '')
+}
+
+console.log('[5] 反向对照：静音线写成魔数 0.01 会误杀轻声说话')
+{
+  /** 对照实现：阈值拍脑袋定成 0.01 */
+  const naive = (stats) => (stats.peak < 0.01 ? 'quiet' : null)
+  const softSpeech = { peak: 0.005, durationMs: 2000, bytes: 64000, allZero: false }
+  check('魔数 0.01 把轻声说话判成静音（-46 dBFS 其实能识别）', naive(softSpeech) === 'quiet', '')
+  check('按 -50 dBFS 判是正常录音（本探针不是空转）', classifyCapture(softSpeech) === null, '')
+}
+
+console.log(`\n语音纯逻辑：${String(passed)}/${String(passed + failures)} 通过`)
+process.exit(failures === 0 ? 0 : 1)
