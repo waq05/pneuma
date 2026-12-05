@@ -203,12 +203,14 @@ test('用量：同一会话的请求按回合时间窗 join，没有匹配就不
   const { roots, cleanup } = makeRoots()
   try {
     writeFileSync(roots.usage, [
-      JSON.stringify({ t: 1100, sid: 's3', i: 100, o: 10, ch: 50, cm: 50 }),
+      JSON.stringify({ t: 1100, sid: 's3', i: 100, o: 10, ch: 50, cm: 50, provider: 'prov-u', model: 'model-u' }),
       JSON.stringify({ t: 3100, sid: 's3', i: 200, o: 20 }),
       JSON.stringify({ t: 9999, sid: 'other', i: 1, o: 1 }),
     ].join('\n') + '\n', 'utf8')
     writeSession(roots, 's3', [
       { type: 'meta', id: 's3', cwd: 'D:\\work' },
+      // 会话日志里写的是 state(model) 的旧值：用量流里有模型时应当以用量流为准。
+      { type: 'state', id: 'model', payload: { provider: 'prov-s', model: 'model-s' } },
       record('user', 1000, { text: '一' }),
       record('assistant', 1200, { text: 'a', reasoning: '' }),
       record('user', 3000, { text: '二' }),
@@ -221,8 +223,14 @@ test('用量：同一会话的请求按回合时间窗 join，没有匹配就不
     assert.equal(turns.length, 3)
     assert.equal(turns[0].i, 100)
     assert.equal(turns[0].ch, 50)
+    // 有请求行的那一轮：模型取用量流。
+    assert.equal(turns[0].prov, 'prov-u')
+    assert.equal(turns[0].model, 'model-u')
     assert.equal(turns[1].i, 200)
     assert.equal(turns[1].o, 20)
+    // 没有请求行的那一轮：模型退回会话日志里记的那个。
+    assert.equal(turns[1].prov, 'prov-s')
+    assert.equal(turns[1].model, 'model-s')
     // 第三轮没有对应的用量行：字段缺省，而不是 0——「没记过账」与「花了 0 个 token」必须分得开。
     assert.equal(turns[2].i, undefined)
     assert.equal(turns[2].o, undefined)

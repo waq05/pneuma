@@ -290,13 +290,16 @@ export function listSessionFiles(sessionsRoot: string): string[] {
   return out.sort()
 }
 
-/** 用量流里的一行。只认本模块要用的四个数。 */
+/** 用量流里的一行。只认本模块要用的那几个字段。 */
 interface UsageRow {
   t: number
   i: number
   o: number
   ch: number
   cm: number
+  /** 这一笔请求实际用的端点与模型。 */
+  prov?: string
+  model?: string
 }
 
 /** 解析过一遍的用量流缓存：`路径 + size + mtime` 变了才重读。 */
@@ -335,7 +338,7 @@ function loadUsage(file: string): Map<string, UsageRow[]> {
       continue
     }
     if (parsed === null || typeof parsed !== 'object') continue
-    const record = parsed as { t?: unknown; sid?: unknown; i?: unknown; o?: unknown; ch?: unknown; cm?: unknown }
+    const record = parsed as { t?: unknown; sid?: unknown; i?: unknown; o?: unknown; ch?: unknown; cm?: unknown; provider?: unknown; model?: unknown }
     if (typeof record.t !== 'number' || typeof record.sid !== 'string') continue
     const row: UsageRow = {
       t: record.t,
@@ -343,6 +346,8 @@ function loadUsage(file: string): Map<string, UsageRow[]> {
       o: typeof record.o === 'number' ? record.o : 0,
       ch: typeof record.ch === 'number' ? record.ch : 0,
       cm: typeof record.cm === 'number' ? record.cm : 0,
+      ...(typeof record.provider === 'string' && record.provider !== '' ? { prov: record.provider } : {}),
+      ...(typeof record.model === 'string' && record.model !== '' ? { model: record.model } : {}),
     }
     const list = rows.get(record.sid)
     if (list === undefined) rows.set(record.sid, [row])
@@ -372,6 +377,10 @@ function usageOf(rows: Map<string, UsageRow[]>, sid: string, from: number, to: n
     sum.o += row.o
     sum.ch += row.ch
     sum.cm += row.cm
+    // 模型取这一轮**最后一笔**请求的：中途换模型的，按「最后用的那个」记，
+    // 比记成第一个更能说明这一轮最终是在哪个模型上跑完的。
+    if (row.prov !== undefined) sum.prov = row.prov
+    if (row.model !== undefined) sum.model = row.model
   }
   return sum
 }
@@ -387,6 +396,11 @@ function toRecord(
   rev: number,
 ): TurnRecord {
   const ts = turn.endTs ?? turn.startTs ?? now
+  // 模型优先取用量流里这一轮最后一笔请求的：会话日志里 `state(model)` 只在**换模型**时
+  // 写，老会话一半的回合会没有模型名（实测 693 轮里 361 轮是空的）。用量流每条请求都有，
+  // 覆盖面大得多；两边都没有才留空。
+  const prov = usage?.prov ?? turn.prov
+  const model = usage?.model ?? turn.model
   return {
     v: FLYWHEEL_SCHEMA,
     sid,
@@ -395,8 +409,8 @@ function toRecord(
     ts,
     cwd,
     ...(app === undefined ? {} : { app }),
-    ...(turn.prov === undefined ? {} : { prov: turn.prov }),
-    ...(turn.model === undefined ? {} : { model: turn.model }),
+    ...(prov === undefined ? {} : { prov }),
+    ...(model === undefined ? {} : { model }),
     ...(turn.dur === undefined ? {} : { dur: turn.dur }),
     tc: turn.tc,
     tf: turn.tf,
