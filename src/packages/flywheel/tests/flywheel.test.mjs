@@ -127,6 +127,24 @@ test('派生：rewind 只保留前 keep 条人打的用户消息', () => {
   assert.equal(withNotice.length, 1)
 })
 
+test('派生：跨夜续跑不把「人走开的那段」算成耗时', () => {
+  // 真数据上撞到过：用户第二天接着跑，`endTs - startTs` 会算出 46 天。
+  const day = 24 * 60 * 60 * 1000
+  const records = [
+    record('user', 1000, { text: '一' }),
+    record('assistant', 1400, { text: 'a', reasoning: '' }),
+    record('user', 1000 + day, { text: '第二天接着问' }),
+    record('assistant', 1000 + day + 300, { text: 'b', reasoning: '' }),
+  ]
+  const turns = deriveTurns(records)
+  assert.equal(turns.length, 2)
+  // 第一轮只有 400ms 的间隔；第二轮是同一条 user 之后 300ms。
+  assert.equal(turns[0].dur, 400)
+  assert.equal(turns[1].dur, 300)
+  // 单段间隔封顶 5 分钟：跨夜那一段不会以一整天计入任何一轮。
+  assert.ok(turns[0].dur < 60_000, `第一轮活跃时长应远小于一分钟，实际 ${String(turns[0].dur)}`)
+})
+
 test('落盘：按天分片、dropTail 只裁最后一个回合、没变就跳过', () => {
   const { roots, cleanup } = makeRoots()
   try {

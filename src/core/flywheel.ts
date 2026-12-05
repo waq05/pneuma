@@ -61,7 +61,10 @@ export interface DerivedTurn {
   startTs?: number
   /** 这一轮最后一条记录写入的时刻。 */
   endTs?: number
-  /** `endTs - startTs`（毫秒）；两个时间戳缺一个就没有。 */
+  /**
+   * 这一轮的**活跃**毫秒数：相邻记录间隔逐段累加，单段超过 5 分钟按 5 分钟算
+   * （会话隔夜续跑时那段「人走开了」不该算成跑了一整天）。
+   */
   dur?: number
   /** 这一轮是机器投递起的头（队友汇报、定时任务、目标续跑），不是人打的字。 */
   notice: boolean
@@ -86,6 +89,14 @@ export interface DerivedTurn {
   removed: number
   /** 这一轮读过的技能名（`skill` 工具的调用参数）。 */
   skills: string[]
+  /**
+   * 这一轮里用户对计划表的裁决（`state(plan)` 的 `decision`）。
+   *
+   * 只记「批了 / 拒了」，**不记拒因**：拒因是模型写进卡片、用来重做方案的原话，
+   * 落盘时没有跟着 `PlanView` 一起存（`src/contract/task.ts` 的 `PlanView` 只有
+   * file / title / text / decision）。要记拒因得先改那个类型，本期不动。
+   */
+  plan?: 'approved' | 'rejected'
   /** 这一轮用的端点与模型（取这一轮开始时最近的一条 `state(model)`）。 */
   prov?: string
   model?: string
@@ -102,11 +113,23 @@ export interface RawRecord {
   readonly [key: string]: unknown
 }
 
-/** 派生时的累加器：比 `DerivedTurn` 多两个去重用的集合，出口会剥掉。 */
+/** 派生时的累加器：比 `DerivedTurn` 多几个中间量，出口会剥掉。 */
 interface Accumulator extends DerivedTurn {
   readonly paths: Set<string>
   readonly skillSet: Set<string>
+  /** 本回合「活跃」毫秒数：相邻记录间隔加起来，超大间隔按上限截断。 */
+  active: number
+  /** 上一条带时刻的记录的时刻。 */
+  lastTs?: number
 }
+
+/**
+ * 相邻两条记录间隔里有「人在不在」这件事：会话隔天续跑时，间隔可能是几十小时。
+ *
+ * 超过这个上限的间隔不计入活跃时长——它是「人走开了」，不是「这一轮跑了这么久」。
+ * 不截的话，一次跨夜的续跑会让「最慢的一轮」变成 46 天（真数据上撞到过）。
+ */
+const GAP_CAP_MS = 5 * 60 * 1000
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
@@ -118,9 +141,10 @@ function asNumber(value: unknown): number | undefined {
 
 /** 新建一个回合的累加器。 */
 function openTurn(record: RawRecord, index: number, model: ModelChoice): Accumulator {
+  const startTs = asNumber(record['ts'])
   return {
     turn: index,
-    startTs: asNumber(record['ts']),
+    ...(startTs === undefined ? {} : { startTs, lastTs: startTs }),
     notice: record['origin'] === 'notice',
     end: 'completed',
     err: 0,
@@ -137,19 +161,23 @@ function openTurn(record: RawRecord, index: number, model: ModelChoice): Accumul
     ...(model.model === undefined ? {} : { model: model.model }),
     paths: new Set<string>(),
     skillSet: new Set<string>(),
+    active: 0,
   }
 }
-
 /** 会话当前用的端点与模型：从 `state(model)` 记录里读，按写入顺序覆盖。 */
 interface ModelChoice {
   prov?: string
   model?: string
 }
 
-/** 记一下这条记录的时刻：回合的结束时刻取其中最大的那个。 */
+/** 记一下这条记录的时刻：回合的结束时刻取其中最大的那个，同时累加活跃时长。 */
 function touch(acc: Accumulator, record: RawRecord): void {
   const ts = asNumber(record['ts'])
   if (ts === undefined) return
+  if (acc.lastTs !== undefined && ts > acc.lastTs) {
+    acc.active += Math.min(ts - acc.lastTs, GAP_CAP_MS)
+  }
+  acc.lastTs = ts
   acc.endTs = acc.endTs === undefined ? ts : Math.max(acc.endTs, ts)
 }
 
@@ -303,6 +331,19 @@ export function deriveSession(records: readonly RawRecord[]): DerivedSession {
         touch(acc, record)
         acc.compacted = true
         break
+      case 'state': {
+        // 计划表的裁决落在这里（`state(plan)` 的 payload.decision）。只认最终两态，
+        // `pending` 表示卡还挂着、没有裁决。
+        touch(acc, record)
+        if (record['id'] === 'plan') {
+          const payload = record['payload']
+          if (payload !== null && typeof payload === 'object') {
+            const decision = (payload as { decision?: unknown }).decision
+            if (decision === 'approved' || decision === 'rejected') acc.plan = decision
+          }
+        }
+        break
+      }
       default:
         // 其余 state / note / meta 与回合指标无关；正文一条都不留。
         touch(acc, record)
@@ -315,9 +356,11 @@ export function deriveSession(records: readonly RawRecord[]): DerivedSession {
   // 纯函数只管把记录翻译成回合，猜一次「应该还没完」就等于把最后一个回合丢掉。
   return {
     turns: turns.map((acc): DerivedTurn => {
-      const dur = acc.startTs !== undefined && acc.endTs !== undefined && acc.endTs >= acc.startTs
+      // 活跃时长优先；一条带时刻的记录都没有时才退回「末尾减开头」。
+      const span = acc.startTs !== undefined && acc.endTs !== undefined && acc.endTs >= acc.startTs
         ? acc.endTs - acc.startTs
         : undefined
+      const dur = acc.active > 0 ? acc.active : span
       return {
         turn: acc.turn,
         ...(acc.startTs === undefined ? {} : { startTs: acc.startTs }),
@@ -335,6 +378,7 @@ export function deriveSession(records: readonly RawRecord[]): DerivedSession {
         added: acc.added,
         removed: acc.removed,
         skills: [...acc.skillSet],
+        ...(acc.plan === undefined ? {} : { plan: acc.plan }),
         ...(acc.prov === undefined ? {} : { prov: acc.prov }),
         ...(acc.model === undefined ? {} : { model: acc.model }),
       }

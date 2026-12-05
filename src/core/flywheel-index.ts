@@ -69,6 +69,11 @@ export function feedbackFile(roots: FlywheelRoots = defaultRoots()): string {
   return join(roots.flywheel, 'feedback.jsonl')
 }
 
+/** 周报目录（`/flywheel report` 往这里写 markdown）。 */
+export function reportsDir(roots: FlywheelRoots = defaultRoots()): string {
+  return join(roots.flywheel, 'reports')
+}
+
 /**
  * 时刻落在哪一天（本地时区）。
  *
@@ -111,7 +116,7 @@ export interface TurnRecord {
   app?: string
   prov?: string
   model?: string
-  /** 这一轮从用户发话到收尾的墙钟毫秒。 */
+  /** 这一轮的活跃毫秒数（相邻记录间隔累加，单段超 5 分钟按 5 分钟算）。 */
   dur?: number
   /** 工具调用数 / 其中带 error 的数。 */
   tc: number
@@ -137,6 +142,8 @@ export interface TurnRecord {
   dl?: [number, number]
   /** 读过的技能名。 */
   sk?: string[]
+  /** 这一轮里计划表的裁决（只有批 / 拒两态；拒因没有落盘，见 `core/flywheel.ts`）。 */
+  pd?: 'approved' | 'rejected'
   /** 用户打标（读的时候 join 进来，不落在这条流里）。 */
   fb?: 'up' | 'down'
   fbr?: FeedbackReason
@@ -427,6 +434,7 @@ function toRecord(
       ? {}
       : { df: turn.files, dl: [turn.added, turn.removed] as [number, number] }),
     ...(turn.skills.length === 0 ? {} : { sk: turn.skills }),
+    ...(turn.plan === undefined ? {} : { pd: turn.plan }),
   }
 }
 

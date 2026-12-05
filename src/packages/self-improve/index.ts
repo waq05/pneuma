@@ -58,6 +58,7 @@ import { createHash } from 'node:crypto'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
 import { formatLedgerEntry, ledgerFile, ledgerSize, readLedger, rollbackEntry } from './ledger.js'
+import { benchVerdict } from './bench-gate.js'
 import {
   candidatesFile,
   DEFAULT_STORE_OPTIONS,
@@ -1103,6 +1104,9 @@ export const selfImprovePlugin: Plugin.Object = {
       const candidate = readCandidates(cwd()).find((item) => item.id === id)
       if (candidate === undefined) return `没有 id 为 ${id} 的候选（/learnings list 看清单）`
       if (candidate.state === 'promoted') return `候选 ${id} 已经 promote 过了`
+      // 验证闸：基准跑分掉下来了就先别写盘。放行条件与逃生门见 bench-gate.ts 的文件头。
+      const gate = benchVerdict()
+      if (!gate.ok) return gate.reason
       const mode = as === 'memory' || as === 'skill' ? as : candidate.kind === 'skill-draft' ? 'skill' : 'memory'
       return mode === 'skill' ? promoteToSkill(candidate, actor) : promoteToMemory(candidate, target)
     }

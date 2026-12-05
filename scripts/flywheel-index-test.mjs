@@ -48,19 +48,22 @@ function seedSession() {
   const dir = join(DSC, 'sessions', 'D-work')
   mkdirSync(dir, { recursive: true })
   const file = join(dir, 'probe-1.jsonl')
+  // 时刻要落在「最近 7 天」里，否则 /flywheel report 的窗口会把它们全滤掉。
+  const base = Date.now() - 6 * 3_600_000
+  const at = (offset) => base + offset
   const lines = [
-    { type: 'meta', id: 'probe-1', cwd: 'D:\\work', createdAt: 1000 },
+    { type: 'meta', id: 'probe-1', cwd: 'D:\\work', createdAt: at(0) },
     { type: 'state', id: 'model', payload: { provider: 'p', model: 'm' } },
-    { type: 'user', text: SECRET, ts: 1000 },
-    { type: 'assistant', text: '好的', reasoning: '', ts: 1400 },
-    { type: 'tool', callId: 'c1', name: 'bash', text: 'ok', ts: 1500 },
-    { type: 'user', text: '第二问', ts: 2000 },
-    { type: 'assistant', text: '第二答', reasoning: '', ts: 2300 },
-    { type: 'tool', callId: 'c2', name: 'edit', text: '炸了', error: '失败', ts: 2400 },
-    { type: 'notice', notice: { kind: 'turn-error', text: '模型挂了' }, ts: 2500 },
-    { type: 'user', text: '第三问', ts: 3000 },
-    { type: 'assistant', text: '第三答', reasoning: '', ts: 3300 },
-    { type: 'user', text: '第四问（还没跑完）', ts: 4000 },
+    { type: 'user', text: SECRET, ts: at(1000) },
+    { type: 'assistant', text: '好的', reasoning: '', ts: at(1400) },
+    { type: 'tool', callId: 'c1', name: 'bash', text: 'ok', ts: at(1500) },
+    { type: 'user', text: '第二问', ts: at(2000) },
+    { type: 'assistant', text: '第二答', reasoning: '', ts: at(2300) },
+    { type: 'tool', callId: 'c2', name: 'edit', text: '炸了', error: '失败', ts: at(2400) },
+    { type: 'notice', notice: { kind: 'turn-error', text: '模型挂了' }, ts: at(2500) },
+    { type: 'user', text: '第三问', ts: at(3000) },
+    { type: 'assistant', text: '第三答', reasoning: '', ts: at(3300) },
+    { type: 'user', text: '第四问（还没跑完）', ts: at(4000) },
   ]
   writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`, 'utf8')
   return file
@@ -203,6 +206,31 @@ await check('/flywheel status 报得出账面', async () => {
   assert.ok(line.includes('4 轮'), `账面应写 4 轮，实际「${line}」`)
   assert.ok(line.includes('打标'), `账面应报打标数，实际「${line}」`)
   return line
+})
+
+/* ── 五、周报 ──────────────────────────────────────────────────────────────── */
+
+await check('/flywheel report 写出周报，样本不足时不编结论', async () => {
+  const notices = await runCommand(captured, 'flywheel', ['report'])
+  const line = notices.join(' ')
+  // 4 轮远低于 20 轮的下限：报表不许硬下结论，必须明说无高置信项。
+  assert.ok(line.includes('无高置信项'), `样本不足时回执应说无高置信项，实际「${line}」`)
+  const dir = join(DSC, 'flywheel', 'reports')
+  assert.ok(existsSync(dir), `周报目录没建出来（回执：${line}）`)
+  const files = readdirSync(dir).filter((name) => name.endsWith('.md'))
+  assert.equal(files.length, 1, `应写出 1 份周报，实际 ${String(files.length)}`)
+  const text = readFileSync(join(dir, files[0]), 'utf8')
+  assert.ok(text.includes('基线'), '周报缺少基线一节')
+  assert.ok(text.includes('本周无高置信项'), '周报正文该写「本周无高置信项」')
+  assert.ok(text.includes('低于 20 轮'), `周报该写清样本不足，实际正文前 200 字「${text.slice(0, 200)}」`)
+  assert.equal(text.includes(SECRET), false, '周报里出现了用户原文')
+  return `${files[0]}（${String(text.length)} 字节）`
+})
+
+await check('/flywheel report 30 能换窗口', async () => {
+  const notices = await runCommand(captured, 'flywheel', ['report', '30'])
+  assert.ok(notices.join(' ').includes('30 天'), `回执应写 30 天，实际「${notices.join(' / ')}」`)
+  return '窗口可调'
 })
 
 /* ── 五、收口 ──────────────────────────────────────────────────────────────── */

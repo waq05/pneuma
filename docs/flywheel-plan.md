@@ -1,8 +1,8 @@
 # 数据飞轮实施计划（本地自进化 + 产品运营回流）
 
-> 状态：**M0 + M1 已落地**（2026-12-05，分支 `feat/data-flywheel`）；M2–M5 仍未开工，本文对应部分仍是计划。
+> 状态：**M0 + M1 + M2 + M3 已落地**（2026-12-05，分支 `feat/data-flywheel`）；M4（上报）与 M5（观察迭代）仍未开工，本文对应部分仍是计划。
 > 上层决定来自用户：本期做 ①本地自进化 + ③产品运营回流；②拿轨迹训模型留作可选后续（见 §9）。
-> 落地过程中的三处设计修正记在 [flywheel-decisions.md](flywheel-decisions.md)，与本文冲突时以那份为准。
+> 落地过程中的设计修正记在 [flywheel-decisions.md](flywheel-decisions.md)，与本文冲突时以那份为准。
 
 ## 0 一句话
 
@@ -239,17 +239,26 @@ B 的具体形态：高置信签名（≥ 阈值）时，往请求尾部追加�
 - 验收：`/fb down wrong` 后 `feedback.jsonl` 多一行；下一次索引能把它挂到上一轮；挂不上时留孤儿记录且 `turns.jsonl` 不被污染。
 - 风险：命令注册要过 `commands` 服务的既有约束，先读 `src/packages/commands/` 的注册方式再动手。
 
-### M2 挖掘与周报（4 天）
+### M2 挖掘与周报（4 天）· **已落地（2026-12-05）**
 
-- 目标：一条命令出一份人能读的问题清单，并给高置信项注入一条尾部提示。
-- 改动面：`mine.ts`（五类签名，纯读）、`report.ts`（markdown）、`/flywheel report` 命令、尾部投影（照 `self-improve` 的 `offImproveTail` 做法）。
-- 验收：造一个「bash 连续失败 3 次」的假会话，报告必须点名；无签名时周报不编内容，明确写「本周无高置信项」。
-- 风险：第五条签名（无效技能）要 join 技能命中与后续轮，实现前先确认技能命中记在哪（`self-improve` 的 usage 计数，`src/packages/self-improve/skill-write.ts` 的 `readUsage`/`writeUsage`）。确认不了就先砍掉这一条，四条也能用。
+- 目标：一条命令出一份人能读的问题清单。（**尾部投影没做**：见下面「与计划的差异」第 2 条）
+- 改动面：`src/core/flywheel-mine.ts`（签名 + markdown 渲染，一个文件）、`/flywheel report [天数]` 命令、周报落 `~/.dsc/flywheel/reports/<日期>.md`。
+- 验收：`src/packages/flywheel/tests/report.test.mjs` 10 条（含「干净数据必须写本周无高置信项」）、`scripts/flywheel-index-test.mjs` 里 2 条端到端。
+- **与计划的差异**：
+  1. 五类签名改成六个：`tool-fail` / `tool-streak` / `error-turn` / `slow-turn` / `skill-unhelpful` / `down-cluster` / `plan-rejected`（七条 id，其中 `tool-fail` 与 `tool-streak` 分开）。砍掉「重复纠正」（要读记忆正文做近似去重，飞轮不碰正文）与「死重记忆」（`memory-eval.ts` 已有更细口径，重复造就是两套口径）。
+  2. **尾部投影没做**：它每轮都会往请求尾巴塞字，代价是常态化的 token 成本，换来的却是一个还没被验证过命中率的信号。等周报跑几周、看清哪类签名真的会出，再决定注不注。
+  3. 加了一处计划外的东西：L1 多一个 `pd`（计划裁决 approved/rejected）。不加的话 `plan-rejected` 这条签名根本没有数据源；拒因（用户当年那句话）没有落盘，所以这条只能报比例。
 
-### M3 小任务集与验证闸（7 天，最重）
+### M3 小任务集与验证闸（7 天，最重）· **已落地（2026-12-05）**
 
 - 目标：任何技能/记忆改动都有前后对比，分数不降才落盘。
-- 改动面：小任务集（题目 + 判分 + 基线，M3 建在 eval 脚本旁边）、`/flywheel bench` 命令、`self-improve` 的 promote 前置一个查询（改 `src/packages/self-improve/index.ts` 的 promote 分支，这是本期唯一需要动既有功能包的地方）。
+- 改动面：`scripts/flywheel-bench/`（运行器 + 4 道题 + README）、`src/packages/self-improve/bench-gate.ts`（promote 前置，读一份文件而不是跨包调用）、`promoteCandidate` 一处接入。
+- 验收：`scripts/flywheel-bench-test.mjs` 11 条（桩代理全对 / 全错 / k 次取多数 / 回归对比 / 崩溃记 untrustworthy / 闸门五态）。
+- **与计划的差异**：
+  1. **没有 `/flywheel bench` 命令**：跑题要拉一个代理进程、每题几分钟，塞进 TUI 会卡界面。入口是脚本，结果写成 JSON 给闸门读。
+  2. **不内置模型调用**：`--agent` 只认 `stub:apply` / `stub:nil` / `cmd:<命令>`。写一套没被真跑过的 JSON-RPC 客户端只会得到「看起来能跑」的假证据；真跑用 `cmd:` 接仓库已有的 `scripts/dsh-sdk-eval/python/solve_patch.py`。
+  3. 结果文件**默认落点只给非桩代理**，且验证闸显式忽略 `stub:` 跑出来的分——桩代理天然满分，拿它当证据等于把闸门松开。
+  4. 单题成本比计划低得多（四道小题、每题几秒）；`--k 3` 取多数而不是取中位。
 - 验收：手动把某个技能改坏（写进一条错误做法），闸门必须拦住 promote 并在回执里给出分数差。
 - 代价：跑一轮约 1.8 小时，夜间后台。
 - 风险：小样本噪声。缓解：k=3 取中位；基线固定种子；单题分数变化小于 1 题时判定为「无差异」，不判「变差」。

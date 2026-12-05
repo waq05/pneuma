@@ -15,20 +15,25 @@
  *
  * @module dsc/packages/flywheel
  */
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Plugin } from '@deepseek-ai/cordis'
 import {
   FEEDBACK_REASONS,
   appendFeedback,
   attachFeedback,
+  dayOf,
   defaultRoots,
   indexSessions,
   listShardFiles,
   readFeedback,
   readTurns,
+  reportsDir,
   turnCountOf,
   type FeedbackReason,
   type IndexReport,
 } from '@pneuma/runtime/core/flywheel-index.js'
+import { formatReport, mine } from '@pneuma/runtime/core/flywheel-mine.js'
 import { DSC_VERSION } from '@pneuma/runtime/core/version.js'
 
 /** 命令里列原因时用的提示串。 */
@@ -93,7 +98,7 @@ export const flywheelPlugin: Plugin.Object = {
     })
 
     ctx.effect(() => ctx.commands.register(
-      { name: 'flywheel', args: '<index | status>', description: '数据飞轮：把会话日志派生成回合流水（本地，不上传）' },
+      { name: 'flywheel', args: '<index | status | report [天数]>', description: '数据飞轮：回合流水与问题周报（本地，不上传）' },
       ({ args, ui }) => {
         const head = args[0] ?? 'status'
         if (head === 'index') {
@@ -107,6 +112,35 @@ export const flywheelPlugin: Plugin.Object = {
           }
           const report = run(undefined, (sid) => sid === live)
           ui.notice(report === null ? '索引没跑成：另一个窗口正在写，或者出了错' : summarize(report))
+          return
+        }
+        if (head === 'report') {
+          const given = Number.parseInt(args[1] ?? '', 10)
+          const days = Number.isFinite(given) && given > 0 ? Math.min(given, 365) : 7
+          const roots = defaultRoots()
+          const turns = readTurns(roots)
+          if (turns.length === 0) {
+            ui.notice('飞轮还是空的，没有东西可报。先敲 /flywheel index 回填已有会话。')
+            return
+          }
+          const report = mine(attachFeedback(turns, readFeedback(roots)), { days })
+          const text = formatReport(report)
+          const dir = reportsDir(roots)
+          // 文件名用本地日期，与分片命名同一个口径（`dayOf`）。
+          const file = join(dir, `${dayOf(report.to)}.md`)
+          try {
+            mkdirSync(dir, { recursive: true })
+            writeFileSync(file, `${text}\n`, 'utf8')
+          } catch (error) {
+            ui.notice(`周报没写成：${error instanceof Error ? error.message : String(error)}`)
+            return
+          }
+          const high = report.signatures.filter((signature) => signature.level === 'high')
+          ui.notice(
+            high.length === 0
+              ? `最近 ${String(days)} 天：${String(report.turns)} 轮，本周无高置信项。周报：${file}`
+              : `最近 ${String(days)} 天：${String(report.turns)} 轮，${String(high.length)} 条高置信项——${high.map((signature) => signature.title).join('；')}\n周报：${file}`,
+          )
           return
         }
         if (head === 'status') {
@@ -126,7 +160,7 @@ export const flywheelPlugin: Plugin.Object = {
           )
           return
         }
-        ui.notice('用法：/flywheel index（回填已有会话）或 /flywheel status（看账面）')
+        ui.notice('用法：/flywheel index（回填已有会话）、/flywheel status（看账面）、/flywheel report [天数]（出周报）')
       },
     ), 'flywheel: commands.register')
 
