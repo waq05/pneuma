@@ -124,7 +124,7 @@ C 表达力无上限但安全面最大，放最后，默认关。
 | 阶段 | 风险 | 防线 |
 | --- | --- | --- |
 | A / B | 数据过大拖垮渲染 | 契约上限 + 截断（§3.3） |
-| C | 模型写的 HTML 偷主文档 | `sandbox="allow-scripts"`（**不给** `allow-same-origin`）：文档落在不透明源里，读不到父页面的 DOM、Cookie、localStorage |
+| C | 模型写的 HTML 偷主文档 | iframe `sandbox="allow-scripts"`（**不给** `allow-same-origin`）+ 子文档 CSP 的 `sandbox allow-scripts`：被嵌时靠属性、被顶层打开时靠响应头，两种情形都是不透明源，读不到父页面的 DOM、Cookie、localStorage |
 | C | 脚本执行 | 两条路分开：交互模式的脚本**允许**跑，但只跑在独立地址上（子文档 CSP 由响应头给，见 §4.1）；上传不可用时退回静态模式，`script-src 'none'` + 空 sandbox 两道一起关 |
 | C | 外联偷数据 | 子文档 CSP `connect-src 'none'`；`img-src` 只留 `data:` / `blob:`；`form-action 'none'`；`script-src` 不给 `'self'`（外链脚本也加载不了） |
 | C | 内容冒充整页 | 壳文档 CSP 只加 `frame-src 'self' blob:`；iframe 里没有同源权 |
@@ -143,9 +143,11 @@ C 表达力无上限但安全面最大，放最后，默认关。
 1. `POST /api/viz` 把文档存进进程内存（`src/core/viz-store.ts`），回一个 `/api/viz/<token>`；
 2. `GET /api/viz/<token>` 原样返回 HTML，响应头写它自己的 CSP（`VIZ_DOCUMENT_CSP`）：
    `script-src 'unsafe-inline'` + `connect-src 'none'` + `frame-src 'none'` + `form-action 'none'`
-   + `base-uri 'none'` + `img-src data: blob:`；
+   + `base-uri 'none'` + `img-src data: blob:` + `sandbox allow-scripts`；
 3. iframe 用 `sandbox="allow-scripts"`（**不给** `allow-same-origin`），src 指向那个地址。
-   文档因此是不透明源：脚本能画图、能算，但读不到父页面、发不出请求、开不了弹窗。
+   CSP 里那条 `sandbox` 是补属性的缺口：有人把文档地址粘进新标签页时，iframe 属性不存在，
+   但响应头这条还在，文档照样是不透明源。两层合起来，脚本能画图、能算，但读不到父页面、
+   发不出请求、开不了弹窗。
 
 本机（`src/core/ui-server.ts`）与远程（`src/packages/remote/routes.ts`）各挂一层路由，
 共用同一份 `viz-route.ts`；鉴权各走各的（本机是会话 Cookie，手机是设备凭据）。

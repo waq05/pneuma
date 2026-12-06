@@ -273,11 +273,11 @@ function sendBundleResponse(res: ServerResponse, resolved: UiBundleResponse): vo
  * `'unsafe-inline'` 只留给 style：React 的行内样式与 xterm 的运行期样式都是
  * style 属性，收掉会全线破相；`img-src` 放开 `data:` 是预览插件的 base64 图片。
  *
- * `frame-src` 放开 `blob:`：可交互可视化卡（```html-viz 围栏）用 Blob URL 装模型写的
- * 单文件 HTML，iframe 带 `sandbox="allow-scripts"` 且**不给** `allow-same-origin`——
- * 子文档是 opaque origin，读不到本窗口的 cookie 与 DOM；它自己的 CSP（meta 里那份）
- * 再把外联、表单、嵌套全关掉。不用 `data:` 是因为中文经 percent 编码会膨胀数倍，
- * 而 Blob 在内存里就是原文。
+ * `frame-src` 放开 `'self'` 与 `blob:`：`html-viz` 围栏有两条路——能上传时 iframe 指向
+ * 同源的 `/api/viz/<token>`（那边由响应头给它自己的 CSP，脚本可跑；见 `core/viz-route.ts`），
+ * 上传不可用时退回 Blob URL 静态渲染。两种 iframe 都带 `sandbox` 且**不给**
+ * `allow-same-origin`，子文档拿不到本窗口的 cookie 与 DOM。
+ * 不用 `data:` 是因为中文经 percent 编码会膨胀数倍，而 Blob 在内存里就是原文。
  *
  * 导出给远程控制复用：手机端切壳后伺服的也是这一份文档，同一套策略不该抄第二遍。
  */

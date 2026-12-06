@@ -26,7 +26,7 @@
  *
  * @module dsc-ui-shell/ui-primitives/html-block
  */
-import { useEffect, useState, type JSX } from 'react'
+import { useEffect, useMemo, useState, type JSX } from 'react'
 import { createT } from '@dsc/ui-core'
 import { buildDocument } from './html-doc'
 import zh from '../locale/ui.zh.json'
@@ -35,8 +35,8 @@ import en from '../locale/ui.en.json'
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui-core` 的 `createT`）。 */
 const t = createT({ zh, en })
 
-/** 原文上限（字符数）：超了只铺源码。 */
-const MAX_FRAGMENT_CHARS = 256 * 1024
+/** 原文上限（UTF-8 字节数）：超了只铺源码。 */
+const MAX_FRAGMENT_BYTES = 256 * 1024
 
 /** 等这段 HTML 停顿多久再渲染（毫秒）：流式中的半截文档跑起来会闪。 */
 const SETTLE_MS = 350
@@ -52,6 +52,16 @@ const VIZ_ENDPOINT = '/api/viz'
 interface Frame {
   url: string
   live: boolean
+}
+
+/**
+ * UTF-8 字节数。
+ *
+ * 为什么不用 `code.length`：那是 UTF-16 码元数，一段中文页面按字符算只有按字节算的四成，
+ * 客户端以为没超、服务端按字节拒掉（413），于是交互能力静默退回静态——用户只看到提示语变了。
+ */
+function byteLength(text: string): number {
+  return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length
 }
 
 /**
@@ -81,51 +91,44 @@ async function uploadDocument(code: string): Promise<string | null> {
 /**
  * 一个 `html-viz` 围栏。
  *
+ * 停顿、上传、兜底都在**同一个** effect 里：拆成两个的话，`code` 变化时上一轮的
+ * `settled=true` 还在，会先按旧状态发一次请求、再被清掉——流式长文档会重复落库，
+ * 还可能把别的卡片挤出 32 份的容量。
+ *
  * @param code - 围栏内容（模型写的单文件 HTML）
  */
 export function HtmlBlock({ code }: { code: string }): JSX.Element {
-  const [settled, setSettled] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [frame, setFrame] = useState<Frame | null>(null)
-  const tooLarge = code.length > MAX_FRAGMENT_CHARS
+  const fragmentBytes = useMemo(() => byteLength(code), [code])
+  const tooLarge = fragmentBytes > MAX_FRAGMENT_BYTES
 
-  // 停顿后再渲染：流式中的半截文档每 30ms 变一次，跑起来会闪、还会报一堆脚本错。
   useEffect(() => {
-    setSettled(false)
+    // 换内容就先把旧图撤掉：留着上一个 iframe 会让人以为新内容已经画好了。
+    setFrame(null)
     if (tooLarge) return
-    const timer = window.setTimeout(() => setSettled(true), SETTLE_MS)
-    return () => {
-      window.clearTimeout(timer)
-    }
-  }, [code, tooLarge])
-
-  // 定稿后先试交互地址，失败再建 Blob。两条路都在清理函数里回收。
-  useEffect(() => {
-    if (!settled || tooLarge) return
     let cancelled = false
     let blobUrl: string | null = null
-
-    void (async () => {
-      const liveUrl = await uploadDocument(code)
-      if (cancelled) return
-      if (liveUrl !== null) {
-        setFrame({ url: liveUrl, live: true })
-        return
-      }
-      if (typeof URL.createObjectURL !== 'function') {
-        setFrame(null)
-        return
-      }
-      blobUrl = URL.createObjectURL(new Blob([buildDocument(code)], { type: 'text/html' }))
-      setFrame({ url: blobUrl, live: false })
-    })()
-
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const liveUrl = await uploadDocument(code)
+        if (cancelled) return
+        if (liveUrl !== null) {
+          setFrame({ url: liveUrl, live: true })
+          return
+        }
+        if (typeof URL.createObjectURL !== 'function') return
+        blobUrl = URL.createObjectURL(new Blob([buildDocument(code)], { type: 'text/html' }))
+        setFrame({ url: blobUrl, live: false })
+      })()
+    }, SETTLE_MS)
     return () => {
       cancelled = true
+      window.clearTimeout(timer)
       if (blobUrl !== null) URL.revokeObjectURL(blobUrl)
     }
-  }, [code, settled, tooLarge])
+  }, [code, tooLarge])
 
   const sourceVisible = showSource || tooLarge || frame === null
   const hint = frame?.live === true ? t('primitives.htmlViz.liveHint') : t('primitives.htmlViz.staticHint')
@@ -157,7 +160,7 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
         </span>
       </div>
       {tooLarge ? (
-        <p className="md-htmlviz-note">{t('primitives.htmlViz.tooLarge', { max: MAX_FRAGMENT_CHARS / 1024 })}</p>
+        <p className="md-htmlviz-note">{t('primitives.htmlViz.tooLarge', { max: MAX_FRAGMENT_BYTES / 1024 })}</p>
       ) : frame === null ? (
         <p className="md-htmlviz-note">{t('primitives.htmlViz.pending')}</p>
       ) : (

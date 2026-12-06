@@ -362,3 +362,49 @@ describe('签名密钥文件的落盘分支', () => {
     expect(boot.status).toBe(200)
   })
 })
+
+describe('可视化文档路由（/api/viz）', () => {
+  /**
+   * 这条用例专门钉「路由必须排在凭据闸之后」：viz-store 是全局内存，
+   * 匿名可写等于谁都能往宿主进程里塞文档。
+   */
+  test('匿名请求被凭据闸挡下；换票后 POST 存、GET 取、未知名 404', async () => {
+    const dirs = makeUiDirs()
+    const handle = await start({ host: { name: 'Pneuma', version: 'test' }, ...dirs, log: () => {} })
+
+    const anonymousGet = await http(handle.port, 'GET', '/api/viz/whatever')
+    expect(anonymousGet.status).toBe(401)
+
+    const anonymousPost = await http(
+      handle.port,
+      'POST',
+      '/api/viz',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ html: '<p>x</p>' }),
+    )
+    expect(anonymousPost.status).toBe(401)
+
+    const cookie = await exchangeToken(handle)
+    const posted = await http(
+      handle.port,
+      'POST',
+      '/api/viz',
+      { 'content-type': 'application/json', cookie },
+      JSON.stringify({ html: '<p>hello</p>' }),
+    )
+    expect(posted.status).toBe(200)
+    const payload = JSON.parse(posted.body) as { ok: boolean; url: string }
+    expect(payload.ok).toBe(true)
+    expect(payload.url.startsWith('/api/viz/')).toBe(true)
+
+    const fetched = await http(handle.port, 'GET', payload.url, { cookie })
+    expect(fetched.status).toBe(200)
+    expect(fetched.body).toBe('<p>hello</p>')
+    const csp = String(fetched.headers['content-security-policy'] ?? '')
+    expect(csp).toContain("script-src 'unsafe-inline'")
+    expect(csp).toContain('sandbox allow-scripts')
+
+    const missing = await http(handle.port, 'GET', '/api/viz/nope', { cookie })
+    expect(missing.status).toBe(404)
+  })
+})

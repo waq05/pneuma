@@ -122,6 +122,23 @@ A[Root] --> B[One] & C[Two]`)
     expect(lines.split('\n').filter((line) => line.includes('┐')).length).toBeGreaterThanOrEqual(2)
   })
 
+  it('多行边标签逐行落位（<br> 不能挤在同一行）', () => {
+    const lines = draw(`flowchart TD
+A[Start] -->|"first line<br>second line"| B[End]`)
+    const rows = lines.split('\n')
+    const first = rows.findIndex((line) => line.includes('first line'))
+    const second = rows.findIndex((line) => line.includes('second line'))
+    expect(first).toBeGreaterThanOrEqual(0)
+    expect(second).toBe(first + 1)
+    // 换行符本身绝不能出现在任何一行里。
+    expect(rows.every((line) => !line.includes('\n'))).toBe(true)
+  })
+
+  it('圆头与叉头端点不画（否则会连到叫 o/x 的节点上）', () => {
+    expect(reason('flowchart TD\nA ---o B')).toBe('unsupported')
+    expect(reason('flowchart TD\nA ---x B')).toBe('unsupported')
+  })
+
   it('BT 把节点顺序倒过来', () => {
     const down = draw(`flowchart TD
 A --> B

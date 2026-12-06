@@ -155,7 +155,8 @@ function identifier(rest: string): [string, string] {
   const matched = /^[A-Za-z][A-Za-z0-9_]*/.exec(trimmed)
   if (matched === null) unsupported()
   const id = matched[0]
-  if (id.length > MERMAID_ASCII_MAX_LABEL) limit()
+  // 与 codex 同口径：超长标识符算「语法之外」，不算「超出绘制上限」。
+  if (id.length > MERMAID_ASCII_MAX_LABEL) unsupported()
   return [id, trimmed.slice(id.length)]
 }
 
@@ -305,7 +306,11 @@ function parseFlowchart(header: string, body: readonly string[]): FlowGraph {
       const operator = EDGE_OPERATORS.find(([token]) => rest.startsWith(token))
       if (operator !== undefined) {
         const [token, source, target, isDashed] = operator
-        rest = rest.slice(token.length).trimStart()
+        const afterToken = rest.slice(token.length)
+        // `---o` / `---x` 是圆头与叉头端点，本版不画；不拦的话 o/x 会被当成下一个节点 id，
+        // 画出一条指向「节点 x」的假连线。
+        if (target === '─' && (afterToken.startsWith('o') || afterToken.startsWith('x'))) unsupported()
+        rest = afterToken.trimStart()
         if (rest.startsWith('|')) {
           const [raw, remainingLabel] = delimitedLabel(rest.slice(1), '|')
           label = multilineLabel(raw)
@@ -646,10 +651,14 @@ function renderFlowchart(header: string, body: readonly string[], maxWidth: numb
       [target, edge.targetLabel],
     ] as const) {
       if (label.length === 0) continue
-      const y = horizontal ? boxCross + 1 : port
       const x = horizontal ? port + 1 : boxCross + 2
-      const row = canvas.cells[y]
-      if (row !== undefined) putText(row, x, label)
+      const baseY = horizontal ? boxCross + 1 : port
+      // 标签可能有 `<br>` 换来的多行：逐行往下写。整串交给 putText 的话，`\n` 会被当成
+      // 一个显示宽度 1 的字符塞进同一行，本行后面全歪、ink 渲染时还会突然断行。
+      for (const [lineIndex, line] of label.split('\n').entries()) {
+        const row = canvas.cells[baseY + lineIndex]
+        if (row !== undefined) putText(row, x, line)
+      }
     }
   })
 

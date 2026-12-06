@@ -30,6 +30,9 @@ export const VIZ_TTL_MS = 30 * 60 * 1000
  * 与父页面（`script-src 'self'`）的关键差别是 `script-src 'unsafe-inline'`：这正是
  * 「允许模型写的内联脚本跑」的那一条。其余全部收紧，替代掉沙箱放开脚本带来的风险：
  *
+ * - `sandbox allow-scripts`：**顶层打开也生效**（iframe 的 sandbox 属性只管被嵌的那种）。
+ *   有人把文档地址直接粘进新标签页时，它仍然是不透明源——读不到同源 localStorage，
+ *   也就无法把读到的内容拼进地址带走；
  * - `connect-src 'none'`：fetch / XHR / WebSocket 全禁，脚本发不出任何网络请求；
  * - `img-src` 只留 `data:` / `blob:`：不能拿图片 URL 把数据带出去；
  * - `form-action 'none'`：不能提交表单外发；
@@ -37,8 +40,8 @@ export const VIZ_TTL_MS = 30 * 60 * 1000
  * - `frame-src 'none'`：不能再嵌一层；
  * - `script-src` 没给 `'self'`：`<script src>` 也加载不了，只认内联。
  *
- * 与此配套，iframe 用 `sandbox="allow-scripts"`（**不给** `allow-same-origin`），
- * 子文档因此跑在不透明源里：拿不到父页面的 DOM、Cookie、localStorage。
+ * 与此配套，iframe 也带 `sandbox="allow-scripts"`（**不给** `allow-same-origin`）：
+ * 两层叠起来，无论文档是被嵌还是被顶层打开，都拿不到父页面或同源存储。
  */
 export const VIZ_DOCUMENT_CSP = [
   "default-src 'none'",
@@ -51,6 +54,7 @@ export const VIZ_DOCUMENT_CSP = [
   "form-action 'none'",
   "base-uri 'none'",
   "frame-src 'none'",
+  "sandbox allow-scripts",
 ].join('; ')
 
 /** 存进去的一份文档。 */

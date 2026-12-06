@@ -25,17 +25,22 @@ export const HTML_VIZ_DOC_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'"
 
 /**
- * 交互模式的子文档 CSP：只把 `script-src` 从 `'none'` 换成 `'unsafe-inline'`，其余不变。
+ * 交互模式的子文档 CSP：把 `script-src` 从 `'none'` 换成 `'unsafe-inline'`，并加
+ * `sandbox allow-scripts`（顶层打开也生效，见下），其余不变。
  *
  * 「脚本能跑」因此只换来「画和算」的能力，换不来任何对外通道：`connect-src 'none'`
  * 挡住 fetch/XHR/WebSocket，`img-src data: blob:` 挡住用图片外联，`form-action 'none'`
  * 挡住表单外发，`script-src` 没给 `'self'` 所以 `<script src>` 也加载不了。
  *
+ * `sandbox allow-scripts` 是补 iframe 属性的那一层：iframe 的 sandbox 只管「被嵌」的情形，
+ * 有人把 `/api/viz/<token>` 直接粘进新标签页时它就不在了；CSP 里的这条让文档无论怎么打开
+ * 都落在不透明源里，读不到同源 localStorage。
+ *
  * ⚠ 与 `src/core/viz-store.ts` 的 `VIZ_DOCUMENT_CSP` 是同一份策略的两处写法（一个是浏览器包、
  * 一个是 Node 内核，不能互相 import）。改一处要同批改另一处；探针里有一条字符串比对兜着。
  */
 export const HTML_VIZ_SCRIPT_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'"
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; sandbox allow-scripts"
 
 /** 包壳选项。 */
 export interface BuildDocumentOptions {

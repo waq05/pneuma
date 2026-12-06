@@ -126,7 +126,12 @@ console.log('[2] 子文档 CSP：静态全关，交互只开内联脚本')
   check("静态：base-uri 'none'", has(staticRules, 'base-uri', "'none'"))
   check("静态：script-src 'none'（脚本一行都不跑）", has(staticRules, 'script-src', "'none'"))
   check("静态：img-src 只放 data/blob", has(staticRules, 'img-src', 'data: blob:'))
-  check('两版本：除 script-src 外逐条相同', rulesOf(HTML_VIZ_SCRIPT_CSP).join('|') === rulesOf(HTML_VIZ_DOC_CSP).join('|'))
+  // 交互版比静态版多且只多一条：CSP 里的 sandbox（顶层打开也生效，iframe 属性管不到那种情形）。
+  check(
+    '交互版 = 静态版 + sandbox allow-scripts（顶层打开也是不透明源）',
+    rulesOf(HTML_VIZ_SCRIPT_CSP).join('|') === [...rulesOf(HTML_VIZ_DOC_CSP), 'sandbox allow-scripts'].sort().join('|'),
+    { script: rulesOf(HTML_VIZ_SCRIPT_CSP), static: rulesOf(HTML_VIZ_DOC_CSP) },
+  )
   check(
     "交互：script-src 只放开 'unsafe-inline'（没给 'self'）",
     /(^|;)\s*script-src 'unsafe-inline'(\s*;|$)/.test(HTML_VIZ_SCRIPT_CSP),
@@ -196,6 +201,13 @@ console.log('[5] 路由：/api/viz 存取，两台服务器各接一层')
   check('取回时禁缓存、禁 Referer', vizRoute.includes("'cache-control': 'no-store'") && vizRoute.includes("'referrer-policy': 'no-referrer'"))
   check('本机服务挂了这条路由', server.includes('createVizRoute(createVizStore())') && server.includes('viz.matches(url.pathname)'))
   check('手机服务挂了同一条', remote.includes('createVizRoute(createVizStore())') && remote.includes('viz.matches(url.pathname)'))
+  // 顺序断言：viz 必须排在凭据闸之后。上移一行就变成匿名可写，光测「路由存在」看不出来。
+  const cookieGate = server.indexOf('if (!verifyUiCookie(')
+  const serverViz = server.indexOf('viz.matches(url.pathname)')
+  check('本机：viz 路由在 Cookie 闸之后', cookieGate >= 0 && cookieGate < serverViz, { cookieGate, serverViz })
+  const deviceGate = remote.indexOf('if (!shell.authenticated(req))')
+  const remoteViz = remote.indexOf('viz.matches(url.pathname)')
+  check('手机：viz 路由在设备凭据闸之后', deviceGate >= 0 && deviceGate < remoteViz, { deviceGate, remoteViz })
   check("壳 CSP 有 frame-src 'self' blob:", /"frame-src 'self' blob:"/.test(server))
   check('壳 CSP 的 script-src 仍是 self（没给主窗口开内联口子）', /"script-src 'self'"/.test(server))
 }
@@ -204,7 +216,8 @@ console.log('[5] 路由：/api/viz 存取，两台服务器各接一层')
 console.log('[6] 降级：超限铺源码，等待有提示')
 
 {
-  check('体积上限是 256 KB', /MAX_FRAGMENT_CHARS = 256 \* 1024/.test(flat(block)))
+  check('体积上限是 256 KB（按 UTF-8 字节算）', /MAX_FRAGMENT_BYTES = 256 \* 1024/.test(flat(block)))
+  check('字节口径用 TextEncoder 而不是 code.length', flat(block).includes('new TextEncoder().encode(text).length'))
   check('超限铺源码 + 一句说明', block.includes('md-htmlviz-source') && block.includes("t('primitives.htmlViz.tooLarge'"))
   check('等待时铺源码', block.includes("t('primitives.htmlViz.pending')"))
   check('流式有停顿（不追着半截文档跑）', block.includes('SETTLE_MS'))
