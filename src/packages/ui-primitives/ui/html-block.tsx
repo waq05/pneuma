@@ -38,6 +38,12 @@ const t = createT({ zh, en })
 /** 原文上限（UTF-8 字节数）：超了只铺源码。 */
 const MAX_FRAGMENT_BYTES = 256 * 1024
 
+/**
+ * 包壳与 JSON 外壳的余量：客户端量的是围栏原文，服务端量的是「包好文档、再套 JSON」之后
+ * 的字节。留 4KB 收口，避免贴边时客户端以为没超、服务端回 413，交互能力静默退回静态。
+ */
+const DOCUMENT_OVERHEAD_BYTES = 4096
+
 /** 等这段 HTML 停顿多久再渲染（毫秒）：流式中的半截文档跑起来会闪。 */
 const SETTLE_MS = 350
 
@@ -101,8 +107,13 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
   const [expanded, setExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [frame, setFrame] = useState<Frame | null>(null)
-  const fragmentBytes = useMemo(() => byteLength(code), [code])
-  const tooLarge = fragmentBytes > MAX_FRAGMENT_BYTES
+  // 粗筛：UTF-8 最坏 3 字节/码元，码元数 ×3 都没超就一定不超——流式里每来一段就全量
+  // 编码一次是 O(n²)，大文档会明显卡。
+  const fragmentBytes = useMemo(() => {
+    if (code.length * 3 <= MAX_FRAGMENT_BYTES - DOCUMENT_OVERHEAD_BYTES) return 0
+    return byteLength(code)
+  }, [code])
+  const tooLarge = fragmentBytes > MAX_FRAGMENT_BYTES - DOCUMENT_OVERHEAD_BYTES
 
   useEffect(() => {
     // 换内容就先把旧图撤掉：留着上一个 iframe 会让人以为新内容已经画好了。

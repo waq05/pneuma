@@ -5,7 +5,8 @@
  * 而是「关得严不严」——每一层都要钉住：
  *
  *   1. **只认专用围栏**：```html 仍然只是代码，别把任何 HTML 示例都跑起来；
- *   2. **两套子文档策略**：静态版 `script-src 'none'`，交互版只把这一条换成 `'unsafe-inline'`，
+ *   2. **两套子文档策略**：静态版 `script-src 'none'`；交互版把这一条换成 `'unsafe-inline'`
+ *      并多加一条 `sandbox allow-scripts`（替 iframe 属性兜住「顶层打开」那种情形），
  *      其余一字不改；交互版还得与内核 `core/viz-store.ts` 的那份逐条相同（两处写法，一处口径）；
  *   3. **iframe 两模式**：交互走独立地址 + `sandbox="allow-scripts"`（不给同源权），
  *      上传不可用时退回 Blob + 空 sandbox（最严）；
