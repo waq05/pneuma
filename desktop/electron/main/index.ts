@@ -1025,6 +1025,45 @@ function openExternalUrl(url: unknown): void {
   void shell.openExternal(url)
 }
 
+/**
+ * 系统设置页的固定地址（语音输入打不开麦克风时的出口，与 ZCode 的
+ * `MICROPHONE_SETTINGS_URLS` 同一张表）。
+ *
+ * 为什么由主进程定死：渲染层只能说要「哪一类设置」，递不进任意协议地址——`ms-settings:`
+ * 与 `x-apple.systempreferences:` 都是能唤起系统面板的 URI，让它自由拼接等于开一个
+ * 「用系统壳打开任意东西」的口子。
+ *
+ * 为什么只收两个平台：Linux 桌面环境没有统一的设置页地址，没收录的平台返回 false，
+ * 界面据此退成一句文字说明，而不是给一颗点了没反应的按钮。
+ */
+const OS_SETTINGS_URLS: Partial<Record<NodeJS.Platform, Readonly<Record<string, string>>>> = {
+  win32: {
+    sound: 'ms-settings:sound',
+    'privacy-microphone': 'ms-settings:privacy-microphone',
+  },
+  darwin: {
+    sound: 'x-apple.systempreferences:com.apple.preference.sound?input',
+    'privacy-microphone': 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  },
+}
+
+/**
+ * 打开系统设置里与麦克风有关的那一页。
+ * @returns true = 交出去了（真的调了系统）；false = 这个平台没有对应页面
+ */
+function openOsSettingsPage(target: unknown): Promise<boolean> {
+  const url = OS_SETTINGS_URLS[process.platform]?.[String(target)]
+  if (url === undefined) return Promise.resolve(false)
+  if (process.env.DSC_NO_EXTERNAL_OPEN === '1') {
+    selfcheckNote(`[selfcheck] 跳过打开系统设置：${url}\n`)
+    return Promise.resolve(true)
+  }
+  return shell.openExternal(url).then(
+    () => true,
+    () => false,
+  )
+}
+
 /** 原生窗口控件区上色：只收 #rrggbb（带 alpha 的颜色到了系统那侧会被丢掉）。 */
 function applyWindowChrome(bar: unknown, symbol: unknown): void {
   if (isSelfCheck()) {
@@ -1122,6 +1161,7 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   openExternal: ([url]) => {
     openExternalUrl(url)
   },
+  openOsSettings: ([target]) => openOsSettingsPage(target),
   openWorkspace: ([kind, dir]) => openWorkspace(String(kind), typeof dir === 'string' ? dir : undefined),
   installSkill: () => installSkillsByDialog(),
   installPlugin: () => installPluginsByDialog(),

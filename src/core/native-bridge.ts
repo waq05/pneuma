@@ -82,6 +82,15 @@ export const NATIVE_OPS = [
   'removeRecentCwd',
   'openPath',
   'openExternal',
+  /**
+   * 打开操作系统的「声音输入 / 麦克风隐私」设置页（语音输入打不开麦克风时的出口）。
+   *
+   * 为什么加这一条：Windows 上 Chromium 报 `NotReadableError` 有一半不是设备被占用，而是
+   * 「设置 › 隐私和安全性 › 麦克风 › 允许桌面应用访问麦克风」关着——界面里说一百遍，
+   * 不如给一颗能点的按钮。实参是**枚举**而不是 URL：渲染层递不进任意协议地址，主进程按
+   * 平台映射成固定页（与 ZCode 的 `MICROPHONE_SETTINGS_URLS` 同一取向）。
+   */
+  'openOsSettings',
   'openWorkspace',
   'installSkill',
   'installPlugin',
@@ -322,6 +331,12 @@ const POLICIES = ['readonly', 'auto-edit', 'full-access'] as const satisfies rea
 const REVIEWERS = ['user', 'auto-review'] as const satisfies readonly ApprovalReviewer[]
 /** 内嵌浏览器的导航动作（与主进程 `navigateDockBrowser` 认的那几个一字不差）。 */
 const NAV_ACTIONS = ['load', 'back', 'forward', 'reload'] as const
+/**
+ * 系统设置页的去处。两个都只与麦克风有关：
+ *   - `sound`：声音输入设备（选错设备、设备被独占时去这里换）；
+ *   - `privacy-microphone`：麦克风隐私开关（Windows 关掉「允许桌面应用访问麦克风」时去这里）。
+ */
+const OS_SETTINGS_TARGETS = ['sound', 'privacy-microphone'] as const
 /** 页面报上来的矩形上限（窗口再大也到不了；只是挡住存坏的脏值）。 */
 const RECT_MAX = 100_000
 
@@ -362,6 +377,11 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   openPath: [{ shape: { kind: 'string', max: MAX_PATH } }],
   /** 用系统浏览器打开一个 http/https 链接（协议在主机侧再判一次）。 */
   openExternal: [{ shape: { kind: 'string', max: MAX_PATH } }],
+  /**
+   * 打开系统设置页：一个枚举值（`sound` / `privacy-microphone`）。主进程按平台翻译成固定
+   * 地址，页面递不进 URL——这条口子只放「去哪一类设置」，不放「打开什么地址」。
+   */
+  openOsSettings: [{ shape: { kind: 'enum', values: OS_SETTINGS_TARGETS } }],
   /**
    * 用终端 / 资源管理器 / VS Code 打开一个工作区。
    *
