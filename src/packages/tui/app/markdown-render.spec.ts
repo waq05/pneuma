@@ -249,6 +249,24 @@ describe('③ 渲染（真 ink 管道）', () => {
     expect(frame.includes('```ts')).toBe(true)
     expect(frame.split('\n').some((line) => line === '  const x = 1')).toBe(true)
   })
+
+  test('mermaid 围栏画成字符图，不留语言标记', async () => {
+    const frame = await renderFrame(
+      ['```mermaid', 'flowchart TD', 'A[Start] --> B[Work]', 'B --> C{Done?}', '```'].join('\n'),
+    )
+    expect(frame.includes('```mermaid')).toBe(false)
+    expect(frame.includes('Start')).toBe(true)
+    // 决策节点带 ◇ 前缀，边框是方角。
+    expect(frame.includes('◇ Done?')).toBe(true)
+    expect(frame.includes('┌')).toBe(true)
+    expect(frame.includes('│')).toBe(true)
+  })
+
+  test('画不出来的 mermaid 退回源码并写原因', async () => {
+    const frame = await renderFrame(['```mermaid', 'classDiagram', 'class A', '```'].join('\n'))
+    expect(frame.includes('网页版可看图')).toBe(true)
+    expect(frame.includes('classDiagram')).toBe(true)
+  })
 })
 
 describe('④ 链接补注 url', () => {

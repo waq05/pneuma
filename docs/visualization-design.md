@@ -1,9 +1,9 @@
 # 内容可视化：设计
 
 > 状态：**实施中**（2026-12-07）。阶段 A（结构化图表卡：正文 `viz` 围栏 + 工具卡 `presentation`
-> 两种入口）与阶段 B（mermaid 围栏，Web/桌面/手机）已落地；TUI 侧只留计划（§6），阶段 C
-> （可交互 HTML 卡）待做。本文只写读代码读不出来的东西：为什么这么切、数据长什么样、
-> 安全边界在哪。
+> 两种入口）、阶段 B（mermaid 围栏，Web/桌面/手机 + TUI 字符图）已落地；阶段 C 第一版
+> （静态 HTML 卡）已落地，可执行脚本的第二版见 §4.1。本文只写读代码读不出来的东西：
+> 为什么这么切、数据长什么样、安全边界在哪。
 
 ## 1 一句话
 
@@ -24,7 +24,8 @@
 ```
 ````
 
-结构图用 `mermaid` 围栏（渲染器支持 flowchart / sequence / state / class / er 的子集）：
+结构图用 `mermaid` 围栏（Web 端支持 flowchart / sequence / state / class / er 的子集；
+终端支持 flowchart 与 sequence 两族，其余原样显示源码）：
 
 ````markdown
 ```mermaid
@@ -42,7 +43,7 @@ flowchart LR
 | 通路 | 模型给什么 | 界面怎么做 | 三端覆盖 | 状态 |
 | --- | --- | --- | --- | --- |
 | **A 结构化图表卡** | 正文 `viz` 围栏里的 JSON，或 `presentation.result` 上一张 `card: 'viz'` 的数据 | React 自绘 SVG，悬停出读数 | Web / 桌面 / 手机（同一份 ui-shell 产物） | 已落地 |
-| **B mermaid 围栏** | ```` ```mermaid ```` 代码块 | Web 端懒加载 mermaid 渲 SVG；TUI 走 ASCII 子集 | 同上 + TUI | Web 端已落地，TUI 见 §6 |
+| **B mermaid 围栏** | ```` ```mermaid ```` 代码块 | Web 端懒加载 mermaid 渲 SVG；TUI 画字符图 | 同上 + TUI | 两端都已落地（TUI 见 §6） |
 | **C HTML 卡** | 正文 `html-viz` 围栏里的单文件 HTML | Blob URL + 空 sandbox iframe，静态渲染 | 同上 | 已落地（**脚本不执行**，原因见 §4.1） |
 
 排序的理由：A 不需要沙箱、不引依赖，先把表格与对比吃掉；B 覆盖流程与结构图，模型最熟；
@@ -159,17 +160,22 @@ verifier 壳就是 `file://` 独立页面）。这需要：
 提示词里的上限数字（系列 8 / 点 240 / 节点 60 / 边 120）与 `viz-model.ts` 的 `VIZ_MAX_*`
 是两份，改一处要同批改另一处。
 
-## 6 TUI 计划（本批次不做）
+## 6 TUI 也画（已落地）
 
-TUI 侧的目标只有一件事：**终端里也能把流程图看成字符画**。
+终端里 mermaid 围栏会画成字符图：`src/packages/tui/app/mermaid-ascii.ts` 是纯函数渲染器，
+`MarkdownView.tsx` 的 `code` 分支在 `lang === 'mermaid'` 时调它。
 
-- 入口两处：`src/packages/tui/app/markdown.ts:105-114` 把 ```` ```mermaid ```` 另立一种 block；
-  `MarkdownView.tsx:206` 之前加渲染分支。
-- 第一版只做 flowchart 与 sequence 两族：节点 ≤ 16、边 ≤ 24、标签每行 ≤ 40 显示列、
-  画布 ≤ 65536 格（与 codex 的上限一致），超限退回源码并写一句原因。
-- 降级规则：语法不支持 / 超宽 / 超限 → 保留原始代码块 + 一句说明，**绝不画半张图**。
-- 不引 mermaid 运行时：终端里 1MB 的浏览器渲染器没有意义；子集解析器约 300 行 TS。
-- 验收：`pnpm run test:tui`；新增 `mermaid-<family>-test.mjs` 探针自动进 `check:ui`。
+- 覆盖两族：`flowchart`（TD/TB/BT/LR/RL，含 `&` 并联、矩形/菱形/圆角框、带标签的边、回边）
+  与 `sequenceDiagram`（participant/actor、六种箭头、Note、loop/alt/opt/critical/break 与 else）。
+  `stateDiagram`、`classDiagram`、`erDiagram` 与 `subgraph` 本版不画，退回源码。
+- 上限照抄 codex 的 `codex-rs/mermaid`：源码 16KB、节点 16、边 24、标签 40 列、画布 65536 格；
+  sequence 另限 8 参与者 / 64 事件 / 4 层嵌套。
+- 降级三档，都保留源码并写一句原因：语法没覆盖 →「终端不支持这种图」；超上限 →
+  「超出终端绘制上限」；超终端宽度 →「宽度放不下」。**绝不画半张图**。
+- 画法也照抄：节点按声明顺序单列堆叠（不做分层），每条边独占一条右侧车道，所以边之间
+  不会共线；LR/RL 把画好的画布转置 90°，BT 把节点顺序倒过来。
+- 验收：`pnpm run test:tui`。`mermaid-ascii.spec.ts` 20 项（快照 + 逐条降级路径），
+  `markdown-render.spec.ts` 另有 2 项走真 ink 管道的帧断言。
 
 ## 7 验证
 

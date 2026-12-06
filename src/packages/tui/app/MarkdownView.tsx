@@ -7,6 +7,7 @@
  *
  * 解析结果按 source memo（同一条目重渲染不重解析）；流式光标 `▌` 追加在最后一段。
  * 正文行一律自然折行（truncate 会把长回答砍成一行；高度交给聊天视口顶部裁剪）。
+ * `mermaid` 围栏走 `mermaid-ascii.ts` 画成字符图，画不出来退回源码 + 一句原因。
  *
  * @module dsc-tui/app/MarkdownView
  */
@@ -14,8 +15,46 @@ import { useMemo } from 'react'
 import { Box, Text, useStdout } from 'ink'
 import type { JSX } from 'react'
 import { parseMarkdown, type MarkdownBlock, type MarkdownSpan } from './markdown.js'
+import { renderMermaidAscii, type MermaidAsciiFailure } from './mermaid-ascii.js'
 import { displayWidth } from './display-width.js'
 import { PAD, PALETTE, TEXT } from './theme.js'
+
+/**
+ * 画不出来时的说明：先讲原因，再给源码。措辞避免「失败」二字——图没画出来不是错误，
+ * 是终端宽度的物理上限，同一段内容在网页版里是能看的。
+ */
+const MERMAID_FALLBACK: Record<MermaidAsciiFailure, string> = {
+  'too-wide': '（终端宽度放不下这张图，退回源码；网页版可看图）',
+  limit: '（图超出终端绘制上限，退回源码；网页版可看图）',
+  unsupported: '（终端不支持这种图，退回源码；网页版可看图）',
+}
+
+/** mermaid 围栏：画成字符图；画不出来就原样给源码 + 一句原因，绝不画半张图。 */
+function MermaidBlock({ lines, maxWidth }: { lines: string[]; maxWidth: number }): JSX.Element {
+  const ascii = useMemo(() => renderMermaidAscii(lines.join('\n'), maxWidth), [lines, maxWidth])
+  if (ascii.ok) {
+    return (
+      <Box flexDirection="column">
+        {ascii.lines.map((line, index) => (
+          <Text key={index} color={PALETTE.accent}>
+            {line}
+          </Text>
+        ))}
+      </Box>
+    )
+  }
+  return (
+    <Box flexDirection="column">
+      <Text {...TEXT.secondary}>{MERMAID_FALLBACK[ascii.reason]}</Text>
+      {lines.map((line, index) => (
+        <Text key={index} {...TEXT.body}>
+          {'  '}
+          {line}
+        </Text>
+      ))}
+    </Box>
+  )
+}
 
 /** 行内片段 → ink Text 序列（链接补注 url）。 */
 function Spans({ spans }: { spans: MarkdownSpan[] }): JSX.Element {
@@ -204,6 +243,10 @@ function BlockView({
         </Text>
       )
     case 'code':
+      // mermaid 围栏单独走一条路：终端里能画就画，画不了再退回下面的源码展示。
+      if (block.lang === 'mermaid') {
+        return <MermaidBlock lines={block.lines} maxWidth={maxWidth} />
+      }
       return (
         <Box flexDirection="column">
           {block.lang !== null ? <Text {...TEXT.secondary}>```{block.lang}</Text> : null}
