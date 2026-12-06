@@ -1,0 +1,22 @@
+{
+  "section.title": "Voice input",
+  "section.subtitle": "Pick the microphone here; transcription uses the endpoint you already configured",
+  "field.device.label": "Microphone",
+  "field.device.auto": "System default",
+  "field.device.help": "Try another input device. The list is enumerated by the page; allow microphone access once first.",
+  "field.model.label": "Transcription model",
+  "field.model.placeholder": "whisper-1",
+  "field.model.help": "The model name on your endpoint. Endpoint and key are the ones your chat already uses.",
+  "field.language.label": "Spoken language",
+  "field.language.help": "For anything other than Chinese or English, keep it on the interface language.",
+  "option.language.auto": "Follow interface language",
+  "option.language.zh": "Chinese",
+  "option.language.en": "English",
+  "field.maxSeconds.label": "Recording limit (seconds)",
+  "field.maxSeconds.help": "Stops automatically at the limit and transcribes what it has.",
+  "save.modelEmpty": "The transcription model cannot be empty",
+  "save.modelTooLong": "That model name is too long ({max} characters max)",
+  "save.badLanguage": "The spoken language must be follow-interface, Chinese, or English",
+  "save.badMaxSeconds": "The limit must be a whole number between 5 and 600 seconds",
+  "save.unknownKey": "Unknown setting: {key}"
+}

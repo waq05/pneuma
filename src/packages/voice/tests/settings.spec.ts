@@ -1,0 +1,202 @@
+/**
+ * 设置分区 `voice` 的声明与写入。
+ *
+ * 只钉三件事：控件清单与顺序、值从哪来、非法输入会不会被静默吞掉。麦克风下拉的**选项**
+ * 不在这里验——那一半由页面的 `enumerateDevices()` 现填（见 ui-settings 的 voice-device），
+ * 宿主只负责给出「系统默认」与当前选中的名字。
+ *
+ * @module @pneuma/voice/tests/settings
+ */
+import { describe, expect, test } from 'vitest'
+import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
+import { DEFAULT_VOICE_CONFIG, VOICE_DEVICE_MAX, type VoiceConfig } from '../config.js'
+import { VOICE_MAX_SECONDS_MIN, VOICE_MODEL_MAX, createVoiceSection } from '../settings.js'
+
+/** 造一个会写回内存的配置读取器（saveConfig 直接改这份对象）。 */
+function makeSection(overrides: Partial<VoiceConfig> = {}): {
+  section: ReturnType<typeof createVoiceSection>
+  writes: Record<string, unknown>[]
+  configNow: () => VoiceConfig
+} {
+  let current: VoiceConfig = { ...DEFAULT_VOICE_CONFIG, configured: true, ...overrides }
+  const writes: Record<string, unknown>[] = []
+  const section = createVoiceSection({
+    getConfig: () => current,
+    saveConfig: (patch) => {
+      writes.push(patch)
+      current = { ...current, ...(patch as Partial<VoiceConfig>) }
+    },
+  })
+  return { section, writes, configNow: () => current }
+}
+
+/** 字段的 key 清单（按钮与 info 行没有 key）。 */
+const fieldKeys = (fields: SettingsField[]): string[] =>
+  fields.flatMap((field) => ('key' in field ? [field.key] : []))
+
+/** 取一条失败原因；断言它确实是一句能展示的话，而不是 true / undefined。 */
+function failureOf(result: unknown): string {
+  expect(typeof result).toBe('string')
+  const text = String(result)
+  expect(text.length).toBeGreaterThan(0)
+  return text
+}
+
+describe('分区身份与控件清单', () => {
+  test('id voice、order 15、标题与说明都来自字典', () => {
+    const { section } = makeSection()
+    expect(section.id).toBe('voice')
+    expect(section.order).toBe(15)
+    expect(section.title.length).toBeGreaterThan(0)
+    expect(section.subtitle?.length ?? 0).toBeGreaterThan(0)
+  })
+
+  test('控件顺序：麦克风、模型、语言、单次上限', () => {
+    const { section } = makeSection()
+    expect(fieldKeys(section.fields())).toEqual(['device', 'model', 'language', 'maxSeconds'])
+  })
+
+  test('麦克风是下拉，第一项是空值（系统默认）', () => {
+    const { section } = makeSection()
+    const device = section.fields()[0]
+    expect(device?.type).toBe('select')
+    if (device?.type !== 'select') throw new Error('device 应当是 select')
+    expect(device.options[0]?.value).toBe('')
+    expect(device.options[0]?.label.length).toBeGreaterThan(0)
+  })
+
+  test('已选的设备名会补进选项：TUI 与插件中心也能看见当前值', () => {
+    const { section } = makeSection({ device: 'USB Audio Device' })
+    const device = section.fields()[0]
+    if (device?.type !== 'select') throw new Error('device 应当是 select')
+    expect(device.options.map((option) => option.value)).toEqual(['', 'USB Audio Device'])
+    expect(device.options[1]?.label).toBe('USB Audio Device')
+  })
+
+  test('语言下拉三档：跟随界面 / 中文 / 英文', () => {
+    const { section } = makeSection()
+    const language = section.fields()[2]
+    if (language?.type !== 'select') throw new Error('language 应当是 select')
+    expect(language.options.map((option) => option.value)).toEqual(['auto', 'zh', 'en'])
+  })
+
+  test('单次上限是数字，区间与归一那一档同一组数', () => {
+    const { section } = makeSection()
+    const seconds = section.fields()[3]
+    expect(seconds?.type).toBe('number')
+    if (seconds?.type !== 'number') throw new Error('maxSeconds 应当是 number')
+    expect(seconds.min).toBe(VOICE_MAX_SECONDS_MIN)
+    expect(seconds.max).toBe(600)
+  })
+})
+
+describe('values：缺省与当前值', () => {
+  test('四个键齐全，缺省是空设备 + whisper-1 + auto + 120', async () => {
+    const { section } = makeSection()
+    const values = (await section.values()) as SettingsValues
+    expect(values).toEqual({ device: '', model: 'whisper-1', language: 'auto', maxSeconds: 120 })
+  })
+
+  test('读的是此刻的配置，不是建分区那一刻的快照', async () => {
+    const { section, configNow } = makeSection()
+    expect(configNow().model).toBe('whisper-1')
+    const before = (await section.values()) as SettingsValues
+    expect(before.model).toBe('whisper-1')
+    // 模拟「设置页刚存过」：值立刻反映在下一次 values() 上（不重启宿主）。
+    await section.save!('model', 'whisper-large-v3')
+    const after = (await section.values()) as SettingsValues
+    expect(after.model).toBe('whisper-large-v3')
+  })
+})
+
+describe('save：麦克风', () => {
+  test('设备名写进去，首尾空白去掉', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('device', '  USB Audio Device  ')).toBeUndefined()
+    expect(writes).toEqual([{ device: 'USB Audio Device' }])
+  })
+
+  test('空串是合法值：回到系统默认输入', async () => {
+    const { section, writes } = makeSection({ device: 'USB Audio Device' })
+    expect(await section.save!('device', '')).toBeUndefined()
+    expect(writes).toEqual([{ device: '' }])
+  })
+
+  test('超长设备名截到上限，不把一整段脏数据写进配置', async () => {
+    const { section, writes } = makeSection()
+    await section.save!('device', 'x'.repeat(VOICE_DEVICE_MAX + 50))
+    const written = writes[0]?.device
+    expect(typeof written).toBe('string')
+    expect(String(written).length).toBe(VOICE_DEVICE_MAX)
+  })
+
+  test('非字符串当作没选', async () => {
+    const { section, writes } = makeSection({ device: 'USB Audio Device' })
+    await section.save!('device', 42)
+    expect(writes).toEqual([{ device: '' }])
+  })
+})
+
+describe('save：模型与语言', () => {
+  test('模型名写进去，首尾空白去掉', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('model', ' gpt-4o-transcribe ')).toBeUndefined()
+    expect(writes).toEqual([{ model: 'gpt-4o-transcribe' }])
+  })
+
+  test('空模型当场拒：不能让界面画着麦克风钮却永远发不出去', async () => {
+    const { section, writes } = makeSection()
+    failureOf(await section.save!('model', '   '))
+    failureOf(await section.save!('model', 123))
+    expect(writes).toEqual([])
+  })
+
+  test('模型名超长当场拒', async () => {
+    const { section, writes } = makeSection()
+    const failure = failureOf(await section.save!('model', 'm'.repeat(VOICE_MODEL_MAX + 1)))
+    expect(failure).toContain(String(VOICE_MODEL_MAX))
+    expect(writes).toEqual([])
+  })
+
+  test('语言只认三档，认不出的当场拒（不静默退回 auto）', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('language', 'zh')).toBeUndefined()
+    expect(await section.save!('language', 'auto')).toBeUndefined()
+    failureOf(await section.save!('language', 'ja'))
+    failureOf(await section.save!('language', ''))
+    expect(writes).toEqual([{ language: 'zh' }, { language: 'auto' }])
+  })
+})
+
+describe('save：单次上限', () => {
+  test('区间内的整数与数字字符串都收', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('maxSeconds', 30)).toBeUndefined()
+    expect(await section.save!('maxSeconds', '45')).toBeUndefined()
+    expect(writes).toEqual([{ maxSeconds: 30 }, { maxSeconds: 45 }])
+  })
+
+  test('越界与垃圾当场拒，不悄悄夹成边界值', async () => {
+    const { section, writes } = makeSection()
+    failureOf(await section.save!('maxSeconds', 1))
+    failureOf(await section.save!('maxSeconds', 99999))
+    failureOf(await section.save!('maxSeconds', 'abc'))
+    failureOf(await section.save!('maxSeconds', Number.NaN))
+    expect(writes).toEqual([])
+  })
+
+  test('小数四舍五入到整秒', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('maxSeconds', 30.6)).toBeUndefined()
+    expect(writes).toEqual([{ maxSeconds: 31 }])
+  })
+})
+
+describe('save：认不出的键', () => {
+  test('返回一句原因，不写任何东西', async () => {
+    const { section, writes } = makeSection()
+    const failure = failureOf(await section.save!('nope', 'x'))
+    expect(failure).toContain('nope')
+    expect(writes).toEqual([])
+  })
+})

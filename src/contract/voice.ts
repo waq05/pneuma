@@ -47,14 +47,23 @@ export interface VoiceTranscribeView {
 /**
  * 语音输入这一片界面投影（`surfaces.voice`）。
  *
- * 界面要靠它决定两件事：麦克风钮**画不画**（没配 `voice:` 段就不画，而不是画出来点了才报错）、
- * 录到多久自动停（`maxSeconds`）。两者都是宿主知道、页面猜不出来的。
+ * 界面要靠它决定三件事：麦克风钮**画不画**（没配 `voice:` 段就不画，而不是画出来点了才报错）、
+ * 录到多久自动停（`maxSeconds`）、录的时候用哪个麦克风（`device`）。三者都是宿主知道、
+ * 页面猜不出来的。
  */
 export interface VoiceSurface {
   /** `config.yaml` 里有 `voice:` 段（且模型名非空）。 */
   configured: boolean
   /** 单次录音上限（秒）：到点自动停止并照常识别。 */
   maxSeconds: number
+  /**
+   * 设置里选中的麦克风设备名（`MediaDeviceInfo.label`）；空串 = 系统默认输入。
+   *
+   * 为什么给名字而不是 `deviceId`：deviceId 由浏览器按 origin 派生，而界面服务的端口每次
+   * 启动都不同，origin 一变 deviceId 就失效；设备名跨 origin 稳定。页面拿到名字后自己
+   * 枚举、自己匹配出 deviceId（匹配不到就回落系统默认）。
+   */
+  device: string
 }
 
 declare module './snapshot.js' {

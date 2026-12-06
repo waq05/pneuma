@@ -26,12 +26,13 @@ import { readConfig } from '@pneuma/runtime/core/config.js'
 import { buildWavHeader } from '@pneuma/runtime/core/voice.js'
 import type { VoiceSurface, VoiceTranscribeInput, VoiceTranscribeView } from '@pneuma/runtime/contract.js'
 import type { VoiceService } from '@pneuma/runtime/services/types.js'
-import { DEFAULT_VOICE_CONFIG, isVoiceConfigured, readVoiceConfig } from './config.js'
+import { DEFAULT_VOICE_CONFIG, isVoiceConfigured, resolveVoiceConfig } from './config.js'
 import { VoiceEngineError, transcribeAudio, voiceFailure } from './engine.js'
+import { createVoiceSection } from './settings.js'
 
 export const voicePlugin: Plugin.Object = {
   name: 'voice',
-  inject: ['surfaces'],
+  inject: ['surfaces', 'settings'],
   provide: 'voice',
   apply(ctx, config) {
     /** 正在跑的转写：requestId → 取消控制器。同一时刻可以有多条（分屏的两个输入框）。 */
@@ -58,9 +59,9 @@ export const voicePlugin: Plugin.Object = {
 
     const service: VoiceService = {
       async transcribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView> {
-        const settings = readVoiceConfig(config)
+        const settings = resolveVoiceConfig(config)
         if (!isVoiceConfigured(settings)) {
-          throw voiceFailure('unconfigured', '设置 → 语音识别里还没有填转写模型')
+          throw voiceFailure('unconfigured', '设置 → 语音输入里还没有填转写模型')
         }
         const endpoint = resolveEndpoint(settings.provider)
 
@@ -128,20 +129,35 @@ export const voicePlugin: Plugin.Object = {
 
     ctx.provide('voice', service)
     /**
-     * 界面那一片：麦克风钮画不画、录到多久自动停。
+     * 界面那一片：麦克风钮画不画、录到多久自动停、录的时候用哪个麦克风。
      *
-     * 每次取帧现读配置：用户在 config.yaml 里改完，下一帧界面就跟着变，不用重启宿主。
+     * 每次取帧现读配置：用户在设置页或 `config.yaml` 里改完，下一帧界面就跟着变，不用重启宿主。
      */
     ctx.effect(
       () =>
         ctx.surfaces.register('voice', (): VoiceSurface => {
-          const settings = readVoiceConfig(config)
+          const settings = resolveVoiceConfig(config)
           return {
             configured: isVoiceConfigured(settings),
             maxSeconds: settings.maxSeconds || DEFAULT_VOICE_CONFIG.maxSeconds,
+            device: settings.device,
           }
         }),
       'voice: surfaces.register',
+    )
+    /**
+     * 设置分区（order 15，紧挨 OCR 的 13）：麦克风、模型、语言、单次上限。
+     *
+     * `inSettings: true` = 这一页进桌面端设置页。不传的话它只挂在插件中心那张卡上——
+     * 用户按「设置 → 语音输入」找不到页面（上一版就是这样，报错文案指了个空）。
+     */
+    ctx.effect(
+      () =>
+        ctx.settings.registerSection(
+          createVoiceSection({ getConfig: () => resolveVoiceConfig(config) }),
+          { inSettings: true },
+        ),
+      'voice: settings.registerSection',
     )
     // 插件卸载时把在跑的请求都收掉：宿主退出不该留一个悬着的 fetch。
     ctx.effect(

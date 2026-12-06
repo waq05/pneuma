@@ -1,0 +1,22 @@
+{
+  "section.title": "语音输入",
+  "section.subtitle": "麦克风在这里选，识别用你配好的端点",
+  "field.device.label": "麦克风",
+  "field.device.auto": "系统默认",
+  "field.device.help": "换一个输入设备试试。设备列表由页面现枚举，第一次要先允许访问麦克风。",
+  "field.model.label": "转写模型",
+  "field.model.placeholder": "whisper-1",
+  "field.model.help": "端点那侧的模型名。端点与密钥沿用你聊天在用的那份配置。",
+  "field.language.label": "识别语言",
+  "field.language.help": "中文与英文之外的语言选「跟随界面语言」即可。",
+  "option.language.auto": "跟随界面语言",
+  "option.language.zh": "中文",
+  "option.language.en": "英文",
+  "field.maxSeconds.label": "单次录音上限（秒）",
+  "field.maxSeconds.help": "到点自动停止并照常识别，不报错。",
+  "save.modelEmpty": "转写模型不能为空",
+  "save.modelTooLong": "模型名太长（上限 {max} 字）",
+  "save.badLanguage": "识别语言只认「跟随界面语言 / 中文 / 英文」",
+  "save.badMaxSeconds": "秒数得是 5 到 600 之间的整数",
+  "save.unknownKey": "认不出这个设置项：{key}"
+}
