@@ -195,6 +195,32 @@ function voiceFaultText(code: string): string {
   }
 }
 
+/** 系统设置里与麦克风有关的那一页（原生桥 `openOsSettings` 的两个枚举值）。 */
+type VoiceSettingsTarget = 'sound' | 'privacy-microphone'
+
+/**
+ * 这条失败该把用户送去哪个系统设置页。
+ *
+ * 分工照着 ZCode 的规格（`docs/chat/composer-voice-input.md` 的失败表）：
+ *   - 没有设备 / 打不开：声音输入页（换设备、看有没有被别的程序独占）；
+ *   - 没权限 / 收到全零采样：麦克风隐私页（Windows 那两个开关就在这里）。
+ *
+ * `silent` 归到隐私页是有讲究的：整段采样全为 0 十有八九是系统没放行，而不是麦克风坏了。
+ * 其余失败（网络、密钥、端点）与设备无关，不给按钮——把人送去系统设置只会更糊涂。
+ */
+function voiceSettingsTarget(code: string): VoiceSettingsTarget | null {
+  switch (code) {
+    case 'device_missing':
+    case 'device_busy':
+      return 'sound'
+    case 'permission_denied':
+    case 'silent':
+      return 'privacy-microphone'
+    default:
+      return null
+  }
+}
+
 function ComposerBox(): ReactNode {
   const channel = useHostChannel()
   const turnState = useHostSelector(readTurnState)
@@ -739,6 +765,11 @@ function ComposerBox(): ReactNode {
   /** 插入之后要把光标放回哪里：受控 textarea 写入后光标会跳到末尾，靠它拉回来。 */
   const pendingCaretRef = useRef<number | null>(null)
   const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 「上次选的麦克风不在」这类中性告知：与错误分开，免得用户以为录音坏了。 */
+  const [voiceHint, setVoiceHint] = useState('')
+  const voiceHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 这条错误能不能一键跳去系统设置（`null` = 与设备无关，不给按钮）。 */
+  const [voiceFaultTarget, setVoiceFaultTarget] = useState<VoiceSettingsTarget | null>(null)
   const voiceAvailable = voice?.configured === true
 
   const clearVoiceTimer = (): void => {
@@ -747,6 +778,36 @@ function ComposerBox(): ReactNode {
       voiceTimerRef.current = null
     }
   }
+
+  /**
+   * 显示一句中性告知，8 秒后自己消失。
+   *
+   * 为什么不用 `setFault`：那句红字是「出错了」，而「你选的麦克风不在线、我用了系统默认」
+   * 是一次正常回落——红色会把人引去修一个没坏的东西。空串 = 立刻收起。
+   */
+  const showVoiceHint = (hint: string): void => {
+    if (voiceHintTimerRef.current !== null) {
+      clearTimeout(voiceHintTimerRef.current)
+      voiceHintTimerRef.current = null
+    }
+    setVoiceHint(hint)
+    if (hint === '') return
+    voiceHintTimerRef.current = setTimeout(() => {
+      setVoiceHint('')
+      voiceHintTimerRef.current = null
+    }, 8000)
+  }
+
+  // 组件卸载时收掉提示定时器（录音上限那个由 stopVoice/cancelVoice 各自收）。
+  useEffect(
+    () => () => {
+      if (voiceHintTimerRef.current !== null) {
+        clearTimeout(voiceHintTimerRef.current)
+        voiceHintTimerRef.current = null
+      }
+    },
+    [],
+  )
 
   /** 结束录音并转写：点停止、开始打字、到时长上限三条路都走这里。 */
   const stopVoice = async (): Promise<void> => {
@@ -762,6 +823,7 @@ function ComposerBox(): ReactNode {
       const failure = classifyCapture(stats)
       if (failure !== null) {
         setFault(voiceFaultText(failure))
+        setVoiceFaultTarget(voiceSettingsTarget(failure))
         return
       }
       const audioRef = await uploadPcm(pcm)
@@ -783,8 +845,7 @@ function ComposerBox(): ReactNode {
   }
 
   /** 放弃这次录音：不放结果、通知宿主撤掉可能在跑的转写。 */
-  const cancelVoice = (): void => {
-    const capture = voiceCaptureRef.current
+  const cancelVoice = (): void => {    const capture = voiceCaptureRef.current
     voiceCaptureRef.current = null
     clearVoiceTimer()
     capture?.abort()
@@ -795,8 +856,31 @@ function ComposerBox(): ReactNode {
     setVoiceState('idle')
   }
 
+  /**
+   * 打开系统设置里与麦克风有关的那一页。
+   *
+   * 只有桌面窗口有原生桥；浏览器页签与手机页上没有，这时退成一句「去系统设置里手动开」，
+   * 不摆一颗按下去只会报错的按钮。桥报「这个平台没有对应页」（Linux）同样如实说。
+   */
+  const openVoiceSettings = (): void => {
+    const target = voiceFaultTarget
+    if (target === null) return
+    const native = getHostNative()
+    if (!native.available) {
+      setFault(t('voice.settingsNoBridge'))
+      return
+    }
+    void native
+      .invoke<boolean>('openOsSettings', [target])
+      .then((opened) => {
+        if (!opened) setFault(t('voice.settingsNoPage'))
+      })
+      .catch(() => undefined)
+  }
+
   const startVoice = async (): Promise<void> => {
     setFault(null)
+    setVoiceFaultTarget(null)
     const attempt = crypto.randomUUID()
     voiceAttemptRef.current = attempt
     voiceCaretRef.current = area.current?.selectionStart ?? text.length
@@ -808,19 +892,26 @@ function ComposerBox(): ReactNode {
           // 录音中设备被拔掉：按「正常结束」收尾，让宿主去说「没识别到」。
           void stopVoice()
         },
+        // 设置里选的麦克风；空串 = 系统默认。名字找不到时 startVoiceCapture 会回落。
+        voice?.device ?? '',
       )
       // 等权限的这段时间里用户可能已经按了 Esc：那个 attempt 已经不是当前的了。
       if (voiceAttemptRef.current !== attempt) {
         capture.abort()
         return
       }
+      showVoiceHint(
+        capture.fellBack ? t('voice.fallbackDevice', { device: voice?.device ?? '' }) : '',
+      )
       voiceCaptureRef.current = capture
       voiceTimerRef.current = setTimeout(() => {
         void stopVoice()
       }, voice?.maxSeconds === undefined ? 120_000 : voice.maxSeconds * 1000)
     } catch (error) {
       const name = error instanceof DOMException ? error.name : 'UnknownError'
-      setFault(voiceFaultText(classifyGetUserMediaError(name)))
+      const code = classifyGetUserMediaError(name)
+      setFault(voiceFaultText(code))
+      setVoiceFaultTarget(voiceSettingsTarget(code))
       voiceAttemptRef.current = ''
       setVoiceState('idle')
     }
@@ -1388,7 +1479,17 @@ function ComposerBox(): ReactNode {
       </div>
 
       {inputHint === null ? null : <div className="shell-composer-hint">{inputHint}</div>}
-      {fault === null ? null : <div className="shell-composer-fault">{fault}</div>}
+      {fault === null ? null : (
+        <div className="shell-composer-fault">
+          <span>{fault}</span>
+          {voiceFaultTarget === null ? null : (
+            <button type="button" className="shell-composer-link" onClick={openVoiceSettings}>
+              {t('voice.openSettings')}
+            </button>
+          )}
+        </div>
+      )}
+      {voiceHint === '' ? null : <div className="shell-composer-hint">{voiceHint}</div>}
 
       {/* 贴图放大：自己 portal 到 body，点遮罩或 Esc 关。 */}
       {zoom === null ? null : (

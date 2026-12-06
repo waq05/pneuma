@@ -483,5 +483,18 @@
   "settings.usage.trend.empty": "这段时间没有请求",
   "settings.usage.weekday.fri": "五",
   "settings.usage.weekday.mon": "一",
-  "settings.usage.weekday.wed": "三"
+  "settings.usage.weekday.wed": "三",
+  "voice.allow": "允许并列出设备",
+  "voice.device.auto": "系统默认",
+  "voice.device.gone": "{device}（不在线）",
+  "voice.needPermission": "还没允许访问麦克风，设备名列不出来",
+  "voice.test": "试一下",
+  "voice.testBusy": "打不开：麦克风被占用",
+  "voice.testFailed": "试音失败：{message}",
+  "voice.testMissing": "打不开：找不到这个设备",
+  "voice.testOk": "试音通过，峰值 {db} dBFS",
+  "voice.testPermission": "打不开：没有麦克风权限",
+  "voice.testQuiet": "能打开，但几乎没有声音（峰值 {db} dBFS）",
+  "voice.testing": "正在试音…",
+  "voice.unsupported": "这个环境没有麦克风接口（需要 https 或桌面窗口）"
 }

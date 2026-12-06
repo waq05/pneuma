@@ -90,6 +90,7 @@ import { ModelsGroup } from './models'
 import { UsageGroup } from './usage'
 import { ArchiveGroup } from './archive'
 import { PairModal, type PairRegenerateResult } from './pair-modal'
+import { VoiceDeviceRow } from './voice-device'
 // 基元从平台种子（`@dsc/ui-primitives`）取：与壳内部同一份实现，不再内联（E6）。
 import {
   COMPLETION_SOUND_VARIANTS,
@@ -1018,6 +1019,24 @@ function GenericFields({
       )
     }
     if (field.type === 'select') {
+      /**
+       * 语音输入的麦克风那一行：选项只能由页面现枚举（宿主在 Node 里看不到设备），
+       * 所以这一行交给 `VoiceDeviceRow` 画下拉 + 允许按钮 + 试一下。
+       */
+      if (section.id === 'voice' && field.key === 'device') {
+        return (
+          <VoiceDeviceRow
+            key={field.key}
+            label={field.label}
+            {...(field.help === undefined ? {} : { help: field.help })}
+            value={String(values[field.key] ?? '')}
+            onPick={(device) => {
+              commit(field.key, device)
+            }}
+            onNote={setNote}
+          />
+        )
+      }
       const current = String(values[field.key] ?? '')
       const listed = current === '' || field.options.some((option) => option.value === current)
       // 派生值（如权限预设的 `custom`）：宿主给了显示名，说明它是「拼出来的状态」而不是

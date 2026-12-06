@@ -95,6 +95,31 @@ export interface VoiceCapture {
   stop(): Promise<{ pcm: Uint8Array; stats: VoiceCaptureStats }>
   /** 立刻释放设备，不再等尾块（取消 / 组件卸载）。 */
   abort(): void
+  /**
+   * true = 设置里选的设备没找到，这次用了系统默认。
+   *
+   * 为什么要这个标记：设备被拔掉、换了 USB 口、改了名字都会落到这一支。静默回落会让用户
+   * 以为「我明明选了那个麦克风」，却听到一个完全不同的输入在录。
+   */
+  fellBack: boolean
+}
+
+/**
+ * 按设备名找输入设备。
+ *
+ * 配置里存的是 `MediaDeviceInfo.label`（名字），而 `getUserMedia` 只认 `deviceId`；
+ * 名字找不到时返回 undefined，由调用方决定「回落默认」还是报错。
+ *
+ * @param label - 设备名（已 trim）
+ */
+async function findInputByLabel(label: string): Promise<MediaDeviceInfo | undefined> {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    return devices.find((device) => device.kind === 'audioinput' && device.label.trim() === label)
+  } catch {
+    // 枚举失败（权限被撤、老浏览器）不该让录音整体失败：当没找到，走系统默认。
+    return undefined
+  }
 }
 
 /**
@@ -102,15 +127,24 @@ export interface VoiceCapture {
  *
  * @param onLevel - 每个 100ms 块的峰值（满量程 1），给波形用
  * @param onEnded - 录音中设备被拔掉（音轨 ended）
+ * @param deviceLabel - 设置里选的设备名；空串 = 系统默认。名字找不到时回落默认
  * @throws `getUserMedia` 的 DOMException 原样抛出，由调用方按 name 分类
  */
 export async function startVoiceCapture(
   onLevel: (peak: number) => void,
   onEnded: () => void,
+  deviceLabel = '',
 ): Promise<VoiceCapture> {
+  const target = deviceLabel === '' ? undefined : await findInputByLabel(deviceLabel)
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    audio: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      ...(target === undefined ? {} : { deviceId: { exact: target.deviceId } }),
+    },
   })
+  const fellBack = deviceLabel !== '' && target === undefined
   const context = new AudioContext({ sampleRate: SAMPLE_RATE })
   let released = false
   /** 全部 PCM 块（按到达顺序）。录音通常几秒，几 MB 内存，比边录边传简单得多。 */
@@ -188,6 +222,7 @@ export async function startVoiceCapture(
       }
     },
     abort: release,
+    fellBack,
   }
 }
 

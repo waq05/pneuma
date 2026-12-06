@@ -483,5 +483,18 @@
   "settings.usage.trend.empty": "No requests in this period",
   "settings.usage.weekday.fri": "F",
   "settings.usage.weekday.mon": "M",
-  "settings.usage.weekday.wed": "W"
+  "settings.usage.weekday.wed": "W",
+  "voice.allow": "Allow and list devices",
+  "voice.device.auto": "System default",
+  "voice.device.gone": "{device} (not connected)",
+  "voice.needPermission": "Microphone access is not allowed yet, so device names cannot be listed",
+  "voice.test": "Test it",
+  "voice.testBusy": "Cannot open: the microphone is in use",
+  "voice.testFailed": "Test failed: {message}",
+  "voice.testMissing": "Cannot open: that device was not found",
+  "voice.testOk": "Test passed, peak {db} dBFS",
+  "voice.testPermission": "Cannot open: no microphone permission",
+  "voice.testQuiet": "It opens, but almost no sound (peak {db} dBFS)",
+  "voice.testing": "Testing…",
+  "voice.unsupported": "This environment has no microphone API (https or the desktop window is required)"
 }

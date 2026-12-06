@@ -113,7 +113,7 @@ export function readCwdMissing(snapshot: HostSnapshot | null): boolean {
 }
 
 /**
- * 语音输入那一片（`surfaces.voice`）：麦克风钮画不画、录到多久自动停。
+ * 语音输入那一片（`surfaces.voice`）：麦克风钮画不画、录到多久自动停、用哪个麦克风。
  *
  * 缺席（插件停用 / 老宿主）返回 undefined，界面按「语音不可用」处理。
  */
@@ -124,15 +124,21 @@ export function readVoice(snapshot: HostSnapshot | null): VoiceSurface | undefin
   if (typeof value !== 'object' || value === null) return undefined
   const configured = (value as { configured?: unknown }).configured
   const maxSeconds = (value as { maxSeconds?: unknown }).maxSeconds
+  const device = (value as { device?: unknown }).device
   if (typeof configured !== 'boolean' || typeof maxSeconds !== 'number') return undefined
-  return { configured, maxSeconds }
+  // 老宿主没有 device：按空串处理（= 系统默认），不因为缺一个字段就让整片消失。
+  return { configured, maxSeconds, device: typeof device === 'string' ? device : '' }
 }
 
-/** 相等判断：两个字段都没变就不重画。 */
+/** 相等判断：三个字段都没变就不重画。 */
 export function sameVoice(left: VoiceSurface | undefined, right: VoiceSurface | undefined): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined) return false
-  return left.configured === right.configured && left.maxSeconds === right.maxSeconds
+  return (
+    left.configured === right.configured &&
+    left.maxSeconds === right.maxSeconds &&
+    left.device === right.device
+  )
 }
 
 /**

@@ -289,6 +289,33 @@
   padding: 0 4px;
 }
 
+/*
+ * 中性告知行：与 fault 同一位置、同一字号，但用次要文字色——它说的是「我替你换了一个」
+ * 或者「这事还能继续」，不是「出错了」。写成红色会让人跑去修一个没坏的东西。
+ * 用它的两处：输入区自己的提示（`inputHint`）、语音选择回落（「上次选的麦克风不在」）。
+ */
+.shell-composer-hint {
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+  margin-top: 4px;
+  padding: 0 4px;
+}
+
+/* 错误行里的行内动作（语音打不开麦克风时的「打开系统设置」）：跟正文同字号，只是一颗链接。 */
+.shell-composer-link {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsc-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.shell-composer-link:hover {
+  text-decoration: underline;
+}
+
 /* 自检卡片（runtime 插件）：证明「这些数字真的来自宿主帧」，本身不是产品界面。 */
 .shell-runtime {
   background: var(--dsc-bg-card);
