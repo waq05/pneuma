@@ -17,6 +17,7 @@
 export * from './contract/mode.js'
 export * from './contract/task.js'
 export * from './contract/transcript.js'
+export * from './contract/viz.js'
 export * from './contract/usage.js'
 export * from './contract/runtime.js'
 export * from './contract/approval.js'
