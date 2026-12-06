@@ -43,7 +43,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | **A 结构化图表卡** | 正文 `viz` 围栏里的 JSON，或 `presentation.result` 上一张 `card: 'viz'` 的数据 | React 自绘 SVG，悬停出读数 | Web / 桌面 / 手机（同一份 ui-shell 产物） | 已落地 |
 | **B mermaid 围栏** | ```` ```mermaid ```` 代码块 | Web 端懒加载 mermaid 渲 SVG；TUI 走 ASCII 子集 | 同上 + TUI | Web 端已落地，TUI 见 §6 |
-| **C 可交互 HTML 卡** | 一个自包含的单文件 HTML | 会话内 `iframe sandbox` 渲染，可放大到 dock | 同上（独立路由，不走 srcdoc） | 待做 |
+| **C HTML 卡** | 正文 `html-viz` 围栏里的单文件 HTML | Blob URL + 空 sandbox iframe，静态渲染 | 同上 | 已落地（**脚本不执行**，原因见 §4.1） |
 
 排序的理由：A 不需要沙箱、不引依赖，先把表格与对比吃掉；B 覆盖流程与结构图，模型最熟；
 C 表达力无上限但安全面最大，放最后，默认关。
@@ -123,20 +123,41 @@ C 表达力无上限但安全面最大，放最后，默认关。
 | 阶段 | 风险 | 防线 |
 | --- | --- | --- |
 | A / B | 数据过大拖垮渲染 | 契约上限 + 截断（§3.3） |
-| C | 模型写的 HTML 偷主文档 | `iframe sandbox="allow-scripts"`，**不给 `allow-same-origin`** |
-| C | 外联偷数据 | 独立路由自带严格 CSP：`default-src 'none'`，只放行 `style-src 'unsafe-inline'` 与 `img-src data:` |
-| C | 内容冒充整页 | 壳文档 CSP 只加 `frame-src 'self'`，且只指向 `/api/viz/**` 这一个路由 |
+| C | 模型写的 HTML 偷主文档 | `iframe sandbox=""`（空值 = 最严：脚本、表单、弹窗、同源权全关） |
+| C | 脚本执行 | 子文档 CSP `script-src 'none'` + 空 sandbox，两道一起关 |
+| C | 外联偷数据 | 子文档 CSP `connect-src 'none'`；`img-src` 只留 `data:` / `blob:` |
+| C | 内容冒充整页 | 壳文档 CSP 只加 `frame-src 'self' blob:`；iframe 里没有同源权 |
 | C | 用户文件被当代码执行 | 只渲染**本会话生成**的 HTML；预览页签里的 `.html` 继续走高亮（`ui-preview/ui/ui.tsx:446`） |
 | C | 主窗口被导航走 | 桌面主进程的 `will-navigate` / `setWindowOpenHandler` 已经拦整页导航（`desktop/electron/main/index.ts:1432-1445`） |
 
+### 4.1 为什么这一版 HTML 卡不执行脚本
+
+实测结论：**`srcdoc`、`blob:`、`data:` 三种子文档都会继承父页面的 CSP**。壳的文档 CSP 是
+`script-src 'self'`，于是三种方式下子文档的内联脚本全部不执行（连 `script-src 'unsafe-inline'`
+的文档 CSP 也救不回来——父策略更严）。
+
+要真执行脚本，只有一条路：**让子文档走一个真实 URL，由响应头给它自己的 CSP**（codex 的
+verifier 壳就是 `file://` 独立页面）。这需要：
+
+1. 本机服务（`src/core/ui-server.ts`）加一个 `/api/viz/<id>` 路由（POST 存、GET 取）；
+2. 远程服务（`src/packages/remote/routes.ts`）加同款路由（手机端鉴权模型不同）；
+3. 两套鉴权与大小/生命周期上限各写一遍。
+
+这三件事不在本批范围，所以本批交付的是**静态渲染**：CSS、内联 SVG、`<details>`、`:hover`
+这些声明式交互可用，命令式脚本不可用。真交互列入下一批。
+
 ## 5 提示词怎么写
 
-只教「什么时候画」和「交什么数据」，不教渲染细节（渲染器可换）：
+落在 `src/packages/viz/`（只注册一段系统提示词，默认开、可停用）。只教「什么时候画」和
+「交什么数据」，不教渲染细节（渲染器可换）：
 
 1. 对比、精确映射用表格（GFM 已有，不必用卡片）；
 2. 趋势、占比用 `chart`；流程、分支用 `flow`，或直接写 mermaid 围栏；
 3. 数据点超过上限时自己挑重点，别期待界面替你做减法；
-4. 只有需要滑块、筛选这类真交互时才用 HTML 卡（阶段 C，默认关）。
+4. 要精美排版或声明式交互（折叠、悬停、CSS 动画）才用 `html-viz` 围栏；**里面写脚本不会执行**。
+
+提示词里的上限数字（系列 8 / 点 240 / 节点 60 / 边 120）与 `viz-model.ts` 的 `VIZ_MAX_*`
+是两份，改一处要同批改另一处。
 
 ## 6 TUI 计划（本批次不做）
 
@@ -154,7 +175,7 @@ TUI 侧的目标只有一件事：**终端里也能把流程图看成字符画**
 
 | 改动面 | 命令 |
 | --- | --- |
-| 契约与解析 | `pnpm run typecheck` + `pnpm exec vitest run src/packages/ui-transcript/ui/tool-card/viz-model.spec.ts` |
+| 契约与解析 | `pnpm run typecheck` + `pnpm exec vitest run src/packages/ui-primitives/ui/viz-model.spec.ts` |
 | 界面 | `pnpm run check:ui` + `pnpm run test:ui` |
 | 插件包（阶段 2 起） | `pnpm run check:plugin` |
 | TUI（阶段 T） | `pnpm run test:tui` |
@@ -163,5 +184,7 @@ TUI 侧的目标只有一件事：**终端里也能把流程图看成字符画**
 
 - **不新增 `TranscriptEntry` kind**：presentation 槽已经能落盘、重放、缝回。
 - **不打开任意 HTML 文件**：只渲染本会话生成的内容；用户文件继续按代码/图片预览。
-- **不在会话里用 `srcdoc`**：父文档 CSP 会继承、手机端 CSP 又不同，一套代码三端行为不一致。
+- **不用 `srcdoc` 装 HTML 卡**：三种内联方式都继承父 CSP（§4.1），而且手机端与桌面端的父
+  CSP 将来若分叉，行为会不一致；Blob + 空 sandbox 的行为三端一样。
+- **不给 HTML 卡放行脚本**（本批）：要放行就得先有独立路由，见 §4.1。
 - **不给可视化卡加编辑能力**：模型改一次数据，卡片重画一张；窗口内不做表单回写。

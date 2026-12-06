@@ -5629,6 +5629,92 @@ body.resizing iframe {
   color: var(--dsc-text-secondary);
 }
 
+/* ── 可交互视图（html-viz 围栏）：iframe 关进沙箱，卡片只负责框住它 ── */
+.md-code-block--htmlviz {
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.md-htmlviz {
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: var(--dsc-r-block);
+  background: var(--dsc-fill-quaternary);
+  overflow: hidden;
+}
+
+.md-htmlviz-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 3px 8px 3px 12px;
+  border-bottom: 1px solid var(--dsc-stroke-4);
+}
+
+.md-htmlviz-title {
+  font-size: var(--dsc-fs-body);
+  font-weight: 500;
+  color: var(--dsc-text-primary);
+}
+
+.md-htmlviz-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-htmlviz-toggle {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--dsc-r-control);
+  background: transparent;
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-caption);
+  cursor: pointer;
+}
+
+.md-htmlviz-toggle:hover:not(:disabled) {
+  background: var(--dsc-row-hover-bg);
+  color: var(--dsc-text-secondary);
+}
+
+.md-htmlviz-toggle[aria-pressed='true'] {
+  color: var(--dsc-text-primary);
+}
+
+.md-htmlviz-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 子文档自带背景；这里只兜一个浅色底，避免模型页面透明时透出卡片的灰。 */
+.md-htmlviz-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+
+.md-htmlviz-note {
+  margin: 0;
+  padding: 8px 12px 0;
+  font-size: var(--dsc-fs-caption);
+  color: var(--dsc-text-quaternary);
+}
+
+.md-htmlviz-source {
+  margin: 0;
+  padding: 8px 12px 10px;
+  overflow-x: auto;
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-caption);
+  line-height: 1.5;
+  color: var(--dsc-text-secondary);
+  border-top: 1px solid var(--dsc-stroke-4);
+}
+
 /* markdown 预览：版式规则与会话流 .entry-text .markdown 共用（见上方并列选择器），
    这里只管预览容器的滚动与留白 */
 .file-md {

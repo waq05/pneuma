@@ -34,6 +34,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type Options } fro
 import remarkGfm from 'remark-gfm'
 import { createT } from '@dsc/ui-core'
 import { highlightToLines, type HighlightedCodeLine } from './highlight'
+import { HtmlBlock } from './html-block'
 import { IconCheck, IconCopy, IconWrapLines } from './icons'
 import { MermaidView } from './mermaid-view'
 import { joinPath } from './paths'
@@ -528,6 +529,15 @@ function MarkdownCode({ className, children, node }: {
     return (
       <div className="md-code-block md-code-block--viz" data-line-start={line === undefined ? undefined : String(line)}>
         <VizBlock key={offset === undefined ? undefined : 'viz:' + String(offset)} json={raw} />
+      </div>
+    )
+  }
+  // html-viz 围栏：模型写的单文件 HTML 关进沙箱跑起来（见 html-block.tsx 文件头）。
+  // 只认这个专用名字——```html 仍然只是代码。
+  if (lang === 'html-viz') {
+    return (
+      <div className="md-code-block md-code-block--htmlviz" data-line-start={line === undefined ? undefined : String(line)}>
+        <HtmlBlock key={offset === undefined ? undefined : 'html-viz:' + String(offset)} code={raw} />
       </div>
     )
   }

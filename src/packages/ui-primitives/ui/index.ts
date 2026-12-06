@@ -63,6 +63,10 @@ export * from './file-type-classify'
 export * from './file-type-icon'
 export * from './file-icons'
 export * from './highlight'
+// html-viz 围栏：模型写的单文件 HTML 关进沙箱跑起来（Blob URL + sandbox iframe）。
+export * from './html-block'
+// 子文档包装与 CSP（零依赖纯函数，探针直接载入它跑真代码）。
+export * from './html-doc'
 export * from './hover-delay'
 // 浮层锚定（CSS 锚点定位 + 不支持时的回退判定）：`Select` 与「文件已更改」的悬停卡共用。
 export * from './anchored'
