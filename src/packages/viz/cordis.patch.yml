@@ -1,0 +1,4 @@
+# 可视化指引
+- insert:
+    - id: viz
+      name: '@pneuma/viz'

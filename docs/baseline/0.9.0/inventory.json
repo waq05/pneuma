@@ -731,6 +731,15 @@
       "bundle": null
     },
     {
+      "file": "viz",
+      "name": "可视化指引",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "voice",
       "name": "语音输入",
       "enabled": true,
@@ -940,6 +949,12 @@
       "id": "usage",
       "title": "用量统计",
       "order": 25,
+      "builtin": true
+    },
+    {
+      "id": "voice",
+      "title": "语音输入",
+      "order": 15,
       "builtin": true
     },
     {
