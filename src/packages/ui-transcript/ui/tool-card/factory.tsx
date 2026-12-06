@@ -36,6 +36,8 @@ import {
 } from '@dsc/ui'
 // 路径/时刻/工具摘要口径从平台种子（`@dsc/ui-primitives`）取：与壳内部同一份实现，不再内联（E6）。
 import { TOOL_STATUS_TEXT, formatDuration, matchTool, prettyJson, toolArgFields, toolSummary, toolVerb, type ToolMatch } from '@dsc/ui-primitives'
+// 可视化卡：解析与视图都在平台层（正文里的 ```viz 围栏用的是同一份）。
+import { VizCard, vizCardOf, type VizCardView } from '@dsc/ui-primitives'
 import { useFoldState } from '../fold-hook'
 import { BashBody, bashCommandOf } from './bash-view'
 import { absPathOf } from './file-path'
@@ -385,6 +387,14 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
   const mediaDetected = variant === 'chat' && (mediaCall !== null || mediaResult !== null)
   const readImageCard = readImageDetected && (desktopShell || !mediaDetected)
   const mediaCard = mediaDetected && (!desktopShell || !readImageDetected)
+  /**
+   * 可视化卡：宿主把数据交在 `presentation.result`（`card: 'viz'`）。
+   *
+   * 为什么只在对话页认领：轨迹页的职责是取证——它要看到的是原始参数与结果原文，
+   * 一张画好的图反而挡在中间（媒体卡同一条规矩，见 mediaDetected）。
+   */
+  const vizOutcome = useMemo(() => vizCardOf(call.presentation), [call.presentation])
+  const vizCard: VizCardView | null = variant === 'chat' && vizOutcome.state === 'ok' ? vizOutcome.value : null
   const searchResult = useMemo(
     () => (searchCard && searchCall !== null ? searchResultOf(searchCall.kind, call.resultText) : null),
     [searchCard, searchCall, call.resultText],
@@ -650,6 +660,11 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
                体积不在结果文本里，去反解散文只会画错图（见 `media-model.ts` 的文件头）。
                轨迹页不走这一支（见上面 isTerminalCall 的注释与各卡的判据）。 */
             <MediaBody call={call} result={mediaResult} />
+          ) : vizCard !== null ? (
+            /* 可视化（对话页）：数据在 `presentation.result`，图由 `VizCard` 画（与正文里的
+               ```viz 围栏同一份视图）。卡片数据不合格时不认领，回落通用卡——参数与结果原文
+               还在，读者至少能看到「这个工具收到了什么」。 */
+            <VizCard view={vizCard} />
           ) : variant === 'trace' ? (
             /* 轨迹页看的是**原始参数与原始结果**（它的职责是取证，不是速读）：这一支
                与改造前逐字一致——标签 + prettyJson + 结果原文。别把对话页那张

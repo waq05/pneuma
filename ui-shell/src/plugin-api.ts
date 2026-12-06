@@ -579,6 +579,7 @@ export type {
   UsageModelView,
   UsageStatsView,
   UserFileAttachment,
+  VizCardView,
   VoiceSurface,
   VoiceTranscribeInput,
   VoiceTranscribeView,

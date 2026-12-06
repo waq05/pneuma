@@ -37,6 +37,7 @@ import { highlightToLines, type HighlightedCodeLine } from './highlight'
 import { IconCheck, IconCopy, IconWrapLines } from './icons'
 import { MermaidView } from './mermaid-view'
 import { joinPath } from './paths'
+import { VizBlock } from './viz-block'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -519,6 +520,14 @@ function MarkdownCode({ className, children, node }: {
     return (
       <div className="md-code-block md-code-block--mermaid" data-line-start={line === undefined ? undefined : String(line)}>
         <MermaidView key={offset === undefined ? undefined : 'mermaid:' + String(offset)} code={raw} />
+      </div>
+    )
+  }
+  // viz 围栏：模型写的 JSON 在这里变成一张图表/流程图（见 viz-block.tsx 文件头）。
+  if (lang === 'viz') {
+    return (
+      <div className="md-code-block md-code-block--viz" data-line-start={line === undefined ? undefined : String(line)}>
+        <VizBlock key={offset === undefined ? undefined : 'viz:' + String(offset)} json={raw} />
       </div>
     )
   }

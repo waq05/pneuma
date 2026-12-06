@@ -95,3 +95,9 @@ export * from './tool-summary'
 // 更新弹窗（检查中 / 已最新 / 可更新 / 下载中 / 就绪 / 安装中 / 失败）：设置页「检查更新」与
 // 侧栏「更新」两个入口共用这一份，各自再抄一份的话进度与「稍后安装」迟早各写各的。
 export * from './update-dialog'
+// 可视化卡：`viz` 围栏与工具卡共用的解析（viz-model）、视图（viz-view）、围栏入口（viz-block）。
+export * from './viz-block'
+export * from './viz-model'
+export * from './viz-view'
+// 卡片视图的类型：工具卡要拿它收窄 `presentation.result`（值面在 viz-view，类型面在这里转出）。
+export type { VizCardView } from '../../../contract.js'

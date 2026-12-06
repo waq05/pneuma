@@ -1,20 +1,48 @@
 # 内容可视化：设计
 
-> 状态：**实施中**（2026-12-07）。阶段 A（结构化图表卡）契约与解析已落地；阶段 B（mermaid）、
-> 阶段 C（可交互 HTML 卡）与 TUI 按本文的批次推进。本文只写读代码读不出来的东西：为什么这么切、
-> 数据长什么样、安全边界在哪。
+> 状态：**实施中**（2026-12-07）。阶段 A（结构化图表卡：正文 `viz` 围栏 + 工具卡 `presentation`
+> 两种入口）与阶段 B（mermaid 围栏，Web/桌面/手机）已落地；TUI 侧只留计划（§6），阶段 C
+> （可交互 HTML 卡）待做。本文只写读代码读不出来的东西：为什么这么切、数据长什么样、
+> 安全边界在哪。
 
 ## 1 一句话
 
 让 numa 在讲解时能把结论画出来：模型交数据，界面画图；需要真交互时，模型写单文件 HTML，
 界面把它关进沙箱。
 
+## 1.1 怎么用（模型侧）
+
+正文里直接写一个 `viz` 围栏，图就出现在讲解中间：
+
+````markdown
+近四个月的成本按渠道拆开看：
+
+```viz
+{"kind":"chart","title":"月度成本（万元）","chart":{"type":"bar",
+ "series":[{"name":"直营","points":[{"label":"1月","value":12}]},
+           {"name":"代理","points":[{"label":"1月","value":8}]}]}}
+```
+````
+
+结构图用 `mermaid` 围栏（渲染器支持 flowchart / sequence / state / class / er 的子集）：
+
+````markdown
+```mermaid
+flowchart LR
+  A[提交] --> B{CI 通过?}
+  B -->|是| C[合并]
+```
+````
+
+工具侧（宿主插件）把同一份数据交给 `presentation.result.card = 'viz'` 时，工具卡里也会画
+同一张图（`ui-transcript/ui/tool-card/factory.tsx` 的 viz 分支，只在对话页认领）。
+
 ## 2 三条通路
 
 | 通路 | 模型给什么 | 界面怎么做 | 三端覆盖 | 状态 |
 | --- | --- | --- | --- | --- |
-| **A 结构化图表卡** | `presentation.result` 上一张 `card: 'viz'` 的数据（系列或流程） | React 自绘 SVG，悬停出读数 | Web / 桌面 / 手机（同一份 ui-shell 产物） | 契约已落地 |
-| **B mermaid 围栏** | ```` ```mermaid ```` 代码块 | Web 端懒加载 mermaid 渲 SVG；TUI 走 ASCII 子集 | 同上 + TUI | 待做 |
+| **A 结构化图表卡** | 正文 `viz` 围栏里的 JSON，或 `presentation.result` 上一张 `card: 'viz'` 的数据 | React 自绘 SVG，悬停出读数 | Web / 桌面 / 手机（同一份 ui-shell 产物） | 已落地 |
+| **B mermaid 围栏** | ```` ```mermaid ```` 代码块 | Web 端懒加载 mermaid 渲 SVG；TUI 走 ASCII 子集 | 同上 + TUI | Web 端已落地，TUI 见 §6 |
 | **C 可交互 HTML 卡** | 一个自包含的单文件 HTML | 会话内 `iframe sandbox` 渲染，可放大到 dock | 同上（独立路由，不走 srcdoc） | 待做 |
 
 排序的理由：A 不需要沙箱、不引依赖，先把表格与对比吃掉；B 覆盖流程与结构图，模型最熟；
@@ -22,11 +50,22 @@ C 表达力无上限但安全面最大，放最后，默认关。
 
 ## 3 数据契约
 
-### 3.1 为什么走 `presentation` 槽
+### 3.1 两个入口，一份数据
 
-新增一种 `TranscriptEntry` kind 要同时改三处：adapter 的条目折叠、会话日志重放、界面的
-`switch (entry.kind)`（`src/packages/ui-transcript/ui/render.tsx:472`）。而 `presentation` 槽的
-「落盘 / 刷新重放 / 按 callId 缝回工具卡」三件事已经跑通（先例 `web-search` 与 `media-gen`）。
+**正文围栏**（模型讲故事时画图）与**工具卡**（插件取完数展示）走同一份解析与视图：
+
+- 解析：`ui-primitives/ui/viz-model.ts` 的 `vizCardOfValue`（围栏直接给卡片体）与
+  `vizCardOf`（拆 `presentation.result` 那层包装）；
+- 视图：`ui-primitives/ui/viz-view.tsx` 的 `VizCard`；
+- 围栏入口：`ui-primitives/ui/viz-block.tsx`（停顿 250ms 解析，坏 JSON 铺原文）。
+
+为什么围栏是主入口：讲解时模型写的是一段话加一张图；如果非要先调一次工具再说话，会话里会
+多一张「画图」工具卡，读者得跨两条消息才能把图和结论对上。围栏里的 JSON 跟着正文落盘，
+刷新、重放、翻历史都在。
+
+为什么不新增 `TranscriptEntry` kind：新增要同时改 adapter 折叠、会话日志重放、界面
+`switch (entry.kind)`（`ui-transcript/ui/render.tsx:472`）；而 `presentation` 槽的「落盘 /
+刷新重放 / 按 callId 缝回工具卡」三件事已经跑通（先例 `web-search` 与 `media-gen`）。
 所以可视化**只加卡片词汇，不加条目种类**。
 
 ### 3.2 卡片形状

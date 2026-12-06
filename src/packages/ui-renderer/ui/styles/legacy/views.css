@@ -5412,6 +5412,223 @@ body.resizing iframe {
   color: var(--dsc-text-secondary);
 }
 
+/* ── 可视化卡（viz 围栏与工具卡共用）：头部读数 + 图 + 说明 ──
+   与 mermaid 卡同一套骨架：外层透明（只留 data-line-start），卡片的框交给 `.md-viz`。 */
+.md-code-block--viz {
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.md-viz {
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: var(--dsc-r-block);
+  background: var(--dsc-fill-quaternary);
+  overflow: hidden;
+}
+
+.md-viz-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 3px 8px 3px 12px;
+  border-bottom: 1px solid var(--dsc-stroke-4);
+}
+
+.md-viz-title {
+  flex: none;
+  font-size: var(--dsc-fs-body);
+  font-weight: 500;
+  color: var(--dsc-text-primary);
+}
+
+/* 读数行占满中间：没读数时保持高度不跳（图与标题不会因鼠标进出而上下抖）。 */
+.md-viz-readout {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--dsc-fs-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsc-text-secondary);
+}
+
+.md-viz-toggle {
+  flex: none;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--dsc-r-control);
+  background: transparent;
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-caption);
+  cursor: pointer;
+}
+
+.md-viz-toggle:hover {
+  background: var(--dsc-row-hover-bg);
+  color: var(--dsc-text-secondary);
+}
+
+.md-viz-toggle[aria-pressed='true'] {
+  color: var(--dsc-text-primary);
+}
+
+.md-viz-body {
+  padding: 8px 10px 4px;
+}
+
+.md-viz-plot {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* SVG 内的文字与线：颜色全走主题 token，亮暗三套自动跟。 */
+.md-viz-grid {
+  stroke: var(--dsc-stroke-4);
+  stroke-width: 1;
+}
+
+.md-viz-tick {
+  fill: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.md-viz-bar {
+  /* 兜底色：内联的 `var(--dsc-accent)` 万一变量缺失会整条声明失效（SVG 默认填黑），
+     这里给同一个变量带一个具体色值兜底——正常环境下内联样式仍然优先。 */
+  fill: var(--dsc-accent, #5686fe);
+  opacity: 0.9;
+  transition: opacity 120ms ease;
+  cursor: default;
+}
+
+.md-viz-bar:hover,
+.md-viz-bar:focus-visible {
+  opacity: 1;
+}
+
+.md-viz-line {
+  fill: none;
+  stroke: var(--dsc-accent, #5686fe);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.md-viz-dot {
+  fill: var(--dsc-accent, #5686fe);
+  stroke: var(--dsc-fill-quaternary);
+  stroke-width: 1.2;
+  cursor: default;
+}
+
+.md-viz-donut-seg {
+  stroke: var(--dsc-accent, #5686fe);
+  transition: opacity 120ms ease;
+  cursor: default;
+}
+
+.md-viz-donut-seg:hover,
+.md-viz-donut-seg:focus-visible {
+  opacity: 0.82;
+}
+
+.md-viz-donut-total {
+  fill: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-title);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-viz-donut-sub {
+  fill: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.md-viz-legend-label {
+  fill: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.md-viz-legend-value {
+  fill: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 流程图：节点按角色描边，边是折线加箭头。 */
+.md-viz-node {
+  fill: var(--dsc-fill-tertiary);
+  stroke: var(--dsc-stroke-3);
+  stroke-width: 1;
+}
+
+.md-viz-node--start {
+  stroke: var(--dsc-green);
+}
+
+.md-viz-node--end {
+  stroke: var(--dsc-red);
+}
+
+.md-viz-node--decision {
+  stroke: var(--dsc-orange);
+}
+
+.md-viz-node-label {
+  fill: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.md-viz-edge {
+  fill: none;
+  stroke: var(--dsc-text-quaternary);
+  stroke-width: 1.3;
+}
+
+.md-viz-edge-label {
+  fill: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-label);
+}
+
+.md-viz-arrow {
+  fill: var(--dsc-text-quaternary);
+}
+
+/* 键盘焦点：SVG 的 outline 支持不稳，用一圈投影代替。 */
+.md-viz [tabindex]:focus-visible {
+  outline: none;
+  filter: drop-shadow(0 0 3px var(--dsc-accent));
+}
+
+.md-viz-caption {
+  margin: 0;
+  padding: 2px 12px 8px;
+  font-size: var(--dsc-fs-caption);
+  color: var(--dsc-text-secondary);
+}
+
+.md-viz-note {
+  margin: 0;
+  padding: 8px 12px 0;
+  font-size: var(--dsc-fs-caption);
+  color: var(--dsc-text-quaternary);
+}
+
+.md-viz-source {
+  margin: 0;
+  padding: 8px 12px 10px;
+  overflow-x: auto;
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-caption);
+  line-height: 1.5;
+  color: var(--dsc-text-secondary);
+}
+
 /* markdown 预览：版式规则与会话流 .entry-text .markdown 共用（见上方并列选择器），
    这里只管预览容器的滚动与留白 */
 .file-md {

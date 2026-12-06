@@ -28,7 +28,7 @@ import type {
   VizFlowNode,
   VizSeries,
   VizSeriesPoint,
-} from '../../../../contract.js'
+} from '../../../contract.js'
 
 /** 一张卡最多画几条系列（环形图只允许 1 条，见 {@link chartOutcome}）。 */
 export const VIZ_MAX_SERIES = 8
@@ -67,6 +67,21 @@ export function vizCardOf(presentation: unknown): VizCardOutcome {
   const card = presentation['result']
   if (!isRecord(card)) return { state: 'absent' }
   if (card['card'] !== 'viz') return { state: 'absent' }
+  return vizCardOfValue(card)
+}
+
+/**
+ * 直接校验一张卡片体（没有 `presentation.result` 那层包装）。
+ *
+ * 为什么单独开一个入口：正文里的 ```` ```viz ```` 围栏给的就是卡片体本身（`card: 'viz'`
+ * 是宿主写给人看的路由标签，正文里不必再包一层）。两条来源共用同一份校验，形状只认一处。
+ *
+ * @param card - 卡片体（外部输入：模型写的 JSON 或宿主的 presentation.result）
+ * @returns 三态之一
+ */
+export function vizCardOfValue(card: unknown): VizCardOutcome {
+  if (!isRecord(card)) return { state: 'invalid' }
+  if (card['card'] !== undefined && card['card'] !== 'viz') return { state: 'absent' }
   const kind = card['kind']
   if (kind !== 'chart' && kind !== 'flow') return { state: 'invalid' }
   const title = nullableText(card['title'])

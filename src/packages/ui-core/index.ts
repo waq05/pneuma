@@ -219,6 +219,8 @@ export type {
   UsageModelView,
   UsageStatsView,
   UserFileAttachment,
+  // 可视化卡（正文 viz 围栏与工具卡共用）：界面半要用它的类型收窄卡片数据。
+  VizCardView,
   VoiceSurface,
   VoiceTranscribeInput,
   VoiceTranscribeView,
