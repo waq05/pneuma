@@ -54,6 +54,8 @@ import { isUiBundleRequest, isUiComboRequest, resolveUiResourceRequest, type UiB
 import { checkUiRequestTrust, issueUiCookie, requestAuthority, timingSafeEqualText, verifyUiCookie } from './ui-trust.js'
 import { readCookie, sendJson, sendText } from './web-http.js'
 import { serveStatic } from './web-static.js'
+import { createVizRoute, VIZ_PATH } from './viz-route.js'
+import { createVizStore } from './viz-store.js'
 
 /** 会话 Cookie 名。 */
 export const UI_COOKIE = 'dsc_ui'
@@ -309,6 +311,8 @@ export async function createUiServer(options: UiServerOptions): Promise<UiServer
   const pluginsDir = options.pluginsDir ?? uiPluginsDir()
   const events = options.events ?? null
   const attachments = options.attachments ?? null
+  // 可视化文档库：交互式 HTML 卡的正文放这里，`/api/viz` 存取（见 viz-route.ts）。
+  const viz = createVizRoute(createVizStore())
   const log = options.log ?? ((line: string): void => { process.stderr.write(`${line}\n`) })
   const ttl = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS
 
@@ -400,6 +404,30 @@ export async function createUiServer(options: UiServerOptions): Promise<UiServer
     if (!verifyUiCookie(signingKey, authority, readCookie(req.headers.cookie, UI_COOKIE), Date.now())) {
       res.writeHead(401, { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8' })
       res.end(UNAUTHORIZED_HTML)
+      return
+    }
+
+    // 可视化文档：POST 存一份、GET 取回。取回时带**子文档自己的** CSP（允许内联脚本、
+    // 其余全关），所以交互能跑，而父页面的 `script-src 'self'` 不受影响。鉴权同上。
+    if (viz.matches(url.pathname)) {
+      if (url.pathname === VIZ_PATH) {
+        if (method !== 'POST') {
+          sendText(res, 405, '可视化文档只认 POST')
+          return
+        }
+        await viz.handlePost(req, res)
+        return
+      }
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendText(res, 405, '可视化文档只认 GET 与 HEAD')
+        return
+      }
+      const token = url.pathname.slice(VIZ_PATH.length + 1)
+      if (token.length === 0) {
+        sendText(res, 404, '缺少文档编号')
+        return
+      }
+      viz.handleGet(res, token, method)
       return
     }
 

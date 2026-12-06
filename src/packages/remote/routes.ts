@@ -17,6 +17,8 @@ import { isUiBundleRequest, resolveUiResourceRequest } from '@pneuma/runtime/cor
 import { injectBootScriptTag, UI_CONTENT_SECURITY_POLICY } from '@pneuma/runtime/core/ui-server.js'
 import { readCookie } from '@pneuma/runtime/core/web-http.js'
 import { serveStatic as serveAssets } from '@pneuma/runtime/core/web-static.js'
+import { createVizRoute, VIZ_PATH } from '@pneuma/runtime/core/viz-route.js'
+import { createVizStore } from '@pneuma/runtime/core/viz-store.js'
 import { bearerToken, hostHeaderAllowed, isRecord, readBody, readBodyBytes, sendJson } from './http.js'
 import { REMOTE_COOKIE, REMOTE_COOKIE_MAX_AGE_MS, type RemoteServerDeps } from './types.js'
 
@@ -135,6 +137,8 @@ export interface RouteContext {
  */
 export function createRequestHandler(ctx: RouteContext): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const { deps } = ctx
+  // 可视化文档库：与本机界面服务同一份实现（core/viz-store.ts），只是鉴权换成设备凭据。
+  const viz = createVizRoute(createVizStore())
 
   /** 从 Authorization 头或设备 Cookie 认设备；认不出给 null。 */
   const deviceOf = (req: IncomingMessage) => {
@@ -355,6 +359,29 @@ export function createRequestHandler(ctx: RouteContext): (req: IncomingMessage, 
           return
         }
         sendJson(res, 401, { ok: false, error: '设备凭据无效或已被吊销，请重新配对' })
+        return
+      }
+      // 可视化文档：POST 存、GET 取。取回时带**子文档自己的** CSP（允许内联脚本、
+      // 其余全关），交互式 HTML 卡因此在手机端也能跑。鉴权就是上面那道凭据闸。
+      if (viz.matches(url.pathname)) {
+        if (url.pathname === VIZ_PATH) {
+          if (req.method !== 'POST') {
+            sendJson(res, 405, { ok: false, error: '可视化文档只认 POST' })
+            return
+          }
+          await viz.handlePost(req, res)
+          return
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          sendJson(res, 405, { ok: false, error: '可视化文档只认 GET 与 HEAD' })
+          return
+        }
+        const token = url.pathname.slice(VIZ_PATH.length + 1)
+        if (token.length === 0) {
+          sendJson(res, 404, { ok: false, error: '缺少文档编号' })
+          return
+        }
+        viz.handleGet(res, token, req.method)
         return
       }
       // 数据通道（手机壳）：SSE 推帧 + POST 调方法。方法面是远程子集、实参过

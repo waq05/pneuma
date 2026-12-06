@@ -1,9 +1,9 @@
 # 内容可视化：设计
 
 > 状态：**实施中**（2026-12-07）。阶段 A（结构化图表卡：正文 `viz` 围栏 + 工具卡 `presentation`
-> 两种入口）、阶段 B（mermaid 围栏，Web/桌面/手机 + TUI 字符图）已落地；阶段 C 第一版
-> （静态 HTML 卡）已落地，可执行脚本的第二版见 §4.1。本文只写读代码读不出来的东西：
-> 为什么这么切、数据长什么样、安全边界在哪。
+> 两种入口）、阶段 B（mermaid 围栏，Web/桌面/手机 + TUI 字符图）、阶段 C（HTML 卡：静态渲染
+> 与独立地址可执行脚本两条路）都已落地。本文只写读代码读不出来的东西：为什么这么切、
+> 数据长什么样、安全边界在哪。
 
 ## 1 一句话
 
@@ -44,7 +44,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | **A 结构化图表卡** | 正文 `viz` 围栏里的 JSON，或 `presentation.result` 上一张 `card: 'viz'` 的数据 | React 自绘 SVG，悬停出读数 | Web / 桌面 / 手机（同一份 ui-shell 产物） | 已落地 |
 | **B mermaid 围栏** | ```` ```mermaid ```` 代码块 | Web 端懒加载 mermaid 渲 SVG；TUI 画字符图 | 同上 + TUI | 两端都已落地（TUI 见 §6） |
-| **C HTML 卡** | 正文 `html-viz` 围栏里的单文件 HTML | Blob URL + 空 sandbox iframe，静态渲染 | 同上 | 已落地（**脚本不执行**，原因见 §4.1） |
+| **C HTML 卡** | 正文 `html-viz` 围栏里的单文件 HTML | 存在 `/api/viz`，iframe 指独立地址（脚本可跑）；上传不可用时退回 Blob + 空 sandbox | 同上 | 已落地（两条路见 §4.1） |
 
 排序的理由：A 不需要沙箱、不引依赖，先把表格与对比吃掉；B 覆盖流程与结构图，模型最熟；
 C 表达力无上限但安全面最大，放最后，默认关。
@@ -124,28 +124,40 @@ C 表达力无上限但安全面最大，放最后，默认关。
 | 阶段 | 风险 | 防线 |
 | --- | --- | --- |
 | A / B | 数据过大拖垮渲染 | 契约上限 + 截断（§3.3） |
-| C | 模型写的 HTML 偷主文档 | `iframe sandbox=""`（空值 = 最严：脚本、表单、弹窗、同源权全关） |
-| C | 脚本执行 | 子文档 CSP `script-src 'none'` + 空 sandbox，两道一起关 |
-| C | 外联偷数据 | 子文档 CSP `connect-src 'none'`；`img-src` 只留 `data:` / `blob:` |
+| C | 模型写的 HTML 偷主文档 | `sandbox="allow-scripts"`（**不给** `allow-same-origin`）：文档落在不透明源里，读不到父页面的 DOM、Cookie、localStorage |
+| C | 脚本执行 | 两条路分开：交互模式的脚本**允许**跑，但只跑在独立地址上（子文档 CSP 由响应头给，见 §4.1）；上传不可用时退回静态模式，`script-src 'none'` + 空 sandbox 两道一起关 |
+| C | 外联偷数据 | 子文档 CSP `connect-src 'none'`；`img-src` 只留 `data:` / `blob:`；`form-action 'none'`；`script-src` 不给 `'self'`（外链脚本也加载不了） |
 | C | 内容冒充整页 | 壳文档 CSP 只加 `frame-src 'self' blob:`；iframe 里没有同源权 |
 | C | 用户文件被当代码执行 | 只渲染**本会话生成**的 HTML；预览页签里的 `.html` 继续走高亮（`ui-preview/ui/ui.tsx:446`） |
+| C | 文档常驻内存被人翻 | 存在进程内存里，30 分钟过期、最多 32 份、单份 256 KB；不落盘、不跨重启 |
 | C | 主窗口被导航走 | 桌面主进程的 `will-navigate` / `setWindowOpenHandler` 已经拦整页导航（`desktop/electron/main/index.ts:1432-1445`） |
 
-### 4.1 为什么这一版 HTML 卡不执行脚本
+### 4.1 可执行脚本怎么做到（独立地址 + 自己的 CSP）
 
 实测结论：**`srcdoc`、`blob:`、`data:` 三种子文档都会继承父页面的 CSP**。壳的文档 CSP 是
 `script-src 'self'`，于是三种方式下子文档的内联脚本全部不执行（连 `script-src 'unsafe-inline'`
-的文档 CSP 也救不回来——父策略更严）。
+的 meta 也救不回来——父策略更严）。
 
-要真执行脚本，只有一条路：**让子文档走一个真实 URL，由响应头给它自己的 CSP**（codex 的
-verifier 壳就是 `file://` 独立页面）。这需要：
+要真执行脚本只有一条路：**让子文档走一个真实 URL，由响应头给它自己的 CSP**。这一版的实现：
 
-1. 本机服务（`src/core/ui-server.ts`）加一个 `/api/viz/<id>` 路由（POST 存、GET 取）；
-2. 远程服务（`src/packages/remote/routes.ts`）加同款路由（手机端鉴权模型不同）；
-3. 两套鉴权与大小/生命周期上限各写一遍。
+1. `POST /api/viz` 把文档存进进程内存（`src/core/viz-store.ts`），回一个 `/api/viz/<token>`；
+2. `GET /api/viz/<token>` 原样返回 HTML，响应头写它自己的 CSP（`VIZ_DOCUMENT_CSP`）：
+   `script-src 'unsafe-inline'` + `connect-src 'none'` + `frame-src 'none'` + `form-action 'none'`
+   + `base-uri 'none'` + `img-src data: blob:`；
+3. iframe 用 `sandbox="allow-scripts"`（**不给** `allow-same-origin`），src 指向那个地址。
+   文档因此是不透明源：脚本能画图、能算，但读不到父页面、发不出请求、开不了弹窗。
 
-这三件事不在本批范围，所以本批交付的是**静态渲染**：CSS、内联 SVG、`<details>`、`:hover`
-这些声明式交互可用，命令式脚本不可用。真交互列入下一批。
+本机（`src/core/ui-server.ts`）与远程（`src/packages/remote/routes.ts`）各挂一层路由，
+共用同一份 `viz-route.ts`；鉴权各走各的（本机是会话 Cookie，手机是设备凭据）。
+
+浏览器实测（2026-12-07，真 Chrome，父页 CSP `script-src 'self'`、子文档响应头
+`script-src 'unsafe-inline'`）：父页自己的内联脚本显示 `BLOCKED`，子文档脚本显示
+`EXECUTED` 且 `fetch` 报 `blocked (TypeError)`——继承只发生在内联文档上，普通 HTTP 文档
+拿到的是它自己的策略。
+
+上传不可用时（旧宿主、离线、单机 TUI 环境没有这个服务）组件退回 Blob：
+`buildDocument(code)` 不带 `scripts` 选项，包出来的是 `script-src 'none'` 那份，
+配空 sandbox。两条路的差别只有「脚本能不能跑」，其余隔离一模一样。
 
 ## 5 提示词怎么写
 
@@ -155,7 +167,8 @@ verifier 壳就是 `file://` 独立页面）。这需要：
 1. 对比、精确映射用表格（GFM 已有，不必用卡片）；
 2. 趋势、占比用 `chart`；流程、分支用 `flow`，或直接写 mermaid 围栏；
 3. 数据点超过上限时自己挑重点，别期待界面替你做减法；
-4. 要精美排版或声明式交互（折叠、悬停、CSS 动画）才用 `html-viz` 围栏；**里面写脚本不会执行**。
+4. 要精美排版或真交互（按钮、状态、计算）才用 `html-viz` 围栏：脚本会跑，但跑在独立地址
+   里——连不了网、读不到本页数据，别写 `fetch` / `localStorage`，写了一定失败。
 
 提示词里的上限数字（系列 8 / 点 240 / 节点 60 / 边 120）与 `viz-model.ts` 的 `VIZ_MAX_*`
 是两份，改一处要同批改另一处。
@@ -183,14 +196,18 @@ verifier 壳就是 `file://` 独立页面）。这需要：
 | --- | --- |
 | 契约与解析 | `pnpm run typecheck` + `pnpm exec vitest run src/packages/ui-primitives/ui/viz-model.spec.ts` |
 | 界面 | `pnpm run check:ui` + `pnpm run test:ui` |
+| 内核（`/api/viz` 路由） | `pnpm run build` + `node scripts/check-core.mjs` + `pnpm exec vitest run src/core/viz-store.spec.ts src/core/viz-route.spec.ts` |
 | 插件包（阶段 2 起） | `pnpm run check:plugin` |
 | TUI（阶段 T） | `pnpm run test:tui` |
+| HTML 卡真交互 | 真浏览器打开父页，确认父页内联脚本被挡、子文档脚本执行、`fetch` 被挡（做法见 §4.1 末段） |
 
 ## 8 不做
 
 - **不新增 `TranscriptEntry` kind**：presentation 槽已经能落盘、重放、缝回。
 - **不打开任意 HTML 文件**：只渲染本会话生成的内容；用户文件继续按代码/图片预览。
 - **不用 `srcdoc` 装 HTML 卡**：三种内联方式都继承父 CSP（§4.1），而且手机端与桌面端的父
-  CSP 将来若分叉，行为会不一致；Blob + 空 sandbox 的行为三端一样。
-- **不给 HTML 卡放行脚本**（本批）：要放行就得先有独立路由，见 §4.1。
+  CSP 将来若分叉，行为会不一致；独立地址的三端行为一样。
+- **不给 `html-viz` 上的交互加回传通道**：脚本能画能算，但发不出请求，也不回写会话
+  （`connect-src 'none'` 是硬边界，不是可配置项）。
+- **不把 HTML 文档落盘**：内存里 30 分钟、最多 32 份；刷新页面重新生成即可。
 - **不给可视化卡加编辑能力**：模型改一次数据，卡片重画一张；窗口内不做表单回写。

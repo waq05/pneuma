@@ -2,15 +2,23 @@
  * `html-viz` 围栏的探针（阶段 C：HTML 卡）。
  *
  * 这件事的安全面比前两条大：内容来自模型，要嵌进主窗口。所以探针的重点不是「画得好不好」，
- * 而是「关得严不严」——三层隔离每一层都要钉住：
+ * 而是「关得严不严」——每一层都要钉住：
  *
  *   1. **只认专用围栏**：```html 仍然只是代码，别把任何 HTML 示例都跑起来；
- *   2. **子文档 CSP**：`html-doc.ts` 是零依赖纯函数，Node 直接载入跑真代码，逐条断言策略；
- *   3. **iframe sandbox**：空 sandbox（脚本/表单/弹窗/同源权全关）；
- *   4. **壳 CSP**：只放开 `frame-src blob:` 这一项（手机远控服的是同一份）。
+ *   2. **两套子文档策略**：静态版 `script-src 'none'`，交互版只把这一条换成 `'unsafe-inline'`，
+ *      其余一字不改；交互版还得与内核 `core/viz-store.ts` 的那份逐条相同（两处写法，一处口径）；
+ *   3. **iframe 两模式**：交互走独立地址 + `sandbox="allow-scripts"`（不给同源权），
+ *      上传不可用时退回 Blob + 空 sandbox（最严）；
+ *   4. **路由**：`/api/viz` 存取、响应头写 `nosniff` / `no-store` / 子文档 CSP；
+ *   5. **壳 CSP**：只放开 `frame-src 'self' blob:`（手机远控服同一份）；
+ *   6. **本地化**：九个键中英齐全、视图里不多不少。
  *
- * 为什么这一版不许脚本：srcdoc / blob: / data: 都继承父页面 CSP，父页面 `script-src 'self'`
- * 之下内联脚本一律不执行；要真交互得走独立路由（响应头带自己的策略），已写进设计文档。
+ * 为什么上一版不许脚本：srcdoc / blob: / data: 都会继承父页面 CSP（`script-src 'self'`），
+ * 内联脚本一律不执行。这一版改走独立地址，普通 HTTP 文档不继承父策略——已用真浏览器实测
+ * （父页自己的内联脚本 BLOCKED，子文档脚本 EXECUTED、fetch 被 connect-src 挡住）。
+ *
+ * 路由的运行时行为在 `src/core/viz-route.spec.ts`（真 http + 真 fetch）；这里是源码钉，
+ * 因为 `viz-route.ts` 有跨文件 import，Node 的类型擦除载不动它（`html-doc.ts` 零依赖才能直接载入）。
  *
  * 运行：node scripts/ui-htmlviz-test.mjs（`check:ui` 自动收录）
  *
@@ -26,6 +34,9 @@ const MARKDOWN = 'src/packages/ui-primitives/ui/markdown.tsx'
 const BLOCK = 'src/packages/ui-primitives/ui/html-block.tsx'
 const DOC = 'src/packages/ui-primitives/ui/html-doc.ts'
 const SERVER = 'src/core/ui-server.ts'
+const REMOTE = 'src/packages/remote/routes.ts'
+const VIZ_STORE = 'src/core/viz-store.ts'
+const VIZ_ROUTE = 'src/core/viz-route.ts'
 const PRIMITIVES_INDEX = 'src/packages/ui-primitives/ui/index.ts'
 const ZH = 'src/packages/ui-primitives/locale/ui.zh.json'
 const EN = 'src/packages/ui-primitives/locale/ui.en.json'
@@ -35,6 +46,9 @@ const en = JSON.parse(read(EN))
 const markdown = read(MARKDOWN)
 const block = read(BLOCK)
 const server = read(SERVER)
+const remote = read(REMOTE)
+const vizStore = read(VIZ_STORE)
+const vizRoute = read(VIZ_ROUTE)
 
 let passed = 0
 let failures = 0
@@ -52,6 +66,14 @@ const check = (name, condition, detail) => {
 
 /** 源码压成一行。 */
 const flat = (src) => src.replace(/\s+/g, ' ')
+
+/** CSP 拆成规则数组（去空、去 script-src）。 */
+const rulesOf = (csp) =>
+  csp
+    .split(';')
+    .map((rule) => rule.trim())
+    .filter((rule) => rule !== '' && !rule.startsWith('script-src'))
+    .sort()
 
 /** 一份源码里还剩多少汉字（剥掉注释与正则字面量之后）。 */
 const linesWithChinese = (rel) => {
@@ -81,26 +103,42 @@ console.log('[1] 分派：只认 html-viz，```html 仍是代码')
   check('markdown.tsx 引入了 HtmlBlock', /from '\.\/html-block'/.test(markdown))
   check('html-viz 分支包在 md-code-block--htmlviz 里', flat(markdown).includes('md-code-block md-code-block--htmlviz'))
   check('没有顺手把普通 html 围栏也接到 HtmlBlock（只认专用名）', !/lang === 'html'/.test(flat(markdown)))
-  check('平台出口转出了两件', /export \* from '\.\/html-block'/.test(read(PRIMITIVES_INDEX)) && /export \* from '\.\/html-doc'/.test(read(PRIMITIVES_INDEX)))
+  check(
+    '平台出口转出了两件',
+    /export \* from '\.\/html-block'/.test(read(PRIMITIVES_INDEX)) && /export \* from '\.\/html-doc'/.test(read(PRIMITIVES_INDEX)),
+  )
 }
 
-// ── [2] 子文档 CSP（真代码） ─────────────────────────────────────────────────
-console.log('[2] 子文档 CSP：默认全关，只留「画出来 + 跑起来」')
+// ── [2] 两套子文档 CSP（真代码） ─────────────────────────────────────────────
+console.log('[2] 子文档 CSP：静态全关，交互只开内联脚本')
 
 {
-  const { buildDocument, HTML_VIZ_DOC_CSP } = await import(new URL(`../${DOC}`, import.meta.url).href)
+  const { buildDocument, HTML_VIZ_DOC_CSP, HTML_VIZ_SCRIPT_CSP } = await import(
+    new URL(`../${DOC}`, import.meta.url).href
+  )
 
-  const rules = HTML_VIZ_DOC_CSP.split(';').map((rule) => rule.trim())
-  const has = (name, value) => rules.includes(`${name} ${value}`)
-  check("default-src 'none'", has('default-src', "'none'"))
-  check("connect-src 'none'（发不出请求）", has('connect-src', "'none'"))
-  check("frame-src 'none'（不能再嵌）", has('frame-src', "'none'"))
-  check("form-action 'none'（不能提交）", has('form-action', "'none'"))
-  check("base-uri 'none'", has('base-uri', "'none'"))
-  check("script-src 'none'（脚本一行都不跑）", has('script-src', "'none'"))
-  check('没有放开任何 unsafe-inline 脚本', !/script-src[^;]*unsafe-inline/.test(HTML_VIZ_DOC_CSP))
-  check("img-src 只放 data/blob", has('img-src', 'data: blob:'))
-  check('没有放开任何 https 源', !/https?:/i.test(HTML_VIZ_DOC_CSP))
+  const staticRules = HTML_VIZ_DOC_CSP.split(';').map((rule) => rule.trim())
+  const has = (rules, name, value) => rules.includes(`${name} ${value}`)
+  check("静态：default-src 'none'", has(staticRules, 'default-src', "'none'"))
+  check("静态：connect-src 'none'（发不出请求）", has(staticRules, 'connect-src', "'none'"))
+  check("静态：frame-src 'none'（不能再嵌）", has(staticRules, 'frame-src', "'none'"))
+  check("静态：form-action 'none'（不能提交）", has(staticRules, 'form-action', "'none'"))
+  check("静态：base-uri 'none'", has(staticRules, 'base-uri', "'none'"))
+  check("静态：script-src 'none'（脚本一行都不跑）", has(staticRules, 'script-src', "'none'"))
+  check("静态：img-src 只放 data/blob", has(staticRules, 'img-src', 'data: blob:'))
+  check('两版本：除 script-src 外逐条相同', rulesOf(HTML_VIZ_SCRIPT_CSP).join('|') === rulesOf(HTML_VIZ_DOC_CSP).join('|'))
+  check(
+    "交互：script-src 只放开 'unsafe-inline'（没给 'self'）",
+    /(^|;)\s*script-src 'unsafe-inline'(\s*;|$)/.test(HTML_VIZ_SCRIPT_CSP),
+    HTML_VIZ_SCRIPT_CSP,
+  )
+  check('交互：仍然连不了网（connect-src none）', HTML_VIZ_SCRIPT_CSP.includes("connect-src 'none'"))
+  check('两版本都没有放开任何 https 源', !/https?:/i.test(HTML_VIZ_DOC_CSP) && !/https?:/i.test(HTML_VIZ_SCRIPT_CSP))
+
+  const scripted = buildDocument('<div id="a">hi</div>', { scripts: true })
+  check("scripts:true 包出来的是交互策略", scripted.includes("script-src 'unsafe-inline'") && !scripted.includes("script-src 'none'"))
+  const plain = buildDocument('<div id="a">hi</div>')
+  check("默认包出来的是静态策略", plain.includes("script-src 'none'"))
 
   const full = buildDocument('<!doctype html><html><head><title>x</title></head><body>hi</body></html>')
   check('完整文档：CSP 插在已有 head 里', full.indexOf('Content-Security-Policy') < full.indexOf('<title>x</title>'))
@@ -114,39 +152,72 @@ console.log('[2] 子文档 CSP：默认全关，只留「画出来 + 跑起来�
   check('片段：壳里也有 CSP', fragment.includes('Content-Security-Policy'))
 }
 
-// ── [3] iframe 沙箱 ─────────────────────────────────────────────────────────
-console.log('[3] iframe 沙箱：空 sandbox（最严）')
+// ── [3] 内核与界面两份策略是同一张单子 ───────────────────────────────────────
+console.log('[3] 跨包一致：core/viz-store.ts 与 html-doc.ts 的策略逐条相同')
 
 {
-  // 判据只看 sandbox 属性的值：注释里写「不给 allow-same-origin」是解释，不是配置。
-  const sandbox = /sandbox="([^"]*)"/.exec(block)?.[1] ?? null
-  check('sandbox 是空串（脚本/表单/弹窗/同源权全关）', sandbox === '', sandbox)
-  check('没有 allow-scripts', !String(sandbox).includes('allow-scripts'))
-  check('没有 allow-same-origin', !String(sandbox).includes('allow-same-origin'))
-  check('没有 allow-popups / allow-top-navigation / allow-forms', !/allow-(popups|top-navigation|forms)/.test(String(sandbox)))
-  check('文档走 Blob，不发请求', /createObjectURL\(new Blob/.test(flat(block)))
-  check('Blob 用完回收', /revokeObjectURL/.test(flat(block)))
+  const { HTML_VIZ_SCRIPT_CSP } = await import(new URL(`../${DOC}`, import.meta.url).href)
+  const coreBlock = /export const VIZ_DOCUMENT_CSP = \[([\s\S]*?)\]\.join/.exec(vizStore)?.[1] ?? ''
+  const coreRules = [...coreBlock.matchAll(/"([^"]+)"/g)]
+    .map((hit) => hit[1].trim())
+    .filter((rule) => !rule.startsWith('script-src'))
+    .sort()
+  check('core 里提取到了策略规则', coreRules.length >= 8, coreRules)
+  check('内核策略与交互版界面的策略逐条相同', coreRules.join('|') === rulesOf(HTML_VIZ_SCRIPT_CSP).join('|'), {
+    core: coreRules,
+    ui: rulesOf(HTML_VIZ_SCRIPT_CSP),
+  })
+  check('路由取文档时用的是内核那份策略', vizRoute.includes("'content-security-policy': VIZ_DOCUMENT_CSP"))
 }
 
-// ── [4] 壳 CSP 与降级 ───────────────────────────────────────────────────────
-console.log('[4] 壳 CSP 只放开 blob:，超限与等待都有降级')
+// ── [4] iframe 两模式 ────────────────────────────────────────────────────────
+console.log('[4] iframe：交互允许脚本但不要同源权，兜底仍是最严沙箱')
 
 {
+  const flatBlock = flat(block)
+  // 判据只看代码：注释里写「不给 allow-same-origin」是解释，不是配置。
+  const codeOnly = block.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  check("sandbox 按模式切换（frame.live ? 'allow-scripts' : ''）", flatBlock.includes("sandbox={frame.live ? 'allow-scripts' : ''}"))
+  check('没有 allow-same-origin', !codeOnly.includes('allow-same-origin'))
+  check('没有 allow-popups / allow-top-navigation / allow-forms', !/allow-(popups|top-navigation|forms)/.test(codeOnly))
+  check('交互文档 POST 到 /api/viz', flatBlock.includes("VIZ_ENDPOINT = '/api/viz'"))
+  check('上传失败不抛，返回 null 走兜底', /async function uploadDocument[\s\S]*?catch \{[\s\S]*?return null/.test(flatBlock))
+  check('兜底仍走 Blob', /createObjectURL\(new Blob/.test(flatBlock))
+  check('Blob 用完回收', /revokeObjectURL/.test(flatBlock))
+}
+
+// ── [5] 路由与两台服务器 ─────────────────────────────────────────────────────
+console.log('[5] 路由：/api/viz 存取，两台服务器各接一层')
+
+{
+  check("路由前缀是 /api/viz", /export const VIZ_PATH = '\/api\/viz'/.test(vizRoute))
+  check('POST 读 JSON 外壳并回 {ok, url}', vizRoute.includes('url: `${VIZ_PATH}/${token}`'))
+  check('取回时写子文档 CSP 与 nosniff', vizRoute.includes("'content-security-policy': VIZ_DOCUMENT_CSP") && vizRoute.includes("'x-content-type-options': 'nosniff'"))
+  check('取回时禁缓存、禁 Referer', vizRoute.includes("'cache-control': 'no-store'") && vizRoute.includes("'referrer-policy': 'no-referrer'"))
+  check('本机服务挂了这条路由', server.includes('createVizRoute(createVizStore())') && server.includes('viz.matches(url.pathname)'))
+  check('手机服务挂了同一条', remote.includes('createVizRoute(createVizStore())') && remote.includes('viz.matches(url.pathname)'))
   check("壳 CSP 有 frame-src 'self' blob:", /"frame-src 'self' blob:"/.test(server))
   check('壳 CSP 的 script-src 仍是 self（没给主窗口开内联口子）', /"script-src 'self'"/.test(server))
+}
+
+// ── [6] 降级与体积 ───────────────────────────────────────────────────────────
+console.log('[6] 降级：超限铺源码，等待有提示')
+
+{
   check('体积上限是 256 KB', /MAX_FRAGMENT_CHARS = 256 \* 1024/.test(flat(block)))
   check('超限铺源码 + 一句说明', block.includes('md-htmlviz-source') && block.includes("t('primitives.htmlViz.tooLarge'"))
   check('等待时铺源码', block.includes("t('primitives.htmlViz.pending')"))
   check('流式有停顿（不追着半截文档跑）', block.includes('SETTLE_MS'))
 }
 
-// ── [5] 本地化 ───────────────────────────────────────────────────────────────
-console.log('[5] 本地化：七个键中英齐全')
+// ── [7] 本地化 ───────────────────────────────────────────────────────────────
+console.log('[7] 本地化：九个键中英齐全')
 
 {
   const KEYS = [
     'primitives.htmlViz.title',
     'primitives.htmlViz.staticHint',
+    'primitives.htmlViz.liveHint',
     'primitives.htmlViz.pending',
     'primitives.htmlViz.showSource',
     'primitives.htmlViz.hideSource',
@@ -162,7 +233,7 @@ console.log('[5] 本地化：七个键中英齐全')
   check('英文值里没有汉字', cjkInEn.length === 0, cjkInEn)
 
   const used = [...usedKeysOf(BLOCK)].filter((key) => key.startsWith('primitives.htmlViz'))
-  check('视图用到的键正好是这八个（不多不少）', used.length === KEYS.length && KEYS.every((key) => used.includes(key)), used)
+  check('视图用到的键正好是这九个（不多不少）', used.length === KEYS.length && KEYS.every((key) => used.includes(key)), used)
 
   const hits = linesWithChinese(BLOCK)
   check('html-block.tsx 里没有硬编码中文（注释除外）', hits.length === 0, hits.slice(0, 3).join(' / '))

@@ -18,6 +18,7 @@
   "primitives.viz.node": "Node",
   "primitives.htmlViz.title": "HTML card",
   "primitives.htmlViz.staticHint": "Static render: scripts do not run; CSS and declarative interactions such as details work",
+  "primitives.htmlViz.liveHint": "Scripts run on their own address: no access to this page and no network",
   "primitives.htmlViz.pending": "Preparing the view…",
   "primitives.htmlViz.showSource": "View source",
   "primitives.htmlViz.hideSource": "Hide source",

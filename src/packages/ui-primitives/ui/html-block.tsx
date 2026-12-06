@@ -1,24 +1,24 @@
 /**
- * 正文里的 ```` ```html-viz ```` 围栏：模型写的单文件 HTML 关进沙箱**静态**渲染。
+ * 正文里的 ```` ```html-viz ```` 围栏：模型写的单文件 HTML 关进沙箱渲染。
  *
  * 为什么只认 `html-viz`、不认 `html`：会话里贴一段 HTML 代码是常事，把它自动跑起来等于
  * 「看一眼示例 = 执行一次脚本」。只认这个专用围栏名，模型想让人看的时候才写它。
  *
- * 隔离做法（三层）：
+ * ## 两条路，先试交互再退静态
  *
- *   1. **Blob URL**：文档在内存里拼好再交给 iframe，不发请求、不落盘、不占附件仓库；
- *   2. **`sandbox=""`**：脚本、表单、弹窗、同源权全关——最严的那一档。能交互的只剩
- *      HTML/CSS 自带的声明式行为（`<details>`、`:hover`、CSS 动画）；
- *   3. **文档自己的 CSP**（`buildDocument` 写进 `<head>`）：`script-src 'none'`、
- *      `connect-src 'none'`、`img-src` 只留 data/blob、`form-action` / `base-uri` /
- *      `frame-src` 全关。
+ * 1. **交互**：把文档 POST 到 `/api/viz`，拿回一个真实地址 `/api/viz/<token>`，iframe 用它。
+ *    普通 HTTP 文档的 CSP 由响应头决定、不继承父页面，所以模型写的内联脚本能跑。
+ *    iframe 用 `sandbox="allow-scripts"`——**不给** `allow-same-origin`，文档因此落在不透明源里：
+ *    拿不到父页面的 DOM、Cookie、localStorage；文档自己的 CSP 再挡住全部对外通道
+ *    （`connect-src 'none'`、`img-src data: blob:`、`form-action 'none'`）。
+ * 2. **静态**：上传不可用时退回 Blob URL + `sandbox=""`。此时文档走的是被父 CSP 覆盖的那条
+ *    路，脚本本来也跑不起来，能用的只是 CSS / `<details>` / `:hover` 这些声明式交互。
  *
- * 为什么这一版不允许脚本：srcdoc / blob: / data: 三种子文档都会**继承父页面 CSP**
- * （父页面是 `script-src 'self'`，实测三种方式下内联脚本全部不执行）；要真交互就得让
- * 子文档走独立路由、由响应头给它自己的策略，那要动本机与远程两套服务端鉴权，留到下一批。
- * 当前边界写清楚：**声明式交互可用，命令式脚本不可用**。
+ * 为什么不再用 `srcdoc`：`srcdoc` / `blob:` / `data:` 三种子文档都继承父页面 CSP
+ * （父页面是 `script-src 'self'`），内联脚本一律不执行——这是上一版的实测结论，也是本版
+ * 改走独立路由的原因。
  *
- * 壳文档那边只需要 `frame-src 'self' blob:`（`core/ui-server.ts` 的
+ * 壳文档那边要允许 `frame-src 'self' blob:`（`core/ui-server.ts` 的
  * `UI_CONTENT_SECURITY_POLICY`），手机远控服的是同一份策略。
  *
  * 体积上限：256 KB（原文，不是编码后）。超了不渲染，把源码铺出来——一段 2 MB 的页面
@@ -45,10 +45,38 @@ const SETTLE_MS = 350
 const FRAME_HEIGHT = 420
 const FRAME_HEIGHT_EXPANDED = 760
 
+/** 交互文档的存取地址（与 `core/viz-route.ts` 的 `VIZ_PATH` 一致）。 */
+const VIZ_ENDPOINT = '/api/viz'
+
+/** iframe 的来源：`live` 表示走了独立地址、允许脚本；`static` 表示 Blob 兜底。 */
+interface Frame {
+  url: string
+  live: boolean
+}
+
 /**
- * 子文档的包装与 CSP 在 `html-doc.ts`（零依赖纯函数，探针直接载入它跑真代码）。
- * 这里只负责生命周期、体积上限与界面。
+ * 把文档交给宿主换一个真实地址；用不了（离线、旧宿主、TUI 之外没有服务）就返回 null。
+ *
+ * 不抛异常：这条路失败是**正常分支**，调用方据此退回 Blob 静态渲染。
  */
+async function uploadDocument(code: string): Promise<string | null> {
+  if (typeof fetch !== 'function') return null
+  try {
+    const response = await fetch(VIZ_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ html: buildDocument(code, { scripts: true }) }),
+    })
+    if (!response.ok) return null
+    const payload: unknown = await response.json()
+    if (typeof payload !== 'object' || payload === null) return null
+    const record = payload as Record<string, unknown>
+    if (record['ok'] !== true || typeof record['url'] !== 'string') return null
+    return record['url']
+  } catch {
+    return null
+  }
+}
 
 /**
  * 一个 `html-viz` 围栏。
@@ -59,7 +87,7 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
   const [settled, setSettled] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
-  const [url, setUrl] = useState<string | null>(null)
+  const [frame, setFrame] = useState<Frame | null>(null)
   const tooLarge = code.length > MAX_FRAGMENT_CHARS
 
   // 停顿后再渲染：流式中的半截文档每 30ms 变一次，跑起来会闪、还会报一堆脚本错。
@@ -72,22 +100,40 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
     }
   }, [code, tooLarge])
 
-  // Blob 生命周期跟着这份文档走：换内容就建新的，卸载就回收（不回收等于一直占着内存）。
+  // 定稿后先试交互地址，失败再建 Blob。两条路都在清理函数里回收。
   useEffect(() => {
-    if (!settled || tooLarge || typeof URL.createObjectURL !== 'function') return
-    const next = URL.createObjectURL(new Blob([buildDocument(code)], { type: 'text/html' }))
-    setUrl(next)
+    if (!settled || tooLarge) return
+    let cancelled = false
+    let blobUrl: string | null = null
+
+    void (async () => {
+      const liveUrl = await uploadDocument(code)
+      if (cancelled) return
+      if (liveUrl !== null) {
+        setFrame({ url: liveUrl, live: true })
+        return
+      }
+      if (typeof URL.createObjectURL !== 'function') {
+        setFrame(null)
+        return
+      }
+      blobUrl = URL.createObjectURL(new Blob([buildDocument(code)], { type: 'text/html' }))
+      setFrame({ url: blobUrl, live: false })
+    })()
+
     return () => {
-      URL.revokeObjectURL(next)
+      cancelled = true
+      if (blobUrl !== null) URL.revokeObjectURL(blobUrl)
     }
   }, [code, settled, tooLarge])
 
-  const sourceVisible = showSource || tooLarge || url === null
+  const sourceVisible = showSource || tooLarge || frame === null
+  const hint = frame?.live === true ? t('primitives.htmlViz.liveHint') : t('primitives.htmlViz.staticHint')
 
   return (
     <div className="md-htmlviz">
       <div className="md-htmlviz-head">
-        <span className="md-htmlviz-title" title={t('primitives.htmlViz.staticHint')}>
+        <span className="md-htmlviz-title" title={hint}>
           {t('primitives.htmlViz.title')}
         </span>
         <span className="md-htmlviz-acts">
@@ -96,7 +142,7 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
             className="md-htmlviz-toggle"
             aria-pressed={expanded}
             onClick={() => setExpanded((on) => !on)}
-            disabled={url === null}
+            disabled={frame === null}
           >
             {expanded ? t('primitives.htmlViz.collapse') : t('primitives.htmlViz.expand')}
           </button>
@@ -112,16 +158,15 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
       </div>
       {tooLarge ? (
         <p className="md-htmlviz-note">{t('primitives.htmlViz.tooLarge', { max: MAX_FRAGMENT_CHARS / 1024 })}</p>
-      ) : url === null ? (
+      ) : frame === null ? (
         <p className="md-htmlviz-note">{t('primitives.htmlViz.pending')}</p>
       ) : (
         <iframe
           className="md-htmlviz-frame"
           title={t('primitives.htmlViz.title')}
-          // 空 sandbox = 最严：脚本、表单、弹窗、同源权全关。能交互的只剩 HTML/CSS
-          // 自带的声明式行为（details、:hover、CSS 动画）——这正是本批交付的边界。
-          sandbox=""
-          src={url}
+          // 交互模式只放开脚本；静态模式（Blob 兜底）沿用最严的空 sandbox。
+          sandbox={frame.live ? 'allow-scripts' : ''}
+          src={frame.url}
           style={{ height: expanded ? FRAME_HEIGHT_EXPANDED : FRAME_HEIGHT }}
         />
       )}

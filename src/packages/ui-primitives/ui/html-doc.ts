@@ -4,17 +4,19 @@
  * 单独成一个零依赖模块（不 import React、不碰 DOM），是为了让探针能用 Node 的类型擦除
  * 直接载入这份真代码，而不是在探针里复刻一套字符串处理。
  *
+ * 两种策略，由调用方按「有没有独立地址」二选一（见 `html-block.tsx`）：
+ *
+ * - **静态**（`HTML_VIZ_DOC_CSP`，脚本关）：走 Blob URL 时用。Blob 子文档会继承父页面
+ *   的 CSP，本来也跑不了脚本，这份 meta 是明确写死的边界。
+ * - **交互**（`HTML_VIZ_SCRIPT_CSP`，放行内联脚本）：文档从 `/api/viz/<token>` 取回时用，
+ *   那边的响应头会给同一份策略；这里再写一遍 meta 是双保险（浏览器取两份策略的交集，
+ *   内容相同所以不冲突）。
+ *
  * @module dsc-ui-shell/ui-primitives/html-doc
  */
 
 /**
- * 子文档自己的 CSP。
- *
- * 为什么 `script-src 'none'`（而不是放行内联脚本）：壳的文档 CSP 是 `script-src 'self'`，
- * 而 srcdoc / blob: / data: 三种子文档都会**继承父页面的 CSP**（实测：三种方式下内联脚本
- * 全部不执行）。放在响应头里的独立路由才能有自己的一份策略——那要动两套服务端鉴权，
- * 不在本批范围。所以这一版只做**静态渲染**：脚本一行都不许跑，CSS、内联 SVG、
- * `<details>`、`:hover` 这些声明式交互照常可用。
+ * 静态模式的子文档 CSP：脚本一行都不许跑。
  *
  * 其余各项与 codex 的 viewer 壳同一套动机（`inline_visualization/viewer.rs` 的 `FRAME_CSP`）：
  * 内容来自模型，默认什么都不许，只放开「画出来」必需的样式与内联图。
@@ -23,16 +25,37 @@ export const HTML_VIZ_DOC_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'"
 
 /**
+ * 交互模式的子文档 CSP：只把 `script-src` 从 `'none'` 换成 `'unsafe-inline'`，其余不变。
+ *
+ * 「脚本能跑」因此只换来「画和算」的能力，换不来任何对外通道：`connect-src 'none'`
+ * 挡住 fetch/XHR/WebSocket，`img-src data: blob:` 挡住用图片外联，`form-action 'none'`
+ * 挡住表单外发，`script-src` 没给 `'self'` 所以 `<script src>` 也加载不了。
+ *
+ * ⚠ 与 `src/core/viz-store.ts` 的 `VIZ_DOCUMENT_CSP` 是同一份策略的两处写法（一个是浏览器包、
+ * 一个是 Node 内核，不能互相 import）。改一处要同批改另一处；探针里有一条字符串比对兜着。
+ */
+export const HTML_VIZ_SCRIPT_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'"
+
+/** 包壳选项。 */
+export interface BuildDocumentOptions {
+  /** 是否放行内联脚本（交互模式）。默认 `false`。 */
+  scripts?: boolean
+}
+
+/**
  * 把模型写的片段包成一份完整文档，并把 CSP 写进 `<head>`。
  *
  * 三种输入：完整文档（有 `<head>` 或 `<html>`）、片段（只有 body 内容）。前两种就地插 meta，
  * 第三种套一个最小壳。已有 CSP 的文档不动它的内容——浏览器会取两份策略的交集，只会更严。
  *
  * @param fragment - 模型写的 HTML 原文
- * @returns 可直接塞进 Blob 的完整文档
+ * @param options - 是否放行内联脚本
+ * @returns 完整文档
  */
-export function buildDocument(fragment: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_VIZ_DOC_CSP}">`
+export function buildDocument(fragment: string, options: BuildDocumentOptions = {}): string {
+  const csp = options.scripts === true ? HTML_VIZ_SCRIPT_CSP : HTML_VIZ_DOC_CSP
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`
   const head = /<head(\s[^>]*)?>/i.exec(fragment)
   if (head !== null) {
     return `${fragment.slice(0, head.index)}<head${head[1] ?? ''}>${meta}${fragment.slice(head.index + head[0].length)}`
