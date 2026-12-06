@@ -108,6 +108,7 @@
     "docx-preview": "^0.4.1",
     "fast-check": "^4.10.2",
     "jsdom": "^26.1.0",
+    "mermaid": "^12.4.1",
     "papaparse": "^5.7.0",
     "pdfjs-dist": "^6.3.289",
     "qrcode": "^1.5.4",

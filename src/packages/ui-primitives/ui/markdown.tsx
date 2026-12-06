@@ -35,6 +35,7 @@ import remarkGfm from 'remark-gfm'
 import { createT } from '@dsc/ui-core'
 import { highlightToLines, type HighlightedCodeLine } from './highlight'
 import { IconCheck, IconCopy, IconWrapLines } from './icons'
+import { MermaidView } from './mermaid-view'
 import { joinPath } from './paths'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
@@ -511,13 +512,23 @@ function MarkdownCode({ className, children, node }: {
   // 同一个 CodeBlock 实例（连同已经算好的高亮），而不是按位置重建。
   const offset = node?.position?.start?.offset
   const line = node?.position?.start?.line
+  const lang = match[1] as string
+  // mermaid 走自己的视图：它画的是 SVG 而不是上色文本（见 mermaid-view.tsx 文件头）。
+  // 外层容器仍保留 data-line-start，让「文件改动」的标色照常命中这一块。
+  if (lang === 'mermaid') {
+    return (
+      <div className="md-code-block md-code-block--mermaid" data-line-start={line === undefined ? undefined : String(line)}>
+        <MermaidView key={offset === undefined ? undefined : 'mermaid:' + String(offset)} code={raw} />
+      </div>
+    )
+  }
   return (
     // 外层 div 只为挂源行号（「改动」快照命中时整块标色）；代码块自身的 DOM 骨架不动。
     <div className="md-code-block" data-line-start={line === undefined ? undefined : String(line)}>
       <CodeBlock
         key={offset === undefined ? undefined : 'code:' + String(offset)}
         code={raw}
-        lang={match[1] as string}
+        lang={lang}
         streaming={streaming}
       />
     </div>
