@@ -32,7 +32,7 @@ interface SummaryRow {
 
 /** 会话服务面（窄化；`sessions` 是 refresh() 填的缓存）。 */
 interface SessionSurface {
-  current(): { filePath: string }
+  current(): { filePath: string; appendUser(text: string): void }
   readonly sessions: SummaryRow[]
   refresh(): Promise<void>
   open(filePath?: string, cwd?: string): Promise<void>
@@ -100,5 +100,23 @@ describe('点新会话要看得见一行', () => {
     await session.open(undefined, workspace)
     await session.refresh()
     expect(session.sessions[0]?.cwd).toBe(workspace)
+  })
+
+  test('第一条消息刚发出、磁盘上还读不到的那一拍刷新，当前行不会消失（2026-12-07 报障）', async () => {
+    const workspace = createTempDir('dsc-unsaved-ws-')
+    await session.open(undefined, workspace)
+    const current = session.current().filePath
+
+    // 发出第一句：`Session.write()` 同步把 persisted 置真，写入流才异步打开文件
+    // （`src/core/session.ts:1431`、`:1451`）。这段窗口里扫盘读不到这条会话——旧实现
+    // 正是在这一拍用「扫盘结果整份覆盖」把行抹掉的，之后整轮不再刷新，界面上就是
+    // 「发着消息的会话在侧栏里消失一轮、标题退回『新会话』」。
+    session.current().appendUser('这一句发出去之后，行不能掉')
+    await session.refresh()
+
+    const row = session.sessions.find((item) => item.id === current)
+    expect(row, '当前会话必须在列表里').toBeDefined()
+    // 用户已经开口：这一行不该再画成「还没落盘的只读回执」。
+    expect(row?.unsaved).toBeUndefined()
   })
 })

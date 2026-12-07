@@ -8,7 +8,7 @@
  *
  * @module dsc/packages/session/tests/wiring.spec
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
@@ -398,5 +398,33 @@ describe('改名 / 置顶 / 消息清单 / 分叉 / 回退', () => {
     // 内存里的常驻会话不动（没有承接者），盘上追加了一条 rewind 记录。
     expect(h.service.current().messages).toHaveLength(3)
     expect(await waitForContent(current.filePath, '"type":"rewind"')).toContain('"type":"rewind"')
+  })
+})
+
+describe('扫盘失败别动目录（2026-12-07）', () => {
+  test('整个扫盘抛错时列表原样不动，只发一条通知', async () => {
+    const h = boot({ cwd: WORK })
+    const seeded = await persisted(WORK, ['一条会一直在的会话'])
+    await h.service.refresh()
+    const before = h.service.sessions.map((item) => item.id)
+    expect(before).toContain(seeded)
+
+    // 把会话根换成一个同名文件：readdirSync 抛 ENOTDIR，listSessions 整份失败。
+    // 当前会话还没落盘（没开写入流），所以删这个目录不会撞上 Windows 的文件锁；
+    // 前面用例造的会话都已 close。
+    const root = core.sessionsRoot()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    writeFileSync(root, 'not a directory', 'utf8')
+    try {
+      await h.service.refresh()
+      // 一次读盘出错不等于所有会话都没了：行要原样在。
+      expect(h.service.sessions.map((item) => item.id)).toEqual(before)
+      expect(
+        h.events.some((event) => event.name === 'dsc/notice' && String(event.payload).includes('会话列表读取失败')),
+      ).toBe(true)
+    } finally {
+      rmSync(root, { force: true })
+      mkdirSync(root, { recursive: true })
+    }
   })
 })

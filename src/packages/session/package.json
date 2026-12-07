@@ -18,6 +18,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "catalog.js",
+    "catalog.d.ts",
     "cordis.patch.yml",
     "locale/**"
   ],

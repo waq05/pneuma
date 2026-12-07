@@ -39,6 +39,7 @@ import type {
   SessionSummary,
   SettingsMutation,
 } from '@pneuma/runtime/services/types.js'
+import { SessionCatalog } from './catalog.js'
 
 export interface SessionPluginOptions {
   cwd?: string
@@ -71,16 +72,29 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
     saveLastSession(session)
     const resumedStartup = startupNote === null && resumePath !== null
 
-    // ---- 会话列表缓存 ----
-    let sessions: SessionSummary[] = []
+    // ---- 会话列表目录 ----
+    // 不再缓存一份「上次扫盘的结果数组」：目录记得住「哪一行已经被扫盘确认过」，
+    // 因此文件还没出现的当前会话不会被下一次刷新抹掉（见 catalog.ts 的文件头）。
+    const catalog = new SessionCatalog()
     let loading = false
+
+    /**
+     * 把当前会话写进目录。
+     *
+     * 队友的运行记录不进侧栏（口径同 `src/core/session.ts:1557` 的扫盘过滤）：它是别人
+     * 派活的记录，用户能从状态面板的「子智能体」区点开看，但不该占一行会话。
+     */
+    const holdCurrent = (): void => {
+      if (session.meta.origin === 'subagent') return
+      catalog.hold(localRow(session))
+    }
 
     const service: SessionService = {
       current() {
         return session
       },
       get sessions() {
-        return sessions
+        return catalog.list()
       },
       get loading() {
         return loading
@@ -124,6 +138,10 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
           session = next
           // 队友的会话不进「上次会话」指针：它是别人派活的运行记录，不是用户正在写的那条。
           if (next.meta.origin !== 'subagent') saveLastSession(session)
+          // 目录跟手换：切走的空会话不再留行（点几次不该堆几行），新的这条当场有一行——
+          // 不必等界面回来再补一次 refreshSessions，标题栏也立刻找得到它（见 catalog.ts）。
+          catalog.releasePlaceholders()
+          if (next.meta.origin !== 'subagent') catalog.hold(localRow(next))
           ctx.emit('dsc/session-open', { session: next, filePath } satisfies SessionOpenPayload)
         } catch (error) {
           ctx.emit('dsc/notice', `会话打开失败：${errText(error)}`)
@@ -140,25 +158,18 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
             ...listSessions().map((item) => toSummary(item)),
             ...listArchivedSessions().map((item) => toSummary(item, item.archivedAt ?? item.updatedAt)),
           ]
-          // 还没发过消息的当前会话：给它一行看得见的回执（点「新会话」不该像没反应）。
-          //
-          // 只补**当前**这一条：它一旦不是当前会话就既没内容也没稳定身份，列表里不该留着
-          // ——这正是 2026-10-29 那次「点几次堆几行」要的结果。当时删的是“补行”，真正
-          // 的病灶（每次新建都在磁盘上建空壳文件）已经由 `Session` 的 pendingState 修掉
-          // （`src/core/session.ts` 的 write()），所以这行可以回来了。
-          if (!session.persisted && !listed.some((item) => item.id === session.filePath)) {
-            listed.unshift({
-              id: session.filePath,
-              cwd: session.meta.cwd,
-              createdAt: session.meta.createdAt,
-              updatedAt: session.meta.createdAt,
-              unsaved: true,
-            })
-          }
-          sessions = listed
+          // 扫盘成功才合并：读失败时目录原样不动——一次读盘出错不等于所有会话都没了。
+          catalog.applyScan(listed)
         } catch (error) {
           ctx.emit('dsc/notice', `会话列表读取失败：${errText(error)}`)
         }
+        // 当前会话恒有一行，与它有没有落盘、这次扫盘成没成功都无关。
+        //
+        // 2026-12-07 报障就出在这：`Session.write()` 先把 metaWritten 置真、写入流才
+        // 异步打开文件（`src/core/session.ts:1431`、`:1451`），这条窗口里 persisted 已经
+        // 是 true 但磁盘上读不到它。旧代码的补行判据是 `!persisted`，于是既不补行、
+        // 扫盘又扫不到，那一行被整份覆盖抹掉——发着消息的会话在侧栏里消失一轮。
+        holdCurrent()
         loading = false
         ctx.emit('dsc/changed')
       },
@@ -204,7 +215,12 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
         // 快照，侧栏与选择器读的就是这份缓存）：漏了这一步，归档成功的会话仍按活动区
         // 留在侧栏，组菜单的「删除工作区」看着像没生效（0.6.49 报障）。失败一半也要扫，
         // 已经挪走的那部分同样不该再出现在活动区列表里。
-        if (done.length > 0) await service.refresh()
+        if (done.length > 0) {
+          // 显式移除：归档后的行要么以「归档区行」重新扫回来（archivedFilter 要显示它），
+          // 要么不再出现。先删掉，免得扫盘失败时它还按活动区赖在侧栏。
+          for (const path of done) catalog.drop(path)
+          await service.refresh()
+        }
 
         if (failed.length > 0) {
           return { ok: false, error: `已归档 ${done.length} 个，${failed.length} 个失败：${failed.join('；')}` }
@@ -253,6 +269,8 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
         for (const path of paths) await agent?.stop(path)
         try {
           for (const path of paths) purgeSession(path)
+          // 文件已经进了回收站：显式删行，别等下一次扫盘（扫不到才删是兜底，不是主路）。
+          for (const path of paths) catalog.drop(path)
           return { ok: true, notice: `已删除 ${paths.length} 个会话（进了回收站，30 天后自动清空）` }
         } catch (error) {
           return { ok: false, error: errText(error) }
@@ -264,6 +282,8 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
         if (name === '') return { ok: false, error: '会话名字不能是空的' }
         try {
           patchSessionMeta(uuidOf(path), { title: name })
+          // 改完就局部打补丁，不整表重扫：改名是低频动作，但一次扫描要读几十个文件。
+          catalog.patch(path, { title: name })
           return { ok: true, notice: `已改名为「${name}」` }
         } catch (error) {
           return { ok: false, error: errText(error) }
@@ -271,8 +291,10 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
       },
 
       setPinned(path, pinned) {
+        const at = pinned ? Date.now() : null
         try {
-          patchSessionMeta(uuidOf(path), { pinnedAt: pinned ? Date.now() : null })
+          patchSessionMeta(uuidOf(path), { pinnedAt: at })
+          catalog.patch(path, { pinnedAt: at ?? undefined })
           return { ok: true, notice: pinned ? '已置顶这个会话' : '已取消置顶' }
         } catch (error) {
           return { ok: false, error: errText(error) }
@@ -354,24 +376,44 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
     /**
      * 第一条消息落地后把新会话补进列表缓存。
      *
-     * 为什么需要：新会话在说话之前不落盘，列表里那一行是宿主动态补的临时行（`unsaved`），
-     * 「文件刚出现」与「列表缓存下一次重扫」之间有一段落差——那段里侧栏没有这条会话，
-     * 用户会以为自己的会话没保存。标题生成那条路（session-title.ts）
-     * 也会 refresh，但要等一次模型请求，失败就永远补不上。
+     * 为什么需要：新会话在说话之前不落盘，列表里那一行是目录补的本地行（`unsaved`），
+     * 它没有 title / updatedAt / lastTurnAt 这些只有磁盘才知道的值——那要等扫盘。
+     * 标题生成那条路（session-title 插件）也会 refresh，但要等一次模型请求，失败就永远补不上。
      *
-     * 只认「当前会话第一次真正落盘」这一种情形：命中缓存直接返回，其它会话的
-     * 写盘由归档 / 分叉那些显式动作自己刷新。
+     * 只认「当前会话第一次真正落盘」这一种情形：目录里已经是扫盘真行就直接返回，
+     * 其它会话的写盘由归档 / 分叉那些显式动作自己刷新。
      */
     let refreshedFor: string | null = null
     ctx.on('dsc/changed', () => {
-      // 临时行（unsaved）不算“已经在列表里”：第一句话发出去之后正是要把它换成扫盘的真行。
-      if (sessions.some((item) => item.id === session.filePath && item.unsaved !== true)) return
-      if (!existsSync(session.filePath)) return
-      // 同一条路径只补刷一次：文件在但扫盘没有它（升级前留下的零消息文件）时，
-      // 刷新会再发 dsc/changed，没有这道闸就成死循环。
-      if (refreshedFor === session.filePath) return
-      refreshedFor = session.filePath
+      // 目录里已经有扫盘真行了：这一轮不用再扫。
+      if (catalog.isConfirmed(session.filePath)) return
+      // 文件还没出现：等下一次 dsc/changed（第一条记录写下去之后就会来）。
+      let size: number
+      try {
+        size = statSync(session.filePath).size
+      } catch {
+        return
+      }
+      // 同一份文件只补刷一次。按**大小**认而不是按路径认：文件在长说明这一轮还在写，
+      // 而 refresh 本身不会改文件，所以刷过一次之后就停在同一个大小上，不会来回打转
+      // （旧写法是「一条路径一辈子只刷一次」，切回来第二次落盘就再也补不上）。
+      const key = `${session.filePath}\u0000${String(size)}`
+      if (refreshedFor === key) return
+      refreshedFor = key
       void service.refresh()
+    })
+    /**
+     * 第一条消息被接受的那一刻，把 `unsaved` 翻掉。
+     *
+     * 与 dsh 的 `blankBit = false`（`packages/api/session-controller/src/sessions/session.ts:327`）
+     * 同一拍：用户都开口了，这一行就不该再画成「还没落盘的只读回执」。等扫盘也行，
+     * 但那要等写入流真把内容刷下去，中间那几十毫秒里界面还是会闪一下。
+     */
+    ctx.on('dsc/turn-start', (payload) => {
+      // 后台会话的回合不该动当前这一行的显示（侧栏只认当前会话的行）。
+      if (payload.sessionPath !== session.filePath) return
+      holdCurrent()
+      ctx.emit('dsc/changed')
     })
     ctx.on('dsc/exit', () => session.close())
     ctx.provide('session', service)
@@ -412,6 +454,25 @@ function toSummary(item: SessionListItem, archivedAt?: number): SessionSummary {
     ...(item.pinnedAt !== undefined ? { pinnedAt: item.pinnedAt } : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {}),
     ...(item.worktree === undefined ? {} : { worktree: item.worktree }),
+  }
+}
+
+/**
+ * 当前会话的本地行：磁盘上还没有它（或扫盘还没读到）时用它占住列表里的一行。
+ *
+ * `unsaved` 只在「一个字都还没发」时给：它与 dsh 的 blank 同义，是界面画只读回执的
+ * 依据（不给改名 / 归档 / 分叉）。`Session.write()` 一写第一条记录就把 `persisted`
+ * 翻真（`src/core/session.ts:1431`），所以这一格只会从有到无，符合「只降不升」。
+ */
+function localRow(session: Session): SessionSummary {
+  return {
+    id: session.filePath,
+    cwd: session.meta.cwd,
+    createdAt: session.meta.createdAt,
+    updatedAt: session.meta.createdAt,
+    ...(session.meta.title === undefined ? {} : { title: session.meta.title }),
+    ...(session.meta.worktree === undefined ? {} : { worktree: session.meta.worktree }),
+    ...(session.persisted ? {} : { unsaved: true }),
   }
 }
 
