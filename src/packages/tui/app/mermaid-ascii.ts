@@ -66,7 +66,8 @@ export function renderMermaidAscii(source: string, maxWidth: number): MermaidAsc
     const header = statements.shift()
     if (header === undefined) unsupported()
     if (header === 'sequenceDiagram') return { ok: true, lines: renderSequence(statements, maxWidth) }
-    return { ok: true, lines: renderFlowchart(header, statements, maxWidth) }
+    const graph = isRelationHeader(header) ? parseRelations(header, statements) : parseFlowchart(header, statements)
+    return { ok: true, lines: renderGraph(graph, maxWidth) }
   } catch (error) {
     if (error instanceof MermaidError) return { ok: false, reason: error.reason }
     throw error
@@ -225,6 +226,8 @@ interface FlowNode {
   label: string
   shape: Shape
   declared: boolean
+  /** 成员行：class 的字段/方法、state 的描述、ER 的属性。画在标签下面，用一条 `─` 分隔。 */
+  members: string[]
 }
 
 interface FlowEdge {
@@ -237,10 +240,18 @@ interface FlowEdge {
   dashed: boolean
 }
 
+/** 分组框（`subgraph … end`）：成员节点连续排布，外面套一圈框线。 */
+interface FlowSubgraph {
+  id: string
+  label: string
+  nodes: number[]
+}
+
 interface FlowGraph {
   direction: Direction
   nodes: FlowNode[]
   edges: FlowEdge[]
+  subgraphs: FlowSubgraph[]
 }
 
 function parseDirection(text: string): Direction {
@@ -290,12 +301,48 @@ function parseFlowchart(header: string, body: readonly string[]): FlowGraph {
   } else {
     unsupported()
   }
-  const graph: FlowGraph = { direction, nodes: [], edges: [] }
+  const graph: FlowGraph = { direction, nodes: [], edges: [], subgraphs: [] }
+  let block: number | null = null
   for (const statement of body) {
-    // 分组框（subgraph）第一版不做：它要额外的框线与内部车道，画不全就不画。
-    if (statement.startsWith('subgraph') || statement === 'end') unsupported()
+    if (statement === 'end') {
+      if (block === null) unsupported()
+      // 空组不画：一个没有成员的框什么也不说明。
+      if (graph.subgraphs[block]?.nodes.length === 0) unsupported()
+      block = null
+      continue
+    }
+    if (statement.startsWith('subgraph ') || statement.startsWith('subgraph\t')) {
+      if (block !== null) unsupported()
+      if (graph.subgraphs.length === MERMAID_ASCII_MAX_NODES) limit()
+      const text = statement.slice('subgraph'.length).trim()
+      let id: string
+      let label: string
+      const open = text.indexOf('[')
+      if (open >= 0 && !text.startsWith('"')) {
+        // `subgraph 组id[显示名]`
+        const head = text.slice(0, open).trim()
+        const [parsedId, restId] = identifier(head)
+        if (restId.length > 0) unsupported()
+        const [raw, restLabel] = delimitedLabel(text.slice(open + 1), ']')
+        if (restLabel.trim().length > 0) unsupported()
+        id = `${parsedId}`
+        label = flowchartLabel(raw)
+      } else {
+        // `subgraph 显示名`：名字里没空白时拿名字当 id，否则生成一个。
+        for (const operator of ['--', '==', '-.', '.-', '~~~']) {
+          if (!text.startsWith('"') && text.includes(operator)) unsupported()
+        }
+        label = flowchartLabel(text)
+        id = /\s/.test(label) ? `subGraph${String(graph.subgraphs.length)}` : label
+      }
+      checkLabel(label)
+      if (id.length === 0 || graph.subgraphs.some((group) => group.id === id)) unsupported()
+      block = graph.subgraphs.length
+      graph.subgraphs.push({ id, label, nodes: [] })
+      continue
+    }
     let rest = statement
-    let [from, remaining] = parseNodeList(rest, graph)
+    let [from, remaining] = parseNodeList(rest, graph, block)
     rest = remaining
     while (rest.trimStart().length > 0) {
       rest = rest.trimStart()
@@ -334,7 +381,7 @@ function parseFlowchart(header: string, body: readonly string[]): FlowGraph {
       } else {
         unsupported()
       }
-      const [to, next] = parseNodeList(rest, graph)
+      const [to, next] = parseNodeList(rest, graph, block)
       rest = next
       if (from.length * to.length > MERMAID_ASCII_MAX_EDGES - graph.edges.length) limit()
       for (const target of to) {
@@ -358,20 +405,20 @@ function parseFlowchart(header: string, body: readonly string[]): FlowGraph {
 }
 
 /** 解析一个或多个用 `&` 并联的节点，返回索引与剩余文本。 */
-function parseNodeList(rest: string, graph: FlowGraph): [number[], string] {
-  let [node, remaining] = parseNode(rest, graph)
+function parseNodeList(rest: string, graph: FlowGraph, block: number | null): [number[], string] {
+  let [node, remaining] = parseNode(rest, graph, block)
   const nodes = [node]
   for (;;) {
     const trimmed = remaining.trimStart()
     if (!trimmed.startsWith('&')) break
     if (nodes.length === MERMAID_ASCII_MAX_EDGES) limit()
-    ;[node, remaining] = parseNode(trimmed.slice(1), graph)
+    ;[node, remaining] = parseNode(trimmed.slice(1), graph, block)
     nodes.push(node)
   }
   return [nodes, remaining]
 }
 
-function parseNode(rest: string, graph: FlowGraph): [number, string] {
+function parseNode(rest: string, graph: FlowGraph, block: number | null): [number, string] {
   const [id, afterId] = identifier(rest)
   if (RESERVED_IDS.has(id)) unsupported()
   // 长的形状定界符不能被当成简单节点里的标点。
@@ -395,10 +442,15 @@ function parseNode(rest: string, graph: FlowGraph): [number, string] {
     close = '])'
   }
   const index = nodeIndex(graph, id)
+  if (block !== null) {
+    const group = graph.subgraphs[block]
+    if (group !== undefined && !group.nodes.includes(index)) group.nodes.push(index)
+  }
   if (shape !== null) {
     const [raw, remaining] = delimitedLabel(afterId.slice(open.length), close)
     const label = multilineLabel(raw)
     const node = graph.nodes[index]
+    if (node === undefined) unsupported()
     if (node.declared && (node.label !== label || node.shape !== shape)) unsupported()
     node.label = label
     node.shape = shape
@@ -412,8 +464,297 @@ function nodeIndex(graph: FlowGraph, id: string): number {
   const existing = graph.nodes.findIndex((node) => node.id === id)
   if (existing >= 0) return existing
   if (graph.nodes.length === MERMAID_ASCII_MAX_NODES) limit()
-  graph.nodes.push({ id, label: id, shape: 'rect', declared: false })
+  graph.nodes.push({ id, label: id, shape: 'rect', declared: false, members: [] })
   return graph.nodes.length - 1
+}
+
+// ───────────────────────────── state / class / er 解析 ─────────────────────────────
+
+/** 节点成员（class 字段、state 描述、ER 属性）的行数上限。 */
+const MEMBER_LIMIT = 16
+
+/** 这几种图与 flowchart 共用一套画法：解析后产出的都是 `FlowGraph`。 */
+function isRelationHeader(header: string): boolean {
+  return (
+    header === 'stateDiagram' ||
+    header === 'stateDiagram-v2' ||
+    header === 'classDiagram' ||
+    header === 'erDiagram'
+  )
+}
+
+/** state / class / er 的统一入口：前两者走 state 语法，后两者走关系语法。 */
+function parseRelations(header: string, body: readonly string[]): FlowGraph {
+  if (header === 'stateDiagram' || header === 'stateDiagram-v2') return parseState(body)
+  return parseClassOrEr(header === 'erDiagram', body)
+}
+
+/** 往节点里追加一行成员：第一次是「标签」，之后才进成员表（与 codex 的 add_description 同口径）。 */
+function addDescription(graph: FlowGraph, index: number, description: string): void {
+  const node = graph.nodes[index]
+  if (node === undefined) unsupported()
+  if (!node.declared) {
+    node.label = description
+    node.declared = true
+    return
+  }
+  if (node.members.length === MEMBER_LIMIT) limit()
+  node.members.push(description)
+}
+
+/**
+ * 读基数标注（`"1"`、`"0..*"` 这类）。没写就返回空串，剩下的文本原样交回。
+ *
+ * 只认引号形式：不带引号的基数会和节点 id 混在一起，分不清哪里是基数、哪里是节点。
+ */
+function cardinality(rest: string): [string, string] {
+  const trimmed = rest.trimStart()
+  if (!trimmed.startsWith('"')) return ['', trimmed]
+  const close = trimmed.indexOf('"', 1)
+  if (close < 0) unsupported()
+  const value = trimmed.slice(1, close)
+  checkLabel(value)
+  return [value, trimmed.slice(close + 1)]
+}
+
+/** class 的成员行：不接受花括号（那是另一个块的开始）。 */
+function classMember(line: string): string {
+  if (line.includes('{') || line.includes('}')) unsupported()
+  checkLabel(line)
+  return line
+}
+
+/** ER 属性行：`type name [PK,FK] ["注释"]`，规范化成一行文本。 */
+function erAttribute(line: string): string {
+  const [dataType, afterType] = identifier(line)
+  if (!/^\s/.test(afterType)) unsupported()
+  const [name, afterName] = identifier(afterType)
+  const rest = afterName.trim()
+  let keys = rest
+  let comment: string | null = null
+  const quote = rest.indexOf('"')
+  if (quote >= 0) {
+    const tail = rest.slice(quote + 1)
+    if (!tail.endsWith('"') || tail.slice(0, -1).includes('"')) unsupported()
+    comment = tail.slice(0, -1)
+    checkLabel(comment)
+    keys = rest.slice(0, quote).trim()
+  }
+  if (keys.length > 0 && !keys.split(',').every((key) => ['PK', 'FK', 'UK'].includes(key.trim()))) unsupported()
+  const head = `${dataType} ${name}`
+  const result = comment === null ? (keys.length === 0 ? head : `${head} ${keys}`) : `${head} ${keys} — ${comment}`.trim()
+  checkLabel(result)
+  return result
+}
+
+function parseClassOrEr(er: boolean, body: readonly string[]): FlowGraph {
+  const graph: FlowGraph = { direction: 'down', nodes: [], edges: [], subgraphs: [] }
+  let block: number | null = null
+  let directionSeen = false
+  for (const line of body) {
+    if (block !== null) {
+      if (line === '}') {
+        block = null
+        continue
+      }
+      const member = er ? erAttribute(line) : classMember(line)
+      const node = graph.nodes[block]
+      if (node === undefined) unsupported()
+      if (node.members.length === MEMBER_LIMIT) limit()
+      node.members.push(member)
+      continue
+    }
+    if (line.startsWith('direction ')) {
+      if (directionSeen) unsupported()
+      graph.direction = parseDirection(line.slice('direction '.length).trim())
+      directionSeen = true
+      continue
+    }
+    const declaration = !er && line.startsWith('class ')
+    let rest = declaration ? line.slice('class '.length) : line
+    const [id, afterId] = identifier(rest)
+    rest = afterId.trimStart()
+    // accTitle / accDescr 是无障碍用的替代文本块，本渲染器不消费它们。
+    const title = id === 'accTitle' || (er && id.toLowerCase() === 'acctitle')
+    const description = id === 'accDescr' || (er && id.toLowerCase() === 'accedescr')
+    if (
+      !declaration &&
+      ((title && rest.startsWith(':')) || (description && (rest.startsWith(':') || rest.startsWith('{'))))
+    ) {
+      unsupported()
+    }
+    const from = nodeIndex(graph, id)
+    if (rest === '{' && (er || declaration)) {
+      block = from
+      continue
+    }
+    if (declaration || (er && rest.length === 0)) {
+      if (rest.length > 0) unsupported()
+      continue
+    }
+    if (!er && rest.startsWith(':') && !rest.startsWith('::')) {
+      const member = rest.slice(1).trim()
+      checkLabel(member)
+      const node = graph.nodes[from]
+      if (node === undefined) unsupported()
+      if (node.members.length === MEMBER_LIMIT) limit()
+      node.members.push(member)
+      continue
+    }
+
+    // 关系行：`A <|-- B`、`A ||--o{ B : 说明`
+    let sourceCard = ''
+    if (!er) {
+      const [card, afterCard] = cardinality(rest)
+      sourceCard = card
+      rest = afterCard
+    }
+    rest = rest.trimStart()
+    const dash = rest.indexOf('--')
+    const dot = rest.indexOf('..')
+    const split = dash < 0 ? dot : dot < 0 ? dash : Math.min(dash, dot)
+    if (split < 0) unsupported()
+    if (split > 2) unsupported()
+    const left = rest.slice(0, split)
+    const dashed = rest.slice(split, split + 2) === '..'
+    rest = rest.slice(split + 2)
+
+    let sourceTip = '─'
+    let targetTip = '─'
+    let targetCard = ''
+    if (er) {
+      const sourceCards: Record<string, string> = { '||': '1', '|o': '0..1', '}|': '1..many', '}o': '0..many' }
+      sourceCard = sourceCards[left] ?? unsupported()
+      const right = rest.slice(0, 2)
+      const targetCards: Record<string, string> = { '||': '1', 'o|': '0..1', '|{': '1..many', 'o{': '0..many' }
+      targetCard = targetCards[right] ?? unsupported()
+      rest = rest.slice(2)
+    } else {
+      const sourceTips: Record<string, string> = { '': '─', '<': '◄', '<|': '◁', '*': '◆', o: '◇' }
+      sourceTip = sourceTips[left] ?? unsupported()
+      for (const [token, tip] of [
+        ['|>', '◁'],
+        ['>', '◄'],
+        ['*', '◆'],
+        ['o', '◇'],
+      ] as const) {
+        if (!rest.startsWith(token)) continue
+        // 单字母聚合符不能吃掉一个以 o 开头的节点 id。
+        if (token === 'o' && /^[A-Za-z0-9_]/.test(rest.slice(1))) continue
+        targetTip = tip
+        rest = rest.slice(token.length)
+        break
+      }
+      const [card, afterCard] = cardinality(rest)
+      targetCard = card
+      rest = afterCard
+    }
+
+    const [toId, afterTo] = identifier(rest)
+    const to = nodeIndex(graph, toId)
+    rest = afterTo.trim()
+    let label = ''
+    if (rest.startsWith(':') && !rest.startsWith('::')) {
+      const text = rest.slice(1).trim()
+      if (er && text.includes('"')) unsupported()
+      checkLabel(text)
+      label = text
+    } else if (rest.length > 0 || er) {
+      unsupported()
+    }
+    if (graph.edges.length === MERMAID_ASCII_MAX_EDGES) limit()
+    const composed = sourceCard === '' ? label : label === '' ? `(${sourceCard})` : `(${sourceCard}) ${label}`
+    graph.edges.push({
+      from,
+      to,
+      label: composed,
+      targetLabel: targetCard === '' ? '' : `(${targetCard})`,
+      sourceTip,
+      targetTip,
+      dashed,
+    })
+  }
+  if (block !== null || graph.nodes.length === 0) unsupported()
+  return graph
+}
+
+/** 扁平状态机：`[*]` 是初始/终止伪状态，`A --> B : 事件` 是有向迁移。 */
+function parseState(body: readonly string[]): FlowGraph {
+  const graph: FlowGraph = { direction: 'down', nodes: [], edges: [], subgraphs: [] }
+  let directionSeen = false
+  for (const line of body) {
+    if (line === 'state' || line === 'direction' || line === 'note' || line === 'end' || line === 'hide') {
+      unsupported()
+    }
+    if (line.startsWith('direction ')) {
+      if (directionSeen) unsupported()
+      graph.direction = parseDirection(line.slice('direction '.length).trim())
+      directionSeen = true
+      continue
+    }
+    let rest = line
+    // `state "显示名" as 别名`
+    if (rest.startsWith('state "')) {
+      const after = rest.slice('state "'.length)
+      const close = after.indexOf('"')
+      if (close < 0) unsupported()
+      const label = after.slice(0, close)
+      checkLabel(label)
+      const tail = after.slice(close + 1).trimStart()
+      if (!tail.startsWith('as ')) unsupported()
+      const [id, afterId] = identifier(tail.slice(3))
+      if (afterId.trim().length > 0) unsupported()
+      addDescription(graph, nodeIndex(graph, id), label)
+      continue
+    }
+    let from: number
+    if (rest.startsWith('[*]')) {
+      rest = rest.slice(3)
+      from = nodeIndex(graph, '[initial]')
+      const node = graph.nodes[from]
+      if (node !== undefined) node.label = '● initial'
+    } else {
+      const [id, afterId] = identifier(rest)
+      rest = afterId
+      const lower = id.toLowerCase()
+      if ((lower === 'acctitle' || lower === 'accedescr') && rest.trimStart().startsWith(':')) unsupported()
+      from = nodeIndex(graph, id)
+    }
+    rest = rest.trim()
+    if (rest.length === 0 && graph.nodes[from]?.id !== '[initial]') continue
+    if (rest.startsWith(':') && !rest.startsWith('::')) {
+      if (graph.nodes[from]?.id === '[initial]') unsupported()
+      const description = rest.slice(1).trim()
+      checkLabel(description)
+      addDescription(graph, from, description)
+      continue
+    }
+    if (!rest.startsWith('-->')) unsupported()
+    rest = rest.slice(3).trimStart()
+    let to: number
+    if (rest.startsWith('[*]')) {
+      rest = rest.slice(3)
+      to = nodeIndex(graph, '[final]')
+      const node = graph.nodes[to]
+      if (node !== undefined) node.label = '◎ final'
+    } else {
+      const [id, afterId] = identifier(rest)
+      to = nodeIndex(graph, id)
+      rest = afterId
+    }
+    rest = rest.trim()
+    let label = ''
+    if (rest.startsWith(':') && !rest.startsWith('::')) {
+      label = rest.slice(1).trim()
+      checkLabel(label)
+    } else if (rest.length > 0) {
+      unsupported()
+    }
+    if (graph.edges.length === MERMAID_ASCII_MAX_EDGES) limit()
+    graph.edges.push({ from, to, label, targetLabel: '', sourceTip: '─', targetTip: '◄', dashed: false })
+  }
+  if (graph.nodes.length === 0) unsupported()
+  return graph
 }
 
 // ───────────────────────────── 画布 ─────────────────────────────
@@ -518,6 +859,12 @@ function finish(canvas: Canvas): string[] {
 function nodeLines(node: FlowNode): string[] {
   const lines = node.label.split('\n')
   if (node.shape === 'decision') lines[0] = `◇ ${lines[0] ?? ''}`
+  if (node.members.length > 0) {
+    // 成员行与标签之间画一条横线，长度取「标签/成员里最宽的一行」。
+    const width = Math.max(...lines.map((line) => displayWidth(line)), ...node.members.map((line) => displayWidth(line)))
+    lines.push('─'.repeat(width))
+    lines.push(...node.members)
+  }
   return lines
 }
 
@@ -527,9 +874,11 @@ function nodeLines(node: FlowNode): string[] {
  * 纵向（TD/TB）直接画；LR/RL 画好再转置，BT 把节点顺序倒过来。每个节点的高度 =
  * 标签行数 + 端口数 + 2（上下边框），端口就是「从这里出去/进来的那条边」的锚点，
  * 所以同一节点的多条边不会叠在同一点上。
+ *
+ * 有 `subgraph` 时整张图往右让 2 列（`inset`），组内节点连续排布、外面套一圈框；
+ * 组内边用靠近节点的车道，跨组的边用框外的车道，所以框线不会被无关的连线穿过。
  */
-function renderFlowchart(header: string, body: readonly string[], maxWidth: number): string[] {
-  const graph = parseFlowchart(header, body)
+function renderGraph(graph: FlowGraph, maxWidth: number): string[] {
   const horizontal = graph.direction === 'right' || graph.direction === 'left'
   const labels = graph.nodes.map(nodeLines)
   const boxCross = horizontal
@@ -563,28 +912,107 @@ function renderFlowchart(header: string, body: readonly string[], maxWidth: numb
       : lines.length + (counts[index] ?? 0) + 2,
   )
 
-  const order = graph.nodes.map((_, index) => index)
+  const grouped = graph.subgraphs.length > 0
+  const inset = grouped ? 2 : 0
+  const membership = new Array<number | null>(graph.nodes.length).fill(null)
+  graph.subgraphs.forEach((group, groupIndex) => {
+    for (const node of group.nodes) membership[node] = groupIndex
+  })
+
+  // 同一组的节点必须连续：遇到组就把整组按声明顺序铺开，组与组之间不交错。
+  const order: number[] = []
+  for (const [node, group] of membership.entries()) {
+    if (order.includes(node)) continue
+    if (group === null) {
+      order.push(node)
+    } else {
+      const members = [...(graph.subgraphs[group]?.nodes ?? [])].sort((a, b) => a - b)
+      order.push(...members)
+    }
+  }
   if (graph.direction === 'up' || graph.direction === 'left') order.reverse()
 
   const starts = new Array<number>(graph.nodes.length).fill(0)
+  const frames = graph.subgraphs.map((): [number, number] => [0, 0])
   let along = 0
-  for (const node of order) {
-    starts[node] = along
-    along += (sizes[node] ?? 0) + 2
+  let position = 0
+  while (position < order.length) {
+    const node = order[position] ?? 0
+    const group = membership[node] ?? null
+    if (group === null) {
+      starts[node] = along
+      along += (sizes[node] ?? 0) + 2
+      position += 1
+      continue
+    }
+    const frameStart = along
+    along += 2
+    while (position < order.length && membership[order[position] ?? 0] === group) {
+      const member = order[position] ?? 0
+      starts[member] = along
+      along += (sizes[member] ?? 0) + 2
+      position += 1
+    }
+    if (horizontal) {
+      along = Math.max(along, frameStart + displayWidth(graph.subgraphs[group]?.label ?? '') + 4)
+    }
+    frames[group] = [frameStart, along - 1]
+    along += 2
   }
 
-  const firstLane = boxCross + (horizontal ? edgeLabelHeight + 3 : edgeLabelWidth + 5)
-  const lanes: number[] = []
-  for (let index = 0; index < graph.edges.length; index += 1) {
-    lanes.push(firstLane + index * 2)
+  const firstLane = inset + boxCross + (horizontal ? edgeLabelHeight + 3 : edgeLabelWidth + 5)
+  const internal = graph.edges.map(
+    (edge) => membership[edge.from] !== null && membership[edge.from] === membership[edge.to],
+  )
+  const internalCount = internal.filter((value) => value).length
+  let frameCross = inset + boxCross + 2
+  if (graph.edges.length > 0) frameCross = Math.max(frameCross, firstLane + internalCount * 2 + 1)
+  if (!horizontal && grouped) {
+    frameCross = Math.max(frameCross, ...graph.subgraphs.map((group) => displayWidth(group.label) + 4))
   }
-  const across = Math.max(boxCross, ...(lanes.length > 0 ? lanes.map((lane) => lane + 1) : [boxCross]))
+  const externalLane = grouped ? frameCross + 2 : firstLane
+  let nextInternal = 0
+  let nextExternal = 0
+  const lanes: number[] = internal.map((isInternal) => {
+    if (isInternal) {
+      const lane = firstLane + nextInternal * 2
+      nextInternal += 1
+      return lane
+    }
+    const lane = externalLane + nextExternal * 2
+    nextExternal += 1
+    return lane
+  })
+  const across = Math.max(
+    inset + boxCross,
+    ...(lanes.length > 0 ? lanes.map((lane) => lane + 1) : [inset + boxCross]),
+    grouped ? frameCross : 0,
+  )
   const width = horizontal ? along - 2 : across
   const height = horizontal ? across : along - 2
   if (width > maxWidth) tooWide()
   if (width * height > MERMAID_ASCII_MAX_CELLS) limit()
 
   const canvas = makeCanvas(width, height, horizontal)
+
+  // 分组框先画：节点的框线在 inset 之后，与它不重叠，后画的节点不会把组框擦掉。
+  graph.subgraphs.forEach((group, groupIndex) => {
+    const [start, end] = frames[groupIndex] ?? [0, 0]
+    for (let x = 1; x < frameCross - 1; x += 1) {
+      setCell(canvas, x, start, '─')
+      setCell(canvas, x, end, '─')
+    }
+    for (let y = start + 1; y < end; y += 1) {
+      setCell(canvas, 0, y, '│')
+      setCell(canvas, frameCross - 1, y, '│')
+    }
+    setCell(canvas, 0, start, '┌')
+    setCell(canvas, frameCross - 1, start, '┐')
+    setCell(canvas, 0, end, '└')
+    setCell(canvas, frameCross - 1, end, '┘')
+    const row = canvas.cells[horizontal ? 0 : start]
+    if (row !== undefined) putText(row, horizontal ? start + 2 : 2, group.label)
+  })
 
   for (const [index, lines] of labels.entries()) {
     const start = starts[index] ?? 0
@@ -593,22 +1021,22 @@ function renderFlowchart(header: string, body: readonly string[], maxWidth: numb
     const [topLeft, topRight, bottomLeft, bottomRight] = stadium
       ? ['╭', '╮', '╰', '╯']
       : ['┌', '┐', '└', '┘']
-    setCell(canvas, 0, start, topLeft)
-    setCell(canvas, boxCross - 1, start, topRight)
-    setCell(canvas, 0, end, bottomLeft)
-    setCell(canvas, boxCross - 1, end, bottomRight)
+    setCell(canvas, inset, start, topLeft)
+    setCell(canvas, inset + boxCross - 1, start, topRight)
+    setCell(canvas, inset, end, bottomLeft)
+    setCell(canvas, inset + boxCross - 1, end, bottomRight)
     for (let x = 1; x < boxCross - 1; x += 1) {
-      setCell(canvas, x, start, '─')
-      setCell(canvas, x, end, '─')
+      setCell(canvas, inset + x, start, '─')
+      setCell(canvas, inset + x, end, '─')
     }
     for (let y = start + 1; y < end; y += 1) {
-      setCell(canvas, 0, y, '│')
-      setCell(canvas, boxCross - 1, y, '│')
+      setCell(canvas, inset, y, '│')
+      setCell(canvas, inset + boxCross - 1, y, '│')
     }
     for (const [lineIndex, line] of lines.entries()) {
       // 横向时画布已经转置过：行是 across 轴、列是 along 轴，文字不会被转置。
       if (horizontal) putText(canvas.cells[lineIndex + 1] ?? [], start + 2, line)
-      else putText(canvas.cells[start + lineIndex + 1] ?? [], 2, line)
+      else putText(canvas.cells[start + lineIndex + 1] ?? [], inset + 2, line)
     }
   }
 
@@ -634,16 +1062,19 @@ function renderFlowchart(header: string, body: readonly string[], maxWidth: numb
     const [source, target] = endpoints[index] ?? [0, 0]
     const lane = lanes[index] ?? 0
     for (const y of [source, target]) {
-      for (let x = boxCross; x < lane; x += 1) {
+      for (let x = inset + boxCross; x < lane; x += 1) {
         const existing = getCell(canvas, x, y)
-        const cell = existing === '│' || existing === '┆' ? '╪' : edge.dashed ? '┄' : '─'
+        // 跨组边要穿过组框的右边线，那里画 `┼` 表示「线穿过去了」，不是框的分叉点。
+        const atFrameEdge =
+          grouped && x === frameCross - 1 && membership[y === source ? edge.from : edge.to] !== null
+        const cell = atFrameEdge ? '┼' : existing === '│' || existing === '┆' ? '╪' : edge.dashed ? '┄' : '─'
         setCell(canvas, x, y, cell)
       }
     }
-    setCell(canvas, boxCross - 1, source, '├')
-    setCell(canvas, boxCross - 1, target, '├')
-    setCell(canvas, boxCross, source, edge.sourceTip)
-    setCell(canvas, boxCross, target, edge.targetTip)
+    setCell(canvas, inset + boxCross - 1, source, '├')
+    setCell(canvas, inset + boxCross - 1, target, '├')
+    setCell(canvas, inset + boxCross, source, edge.sourceTip)
+    setCell(canvas, inset + boxCross, target, edge.targetTip)
     setCell(canvas, lane, source, source < target ? '┐' : '┘')
     setCell(canvas, lane, target, source < target ? '┘' : '┐')
     for (const [port, label] of [
@@ -651,8 +1082,8 @@ function renderFlowchart(header: string, body: readonly string[], maxWidth: numb
       [target, edge.targetLabel],
     ] as const) {
       if (label.length === 0) continue
-      const x = horizontal ? port + 1 : boxCross + 2
-      const baseY = horizontal ? boxCross + 1 : port
+      const x = horizontal ? port + 1 : inset + boxCross + 2
+      const baseY = horizontal ? inset + boxCross + 1 : port
       // 标签可能有 `<br>` 换来的多行：逐行往下写。整串交给 putText 的话，`\n` 会被当成
       // 一个显示宽度 1 的字符塞进同一行，本行后面全歪、ink 渲染时还会突然断行。
       for (const [lineIndex, line] of label.split('\n').entries()) {

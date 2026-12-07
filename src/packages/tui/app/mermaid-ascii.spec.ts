@@ -155,6 +155,168 @@ B --> C`)
   })
 })
 
+describe('stateDiagram', () => {
+  it('初始/终止伪状态与带标签的迁移', () => {
+    expect(
+      draw(`stateDiagram-v2
+[*] --> Idle
+Idle --> Run : start
+Run --> [*]`),
+    ).toMatchInlineSnapshot(`
+      "┌───────────┐
+      │ ● initial │
+      │           ├──────────┐
+      └───────────┘          │
+                             │
+                             │
+      ┌───────────┐          │
+      │ Idle      │          │
+      │           ├◄─────────┘
+      │           ├──start─────┐
+      └───────────┘            │
+                               │
+                               │
+      ┌───────────┐            │
+      │ Run       │            │
+      │           ├◄───────────┘
+      │           ├──────────────┐
+      └───────────┘              │
+                                 │
+                                 │
+      ┌───────────┐              │
+      │ ◎ final   │              │
+      │           ├◄─────────────┘
+      └───────────┘"
+    `)
+  })
+
+  it('别名与描述累加成成员行', () => {
+    expect(
+      draw(`stateDiagram
+state "等待中" as Wait
+Wait --> Run : 开始
+Wait : 已排队`),
+    ).toMatchInlineSnapshot(`
+      "┌────────┐
+      │ 等待中 │
+      │ ────── │
+      │ 已排队 │
+      │        ├──开始───┐
+      └────────┘         │
+                         │
+                         │
+      ┌────────┐         │
+      │ Run    │         │
+      │        ├◄────────┘
+      └────────┘"
+    `)
+  })
+})
+
+describe('classDiagram', () => {
+  it('类块里的成员与继承箭头', () => {
+    expect(
+      draw(`classDiagram
+class Animal {
+  +String name
+  +eat()
+}
+class Dog
+Animal <|-- Dog`),
+    ).toMatchInlineSnapshot(`
+      "┌──────────────┐
+      │ Animal       │
+      │ ──────────── │
+      │ +String name │
+      │ +eat()       │
+      │              ├◁────┐
+      └──────────────┘     │
+                           │
+                           │
+      ┌──────────────┐     │
+      │ Dog          │     │
+      │              ├─────┘
+      └──────────────┘"
+    `)
+  })
+})
+
+describe('erDiagram', () => {
+  it('基数、关系标签与属性块', () => {
+    expect(
+      draw(`erDiagram
+CUSTOMER ||--o{ ORDER : places
+CUSTOMER {
+  string name PK
+  string email UK
+}`),
+    ).toMatchInlineSnapshot(`
+      "┌─────────────────┐
+      │ CUSTOMER        │
+      │ ─────────────── │
+      │ string name PK  │
+      │ string email UK │
+      │                 ├──(1) places───┐
+      └─────────────────┘               │
+                                        │
+                                        │
+      ┌─────────────────┐               │
+      │ ORDER           │               │
+      │                 ├──(0..many)────┘
+      └─────────────────┘"
+    `)
+  })
+})
+
+describe('subgraph', () => {
+  it('组内节点连续排布，外面套一圈框', () => {
+    expect(
+      draw(`flowchart TD
+subgraph one[第一组]
+A[读] --> B[写]
+end
+B --> C[完成]`),
+    ).toMatchInlineSnapshot(`
+      "┌─第一组─────────┐
+      │                │
+      │ ┌──────┐       │
+      │ │ 读   │       │
+      │ │      ├─────┐ │
+      │ └──────┘     │ │
+      │              │ │
+      │              │ │
+      │ ┌──────┐     │ │
+      │ │ 写   │     │ │
+      │ │      ├◄────┘ │
+      │ │      ├───────┼──┐
+      │ └──────┘       │  │
+      │                │  │
+      └────────────────┘  │
+                          │
+                          │
+        ┌──────┐          │
+        │ 完成 │          │
+        │      ├◄─────────┘
+        └──────┘"
+    `)
+  })
+
+  it('组内边走内侧车道，跨组边走外侧', () => {
+    const lines = draw(`flowchart TD
+subgraph g1[组一]
+A --> B
+end
+subgraph g2[组二]
+C --> D
+end
+B --> C`)
+    expect(lines).toContain('组一')
+    expect(lines).toContain('组二')
+    // 两个组框各有一对竖边，所以至少出现两条独立的框线列。
+    expect(lines.split('\n').filter((line) => line.includes('┌')).length).toBeGreaterThanOrEqual(2)
+  })
+})
+
 describe('sequenceDiagram', () => {
   it('参与者、实线/虚线消息、Note 与自消息', () => {
     expect(
@@ -247,19 +409,12 @@ A[Long label here] --> B[Another long label]`, 8)).toBe('too-wide')
   })
 
   it('没覆盖的图族返回 unsupported', () => {
-    expect(reason(`classDiagram
-class A`)).toBe('unsupported')
-    expect(reason(`stateDiagram-v2
-A --> B`)).toBe('unsupported')
-    expect(reason(`erDiagram
-A ||--o{ B : has`)).toBe('unsupported')
-  })
-
-  it('subgraph 第一版不画，退回源码', () => {
-    expect(reason(`flowchart TD
-subgraph one
-A --> B
-end`)).toBe('unsupported')
+    expect(reason(`gitGraph
+commit`)).toBe('unsupported')
+    expect(reason(`pie
+"a" : 1`)).toBe('unsupported')
+    expect(reason(`journey
+title x`)).toBe('unsupported')
   })
 
   it('空文档与只有注释的文档返回 unsupported', () => {

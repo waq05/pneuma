@@ -263,9 +263,9 @@ describe('③ 渲染（真 ink 管道）', () => {
   })
 
   test('画不出来的 mermaid 退回源码并写原因', async () => {
-    const frame = await renderFrame(['```mermaid', 'classDiagram', 'class A', '```'].join('\n'))
+    const frame = await renderFrame(['```mermaid', 'gitGraph', 'commit', '```'].join('\n'))
     expect(frame.includes('网页版可看图')).toBe(true)
-    expect(frame.includes('classDiagram')).toBe(true)
+    expect(frame.includes('gitGraph')).toBe(true)
   })
 })
 

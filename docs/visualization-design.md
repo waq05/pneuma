@@ -25,7 +25,7 @@
 ````
 
 结构图用 `mermaid` 围栏（Web 端支持 flowchart / sequence / state / class / er 的子集；
-终端支持 flowchart 与 sequence 两族，其余原样显示源码）：
+终端支持 flowchart（含 subgraph）、sequence、state、class、er 五类，其余原样显示源码）：
 
 ````markdown
 ```mermaid
@@ -180,16 +180,19 @@ C 表达力无上限但安全面最大，放最后，默认关。
 终端里 mermaid 围栏会画成字符图：`src/packages/tui/app/mermaid-ascii.ts` 是纯函数渲染器，
 `MarkdownView.tsx` 的 `code` 分支在 `lang === 'mermaid'` 时调它。
 
-- 覆盖两族：`flowchart`（TD/TB/BT/LR/RL，含 `&` 并联、矩形/菱形/圆角框、带标签的边、回边）
-  与 `sequenceDiagram`（participant/actor、六种箭头、Note、loop/alt/opt/critical/break 与 else）。
-  `stateDiagram`、`classDiagram`、`erDiagram` 与 `subgraph` 本版不画，退回源码。
+- 覆盖四族：`flowchart`（TD/TB/BT/LR/RL，含 `&` 并联、矩形/菱形/圆角框、带标签的边、回边，
+  以及 `subgraph … end` 分组框）、`sequenceDiagram`（participant/actor、六种箭头、Note、
+  loop/alt/opt/critical/break 与 else）、`stateDiagram` / `stateDiagram-v2`（`[*]` 初始/终止
+  伪状态、`state "名" as 别名`、描述行）、`classDiagram`（类块成员、继承/组合箭头与基数）、
+  `erDiagram`（`||` / `o{` 等基数、关系标签、属性块）。
 - 上限照抄 codex 的 `codex-rs/mermaid`：源码 16KB、节点 16、边 24、标签 40 列、画布 65536 格；
-  sequence 另限 8 参与者 / 64 事件 / 4 层嵌套。
+  sequence 另限 8 参与者 / 64 事件 / 4 层嵌套；state/class/er 的成员行每个节点最多 16 行。
 - 降级三档，都保留源码并写一句原因：语法没覆盖 →「终端不支持这种图」；超上限 →
   「超出终端绘制上限」；超终端宽度 →「宽度放不下」。**绝不画半张图**。
 - 画法也照抄：节点按声明顺序单列堆叠（不做分层），每条边独占一条右侧车道，所以边之间
-  不会共线；LR/RL 把画好的画布转置 90°，BT 把节点顺序倒过来。
-- 验收：`pnpm run test:tui`。`mermaid-ascii.spec.ts` 22 项（快照 + 逐条降级路径），
+  不会共线；有分组时整张图往右让 2 列、组内边用内侧车道、跨组边用框外车道；LR/RL 把画好的
+  画布转置 90°，BT 把节点顺序倒过来。
+- 验收：`pnpm run test:tui`。`mermaid-ascii.spec.ts` 27 项（四族图形快照 + 逐条降级路径），
   `markdown-render.spec.ts` 另有 2 项走真 ink 管道的帧断言。
 
 ## 7 验证
