@@ -31,7 +31,8 @@ export const VIZ_GUIDANCE = [
   '  例：{"kind":"flow","title":"发布流程","flow":{"nodes":[{"id":"a","label":"提交","kind":"start"},{"id":"b","label":"CI 通过?","kind":"decision"},{"id":"c","label":"合入","kind":"end"}],"edges":[{"from":"a","to":"b"},{"from":"b","to":"c","label":"是"}]}}',
   '  节点 kind 取 start / end / process / decision；边两端的 id 必须先声明。',
   '- 架构、时序、类图、ER：直接写 mermaid 围栏（支持 flowchart / sequenceDiagram / stateDiagram / classDiagram / erDiagram 的常用子集）。',
-  '- 需要精美排版或声明式交互（折叠、悬停、CSS 动画）：写 html-viz 围栏，内容是静态 HTML；里面的脚本不会执行，样式要内联。',
+  '- 需要精美排版或真交互（按钮、切换、计算）：写 html-viz 围栏，内容是单文件 HTML。',
+  '  脚本会跑，但跑在独立地址里：连不了网、读不到本页数据，别写 fetch / localStorage / 外链资源，样式与脚本都内联。',
   '数据量：系列不超过 8 条、每条不超过 240 个点、流程节点不超过 60 个、边不超过 120 条，超了自己挑重点。',
   '图要紧跟结论、配一两句解释；不要只丢一张图，也不要把同一份数据用三种图画三遍。',
 ].join('\n')
