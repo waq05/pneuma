@@ -50,8 +50,13 @@ export class SessionCatalog {
    * 扫不到的本地行留着（窗口期读不到不等于没有）。
    *
    * 注意：扫盘抛错时不要调这个函数——那会把一次读失败当成「所有会话都没了」。
+   *
+   * @param alive - 「这条路径在磁盘上还在吗」，默认恒真。扫盘里没有一条会话不等于那个文件
+   *   没了：单个 jsonl 打不开（杀软/索引器短暂占用、另一个进程正在写）时 `scanSessions`
+   *   只跳过那一条、不抛错（`src/core/session.ts:1590` 的 `readSessionFile` 返回 null），
+   *   调用方传 `existsSync` 进来才不会把「暂时读不到」当成「用户删了文件」。
    */
-  applyScan(scanned: readonly SessionSummary[]): void {
+  applyScan(scanned: readonly SessionSummary[], alive: (id: string) => boolean = () => true): void {
     const seen = new Set<string>()
     for (const summary of scanned) {
       seen.add(summary.id)
@@ -60,6 +65,8 @@ export class SessionCatalog {
     for (const [id, row] of [...this.rows]) {
       if (seen.has(id)) continue
       if (!row.confirmed) continue
+      // 文件还在 = 这次只是没读到，行原样留着（旧内容比空白好）；文件真没了才删。
+      if (alive(id)) continue
       this.rows.delete(id)
     }
     this.dirty = true
@@ -68,18 +75,12 @@ export class SessionCatalog {
   /**
    * 写一条本地行（当前会话）。同一时刻最多留一条：新的一来，上一条本地行就让位。
    *
-   * 两条分支：目录里已有这一行的**扫盘真行**时只翻 `unsaved`（不拿本地字段盖掉
-   * title / updatedAt 这些只有磁盘才知道的值）；否则整行写入。
+   * 目录里已有这一行的**扫盘真行**时直接返回：真行的 title / updatedAt 只有磁盘知道，
+   * 而且 `applyScan` 整行覆盖时不给它带 `unsaved`，所以这里也没有可翻的标记。
    */
   hold(summary: SessionSummary): void {
     const existing = this.rows.get(summary.id)
-    if (existing?.confirmed === true) {
-      // `unsaved` 只降不升：真行已经在列表里，说明这条会话磁盘上有文件。
-      if (existing.summary.unsaved !== true || summary.unsaved === true) return
-      this.rows.set(summary.id, { summary: withoutUnsaved(existing.summary), confirmed: true })
-      this.dirty = true
-      return
-    }
+    if (existing?.confirmed === true) return
     for (const [id, row] of [...this.rows]) {
       if (!row.confirmed && id !== summary.id) this.rows.delete(id)
     }
@@ -154,11 +155,4 @@ function compareRows(a: CatalogRow, b: CatalogRow): number {
   if (byRank !== 0) return byRank
   if (rank(a) === 2) return (b.summary.archivedAt ?? 0) - (a.summary.archivedAt ?? 0)
   return b.summary.createdAt - a.summary.createdAt
-}
-
-/** 去掉 `unsaved`（不是置成 undefined，是让这个键不存在：快照要能整份比对）。 */
-function withoutUnsaved(summary: SessionSummary): SessionSummary {
-  const next: SessionSummary = { ...summary }
-  delete next.unsaved
-  return next
 }

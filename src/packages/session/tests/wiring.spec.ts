@@ -262,6 +262,45 @@ describe('列表缓存', () => {
       expect(h.service.sessions.some((item) => item.id === h.service.current().filePath && item.unsaved !== true)).toBe(true)
     })
   })
+
+  test('发出第一句的那一拍：回执行就带标题与排序键（顶栏不再退回「新会话」）', async () => {
+    const h = boot({ cwd: WORK })
+    const current = h.service.current()
+    // 这一拍文件还没落盘（写入流异步开文件），回执行只能从内存历史取标题与时间。
+    current.appendUser('  第一句   就是标题  ')
+    await h.service.refresh()
+
+    const row = h.service.sessions.find((item) => item.id === current.filePath)
+    expect(row, '当前会话必须在列表里').toBeDefined()
+    expect(row?.title).toBe('第一句 就是标题')
+    expect(row?.lastTurnAt).toBeGreaterThan(0)
+    // 排序键与扫盘同一口径：有用户消息就按那一拍，别退回创建时刻。
+    expect(row?.updatedAt).toBe(row?.lastTurnAt)
+    expect(row?.unsaved).toBeUndefined()
+  })
+
+  test('本地行认 sidecar 里的名字：改过名的会话在窗口期不闪回第一句', async () => {
+    const h = boot({ cwd: WORK })
+    const current = h.service.current()
+    current.appendUser('原来的第一句')
+    meta.patchSessionMeta(core.uuidOf(current.filePath), { title: '我改的名字' })
+    await h.service.refresh()
+
+    const row = h.service.sessions.find((item) => item.id === current.filePath)
+    expect(row?.title).toBe('我改的名字')
+  })
+
+  test('首条只有空白：不给空标题，按「没有标题」算（不画空行）', async () => {
+    const h = boot({ cwd: WORK })
+    const current = h.service.current()
+    current.appendUser('   ')
+    await waitForWritten(current.filePath)
+    await h.service.refresh()
+
+    const row = h.service.sessions.find((item) => item.id === current.filePath)
+    expect(row).toBeDefined()
+    expect('title' in (row ?? {})).toBe(false)
+  })
 })
 
 describe('归档 / 恢复 / 删除', () => {
@@ -313,6 +352,21 @@ describe('归档 / 恢复 / 删除', () => {
     expect(h.service.restore([archivedPath])).toMatchObject({ ok: true })
     expect(existsSync(path)).toBe(true)
     expect(h.service.restore([join(core.archivedRoot(), 'nope.jsonl')]).ok).toBe(false)
+  })
+
+  test('归档区的会话不能直接打开：发一条通知，当前会话与目录都不动', async () => {
+    const h = boot({ cwd: WORK })
+    const path = await persisted(WORK, ['在归档区里'])
+    await h.service.archive([path])
+    const archivedPath = join(core.archivedRoot(), basename(dirname(path)), basename(path))
+
+    const before = h.service.current()
+    await h.service.open(archivedPath)
+
+    // 放它进来会造出「归档行 + 活动影子行」两行：`Session.load` 会把路径重算成活动区，
+    // 于是内存里这条会话的身份与磁盘上那份归档文件对不上。
+    expect(h.service.current()).toBe(before)
+    expect(h.events.some((event) => event.name === 'dsc/notice' && String(event.payload).includes('先恢复再打开'))).toBe(true)
   })
 
   test('永久删除：当前会话拒绝；普通会话进回收站并先让 agent 收摊', async () => {

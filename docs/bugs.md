@@ -892,3 +892,51 @@ TypeScript 不会为「算出来没用」报错（那个变量在声明处活了
   `http://github.com` → 明确报「被重定向到 https://…（跨域，不自动跟随）」；`file://` → 拦住。
 
 **提交**：`9d4db04f`（web-search 侧）、`b2f55c30`（web-fetch 侧）
+
+## BUG-0017：点「新会话」发第一条消息，这一轮还在跑的时候侧栏里没有这条会话
+
+- **状态**：已修（2026-12-07）
+- **严重度**：P1（主要路径受影响：新建会话当场看不见；会话本身没丢，一轮结束后自己回来，所以容易被当成界面卡了）
+- **发现**：2026-12-07，0.9.4，`dev` 分支本机构建（桌面 / Web 界面）
+- **影响**：点「新会话」之后立刻发消息的人。只在**第一轮持续期间**出现，回合结束就恢复。
+
+**复现**
+
+1. 侧栏点「新会话」。
+2. 输入一句话发出去。
+3. 模型应答还没回来的这段时间里看侧栏：没有这一行；顶栏标题退回「新会话」。
+4. 回合结束再看：行回来了。
+
+探针：`node scripts/ui-sessions-unsaved-row-test.mjs`、`npx vitest run --project integration tests/integration/session-unsaved-row.int.spec.ts`
+
+**期望**：这一行从点下「新会话」起一直在，直到用户切走。
+
+**实际**：整整一轮不在；回合结束后由标题生成那条路的刷新补回来。
+
+**证据**
+
+- `Session.write()`（`src/core/session.ts:1431`、`:1451`）先把 `metaWritten` 置真，写入流要到 `streamFor()` 里的 `createWriteStream` 才异步打开文件。窗口期实测：立刻扫盘 `rows=0 含当前会话=false 文件字节=-2`（ENOENT），下一次 `rows=1 ... 字节=233`。
+- 修复前 `refresh()` 的补行判据是 `!session.persisted`：窗口期 `persisted` 已经是 true，于是既不补行；而扫盘读不到它，整份覆盖又把上一轮的行走丢了。
+- 修复前 `dsc/changed` 的补刷守卫是「同一条路径一辈子只刷一次」，那一拍之后再没有 `dsc/changed` 触发补刷。丢行的时长不是硬编码的一轮：界面发消息后自己调的那次 `refreshSessions` 正是把行抹掉的那一下，之后要等回合结束时 `session-title` 或别的 `refreshSessions` 才恢复——所以用户看到的是「一整轮没有」，条件一变就可能更短或更长。
+
+### 解决（2026-12-07）
+
+**原因**：把「会话在列表里」当成一次扫盘的副产品。扫盘读到什么就是什么，读不到（文件刚创建、内容还没刷下去）就等于这条会话不存在；而「未落盘」的判据又比实际落盘早了半拍，两头都漏。
+
+**方案**：
+
+- 新增 `src/packages/session/catalog.ts`（`SessionCatalog`）：列表改成**目录**。扫盘成功只做合并——扫不到的**已确认**行删掉（外部删了文件）、扫不到的**本地行**留着；当前会话在 `open` / `refresh` / `dsc/turn-start` 三处 `hold` 一行，最多一条，切走时清掉。
+- `unsaved` 与 dsh 的 `blank` 同向：只在「一句都没说」时为真，第一条消息被接受就翻掉，之后只降不升。界面那四条只读约束（不给改名 / 归档 / 分叉 / 拖拽）一条没动。
+- 补刷守卫改成「目录里已是扫盘真行就返回，否则按 文件路径 + 大小 去重刷新」——文件在长说明这一轮还在写，但不会每写一次就重扫整张表。
+- 归档 / 永久删除显式 `drop`，改名 / 置顶就地 `patch`，不再靠下一次扫盘兜底。
+- 扫盘整体抛错时目录原样不动，只发一条通知。
+
+**怎么验的**：
+
+- `npx vitest run src/packages/session --project unit` → **194 passed**。注意这个位置参数是**前缀过滤**，命中的是 session / session-core / session-search / session-title 四个包；session 包自己是 3 个文件 32 条，新增的 `catalog.spec.ts` 12 条在里头。
+- `npx vitest run --project integration tests/integration/session-unsaved-row.int.spec.ts src/packages/session` → **71 passed**，含新增的窗口期回归：`appendUser` 之后**立刻** `refresh()`，这一行仍在且不再带 `unsaved`。把这条用例放进父提交 `f834f6e4` 的源码树里跑会红（`当前会话必须在列表里: expected undefined to be defined`），说明它真的覆盖窗口，不是在文件落盘之后才刷新。
+- `node scripts/ui-sessions-unsaved-row-test.mjs` → 全绿（判据改成目录口径，新增「先合并扫盘、再补当前行」的顺序断言）。它是文本钉子，防的是接线被改掉；行为回归由上面两条测试兜。
+- `pnpm run check:plugin`、`node scripts/style-check.mjs`、两套 `tsc --noEmit` 全部 exit 0。
+- 真机（隔离 HOME + 应答压 10 秒的假端点 + 真界面）：点新会话发第一句，每 500ms 采一次侧栏，连采 12 次（6 秒），这一行一次都没消失；回合结束后仍在。这条只看「整轮视角下有没有丢行」，分辨不了毫秒级窗口——窗口本身由上面那条集成用例钉住（旧代码必红）。
+
+**提交**：`c8fd2a42`

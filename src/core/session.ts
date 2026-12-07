@@ -1598,14 +1598,17 @@ function readSessionFile(filePath: string, sidecar?: SessionMetaRecord): Session
   const cached = sessionRowCache.get(key)
   if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.item
   const item = readSessionFileUncached(filePath, stat.mtimeMs, stat.size, sidecar)
+  // 读不出来（正被别的进程占着、写了一半、首段损坏）不记缓存：null 一旦被
+  // 「mtime + 大小」粘住，文件恢复可读之后同一份文件还是返回 null，列表里那一行
+  // 就再也不回来——要等这个文件下次被写、mtime 变了才解套。
+  if (item === null) return null
   // 上限只是防御：正常是一个工作目录几十到几百条会话。
   if (sessionRowCache.size > 512) sessionRowCache.clear()
   sessionRowCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, item })
   return item
 }
 
-/** 读尾部找「最后一句话」时的窗口：state 记账一条不到 1KB，512KB 够翻过一大批。 */
-const TAIL_SCAN_CHARS = 512 * 1024
+/** 读尾部找「最后一句话」时的窗口：state 记账一条不到 1KB，512KB 够翻过一大批。 */const TAIL_SCAN_CHARS = 512 * 1024
 
 /**
  * 「最近使用」的时刻 = 最后一条带 `ts` 的记录，不是文件 mtime。
@@ -1710,6 +1713,18 @@ function readSessionText(filePath: string, size: number): { head: string; tail: 
   }
 }
 
+/**
+ * 首条用户消息 → 展示标题：压成一行、截 60 字。
+ *
+ * 压完什么都不剩（首条只有图片 / 正文全是空白）时返回 undefined，而不是空串——侧栏与
+ * 顶栏都按 `title ?? 默认` 取值，空串会短路掉默认值，画出一个没有字的标题。
+ */
+function titleFromUserText(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const collapsed = text.replace(/\s+/g, ' ').trim()
+  return collapsed === '' ? undefined : collapsed.slice(0, 60)
+}
+
 /** {@link readSessionFile} 的真读：mtime 与大小由调用方传进来，省一次 stat。 */
 function readSessionFileUncached(
   filePath: string,
@@ -1741,9 +1756,7 @@ function readSessionFileUncached(
       // T16：展示链 用户改名 → 自动生成 → 首条用户消息截断
       const title = sidecar?.title
         ?? sidecar?.autoTitle
-        ?? (derived !== undefined
-          ? (JSON.parse(derived) as { text: string }).text.replace(/\s+/g, ' ').trim().slice(0, 60)
-          : undefined)
+        ?? (derived === undefined ? undefined : titleFromUserText((JSON.parse(derived) as { text?: unknown }).text))
       const turnAt = lastTurnAt(text.tail)
       const worktree = normalizeSessionWorktree(record.worktree)
       return {
@@ -1771,7 +1784,7 @@ function readSessionFileUncached(
       try {
         const parsed = JSON.parse(line) as { type?: string; text?: unknown; changes?: { path?: unknown }[] }
         if (title === undefined && parsed.type === 'user' && typeof parsed.text === 'string' && parsed.text !== '') {
-          title = parsed.text.replace(/\s+/g, ' ').trim().slice(0, 60)
+          title = titleFromUserText(parsed.text)
         }
         if (Array.isArray(parsed.changes)) {
           for (const change of parsed.changes) {

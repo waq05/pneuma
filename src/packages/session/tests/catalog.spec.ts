@@ -47,7 +47,7 @@ describe('本地行（当前会话）', () => {
     expect(catalog.list().map((item) => item.id)).toEqual(['/second.jsonl'])
   })
 
-  test('扫到同一条之后只翻 unsaved，不拿本地字段盖掉扫盘才知道的值', () => {
+  test('扫到同一条之后不拿本地字段盖掉扫盘才知道的值', () => {
     const catalog = new SessionCatalog()
     catalog.applyScan([row('/a.jsonl', { title: '真标题', updatedAt: 5_000 })])
     catalog.hold(row('/a.jsonl', { createdAt: 1, unsaved: false }))
@@ -79,12 +79,23 @@ describe('本地行（当前会话）', () => {
 })
 
 describe('扫盘是权威，但只在确认过之后', () => {
-  test('已确认的行扫不到就删（外部删了文件，侧栏不该还留着）', () => {
+  test('已确认的行扫不到、文件也确实没了 → 删（外部删了文件，侧栏不该还留着）', () => {
     const catalog = new SessionCatalog()
     catalog.applyScan([row('/a.jsonl'), row('/b.jsonl')])
-    catalog.applyScan([row('/a.jsonl')])
+    catalog.applyScan([row('/a.jsonl')], (id) => id === '/a.jsonl')
 
     expect(catalog.list().map((item) => item.id)).toEqual(['/a.jsonl'])
+  })
+
+  test('扫不到但文件还在 → 保留（单个文件打不开时扫盘只是跳过它）', () => {
+    const catalog = new SessionCatalog()
+    catalog.applyScan([row('/a.jsonl', { title: '旧内容' }), row('/b.jsonl')])
+    // 这一次扫盘只读到 b，但 a 的文件还在（被杀软/别的进程占着、暂时读不出来）。
+    catalog.applyScan([row('/b.jsonl')], () => true)
+
+    const kept = catalog.list().find((item) => item.id === '/a.jsonl')
+    expect(kept).toBeDefined()
+    expect(kept?.title).toBe('旧内容')
   })
 
   test('drop 之后立刻不在列表里（归档 / 永久删除走这条路，不等下一次扫盘）', () => {

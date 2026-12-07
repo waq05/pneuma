@@ -464,7 +464,7 @@ const off = ctx.llm.registerAdapter({
 ```ts
 ctx.session.current(): Session          // Session.meta: { id, cwd, createdAt }；Session.messages: 协议消息数组
 ctx.session.open(filePath?: string): Promise<void>  // undefined=新建；传入 jsonl 路径=恢复
-ctx.session.refresh(): Promise<void>    // 刷新会话列表缓存（ctx.session.sessions）
+ctx.session.refresh(): Promise<void>    // 重扫会话库并合并进目录（读列表用 ctx.session.sessions）
 ctx.session.current().appendState(id, payload)  // 自己那块状态写进会话记录（见 §4.9 的键表）
 ctx.session.current().state(id)         // 恢复会话时读回来；没写过就是 undefined
 

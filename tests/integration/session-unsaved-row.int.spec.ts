@@ -26,13 +26,14 @@ interface SummaryRow {
   cwd: string
   createdAt: number
   updatedAt: number
+  lastTurnAt?: number
   title?: string
   unsaved?: boolean
 }
 
 /** 会话服务面（窄化；`sessions` 是 refresh() 填的缓存）。 */
 interface SessionSurface {
-  current(): { filePath: string; appendUser(text: string): void }
+  current(): { filePath: string; appendUser(text: string): void; persisted: boolean }
   readonly sessions: SummaryRow[]
   refresh(): Promise<void>
   open(filePath?: string, cwd?: string): Promise<void>
@@ -112,11 +113,17 @@ describe('点新会话要看得见一行', () => {
     // 正是在这一拍用「扫盘结果整份覆盖」把行抹掉的，之后整轮不再刷新，界面上就是
     // 「发着消息的会话在侧栏里消失一轮、标题退回『新会话』」。
     session.current().appendUser('这一句发出去之后，行不能掉')
+    // 这一拍必须真的是「persisted 已真」：否则用例就退化成假绿（等文件落盘再刷新，
+    // 扫盘当然看得见它）。旧代码的补行判据判的正是这个字段。
+    expect(session.current().persisted).toBe(true)
     await session.refresh()
 
     const row = session.sessions.find((item) => item.id === current)
     expect(row, '当前会话必须在列表里').toBeDefined()
     // 用户已经开口：这一行不该再画成「还没落盘的只读回执」。
     expect(row?.unsaved).toBeUndefined()
+    // 顶栏与侧栏的标题都靠这一行：标题在这一拍就得是第一句话，不能等回合结束后的扫盘。
+    expect(row?.title).toBe('这一句发出去之后，行不能掉')
+    expect(row?.lastTurnAt).toBeGreaterThan(0)
   })
 })
