@@ -13,6 +13,13 @@
  *      另加一条正向对照：条件满足时复盘确实会起（否则前两条的「没起」不算数）；
  *   ⑦ 一次性「记忆副本已过期」提醒——写入后下一拍挂上，读一次就消失（不常驻）。
  *
+ * ## 写入降频这一层是关着的
+ *
+ * 2026-11 的 M2 起，主回合只**直接**写 `feedback` / 删除 / 改写，其余 `add` 先进
+ * `.pending.json` 待沉淀队列，等做梦轮再落盘（因此本轮注入里看不到）。本文件钉的是
+ * 「写入 → 本轮注入立刻可见」这条对齐，所以显式配 `feedbackOnly: false`；队列与降频
+ * 本身由 `memory/tests/write-policy.spec.ts` 覆盖，这里不重复。
+ *
  * ## 为什么必须真内核
  *
  * 这些口径横跨插件装配：记忆服务算快照、prompt 服务把快照拼进系统提示、session 服务
@@ -140,6 +147,12 @@ beforeAll(async () => {
   writeFileSync(join(dsc, 'config.yaml'), 'model:\n  name: test\n', 'utf8')
   // 记忆插件的可调值走条目树：关掉会话打开时的自动整理（本文件自己控时机），陈旧阈值压到 0
   // （只要没被引用过就具备被移的资格），复盘节拍压到 1（跳过规则才验得了）。
+  //
+  // `feedbackOnly: false`（M2 的降频闸关掉）：本文件钉的是「写入 → 本轮生效」这一段——
+  // 格式兼容、类型前缀、整理、复盘跳过，全都建立在「add 当场落盘」上。降频开着时
+  // fact / reference 会先进 `.pending.json` 等做梦轮落盘，本会话的注入里当然看不到，
+  // 这条对齐就变成在验队列而不是验记忆。队列与降频本身由 `memory/tests/write-policy.spec.ts`
+  // 覆盖（75 处断言），这里不重复。
   writeFileSync(
     join(dsc, 'plugins.json'),
     JSON.stringify(
@@ -148,7 +161,13 @@ beforeAll(async () => {
         entries: [
           {
             file: 'memory',
-            config: { pruneEnabled: false, pruneAfterDays: 0, reviewEnabled: true, reviewEveryTurns: 1 },
+            config: {
+              pruneEnabled: false,
+              pruneAfterDays: 0,
+              reviewEnabled: true,
+              reviewEveryTurns: 1,
+              feedbackOnly: false,
+            },
           },
           { file: 'sandbox', disabled: true },
           { file: 'session-title', disabled: true },

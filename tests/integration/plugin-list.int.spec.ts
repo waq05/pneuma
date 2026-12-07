@@ -26,6 +26,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { parse as parseYaml } from 'yaml'
 import { runCli, tempHome, type RunCliResult } from '../../tests/harness.js'
 
 /** 临时主目录；`DSC_HOME` 也落在这里，profile 目录由用例自己铺。 */
@@ -39,6 +40,38 @@ const APP_VERSION = (
 
 /** 一行清单的输出形状：`  <id>  v<版本>   <开|关> ...`。 */
 const ROW_PATTERN = /^ {2}\S+ {2,}v\S+ +(开|关) /
+
+/**
+ * 应用自带的包清单：**构建产物里**那份 patch（`plugin list` 读的就是这个文件）。
+ *
+ * 这里是应用根的相对路径而不是 import 相对路径——两处 `new URL('../../…')` 恰好指到同一个
+ * 地方，但意图不同（一个取源码版本号，一个取构建产物清单），别合并。
+ */
+const BASE_PATCH = new URL('../../lib/node_modules/@pneuma/base/cordis.patch.yml', import.meta.url)
+
+/**
+ * 清单里声明了多少行：与 `plugin-cli.ts` 的 `listApplicationRows` 同口径
+ * （顶层每一项的 `insert` 摊平；表头数的是全部条目，真画出来的是其中对象项）。
+ *
+ * 为什么从磁盘数而不是写死数字：这一屏的意义就是「磁盘上装了什么就列什么」，
+ * 写死会在包增减时变成一条与产品无关的假红（2026-12：包从 81 涨到 90，用例全红）。
+ */
+function declaredRows(): { entries: number; rows: number } {
+  const parsed = parseYaml(readFileSync(BASE_PATCH, 'utf8')) as unknown
+  let entries = 0
+  let rows = 0
+  for (const entry of Array.isArray(parsed) ? parsed : []) {
+    if (entry === null || typeof entry !== 'object') continue
+    const insert = (entry as { insert?: unknown }).insert
+    if (!Array.isArray(insert)) continue
+    entries += insert.length
+    rows += insert.filter((row: unknown) => row !== null && typeof row === 'object').length
+  }
+  return { entries, rows }
+}
+
+/** 这份构建产物清单声明的行数（模块加载时算一次）。 */
+const DECLARED = declaredRows()
 
 /** 在某个 profile 里放一份「改过的」包（只写清单，这一屏只用得到它）。 */
 function putPackage(profileDir: string, name: string, manifest: Record<string, unknown>): void {
@@ -100,18 +133,19 @@ function rowOf(result: RunCliResult, id: string): string {
   return rowsOf(result).find((line) => line.trimStart().startsWith(`${id} `)) ?? ''
 }
 
-describe('① 清单本身：81 行、带开关、表头写了行数', () => {
+describe(`① 清单本身：${String(DECLARED.rows)} 行、带开关、表头写了行数`, () => {
   test('命令正常退出', () => {
     expect(run.code).toBe(0)
     expect(run.stderr.slice(0, 400)).toBe('')
   })
 
-  test('列出了 81 行（应用自带的全部功能与界面单元）', () => {
-    expect(rowsOf(run)).toHaveLength(81)
+  test('列出了清单里的全部行（应用自带的全部功能与界面单元）', () => {
+    expect(DECLARED.rows).toBeGreaterThan(0)
+    expect(rowsOf(run)).toHaveLength(DECLARED.rows)
   })
 
   test('表头写了行数', () => {
-    expect(run.stdout).toMatch(/（81 行）/)
+    expect(run.stdout).toContain(`（${String(DECLARED.entries)} 行）`)
   })
 
   test('每一行都带开关', () => {
@@ -149,8 +183,8 @@ describe('② 覆盖与 pinned：这一行现在到底用的是哪份代码', ()
 })
 
 describe('③ --profile 指到别的目录：只列那个目录，覆盖不算数', () => {
-  test('仍列出 81 行', () => {
-    expect(rowsOf(otherRun)).toHaveLength(81)
+  test('仍列出全部行', () => {
+    expect(rowsOf(otherRun)).toHaveLength(DECLARED.rows)
   })
 
   test('不算覆盖：仍显示应用版本，也不打「profile 覆盖」', () => {
