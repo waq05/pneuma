@@ -180,7 +180,7 @@ C 表达力无上限但安全面最大，放最后，默认关。
 终端里 mermaid 围栏会画成字符图：`src/packages/tui/app/mermaid-ascii.ts` 是纯函数渲染器，
 `MarkdownView.tsx` 的 `code` 分支在 `lang === 'mermaid'` 时调它。
 
-- 覆盖四族：`flowchart`（TD/TB/BT/LR/RL，含 `&` 并联、矩形/菱形/圆角框、带标签的边、回边，
+- 覆盖五族：`flowchart`（TD/TB/BT/LR/RL，含 `&` 并联、矩形/菱形/圆角框、带标签的边、回边，
   以及 `subgraph … end` 分组框）、`sequenceDiagram`（participant/actor、六种箭头、Note、
   loop/alt/opt/critical/break 与 else）、`stateDiagram` / `stateDiagram-v2`（`[*]` 初始/终止
   伪状态、`state "名" as 别名`、描述行）、`classDiagram`（类块成员、继承/组合箭头与基数）、
@@ -188,12 +188,17 @@ C 表达力无上限但安全面最大，放最后，默认关。
 - 上限照抄 codex 的 `codex-rs/mermaid`：源码 16KB、节点 16、边 24、标签 40 列、画布 65536 格；
   sequence 另限 8 参与者 / 64 事件 / 4 层嵌套；state/class/er 的成员行每个节点最多 16 行。
 - 降级三档，都保留源码并写一句原因：语法没覆盖 →「终端不支持这种图」；超上限 →
-  「超出终端绘制上限」；超终端宽度 →「宽度放不下」。**绝不画半张图**。
+  「超出终端绘制上限」；超终端宽度 →「宽度放不下」。**绝不画半张图**——未闭合的 `subgraph`、
+  一个节点归两个组、组名与节点名撞车，这几种歧义也一并在解析阶段退回源码。
 - 画法也照抄：节点按声明顺序单列堆叠（不做分层），每条边独占一条右侧车道，所以边之间
-  不会共线；有分组时整张图往右让 2 列、组内边用内侧车道、跨组边用框外车道；LR/RL 把画好的
-  画布转置 90°，BT 把节点顺序倒过来。
-- 验收：`pnpm run test:tui`。`mermaid-ascii.spec.ts` 27 项（四族图形快照 + 逐条降级路径），
-  `markdown-render.spec.ts` 另有 2 项走真 ink 管道的帧断言。
+  不会共线；有分组时整张图往右让 2 列（LR/RL 时是往下让 2 行，因为画布最后会被转置）、
+  组内边用内侧车道、跨组边用框外车道、穿框处画 `┼`；LR/RL 把画好的画布转置 90°，BT 把
+  节点顺序倒过来。
+- 一处有意的偏差：成员分隔线取「标签与成员里最宽的一行」，codex 只取标签宽度。差别只在
+  成员比标题长的时候，分隔线更长但不会超出框。
+- 验收：`pnpm run test:tui`。`mermaid-ascii.spec.ts` 33 项（五族图形快照 + 逐条降级路径，
+  含 LR+subgraph 与「未闭合组/重复归属」的正反用例），`markdown-render.spec.ts` 另有 2 项
+  走真 ink 管道的帧断言。
 
 ## 7 验证
 

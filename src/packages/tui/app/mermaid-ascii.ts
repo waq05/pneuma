@@ -93,7 +93,7 @@ function splitStatements(source: string): string[] {
       const diagramHeader = header.split(/\s+/)[0] ?? ''
       if (
         header === 'classDiagram' &&
-        (classBody || (rest.startsWith('class ') && !(rest.split('{')[0] ?? '').includes(';')))
+        (classBody || (rest.startsWith('class ') && classHeaderHasBody(rest)))
       ) {
         classBody = rest !== '}'
         result.push(rest)
@@ -133,6 +133,12 @@ function splitStatements(source: string): string[] {
     }
   }
   return result
+}
+
+/** `class Foo {` 这种带块的行：`{` 之前不能有分号（那样是一行写完的紧凑声明）。 */
+function classHeaderHasBody(rest: string): boolean {
+  const open = rest.indexOf('{')
+  return open >= 0 && !rest.slice(0, open).includes(';')
 }
 
 /** 读标签到闭合符（开引号时先跳到配对引号）。返回 [原始标签, 剩余]。 */
@@ -177,6 +183,8 @@ function checkLabel(label: string): void {
 
 function checkLabelContent(label: string): void {
   const forbidden = ['┌', '┐', '└', '┘', '├', '┤', '╪', '◄']
+  // 组合符（U+0301 这类）在终端里不单独占列，画布按 1 列算只会让整行左移、右边框错位。
+  if (/\p{M}/u.test(label)) unsupported()
   for (const char of label) {
     const code = char.codePointAt(0) ?? 0
     // 控制字符（\n 由 multiline_label 提前拆掉）与零宽字符都会让画布错位。
@@ -400,7 +408,12 @@ function parseFlowchart(header: string, body: readonly string[]): FlowGraph {
       from = to
     }
   }
-  if (graph.nodes.length === 0) unsupported()
+  if (block !== null || graph.nodes.length === 0) unsupported()
+  // 一组里一个节点都没有、或组名撞上节点名，码里就有歧义，整张图不画。
+  for (const group of graph.subgraphs) {
+    if (group.nodes.length === 0) unsupported()
+    if (graph.nodes.some((node) => node.id === group.id)) unsupported()
+  }
   return graph
 }
 
@@ -443,8 +456,11 @@ function parseNode(rest: string, graph: FlowGraph, block: number | null): [numbe
   }
   const index = nodeIndex(graph, id)
   if (block !== null) {
+    // 一个节点只能属于一个组：先查所有组（codex parse.rs:208-215 同口径）。
+    // 重复归组时后一组会变成空组，收尾检查再整张图退回源码，不画带空洞的图。
+    const owned = graph.subgraphs.some((group) => group.nodes.includes(index))
     const group = graph.subgraphs[block]
-    if (group !== undefined && !group.nodes.includes(index)) group.nodes.push(index)
+    if (!owned && group !== undefined) group.nodes.push(index)
   }
   if (shape !== null) {
     const [raw, remaining] = delimitedLabel(afterId.slice(open.length), close)
@@ -541,8 +557,9 @@ function erAttribute(line: string): string {
     keys = rest.slice(0, quote).trim()
   }
   if (keys.length > 0 && !keys.split(',').every((key) => ['PK', 'FK', 'UK'].includes(key.trim()))) unsupported()
-  const head = `${dataType} ${name}`
-  const result = comment === null ? (keys.length === 0 ? head : `${head} ${keys}`) : `${head} ${keys} — ${comment}`.trim()
+  let result = `${dataType} ${name}`
+  if (keys.length > 0) result += ` ${keys}`
+  if (comment !== null) result += ` — ${comment}`
   checkLabel(result)
   return result
 }
@@ -1034,8 +1051,8 @@ function renderGraph(graph: FlowGraph, maxWidth: number): string[] {
       setCell(canvas, inset + boxCross - 1, y, '│')
     }
     for (const [lineIndex, line] of lines.entries()) {
-      // 横向时画布已经转置过：行是 across 轴、列是 along 轴，文字不会被转置。
-      if (horizontal) putText(canvas.cells[lineIndex + 1] ?? [], start + 2, line)
+      // 横向时画布已经转置过：行是 across 轴（所以要带 inset）、列是 along 轴。
+      if (horizontal) putText(canvas.cells[inset + lineIndex + 1] ?? [], start + 2, line)
       else putText(canvas.cells[start + lineIndex + 1] ?? [], inset + 2, line)
     }
   }

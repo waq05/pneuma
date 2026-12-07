@@ -239,6 +239,25 @@ Animal <|-- Dog`),
       └──────────────┘"
     `)
   })
+
+  it('不带块体的 class 声明不会把后面的语句粘成一块', () => {
+    expect(
+      draw(`classDiagram
+class Foo
+Foo --> Bar`),
+    ).toMatchInlineSnapshot(`
+      "┌─────┐
+      │ Foo │
+      │     ├─────┐
+      └─────┘     │
+                  │
+                  │
+      ┌─────┐     │
+      │ Bar │     │
+      │     ├◄────┘
+      └─────┘"
+    `)
+  })
 })
 
 describe('erDiagram', () => {
@@ -264,6 +283,21 @@ CUSTOMER {
       │ ORDER           │               │
       │                 ├──(0..many)────┘
       └─────────────────┘"
+    `)
+  })
+
+  it('属性只有注释时不留双空格', () => {
+    expect(
+      draw(`erDiagram
+A {
+  int id "主键"
+}`),
+    ).toMatchInlineSnapshot(`
+      "┌───────────────┐
+      │ A             │
+      │ ───────────── │
+      │ int id — 主键 │
+      └───────────────┘"
     `)
   })
 })
@@ -301,7 +335,7 @@ B --> C[完成]`),
     `)
   })
 
-  it('组内边走内侧车道，跨组边走外侧', () => {
+  it('组内边走内侧车道，跨组边从框线穿出', () => {
     const lines = draw(`flowchart TD
 subgraph g1[组一]
 A --> B
@@ -309,11 +343,77 @@ end
 subgraph g2[组二]
 C --> D
 end
-B --> C`)
-    expect(lines).toContain('组一')
-    expect(lines).toContain('组二')
-    // 两个组框各有一对竖边，所以至少出现两条独立的框线列。
-    expect(lines.split('\n').filter((line) => line.includes('┌')).length).toBeGreaterThanOrEqual(2)
+B --> C`).split('\n')
+    expect(lines[0]).toContain('组一')
+    expect(lines.some((line) => line.includes('组二'))).toBe(true)
+    // 跨组边要穿过组框的右边线：那一格画 `┼`（线穿过去），不是框的分叉点。
+    expect(lines.some((line) => line.includes('┼'))).toBe(true)
+    // 两个组框的右边线在同一列：组框是整张图最外层的框（顶部框线行里带组名）。
+    const frameTops = lines.filter((line) => line.includes('┌') && (line.includes('组一') || line.includes('组二')))
+    expect(frameTops.length).toBe(2)
+    expect(new Set(frameTops.map((line) => line.indexOf('┐'))).size).toBe(1)
+  })
+
+  it('组内边不穿框：组框内不出现跨组用的外部车道拐角', () => {
+    const lines = draw(`flowchart TD
+subgraph g1[单组]
+A --> B
+end`).split('\n')
+    // 只有一个组、组内一条边：整张图不出现 `┼`（没有任何线穿过框线）。
+    expect(lines.some((line) => line.includes('┼'))).toBe(false)
+    expect(lines[0]).toContain('单组')
+  })
+
+  it('未闭合的分组与跨组重复归属都退回源码', () => {
+    expect(
+      reason(`flowchart TD
+subgraph one
+A --> B`),
+    ).toBe('unsupported')
+    // 同一个节点先归了一组，再出现在另一组：后一组会变空，整张图不画。
+    expect(
+      reason(`flowchart TD
+subgraph g1
+A --> B
+end
+subgraph g2
+A
+end`),
+    ).toBe('unsupported')
+    // 组名与节点 id 撞车同样是歧义。
+    expect(
+      reason(`flowchart TD
+A[节点]
+subgraph A
+A --> B
+end`),
+    ).toBe('unsupported')
+  })
+
+  it('横向（LR）时分组框与节点文字仍对齐', () => {
+    expect(
+      draw(`flowchart LR
+subgraph g1[组一]
+A[读] --> B[写]
+end
+B --> C[完成]`),
+    ).toMatchInlineSnapshot(`
+      "┌─组一───────────┐
+      │                │
+      │ ┌────┐  ┌────┐ │  ┌──────┐
+      │ │ 读 │  │ 写 │ │  │ 完成 │
+      │ └┬───┘  └┬─┬─┘ │  └┬─────┘
+      │  │       ▲ │   │   ▲
+      │  │       │ │   │   │
+      │  │       │ │   │   │
+      │  │       │ │   │   │
+      │  └───────┘ │   │   │
+      │            │   │   │
+      └────────────┼───┘   │
+                   │       │
+                   │       │
+                   └───────┘"
+    `)
   })
 })
 
@@ -432,6 +532,10 @@ A[Two] --> C`)).toBe('unsupported')
   it('标签里的制表符与结构符返回 unsupported', () => {
     expect(reason('flowchart TD\nA --> B')).toBe('ok')
     expect(reason('flowchart TD\nA["x\ty"] --> B')).toBe('unsupported')
+  })
+
+  it('组合符标签退回源码（终端里不单独占列）', () => {
+    expect(reason('flowchart TD\nA[e\u0301] --> B')).toBe('unsupported')
   })
 
   it('sequence 缺 end 返回 unsupported', () => {
