@@ -335,6 +335,8 @@ describe('会话行的渲染与行内动作', () => {
     const working = rowWhere(container, '乙会话')
     const dot = working.querySelector('.session-dot.working')
     expect(dot?.getAttribute('aria-label')).toBe(zh['dot.working'])
+    // 在跑画转圈（形状与其它三态的实心点不同），不再是一个会呼吸的圆点。
+    expect(dot?.querySelector('.session-spoke')).not.toBeNull()
     expect(working.querySelector('.lead-pin')).toBeNull()
 
     const idle = rowWhere(container, '甲会话')

@@ -164,7 +164,14 @@ export const agentPlugin: Plugin.Object = {
             }
             if (event.type === 'turn/end') {
               ctx.emit('dsc/turn-end', event.reason, turnSignal(session))
-              ctx.emit('dsc/agent-status', { sessionId: session.meta.id, path: session.filePath, state: 'idle' })
+              // 带上结束原因（0.9.x）：后台跑挂的会话要亮红点，不能和「跑完了」混成同一个
+              // 「已完成未读」。转录层只在 state === 'idle' 时读这个字段。
+              ctx.emit('dsc/agent-status', {
+                sessionId: session.meta.id,
+                path: session.filePath,
+                state: 'idle',
+                reason: event.reason,
+              })
             }
             // 只有当前查看 agent 的事件进转录：后台 agent 的流式增量与工具卡留在
             // 各自会话的 jsonl 里，切回去时由转录插件按日志重放。这正是「切走不打断」

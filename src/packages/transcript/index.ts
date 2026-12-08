@@ -89,15 +89,17 @@ export const transcriptPlugin: Plugin.Object = {
      * 键 = 会话 jsonl 路径。dsc/agent-status 事件驱动；当前查看会话的条目不进
      * 这张表——它的状态由 turnState/surfaces 推导（getSnapshot 合并时跳过）。
      * 「just-finished」是转录层自己造的值：后台会话收工时你没在看，侧栏亮
-     * 「已完成」徽标，点开那个会话（session-open）就熄掉。
+     * 「已完成」徽标，点开那个会话（session-open）就熄掉。收工原因是 error 的
+     * 亮「error」（红点）——跑挂和跑完不能是同一个徽标，否则你没看见的那次失败
+     * 会被当成一次正常收工。
      */
     const backgroundStates = new Map<string, RuntimeSnapshot['sessionStates'][string]>()
-    ctx.on('dsc/agent-status', ({ path, state }) => {
+    ctx.on('dsc/agent-status', ({ path, state, reason }) => {
       if (state === 'idle') {
         const previous = backgroundStates.get(path)
         backgroundStates.delete(path)
         if (previous !== undefined && path !== ctx.session.current().filePath) {
-          backgroundStates.set(path, 'just-finished')
+          backgroundStates.set(path, reason === 'error' ? 'error' : 'just-finished')
         }
       } else {
         backgroundStates.set(path, state)

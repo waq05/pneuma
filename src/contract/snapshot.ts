@@ -21,9 +21,11 @@ import type { SideAskView, UsageStatsView } from './usage.js'
  * 跨会话运行状态（T21）：侧栏会话行状态点的值域。
  * working = 那个会话正在跑（当前回合进行中，或它是干着活的队友）；
  * awaiting-approval = 挂着等用户批；
- * just-finished = 后台跑完时你没在看（0.6.48 常驻多 agent），点开即熄。
+ * just-finished = 后台跑完时你没在看（0.6.48 常驻多 agent），点开即熄；
+ * error = 后台那一轮是失败收的（turn/end 的 reason 为 error），点开即熄——
+ *   它比 just-finished 多一层信息：不是「跑完了」，是「跑挂了，你得回去看看」。
  */
-export type SessionRunState = 'working' | 'awaiting-approval' | 'just-finished'
+export type SessionRunState = 'working' | 'awaiting-approval' | 'just-finished' | 'error'
 
 /** UI 每帧读取的运行时快照（useSyncExternalStore 的 getSnapshot 返回）。 */
 export interface RuntimeSnapshot {
@@ -37,7 +39,8 @@ export interface RuntimeSnapshot {
   /**
    * 跨会话运行状态面（T21）：会话 jsonl 路径 → 运行状态，侧栏状态点的数据源。
    * 收录当前会话（按 turnState）、后台常驻 agent（dsc/agent-status 事件喂进来的，
-   * 含「已完成未读」徽标）与正干着活的队友会话；不在场/收工已看的会话不出现。
+   * 含「已完成未读」与「后台失败」两个收工徽标）与正干着活的队友会话；
+   * 不在场/收工已看的会话不出现。
    */
   sessionStates: Record<string, SessionRunState>
   /**

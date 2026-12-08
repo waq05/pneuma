@@ -99,6 +99,26 @@ describe('事件驱动：后台状态、压缩、上下文用量与会话归属�
     expect(service.getSnapshot().sessionStates['/tmp/never.jsonl']).toBeUndefined()
   })
 
+  test('后台那一轮失败：idle 带 reason=error 亮红点，缺省仍按「已完成未读」算', () => {
+    const { handlers, service } = mount()
+    const status = handlers.get('dsc/agent-status')!
+
+    // 被打断不是失败：aborted 照旧是「已完成未读」。
+    status({ path: '/tmp/other.jsonl', state: 'working' } as never)
+    status({ path: '/tmp/other.jsonl', state: 'idle', reason: 'aborted' } as never)
+    expect(service.getSnapshot().sessionStates['/tmp/other.jsonl']).toBe('just-finished')
+
+    // 失败收尾：亮 error，不能和正常收工共用一个绿点。
+    status({ path: '/tmp/other.jsonl', state: 'working' } as never)
+    status({ path: '/tmp/other.jsonl', state: 'idle', reason: 'error' } as never)
+    expect(service.getSnapshot().sessionStates['/tmp/other.jsonl']).toBe('error')
+
+    // 当前正在看的会话出错不亮红点：对话区里已经写着那次失败，侧栏不该再催。
+    status({ path: '/tmp/sess-1.jsonl', state: 'working' } as never)
+    status({ path: '/tmp/sess-1.jsonl', state: 'idle', reason: 'error' } as never)
+    expect(service.getSnapshot().sessionStates['/tmp/sess-1.jsonl']).toBeUndefined()
+  })
+
   test('压缩状态：开始写开始时刻，结束清掉；别的会话的读数不串台', () => {
     const { handlers, service } = mount()
     handlers.get('dsc/compacting')!(true, '/tmp/sess-1.jsonl' as never)

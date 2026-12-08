@@ -7,6 +7,8 @@
   "dot.working": "This session is running",
   "dot.awaiting": "Waiting for your approval",
   "dot.finished": "Finished in the background (click to view)",
+  "dot.error": "The background turn failed (click to view)",
+  "row.awaiting": "Approval",
   "session.new": "New session",
   "toast.opFailed": "Operation failed: {message}",
   "toast.noReason": "the host gave no reason",
