@@ -7,6 +7,8 @@
   "dot.working": "这个会话正在跑",
   "dot.awaiting": "挂着等你审批",
   "dot.finished": "后台已完成（点开查看）",
+  "dot.error": "后台那一轮出错了（点开查看）",
+  "row.awaiting": "待审批",
   "session.new": "新会话",
   "toast.opFailed": "操作失败：{message}",
   "toast.noReason": "宿主没说什么原因",

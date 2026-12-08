@@ -127,6 +127,7 @@ const DOT_CLASS: Readonly<Record<SessionRunState, string>> = {
   working: 'working',
   'awaiting-approval': 'awaiting-approval',
   'just-finished': 'just-finished',
+  error: 'error',
 }
 
 /** 运行状态 → 悬浮说明（旧界面同一套说法）。 */
@@ -134,6 +135,24 @@ const DOT_LABEL: Readonly<Record<SessionRunState, string>> = {
   working: t('dot.working'),
   'awaiting-approval': t('dot.awaiting'),
   'just-finished': t('dot.finished'),
+  error: t('dot.error'),
+}
+
+/**
+ * 会话行「在跑」的转圈（照 dsh 的 StateDot：14px、轨道 25% 透明、弧 1.5s 伸缩）。
+ *
+ * 为什么不用会呼吸的圆点：四个状态若都是圆点，就只剩颜色一个通道——暗背景和色弱
+ * 下「在跑 / 等审批 / 完成」长得一样，这正是报障说的「区分度不高」。转圈是形状差异，
+ * 不靠颜色也认得出「这个会话还在动」。参数与任务行的 `.sp-lamp` 同源（dsh 的
+ * spinner：r 9.5 / 描边 2 / 弧长 12→24）。
+ */
+function SessionSpoke(): ReactNode {
+  return (
+    <svg className="session-spoke" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <circle className="session-spoke-track" cx="12" cy="12" r="9.5" />
+      <circle className="session-spoke-arc" cx="12" cy="12" r="9.5" />
+    </svg>
+  )
 }
 
 /** 侧栏本地的界面偏好副本（读写都走宿主 `getUiPrefs` / `setUiPrefs`）。 */
@@ -1965,7 +1984,7 @@ function SessionRow({
         )
       ) : (
         <span className={`row-slot session-dot ${dot}`} data-tip={dotLabel} aria-label={dotLabel}>
-          <span className="dot" />
+          {dot === 'working' ? <SessionSpoke /> : <span className="dot" />}
         </span>
       )}
 
@@ -2020,9 +2039,12 @@ function SessionRow({
       )}
       {/* 行尾时间在「创建时间」档读创建时刻，其余档读最近一轮的开始时刻（归档行读归档
           时刻）——与排序同一把尺子（见 grouping.ts 的 turnKey），否则会出现「排在第 3 条
-          却显示比第 1 条更近」。 */}
+          却显示比第 1 条更近」。等审批时换成「待审批」：状态点之外的第二通道，色弱也认得出
+          （dsh 的 trailingLabel 同款做法）。 */}
       <span className="when">
-        {relativeTime(sort === 'created' ? session.createdAt : (session.archivedAt ?? turnKey(session)))}
+        {dot === 'awaiting-approval'
+          ? t('row.awaiting')
+          : relativeTime(sort === 'created' ? session.createdAt : (session.archivedAt ?? turnKey(session)))}
       </span>
 
       {/* 行尾 hover 钮对齐旧界面：只剩归档/恢复一件事——重命名/分叉/复制都在右键菜单里。

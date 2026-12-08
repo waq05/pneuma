@@ -27,6 +27,8 @@ const BACKGROUND_DOT: Record<RuntimeSnapshot['sessionStates'][string], { mark: s
   working: { mark: '◐', color: STATUS_COLOR.pending },
   'awaiting-approval': { mark: '⚠', color: STATUS_COLOR.waiting },
   'just-finished': { mark: '✓', color: STATUS_COLOR.done },
+  // 跑挂的那一轮：叉号 + 失败色，和「跑完了」的形状不同，不用靠颜色猜。
+  error: { mark: '✗', color: STATUS_COLOR.failed },
 }
 
 /** 会话 jsonl 路径的短标识（文件名去后缀取前 8 位）。 */

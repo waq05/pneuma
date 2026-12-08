@@ -6,6 +6,7 @@
 
 - 不注册工具，也不贡献提示词（index.ts:29；ui/ui.tsx:95-97 只有两个槽条目）。
 - 它画的是宿主快照里的 `sessions` / `sessionStates` / `status.sessionPath`，归档会话也在内（ui/ui.tsx:9-10、157-159）。
+- 行首状态点四态照 dsh 的 StateDot：在跑＝转圈（14px 轨道＋伸缩弧），等审批＝橙点＋行尾「待审批」，完成未读＝绿点，后台失败＝红点。四态不靠颜色单通道区分（形状不同），实心点都是 10px 槽里 6px 的核（ui/ui.tsx 的 `SessionSpoke`、views.css 的 `.session-spoke` / `.session-dot`）。
 - 切会话是这里唯一会换掉模型上下文的动作：点一行走 `openSession`，模型下一条消息就属于那个会话（ui/ui.tsx:291-312）。
 - 置顶、归档、重命名、拖拽排序只改界面偏好与会话元数据，不进模型上下文（ui/ui.tsx:282、366、400）。
 - 停用后模型侧不变，左侧栏整块消失（index.ts:7-9）。

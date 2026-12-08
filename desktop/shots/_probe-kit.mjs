@@ -246,8 +246,12 @@ export function makeHome(opts) {
 /**
  * 起桌面产物（`desktop/out/main/index.js`）。`DSC_PROBE_EXE` 有值时改起打包好的 exe。
  *
+ * `extraArgs` 是给单条探针加的启动开关（默认空）。需要在受限环境里跑的探针
+ * （例如本机沙箱起不来渲染进程时）传 `['--no-sandbox']`：这只放开 Chromium 的
+ * 进程沙箱，不改产品行为，也不影响其它探针。
+ *
  * @param {{ root: string, home: string, dsc: string, userData: string, debugPort: number,
- *           extraEnv?: Record<string, string>, exe?: string }} opts
+ *           extraEnv?: Record<string, string>, extraArgs?: string[], exe?: string }} opts
  * @returns {{ child: import('node:child_process').ChildProcess, log: () => string, stop: () => void }}
  */
 export function launchDesktop(opts) {
@@ -273,6 +277,7 @@ export function launchDesktop(opts) {
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
+    ...(opts.extraArgs ?? []),
   ]
   const child = exe === undefined || exe === ''
     ? spawn(join(opts.root, 'desktop/node_modules/electron/dist/electron.exe'), [

@@ -406,7 +406,11 @@
   width: 16px;
 }
 
-/* T21 会话行首状态点：working 用强调色呼吸，awaiting-approval 用警示色常亮 */
+/* T21 会话行首状态点（照 dsh 的 StateDot，0.9.x 重做）：
+   - 在跑：14px 外圈轨道 + 旋转弧——形状与其它三态不同，不靠颜色也认得出「还在动」；
+   - 等审批 / 完成未读 / 后台跑挂：10px 槽里的 6px 实心核，分别是橙 / 绿 / 红。
+   四态用槽上的 currentColor 上色，核由 ::after 画；核比槽小一圈，是 dsh 的 10px→6px 比例。
+   旧版三个状态都是 7px 圆点、只靠颜色区分，反馈原话是「区分度不高」，这里不再回头。 */
 .sess-item .row-slot.session-dot {
   display: flex;
   align-items: center;
@@ -414,33 +418,93 @@
 }
 
 .sess-item .session-dot .dot {
-  width: 7px;
-  height: 7px;
+  height: 10px;
+  position: relative;
+  width: 10px;
+}
+
+.sess-item .session-dot .dot::after {
+  background: currentColor;
   border-radius: 50%;
+  content: '';
+  inset: 20%;
+  position: absolute;
 }
 
-.sess-item .session-dot.working .dot {
-  background: var(--dsc-accent);
-  animation: session-dot-breathe 1.6s ease-in-out infinite;
+/* 在跑用三级灰：转圈已经说明「在动」，颜色不再抢选中行的强调色。 */
+.sess-item .session-dot.working {
+  color: var(--dsc-text-tertiary);
 }
 
-.sess-item .session-dot.awaiting-approval .dot {
-  background: var(--dsc-orange);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsc-orange) 25%, transparent);
+.sess-item .session-dot.awaiting-approval {
+  color: var(--dsc-orange);
 }
 
 /* 0.6.48：后台跑完时你没看的会话——绿色实心点（不呼吸），点开即熄 */
-.sess-item .session-dot.just-finished .dot {
-  background: var(--dsc-green);
+.sess-item .session-dot.just-finished {
+  color: var(--dsc-green);
 }
 
-@keyframes session-dot-breathe {
-  0%,
-  100% {
-    opacity: 1;
+/* 后台那一轮是失败收的：红色。跑挂和跑完是两种事，不能共用一个绿点。 */
+.sess-item .session-dot.error {
+  color: var(--dsc-red);
+}
+
+/* 轨道与弧：dsh 的 spinner 参数（r 9.5 / 描边 2 / 弧长 12→24），与任务行 .sp-lamp 同源。 */
+.sess-item .session-spoke {
+  animation: session-spoke-spin 1.5s linear infinite;
+}
+
+.sess-item .session-spoke-track,
+.sess-item .session-spoke-arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 2;
+}
+
+.sess-item .session-spoke-track {
+  opacity: 0.25;
+}
+
+.sess-item .session-spoke-arc {
+  animation: session-spoke-dash 1.5s ease-in-out infinite;
+  stroke-dasharray: 12 150;
+}
+
+@keyframes session-spoke-spin {
+  to {
+    transform: rotate(360deg);
   }
+}
+
+@keyframes session-spoke-dash {
+  0% {
+    stroke-dasharray: 12 150;
+    stroke-dashoffset: 0;
+  }
+
   50% {
-    opacity: 0.35;
+    stroke-dasharray: 24 150;
+    stroke-dashoffset: -6;
+  }
+
+  100% {
+    stroke-dasharray: 12 150;
+    stroke-dashoffset: 0;
+  }
+}
+
+/* 减少动态偏好：停转，弧固定成一小段——形状仍看得出「在跑」。 */
+@media (prefers-reduced-motion: reduce) {
+  .sess-item .session-spoke,
+  .sess-item .session-spoke-arc {
+    animation: none;
+  }
+
+  .sess-item .session-spoke-arc {
+    stroke-dasharray: 18 150;
+    stroke-dashoffset: -3;
   }
 }
 
@@ -10583,6 +10647,21 @@ body.resizing iframe {
   background: none;
   border: none;
   border-radius: var(--dsc-r-block);
+  /* 定位上下文：`.think-sr` 那个 1px 的读屏标签必须锚在这一行里（2026-12-08 报障
+     「思考过程中整屏空白」）。
+
+     事故形状：`.think-sr` 是 `position: absolute` 且没写 inset，走「静态位置」；而它
+     从 `.think-block` 一路往上到 `.chat` 全是 `position: static`，最近的定位祖先是
+     滚动容器**外面**的 `.chat-wrap`。于是这个 1px 元素的坐标跟着 `scrollTop` 走，永远
+     贴在滚动视口底部；它又是 `.chat` 的后代，被算进可滚动溢出，于是
+     `.chat-inner.scrollHeight = 视口底 − .chat-inner.top`——实测 4230 / 8929 两回都
+     严格等于这个式子。滚动高度被它抬住之后，浏览器夹不回内容底部（一夹就塌、一塌又被
+     顶回去），屏幕下方那几千像素全是空的，只能等直播结束、标签被移除才松开。
+
+     这里给一个定位祖先，标签的坐标就落回这一行内部（通常还在内层滚动区里，被裁剪），
+     再也不会成为外层滚动高度的下界。`.think-block` 内部没有别的绝对定位后代，扫光的
+     `::after` 锚在自身 `position: relative` 的 `.think-summary-text` 上，不受影响。 */
+  position: relative;
   transition:
     background var(--dsc-dur) var(--dsc-ease),
     box-shadow var(--dsc-dur) var(--dsc-ease);

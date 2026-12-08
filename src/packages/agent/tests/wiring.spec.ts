@@ -368,7 +368,11 @@ describe('一轮完整回合', () => {
     ).toBe(true)
     expect(
       harness.events.some(
-        (item) => item.name === 'dsc/agent-status' && (item.args[0] as { state?: string }).state === 'idle',
+        (item) =>
+          item.name === 'dsc/agent-status' &&
+          (item.args[0] as { state?: string }).state === 'idle' &&
+          // 收工状态带结束原因：转录层据此把跑挂的会话翻成红点。
+          (item.args[0] as { reason?: string }).reason === 'completed',
       ),
     ).toBe(true)
 

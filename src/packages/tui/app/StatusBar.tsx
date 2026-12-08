@@ -41,11 +41,12 @@ const TURN_COLOR: Record<StatusView['turnState'], string | undefined> = {
   'awaiting-approval': STATUS_COLOR.waiting,
 }
 
-/** 后台会话状态点的形状与颜色（working 青 / 待审批黄 / 已完成未读绿）。 */
+/** 后台会话状态点的形状与颜色（working 青 / 待审批黄 / 已完成未读绿 / 失败红）。 */
 const BACKGROUND_DOT: Record<RuntimeSnapshot['sessionStates'][string], { mark: string; color: string | undefined }> = {
   working: { mark: '◐', color: STATUS_COLOR.pending },
   'awaiting-approval': { mark: '⚠', color: STATUS_COLOR.waiting },
   'just-finished': { mark: '✓', color: STATUS_COLOR.done },
+  error: { mark: '✗', color: STATUS_COLOR.failed },
 }
 
 /** 会话 jsonl 路径的短标识（文件名去后缀取前 8 位）。 */

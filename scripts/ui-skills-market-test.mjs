@@ -680,6 +680,9 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 语音输入（2026-12-05）：新建 `contract/voice.ts`（一次转写 + 一次取消 + 那片界面投影）。
   // 同样是加法：RuntimeSurfaces 里那一格是可选的，老宿主不给时界面不画麦克风钮。
   'src/contract/voice.ts',
+  // 会话状态点（2026-12-06）：SessionRunState 加 `'error'`（后台那一轮以失败收尾）。
+  // 纯加法：不认识的消费方读不到映射就当没有状态点（侧栏退回图钉），已有三态一个没动。
+  'src/contract/snapshot.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)
@@ -694,7 +697,7 @@ const contractChangedFiles = contractStatus.stdout
   })
 const contractOutOfScope = contractChangedFiles.filter((file) => !CONTRACT_CHANGE_ALLOWED.has(file))
 check(
-  '契约改动只落在已声明的文件里（settings.ts 的 checks 控件、plugin.ts 的任务板投影、transcript.ts 的每轮缓存明细；其余契约文件不动）',
+  '契约改动只落在已声明的文件里（settings.ts 的 checks 控件、plugin.ts 的任务板投影、snapshot.ts 的会话状态点；其余契约文件不动）',
   contractOutOfScope.length === 0,
   `越界的契约改动：${contractOutOfScope.join('、') || '（无）'}。本分支只允许 CONTRACT_CHANGE_ALLOWED 里登记的文件做增量改动，其它 src/contract/** 文件不许动。`,
 )

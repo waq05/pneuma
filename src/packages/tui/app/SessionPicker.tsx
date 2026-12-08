@@ -29,6 +29,8 @@ const STATE_DOT: Record<SessionRunState, { mark: string; color: string | undefin
   working: { mark: '◐', color: STATUS_COLOR.pending },
   'awaiting-approval': { mark: '⚠', color: STATUS_COLOR.waiting },
   'just-finished': { mark: '✓', color: STATUS_COLOR.done },
+  // 后台那一轮失败收尾：叉号 + 失败色，和「已完成」的勾形状不同。
+  error: { mark: '✗', color: STATUS_COLOR.failed },
 }
 
 /** 工作区层的一行（App 侧按 cwd 分桶后投喂）。 */

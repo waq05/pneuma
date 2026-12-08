@@ -117,6 +117,12 @@ export interface AgentStatusPayload {
   /** 会话 jsonl 路径（侧栏行的 id）。 */
   path: string
   state: 'working' | 'awaiting-approval' | 'idle'
+  /**
+   * `state === 'idle'` 时这一轮是怎么结束的（0.9.x）：转录层据此把后台会话的
+   * 「已完成未读」翻成 error。缺省按 completed 处理——审批 / 提问 / 计划这几个
+   * 插件也会发 idle，它们没有「这一轮」可报，不该被写成失败。
+   */
+  reason?: 'completed' | 'aborted' | 'error'
 }
 
 // ── llm ──────────────────────────────────────────────────────────────────────

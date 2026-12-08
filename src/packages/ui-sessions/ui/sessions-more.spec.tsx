@@ -301,29 +301,38 @@ describe('相对时间、状态点与单列表档', () => {
     expect(textOf(rowWhere(container, '两天的').querySelector('.when'))).toBe('2天')
   })
 
-  test('运行状态点顶替图钉：三档 class 与读屏说明都来自状态表', async () => {
+  test('运行状态点顶替图钉：四档 class、读屏说明与行尾「待审批」都来自状态表', async () => {
     const states = {
       'D:/demo/a.jsonl': 'working',
       'D:/demo/b.jsonl': 'awaiting-approval',
       'D:/demo/c.jsonl': 'just-finished',
+      'D:/demo/d.jsonl': 'error',
     }
     const sessions = [
       session({ id: 'D:/demo/a.jsonl', title: '跑的', pinnedAt: 9 }),
       session({ id: 'D:/demo/b.jsonl', title: '等的' }),
       session({ id: 'D:/demo/c.jsonl', title: '完成的' }),
+      session({ id: 'D:/demo/d.jsonl', title: '出错的' }),
     ]
     const { container } = mountList(harnessOf({ sessions, snapshot: { sessionStates: states } }))
     await flush()
     const running = rowWhere(container, '跑的')
     expect(running.querySelector('.session-dot.working')?.getAttribute('aria-label')).toBe(zh['dot.working'])
+    // 在跑是转圈，其它三态是实心点——形状就分得开，不靠颜色猜。
+    expect(running.querySelector('.session-spoke')).not.toBeNull()
     // 有状态点时图钉不画，即使这一行是置顶的。
     expect(running.querySelector('.lead-pin')).toBeNull()
-    expect(rowWhere(container, '等的').querySelector('.session-dot.awaiting-approval')?.getAttribute('aria-label')).toBe(
-      zh['dot.awaiting'],
-    )
+    const waiting = rowWhere(container, '等的')
+    expect(waiting.querySelector('.session-dot.awaiting-approval')?.getAttribute('aria-label')).toBe(zh['dot.awaiting'])
+    // 行尾时间让位给「待审批」：状态点之外的第二通道（dsh 的 trailingLabel 同款）。
+    expect(textOf(waiting.querySelector('.when'))).toBe(zh['row.awaiting'])
+    expect(waiting.querySelector('.session-spoke')).toBeNull()
     expect(
       rowWhere(container, '完成的').querySelector('.session-dot.just-finished')?.getAttribute('aria-label'),
     ).toBe(zh['dot.finished'])
+    expect(rowWhere(container, '出错的').querySelector('.session-dot.error')?.getAttribute('aria-label')).toBe(
+      zh['dot.error'],
+    )
   })
 
   test('单列表档：标题变「会话」，跨工作区混成一条流，不出工作区行', async () => {
