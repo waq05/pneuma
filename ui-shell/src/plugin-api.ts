@@ -496,6 +496,7 @@ export { confirmAction, type ConfirmSpec } from '@dsc/ui-primitives'
 export {
   VOICE_MIN_DURATION_MS,
   VOICE_SILENCE_PEAK,
+  VOICE_WORKLET_PATH,
   classifyCapture,
   classifyGetUserMediaError,
 } from '@dsc/ui-core'

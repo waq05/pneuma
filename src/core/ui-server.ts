@@ -52,6 +52,7 @@ import { activeProfileDir } from './profile-dir.js'
 import { uiAssetsDir, uiPluginsDir } from './ui-bundles.js'
 import { isUiBundleRequest, isUiComboRequest, resolveUiResourceRequest, type UiBundleResponse } from './ui-route.js'
 import { checkUiRequestTrust, issueUiCookie, requestAuthority, timingSafeEqualText, verifyUiCookie } from './ui-trust.js'
+import { VOICE_WORKLET_PATH, VOICE_WORKLET_SOURCE } from './voice.js'
 import { readCookie, sendJson, sendText } from './web-http.js'
 import { serveStatic } from './web-static.js'
 import { createVizRoute, VIZ_PATH } from './viz-route.js'
@@ -501,6 +502,23 @@ export async function createUiServer(options: UiServerOptions): Promise<UiServer
         return
       }
       const body = `globalThis.${BOOT_GLOBAL}=${bootJson(buildBoot())}`
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'content-length': Buffer.byteLength(body),
+        'cache-control': 'no-cache',
+      })
+      res.end(method === 'HEAD' ? undefined : body)
+      return
+    }
+    // 录音 worklet：`audioWorklet.addModule()` 只认同源模块（Chromium 对 blob:/data: 一律
+    // 拒绝，页面 CSP 的 `script-src 'self'` 也不放行），所以源码由这里原样发出。
+    // 与 /boot.js 同一档位置（Cookie 闸之后）：页面自己的脚本请求带着同一份 Cookie。
+    if (url.pathname === VOICE_WORKLET_PATH) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendText(res, 405, '录音 worklet 只认 GET 与 HEAD')
+        return
+      }
+      const body = VOICE_WORKLET_SOURCE
       res.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
         'content-length': Buffer.byteLength(body),

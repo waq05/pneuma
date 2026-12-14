@@ -149,6 +149,7 @@
   "voice.error.permissionDenied": "没有麦克风权限：请在系统设置里允许这个应用使用麦克风",
   "voice.error.deviceMissing": "没有检测到麦克风",
   "voice.error.deviceBusy": "麦克风被占用，无法打开",
+  "voice.error.capture": "录音模块没有加载起来：{message}。麦克风本身可能是好的，可以到 设置 → 语音输入 里点「试一下」确认。",
   "voice.error.failed": "语音识别失败，请重试",
   "voice.fallbackDevice": "上次选的麦克风「{device}」不在，已改用系统默认",
   "voice.openSettings": "打开系统设置",

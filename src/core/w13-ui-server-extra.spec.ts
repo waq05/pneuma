@@ -14,6 +14,7 @@ import { createServer, request, type Server } from 'node:http'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { createTempDir } from '../../tests/support/tmp-dir.js'
+import { VOICE_WORKLET_PATH, VOICE_WORKLET_SOURCE } from './voice.js'
 
 const HOME = createTempDir('dsc-w13-ui-server-')
 process.env['DSC_HOME'] = HOME
@@ -178,8 +179,30 @@ describe('启动图与静态伺服', () => {
     expect(post.body).toContain('启动图脚本只认 GET 与 HEAD')
   })
 
-  test('静态页：index.html 注入启动脚本与 CSP；资源文件原样给', async () => {
-    const page = await http(handle.port, 'GET', '/', { cookie })
+  /**
+   * 录音 worklet 这一条不是「多一条静态资源」：`audioWorklet.addModule()` 只认同源模块，
+   * 上一版用 Blob URL 因此从来没成功过（Chromium 一律 AbortError）。这条把「同源可加载、
+   * 内容就是 core/voice.ts 那一份、且没绕过鉴权」三件事钉在一起。
+   */
+  test('/worklet/pcm-capture.js：同源伺服录音 worklet，未带 Cookie 仍要 401', async () => {
+    const worklet = await http(handle.port, 'GET', VOICE_WORKLET_PATH, { cookie })
+    expect(worklet.status).toBe(200)
+    expect(String(worklet.headers['content-type'] ?? '')).toContain('javascript')
+    expect(worklet.headers['cache-control']).toBe('no-cache')
+    expect(worklet.body).toContain('registerProcessor("dsc-pcm-capture"')
+    expect(worklet.body).toBe(VOICE_WORKLET_SOURCE)
+    const head = await http(handle.port, 'HEAD', VOICE_WORKLET_PATH, { cookie })
+    expect(head.status).toBe(200)
+    expect(head.body).toBe('')
+    const post = await http(handle.port, 'POST', VOICE_WORKLET_PATH, { cookie })
+    expect(post.status).toBe(405)
+    expect(post.body).toContain('录音 worklet 只认 GET 与 HEAD')
+    // 它在 Cookie 闸之后：匿名请求拿不到（与 /boot.js 同一档，不因为「只是一段脚本」开口子）。
+    const anonymous = await http(handle.port, 'GET', VOICE_WORKLET_PATH)
+    expect(anonymous.status).toBe(401)
+  })
+
+  test('静态页：index.html 注入启动脚本与 CSP；资源文件原样给', async () => {    const page = await http(handle.port, 'GET', '/', { cookie })
     expect(page.status).toBe(200)
     expect(page.body).toContain('<script src="/boot.js"></script>')
     expect(String(page.headers['content-security-policy'] ?? '')).toContain("script-src 'self'")

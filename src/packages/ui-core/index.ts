@@ -126,6 +126,7 @@ export {
 export {
   VOICE_SILENCE_PEAK,
   VOICE_MIN_DURATION_MS,
+  VOICE_WORKLET_PATH,
   classifyCapture,
   classifyGetUserMediaError,
 } from '../../core/voice.js'

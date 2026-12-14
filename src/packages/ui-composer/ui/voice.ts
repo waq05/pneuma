@@ -13,56 +13,37 @@
  * 听着完全正常——这是最难查的一类 bug。所以头由宿主用 `core/voice.ts` 的 `buildWavHeader`
  * 补（那一份有探针逐字节钉住），页面只负责把采样交上去。
  *
+ * ## 为什么 worklet 从同源路径加载，而不是 Blob URL
+ *
+ * 上一版把 worklet 源码塞进 `URL.createObjectURL(new Blob(...))` 再交给
+ * `audioWorklet.addModule()`。那条路**从来没成功过**：Chromium 只接受同源（或 CORS 放行）
+ * 的模块 URL，`blob:` 与 `data:` 一律报 `AbortError: Unable to load a worklet's module.`。
+ * 而且这个 AbortError 会被 `classifyGetUserMediaError` 误判成「麦克风被占用」，把排查引向
+ * 设备。现在源码由宿主经 {@link VOICE_WORKLET_PATH} 原样伺服，页面只记地址。
+ *
  * @module dsc-ui-shell/plugins/composer/voice
  */
-const SAMPLE_RATE = 16000
-const CHUNK_SAMPLES = 1600
+import { VOICE_WORKLET_PATH } from '@dsc/ui'
 
-/** worklet 源码：用 Blob URL 加载，桌面 `file://` 与开发服务器下行为一致。 */
-const WORKLET_SOURCE = `
-class DscPcmCapture extends AudioWorkletProcessor {
-  constructor() {
-    super()
-    this.buffer = new Int16Array(${CHUNK_SAMPLES})
-    this.offset = 0
-    this.peak = 0
-    this.running = true
-    this.port.onmessage = (event) => {
-      if (event.data !== "flush" || !this.running) return
-      this.running = false
-      if (this.offset > 0) this.post(this.buffer.slice(0, this.offset))
-      this.port.postMessage({ type: "flushed" })
-    }
-  }
-  post(samples) {
-    const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength).slice()
-    this.port.postMessage({ type: "audio", bytes, peak: this.peak }, [bytes.buffer])
-    this.peak = 0
-  }
-  process(inputs) {
-    if (!this.running) return false
-    const channels = inputs[0]
-    if (!channels || channels.length === 0) return true
-    const length = channels[0].length
-    for (let i = 0; i < length; i++) {
-      let value = 0
-      for (let c = 0; c < channels.length; c++) value += channels[c][i]
-      value /= channels.length
-      const abs = value < 0 ? -value : value
-      if (abs > this.peak) this.peak = abs
-      const clamped = value > 1 ? 1 : value < -1 ? -1 : value
-      this.buffer[this.offset++] = clamped < 0 ? clamped * 32768 : clamped * 32767
-      if (this.offset === ${CHUNK_SAMPLES}) {
-        this.post(this.buffer)
-        this.buffer = new Int16Array(${CHUNK_SAMPLES})
-        this.offset = 0
-      }
-    }
-    return true
+const SAMPLE_RATE = 16000
+
+/**
+ * 录音管线自身的失败（与设备无关）。
+ *
+ * 为什么要单独一个类型：`getUserMedia` 的报错按 DOMException.name 分类（设备/权限/被占用），
+ * 而 worklet 加载失败、节点建不起来是「管线没搭好」——上一版把它们混在一起，导致 worklet
+ * 的 `AbortError` 被显示成「麦克风被占用」。带上它之后，界面能给出各自的文案。
+ */
+export class VoiceCaptureError extends Error {
+  /** 断在哪一步：加载 worklet 模块，还是建节点。 */
+  readonly stage: 'worklet' | 'node'
+
+  constructor(stage: 'worklet' | 'node', detail: string) {
+    super(detail)
+    this.name = 'VoiceCaptureError'
+    this.stage = stage
   }
 }
-registerProcessor("dsc-pcm-capture", DscPcmCapture)
-`
 
 /**
  * 把识别结果插到光标处（纯函数，单测在 `voice-insert.spec.ts`）。
@@ -129,6 +110,7 @@ async function findInputByLabel(label: string): Promise<MediaDeviceInfo | undefi
  * @param onEnded - 录音中设备被拔掉（音轨 ended）
  * @param deviceLabel - 设置里选的设备名；空串 = 系统默认。名字找不到时回落默认
  * @throws `getUserMedia` 的 DOMException 原样抛出，由调用方按 name 分类
+ * @throws {@link VoiceCaptureError} 设备开得动但录音管线没搭起来（worklet / 节点）
  */
 export async function startVoiceCapture(
   onLevel: (peak: number) => void,
@@ -159,18 +141,26 @@ export async function startVoiceCapture(
     void context.close().catch(() => undefined)
   }
   try {
-    const url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'text/javascript' }))
-    try {
-      await context.audioWorklet.addModule(url)
-    } finally {
-      URL.revokeObjectURL(url)
-    }
+    // 同源加载（宿主原样伺服；见 `core/voice.ts` 的 VOICE_WORKLET_SOURCE）。
+    await context.audioWorklet.addModule(VOICE_WORKLET_PATH)
   } catch (error) {
     release()
-    throw error
+    throw new VoiceCaptureError(
+      'worklet',
+      error instanceof Error ? error.message : String(error),
+    )
   }
   const source = context.createMediaStreamSource(stream)
-  const node = new AudioWorkletNode(context, 'dsc-pcm-capture', { numberOfInputs: 1, numberOfOutputs: 0 })
+  let node: AudioWorkletNode
+  try {
+    node = new AudioWorkletNode(context, 'dsc-pcm-capture', { numberOfInputs: 1, numberOfOutputs: 0 })
+  } catch (error) {
+    release()
+    throw new VoiceCaptureError(
+      'node',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
   let resolveFlushed: (() => void) | null = null
   node.port.onmessage = (event: MessageEvent<{ type: string; bytes?: Uint8Array; peak?: number }>) => {
     if (released) return

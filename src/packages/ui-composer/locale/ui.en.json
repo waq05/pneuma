@@ -149,6 +149,7 @@
   "voice.error.permissionDenied": "No microphone permission: allow this app to use the microphone in system settings.",
   "voice.error.deviceMissing": "No microphone found.",
   "voice.error.deviceBusy": "The microphone is in use and cannot be opened.",
+  "voice.error.capture": "The recording module did not load: {message}. The microphone itself may be fine — use \"Test it\" under Settings → Voice input.",
   "voice.error.failed": "Speech recognition failed. Try again.",
   "voice.fallbackDevice": "The selected microphone \"{device}\" is not connected; using the system default",
   "voice.openSettings": "Open system settings",

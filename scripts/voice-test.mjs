@@ -155,5 +155,29 @@ console.log('[5] 反向对照：静音线写成魔数 0.01 会误杀轻声说话
   check('按 -50 dBFS 判是正常录音（本探针不是空转）', classifyCapture(softSpeech) === null, '')
 }
 
+console.log('[6] 录音 worklet：同源伺服，内容与块长都对')
+{
+  const { VOICE_WORKLET_PATH, VOICE_WORKLET_SOURCE } = voice
+  // 为什么钉这几条：上一版把 worklet 塞进 Blob URL，Chromium 一律拒绝（AbortError），
+  // 而那个 AbortError 又被当成「麦克风被占用」——功能从来没通过，探针也看不出来。
+  // 现在源码由宿主经同源路径伺服，下面几条把「路径形状」与「源码内容」一起钉住。
+  check('路径是同源绝对路径且指向 .js', VOICE_WORKLET_PATH.startsWith('/') && VOICE_WORKLET_PATH.endsWith('.js'), VOICE_WORKLET_PATH)
+  check('路径不在 /api 下（那是数据口，不是脚本口）', !VOICE_WORKLET_PATH.startsWith('/api'), VOICE_WORKLET_PATH)
+  check(
+    '源码注册了 dsc-pcm-capture 处理器',
+    VOICE_WORKLET_SOURCE.includes('registerProcessor("dsc-pcm-capture"'),
+    VOICE_WORKLET_SOURCE.slice(0, 60),
+  )
+  check(
+    '块长与 VOICE_CHUNK_SAMPLES 一致（构造函数与重置各一次）',
+    VOICE_WORKLET_SOURCE.split(`new Int16Array(${String(VOICE_CHUNK_SAMPLES)})`).length - 1 === 2,
+    String(VOICE_CHUNK_SAMPLES),
+  )
+  check('源码里没有 import（worklet 模块不能有依赖）', !/^\s*import\s/m.test(VOICE_WORKLET_SOURCE), '')
+  check('会处理 flush（停止时吐尾块，否则截掉最后一个音节）', VOICE_WORKLET_SOURCE.includes('"flush"'), '')
+  check('峰值只报该块的（post 之后清零）', VOICE_WORKLET_SOURCE.includes('this.peak = 0'), '')
+  check('源码是纯字符串、非模板（不随运行期变化）', typeof VOICE_WORKLET_SOURCE === 'string' && !VOICE_WORKLET_SOURCE.includes('${'), '')
+}
+
 console.log(`\n语音纯逻辑：${String(passed)}/${String(passed + failures)} 通过`)
 process.exit(failures === 0 ? 0 : 1)

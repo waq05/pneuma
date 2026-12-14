@@ -132,6 +132,11 @@ export function resolveVoiceLanguage(uiLanguage: string): VoiceLanguage {
  * `getUserMedia` 抛出的 DOMException.name → 分类。
  *
  * 名字是浏览器规范的一部分（不是文案），所以可以稳定映射；不认识的一律 `failed`。
+ *
+ * 注意 `AbortError` 的来历：它只应从 **getUserMedia** 冒上来（设备拔掉、被系统中断），
+ * 这里归 `device_busy`。录音 worklet 加载失败抛的也是 AbortError，但那一条现在被页面包成
+ * `VoiceCaptureError`（见 ui-composer 的 voice.ts），**不会走到这里**——上一版正是因为它
+ * 走到这里，才把「模块没加载起来」显示成「麦克风被占用」。
  */
 export function classifyGetUserMediaError(name: string): VoiceErrorCode {
   switch (name) {
@@ -211,3 +216,74 @@ export function buildWavHeader(dataBytes: number): Uint8Array {
   view.setUint32(40, dataBytes, true)
   return header
 }
+
+// ── 录音 worklet（宿主伺服、页面加载） ─────────────────────────────────────
+
+/**
+ * 录音 worklet 的地址（同源路径）。
+ *
+ * 为什么不再用 Blob URL：`audioWorklet.addModule()` 只接受**同源**（或 CORS 放行）的模块。
+ * Chromium 对 `blob:` 与 `data:` 一律拒绝，实测都是 `AbortError: Unable to load a
+ * worklet's module.`；页面 CSP 的 `script-src 'self'` 也不放行这两种来源。所以源码由
+ * 宿主经这个路径原样伺服，页面只记地址——一份源码、一条同源通道。
+ */
+export const VOICE_WORKLET_PATH = '/worklet/pcm-capture.js'
+
+/**
+ * 录音 worklet 的源码（宿主原样发出，不打包、不转译）。
+ *
+ * 为什么住在 core：宿主是唯一能给出同源 URL 的一方，源码必须放在它够得着的地方；
+ * 页面只拿 {@link VOICE_WORKLET_PATH}。这一份是纯字符串，不 import 任何东西，
+ * 与 `buildWavHeader` 同一档零依赖（探针能直接读它验内容）。
+ *
+ * 逻辑与 `core/voice.ts` 的其它部分同源：16kHz、单声道、Int16、每
+ * {@link VOICE_CHUNK_SAMPLES} 个采样一块（100ms）。`flush` 消息把不足一块的尾块也吐出来，
+ * 否则停止录音会截掉最后一个音节。
+ *
+ * 探针契约：`scripts/voice-test.mjs` 断言它含 `registerProcessor("dsc-pcm-capture"` 与
+ * 正确的块长；`/worklet/pcm-capture.js` 逐字节返回这段字符串。
+ */
+export const VOICE_WORKLET_SOURCE = `
+class DscPcmCapture extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.buffer = new Int16Array(${String(VOICE_CHUNK_SAMPLES)})
+    this.offset = 0
+    this.peak = 0
+    this.running = true
+    this.port.onmessage = (event) => {
+      if (event.data !== "flush" || !this.running) return
+      this.running = false
+      if (this.offset > 0) this.post(this.buffer.slice(0, this.offset))
+      this.port.postMessage({ type: "flushed" })
+    }
+  }
+  post(samples) {
+    const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength).slice()
+    this.port.postMessage({ type: "audio", bytes, peak: this.peak }, [bytes.buffer])
+    this.peak = 0
+  }
+  process(inputs) {
+    if (!this.running) return false
+    const channels = inputs[0]
+    if (!channels || channels.length === 0) return true
+    const length = channels[0].length
+    for (let i = 0; i < length; i++) {
+      let value = 0
+      for (let c = 0; c < channels.length; c++) value += channels[c][i]
+      value /= channels.length
+      const abs = value < 0 ? -value : value
+      if (abs > this.peak) this.peak = abs
+      const clamped = value > 1 ? 1 : value < -1 ? -1 : value
+      this.buffer[this.offset++] = clamped < 0 ? clamped * 32768 : clamped * 32767
+      if (this.offset === ${String(VOICE_CHUNK_SAMPLES)}) {
+        this.post(this.buffer)
+        this.buffer = new Int16Array(${String(VOICE_CHUNK_SAMPLES)})
+        this.offset = 0
+      }
+    }
+    return true
+  }
+}
+registerProcessor("dsc-pcm-capture", DscPcmCapture)
+`

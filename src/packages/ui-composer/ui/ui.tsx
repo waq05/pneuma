@@ -91,7 +91,7 @@ import { useModelControls } from './model-controls'
 import { NoticeStrip } from './notice-strip'
 import { QueueDock } from './queue-dock'
 import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
-import { insertAtCaret, startVoiceCapture, uploadPcm, type VoiceCapture } from './voice'
+import { insertAtCaret, startVoiceCapture, uploadPcm, VoiceCaptureError, type VoiceCapture } from './voice'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
@@ -908,10 +908,17 @@ function ComposerBox(): ReactNode {
         void stopVoice()
       }, voice?.maxSeconds === undefined ? 120_000 : voice.maxSeconds * 1000)
     } catch (error) {
-      const name = error instanceof DOMException ? error.name : 'UnknownError'
-      const code = classifyGetUserMediaError(name)
-      setFault(voiceFaultText(code))
-      setVoiceFaultTarget(voiceSettingsTarget(code))
+      // 管线自身的失败（worklet 没加载、节点建不起来）与设备无关：说清楚断在哪一步，
+      // 不把它翻译成「麦克风被占用」——上一版就是这么误导的。
+      if (error instanceof VoiceCaptureError) {
+        setFault(t('voice.error.capture', { message: error.message }))
+        setVoiceFaultTarget(null)
+      } else {
+        const name = error instanceof DOMException ? error.name : 'UnknownError'
+        const code = classifyGetUserMediaError(name)
+        setFault(voiceFaultText(code))
+        setVoiceFaultTarget(voiceSettingsTarget(code))
+      }
       voiceAttemptRef.current = ''
       setVoiceState('idle')
     }
