@@ -1,5 +1,6 @@
 /**
- * self-improve 插件：自我改进闭环。**默认关**（默认关的理由是它会写技能文件与提示词面）。
+ * self-improve 插件：自我改进闭环。**2026-12-05 起默认开**（数据飞轮要它把候选落成技能；
+ * 它会写技能文件与提示词面，不想要就在插件中心关掉）。
  *
  * 形制照 hermes（回合后复盘 + `skill_manage` + curator 老化 + `read-before-write` +
  * ledger 回滚 + 写入审批门）加 codex（记忆产物的硬格式约束 + 命中计数 + 只归档不删除）。
@@ -57,6 +58,7 @@ import { createHash } from 'node:crypto'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
 import { formatLedgerEntry, ledgerFile, ledgerSize, readLedger, rollbackEntry } from './ledger.js'
+import { benchVerdict } from './bench-gate.js'
 import {
   candidatesFile,
   DEFAULT_STORE_OPTIONS,
@@ -1102,6 +1104,9 @@ export const selfImprovePlugin: Plugin.Object = {
       const candidate = readCandidates(cwd()).find((item) => item.id === id)
       if (candidate === undefined) return `没有 id 为 ${id} 的候选（/learnings list 看清单）`
       if (candidate.state === 'promoted') return `候选 ${id} 已经 promote 过了`
+      // 验证闸：基准跑分掉下来了就先别写盘。放行条件与逃生门见 bench-gate.ts 的文件头。
+      const gate = benchVerdict()
+      if (!gate.ok) return gate.reason
       const mode = as === 'memory' || as === 'skill' ? as : candidate.kind === 'skill-draft' ? 'skill' : 'memory'
       return mode === 'skill' ? promoteToSkill(candidate, actor) : promoteToMemory(candidate, target)
     }
