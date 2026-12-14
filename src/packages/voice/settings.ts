@@ -17,10 +17,12 @@
  */
 import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
+import { VOICE_DEEPSEEK_MAX_SECONDS } from '@pneuma/runtime/core/voice.js'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import type { SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import {
   CONFIG_KEY,
+  DEEPSEEK_CREDENTIAL,
   normalizeMaxSeconds,
   normalizeVoiceDevice,
   normalizeVoiceLanguage,
@@ -35,6 +37,16 @@ const t = hostT(import.meta.dirname)
 export const VOICE_MAX_SECONDS_MIN = 5
 export const VOICE_MAX_SECONDS_MAX = 600
 
+/**
+ * 当前通道允许的录音上限。
+ *
+ * DeepSeek 官方接口硬限制 120 秒（超了直接 413），设置页要是还让人填 600，
+ * 用户填完就只会得到一次「这段录音服务不认」。所以上限跟着通道走。
+ */
+function maxSecondsLimit(config: VoiceConfig): number {
+  return config.channel === 'deepseek' ? VOICE_DEEPSEEK_MAX_SECONDS : VOICE_MAX_SECONDS_MAX
+}
+
 /** 转写模型名的长度上限：够长到装下 `gpt-4o-transcribe` 这类，又不至于收下一整段脏数据。 */
 export const VOICE_MODEL_MAX = 200
 
@@ -44,6 +56,11 @@ export interface VoiceSectionDeps {
   getConfig: () => VoiceConfig
   /** 写非密钥配置（缺省 `writePluginConfig`；测试可注入）。 */
   saveConfig?: (patch: Record<string, unknown>) => void
+  /**
+   * DeepSeek 通道有没有密钥（设置页只用来显示一行状态；缺省视为「有」，
+   * 免得注入方漏传时把活着的通道标成没配）。
+   */
+  hasDeepSeekKey?: () => boolean
 }
 
 /** 语言下拉的显示名（写死分支而不是拼 key：界面文案闸只认静态 `t('…')` 调用）。 */
@@ -75,20 +92,44 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
 
   const fields = (): SettingsField[] => {
     const config = deps.getConfig()
-    return [
+    const hasKey = deps.hasDeepSeekKey?.() ?? true
+    const fields: SettingsField[] = [
+      {
+        type: 'select',
+        key: 'channel',
+        label: t('field.channel.label'),
+        options: [
+          { value: 'deepseek', label: t('option.channel.deepseek') },
+          { value: 'openai', label: t('option.channel.openai') },
+        ],
+        help: t('field.channel.help'),
+      },
+    ]
+    // 两条通道要填的东西不一样：DeepSeek 只借聊天那份 key，OpenAI 兼容才要模型名。
+    // 字段按当前通道增减，用户不会对着一个「填了也没用」的输入框发呆。
+    if (config.channel === 'openai') {
+      fields.push({
+        type: 'text',
+        key: 'model',
+        label: t('field.model.label'),
+        placeholder: t('field.model.placeholder'),
+        help: t('field.model.help'),
+      })
+    } else {
+      fields.push({
+        type: 'info',
+        label: t('field.deepseekKey.label'),
+        text: hasKey ? t('field.deepseekKey.ready', { name: DEEPSEEK_CREDENTIAL }) : t('field.deepseekKey.missing', { name: DEEPSEEK_CREDENTIAL }),
+        alert: !hasKey,
+      })
+    }
+    fields.push(
       {
         type: 'select',
         key: 'device',
         label: t('field.device.label'),
         options: deviceOptions(config),
         help: t('field.device.help'),
-      },
-      {
-        type: 'text',
-        key: 'model',
-        label: t('field.model.label'),
-        placeholder: t('field.model.placeholder'),
-        help: t('field.model.help'),
       },
       {
         type: 'select',
@@ -105,21 +146,30 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
         key: 'maxSeconds',
         label: t('field.maxSeconds.label'),
         min: VOICE_MAX_SECONDS_MIN,
-        max: VOICE_MAX_SECONDS_MAX,
+        max: maxSecondsLimit(config),
         step: 1,
         help: t('field.maxSeconds.help'),
       },
-    ]
+    )
+    return fields
   }
 
   const values = (): SettingsValues => {
     const config = deps.getConfig()
     return {
+      channel: config.channel,
       device: config.device,
       model: config.model,
       language: config.language,
       maxSeconds: config.maxSeconds,
     }
+  }
+
+  /** 保存通道：只认两条，认不出的当场拒（静默回落会让人以为切成功了）。 */
+  const saveChannel = (value: unknown): string | void => {
+    const raw = typeof value === 'string' ? value.trim() : ''
+    if (raw !== 'deepseek' && raw !== 'openai') return t('save.badChannel')
+    saveConfig({ channel: raw })
   }
 
   /** 保存模型名：空串不算合法值（那会让界面画着麦克风钮却永远发不出请求）。 */
@@ -147,7 +197,7 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
     const parsed = typeof value === 'number' ? value : Number(String(value ?? '').trim())
     if (!Number.isFinite(parsed)) return t('save.badMaxSeconds')
     const seconds = Math.round(parsed)
-    if (seconds < VOICE_MAX_SECONDS_MIN || seconds > VOICE_MAX_SECONDS_MAX) {
+    if (seconds < VOICE_MAX_SECONDS_MIN || seconds > maxSecondsLimit(deps.getConfig())) {
       return t('save.badMaxSeconds')
     }
     saveConfig({ maxSeconds: normalizeMaxSeconds(seconds) })
@@ -162,6 +212,8 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
     values,
     save(key, value): string | void {
       switch (key) {
+        case 'channel':
+          return saveChannel(value)
         case 'device':
           // 空串是合法值：它表示「回到系统默认输入」。
           saveConfig({ device: normalizeVoiceDevice(value) })

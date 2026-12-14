@@ -4115,6 +4115,83 @@ span.tc-web-link {
   padding: 0 4px;
 }
 
+/* ══════════ 录音条（输入框上方，对照 dsh 的 conversation.input.activity）══════════
+   录着的时候输入框上方多一行：左圆钮取消、中间 80 格波形、右圆钮停止。
+   识别中波形换成一颗跳动的点 +「正在识别」——那几秒既没有波形也没有结果，
+   不给个动的东西用户会以为卡死了。 */
+.voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 2px 4px;
+}
+
+.voice-bar-btn {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--dsc-stroke-3);
+  background: transparent;
+  color: var(--dsc-text-secondary);
+  cursor: pointer;
+  padding: 0;
+}
+
+.voice-bar-btn:hover {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.voice-bar-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.voice-wave {
+  display: block;
+  flex: 1;
+  width: 0;
+  height: 24px;
+  min-width: 24px;
+  color: var(--dsc-text-tertiary);
+  overflow: visible;
+}
+
+.voice-bar-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--dsc-fs-caption);
+  color: var(--dsc-text-tertiary);
+}
+
+.voice-bar-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--dsc-red);
+  animation: voice-bar-pulse 1s ease-in-out infinite;
+}
+
+@keyframes voice-bar-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 /* ══════════ 排队消息条（输入框上方，对照 dsh 的 conversation.input.dock）══════════
    回合跑动中提交的消息先进内核的收件箱，这里把它们列出来：一眼看见「发了、还没轮到」，
    并且改得动 / 撤得掉 / 插得上。队列空了整块不渲染（组件直接 return null）。 */

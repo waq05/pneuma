@@ -211,3 +211,38 @@ describe('选中的设备不在线：中性告知并照样录音', () => {
     expect(container.querySelector('.shell-composer-fault')).toBeNull()
   })
 })
+
+describe('录音条：录着的时候输入框上方展开一条', () => {
+  test('出现 80 格波形 + 取消 + 停止，麦克风钮同时亮着', async () => {
+    installMedia(['Built-in Mic'])
+    installAudio()
+    const { container } = mount(harnessOf({ device: '' }))
+    await flush()
+    fireEvent.click(micOf(container))
+    await flush()
+    const bar = container.querySelector('.voice-bar')
+    expect(bar).not.toBeNull()
+    expect(bar?.getAttribute('data-voice-phase')).toBe('recording')
+    // 波形是 80 根 SVG 竖线（DSH 同款长度），不是一张画好的图。
+    expect(container.querySelectorAll('.voice-wave line').length).toBe(80)
+    const buttons = container.querySelectorAll('.voice-bar-btn')
+    expect(buttons.length).toBe(2)
+    expect(buttons[0]?.getAttribute('aria-label')).toBe(t('voice.cancelAria'))
+    expect(buttons[1]?.getAttribute('aria-label')).toBe(t('voice.stop'))
+  })
+
+  test('点取消：录音条收掉，回到待机', async () => {
+    installMedia(['Built-in Mic'])
+    installAudio()
+    const { container } = mount(harnessOf({ device: '' }))
+    await flush()
+    fireEvent.click(micOf(container))
+    await flush()
+    fireEvent.click(container.querySelector('.voice-bar-btn') as HTMLButtonElement)
+    await flush()
+    expect(container.querySelector('.voice-bar')).toBeNull()
+    // 回到待机：钮的 aria-label 是「开始」而不是「停止」（class 里 "icon-btn" 本身含 on，
+    // 拿子串判会误伤）。
+    expect(micOf(container).getAttribute('aria-label')).toBe(t('voice.start'))
+  })
+})

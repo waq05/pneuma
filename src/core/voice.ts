@@ -28,6 +28,14 @@ export type VoiceErrorCode =
   | 'network'
   /** 端点拒绝了密钥（401 / 403） */
   | 'unauthorized'
+  /** 余额或额度用完（402） */
+  | 'quota_exceeded'
+  /** 这个端点没有语音识别接口（404）——多半是通道选错了 */
+  | 'endpoint_missing'
+  /** 服务不认这段录音（400 / 413：格式不对、太大、太长） */
+  | 'invalid_audio'
+  /** 服务太久没有回应（408 / 504） */
+  | 'timeout'
   /** 429 */
   | 'rate_limited'
   /** 5xx */
@@ -72,6 +80,23 @@ export const VOICE_SILENCE_PEAK = 0.00316
 
 /** 单次录音的默认上限（秒）。到点自动停止并走正常结束路径，不报错。 */
 export const VOICE_MAX_SECONDS_DEFAULT = 120
+
+/**
+ * DeepSeek 官方语音识别的路径，挂在 `https://api.deepseek.com` 下。
+ *
+ * 为什么写死在 core：这条路径不是「用户可以随便填的端点」——它和 OpenAI 兼容那套的
+ * `/audio/transcriptions` 是两条不同的协议（字段名、响应形状、计费方式都不同）。
+ */
+export const VOICE_DEEPSEEK_PATH = '/v1/tools/asr'
+
+/**
+ * DeepSeek 官方接口的硬限制：单次 120 秒、8 MiB。
+ *
+ * 两个数字来自服务端文档口径（DSH 的 `speech-to-text-deepseek` 也照这两个卡），超了直接
+ * 400 / 413。界面在录音到点自动停止，这里只是回应「为什么是 120 秒」。
+ */
+export const VOICE_DEEPSEEK_MAX_SECONDS = 120
+export const VOICE_DEEPSEEK_MAX_BYTES = 8 * 1024 * 1024
 
 /** 采集侧统计。`allZero` 与 `peak` 分开报，因为「没收到声音」和「声音太小」的修法不同。 */
 export interface VoiceCaptureStats {
@@ -119,6 +144,14 @@ export function classifyCapture(
 export type VoiceLanguage = 'zh' | 'en'
 
 /**
+ * 识别通道：`deepseek` 走 DeepSeek 官方接口，`openai` 走任意 OpenAI 兼容端点。
+ *
+ * 为什么放在 core：配置归一（宿主、设置页）与请求发起（`packages/voice`）两边都要写这个名字，
+ * 各写一份字符串迟早对不上。
+ */
+export type VoiceChannel = 'deepseek' | 'openai'
+
+/**
  * 界面语言 → 识别语言。
  *
  * 只取中文与英文两档：这两档覆盖现有界面的全部语言，而端点对语言码的接受度差别很大
@@ -163,7 +196,13 @@ export function classifyGetUserMediaError(name: string): VoiceErrorCode {
 export function classifyHttpStatus(status: number | undefined): VoiceErrorCode {
   if (status === undefined) return 'network'
   if (status === 401 || status === 403) return 'unauthorized'
-  if (status === 429) return 'rate_limited'
+  if (status === 402) return 'quota_exceeded'
+  // 404 单独一类：重试没有意义，能做的只有换通道或改端点。上一版把它混进 `failed`，
+  // 前端于是显示了「请重试」——用户照做一万次也还是 404。
+  if (status === 404) return 'endpoint_missing'
+  if (status === 400 || status === 413) return 'invalid_audio'
+  if (status === 408 || status === 504) return 'timeout'
+  if (status === 429 || status === 503) return 'rate_limited'
   if (status >= 500) return 'unavailable'
   return 'failed'
 }

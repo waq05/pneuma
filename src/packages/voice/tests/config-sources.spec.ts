@@ -62,6 +62,9 @@ describe('resolveVoiceConfig：手写段与设置页两处都生效', () => {
     expect(config.model).toBe('whisper-1')
     expect(config.language).toBe('auto')
     expect(config.maxSeconds).toBe(120)
+    // 上一版这里恒为 true：合并函数永远传一个对象，而「传了对象」被当成「配置写过」。
+    // 结果是没配过的人也看到麦克风钮，点下去拿默认端点发请求，端点没有转写接口就 404。
+    expect(config.configured).toBe(false)
   })
 
   test('手写段写坏了（不是对象）就当没有，不炸', () => {

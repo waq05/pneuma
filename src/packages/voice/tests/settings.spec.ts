@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'vitest'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import { DEFAULT_VOICE_CONFIG, VOICE_DEVICE_MAX, type VoiceConfig } from '../config.js'
-import { VOICE_MAX_SECONDS_MIN, VOICE_MODEL_MAX, createVoiceSection } from '../settings.js'
+import { VOICE_MAX_SECONDS_MAX, VOICE_MAX_SECONDS_MIN, VOICE_MODEL_MAX, createVoiceSection } from '../settings.js'
 
 /** 造一个会写回内存的配置读取器（saveConfig 直接改这份对象）。 */
 function makeSection(overrides: Partial<VoiceConfig> = {}): {
@@ -34,6 +34,11 @@ function makeSection(overrides: Partial<VoiceConfig> = {}): {
 const fieldKeys = (fields: SettingsField[]): string[] =>
   fields.flatMap((field) => ('key' in field ? [field.key] : []))
 
+/** 按 key 取一条字段（比按下标取稳：通道切换会改变字段数量）。 */
+function fieldOf(fields: SettingsField[], key: string): SettingsField | undefined {
+  return fields.find((field) => 'key' in field && field.key === key)
+}
+
 /** 取一条失败原因；断言它确实是一句能展示的话，而不是 true / undefined。 */
 function failureOf(result: unknown): string {
   expect(typeof result).toBe('string')
@@ -51,14 +56,29 @@ describe('分区身份与控件清单', () => {
     expect(section.subtitle?.length ?? 0).toBeGreaterThan(0)
   })
 
-  test('控件顺序：麦克风、模型、语言、单次上限', () => {
+  test('deepseek 通道的控件顺序：通道、麦克风、语言、单次上限（没有模型那一栏）', () => {
     const { section } = makeSection()
-    expect(fieldKeys(section.fields())).toEqual(['device', 'model', 'language', 'maxSeconds'])
+    expect(fieldKeys(section.fields())).toEqual(['channel', 'device', 'language', 'maxSeconds'])
+  })
+
+  test('openai 通道才出现「转写模型」那一栏', () => {
+    const { section } = makeSection({ channel: 'openai' })
+    expect(fieldKeys(section.fields())).toEqual(['channel', 'model', 'device', 'language', 'maxSeconds'])
+  })
+
+  test('deepseek 通道补一行密钥状态：有 key 显示已配置，没有就标红', () => {
+    const ready = createVoiceSection({ getConfig: () => DEFAULT_VOICE_CONFIG, hasDeepSeekKey: () => true })
+    const missing = createVoiceSection({ getConfig: () => DEFAULT_VOICE_CONFIG, hasDeepSeekKey: () => false })
+    const readyInfo = ready.fields().find((field) => field.type === 'info')
+    const missingInfo = missing.fields().find((field) => field.type === 'info')
+    if (readyInfo?.type !== 'info' || missingInfo?.type !== 'info') throw new Error('应当有一行 info')
+    expect(readyInfo.alert).toBe(false)
+    expect(missingInfo.alert).toBe(true)
   })
 
   test('麦克风是下拉，第一项是空值（系统默认）', () => {
     const { section } = makeSection()
-    const device = section.fields()[0]
+    const device = fieldOf(section.fields(), 'device')
     expect(device?.type).toBe('select')
     if (device?.type !== 'select') throw new Error('device 应当是 select')
     expect(device.options[0]?.value).toBe('')
@@ -67,7 +87,7 @@ describe('分区身份与控件清单', () => {
 
   test('已选的设备名会补进选项：TUI 与插件中心也能看见当前值', () => {
     const { section } = makeSection({ device: 'USB Audio Device' })
-    const device = section.fields()[0]
+    const device = fieldOf(section.fields(), 'device')
     if (device?.type !== 'select') throw new Error('device 应当是 select')
     expect(device.options.map((option) => option.value)).toEqual(['', 'USB Audio Device'])
     expect(device.options[1]?.label).toBe('USB Audio Device')
@@ -75,26 +95,33 @@ describe('分区身份与控件清单', () => {
 
   test('语言下拉三档：跟随界面 / 中文 / 英文', () => {
     const { section } = makeSection()
-    const language = section.fields()[2]
+    const language = fieldOf(section.fields(), 'language')
     if (language?.type !== 'select') throw new Error('language 应当是 select')
     expect(language.options.map((option) => option.value)).toEqual(['auto', 'zh', 'en'])
   })
 
-  test('单次上限是数字，区间与归一那一档同一组数', () => {
+  test('单次上限是数字：deepseek 通道卡在服务端的 120 秒', () => {
     const { section } = makeSection()
-    const seconds = section.fields()[3]
+    const seconds = fieldOf(section.fields(), 'maxSeconds')
     expect(seconds?.type).toBe('number')
     if (seconds?.type !== 'number') throw new Error('maxSeconds 应当是 number')
     expect(seconds.min).toBe(VOICE_MAX_SECONDS_MIN)
-    expect(seconds.max).toBe(600)
+    expect(seconds.max).toBe(120)
+  })
+
+  test('openai 通道的上限仍是 600 秒（没有服务端的 120 秒限制）', () => {
+    const { section } = makeSection({ channel: 'openai' })
+    const seconds = fieldOf(section.fields(), 'maxSeconds')
+    if (seconds?.type !== 'number') throw new Error('maxSeconds 应当是 number')
+    expect(seconds.max).toBe(VOICE_MAX_SECONDS_MAX)
   })
 })
 
 describe('values：缺省与当前值', () => {
-  test('四个键齐全，缺省是空设备 + whisper-1 + auto + 120', async () => {
+  test('五个键齐全，缺省是 deepseek + 空设备 + whisper-1 + auto + 120', async () => {
     const { section } = makeSection()
     const values = (await section.values()) as SettingsValues
-    expect(values).toEqual({ device: '', model: 'whisper-1', language: 'auto', maxSeconds: 120 })
+    expect(values).toEqual({ channel: 'deepseek', device: '', model: 'whisper-1', language: 'auto', maxSeconds: 120 })
   })
 
   test('读的是此刻的配置，不是建分区那一刻的快照', async () => {
@@ -189,6 +216,12 @@ describe('save：单次上限', () => {
     const { section, writes } = makeSection()
     expect(await section.save!('maxSeconds', 30.6)).toBeUndefined()
     expect(writes).toEqual([{ maxSeconds: 31 }])
+  })
+
+  test('deepseek 通道拒掉超过 120 秒的值：服务端会 413，不如当场说', async () => {
+    const { section, writes } = makeSection()
+    failureOf(await section.save!('maxSeconds', 300))
+    expect(writes).toEqual([])
   })
 })
 

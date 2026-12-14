@@ -25,7 +25,7 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
-    "order": 3790,
+    "order": 3789,
     "resolution": "overridable",
     "title": "语音输入",
     "description": "页面录一段音频，宿主用你配好的端点转成文字，直接填进输入框"

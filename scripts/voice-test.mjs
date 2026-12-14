@@ -104,8 +104,13 @@ console.log('[3] 语言 / 设备 / HTTP 的归因')
   check('401 → unauthorized', classifyHttpStatus(401) === 'unauthorized', '')
   check('403 → unauthorized', classifyHttpStatus(403) === 'unauthorized', '')
   check('429 → rate_limited', classifyHttpStatus(429) === 'rate_limited', '')
-  check('503 → unavailable', classifyHttpStatus(503) === 'unavailable', '')
-  check('400 → failed（不是网络问题）', classifyHttpStatus(400) === 'failed', '')
+  check('503 → rate_limited（服务繁忙，等一会再试）', classifyHttpStatus(503) === 'rate_limited', '')
+  check('404 → endpoint_missing（换通道，重试没用）', classifyHttpStatus(404) === 'endpoint_missing', '')
+  check('402 → quota_exceeded（余额或额度）', classifyHttpStatus(402) === 'quota_exceeded', '')
+  check('400 → invalid_audio（录音本身有问题）', classifyHttpStatus(400) === 'invalid_audio', '')
+  check('413 → invalid_audio（文件太大）', classifyHttpStatus(413) === 'invalid_audio', '')
+  check('408 → timeout', classifyHttpStatus(408) === 'timeout', '')
+  check('500 → unavailable', classifyHttpStatus(500) === 'unavailable', '')
   check('空白文本判空（不往输入框插空行）', normalizeTranscript('  \n\t ').empty === true, '')
   check('正常文本保留原文、只去首尾空白', normalizeTranscript('  你好 世界 ').text === '你好 世界', '')
 }
@@ -116,6 +121,10 @@ console.log('[4] 错误码清单稳定（界面与宿主共用同一套分类）
     'unconfigured',
     'network',
     'unauthorized',
+    'quota_exceeded',
+    'endpoint_missing',
+    'invalid_audio',
+    'timeout',
     'rate_limited',
     'unavailable',
     'no_speech',
@@ -128,7 +137,7 @@ console.log('[4] 错误码清单稳定（界面与宿主共用同一套分类）
     'device_busy',
     'failed',
   ]
-  // 这一段的用处：分类函数只允许回这 14 个之一。界面按分类取词、宿主按分类写日志，
+  // 这一段的用处：分类函数只允许回这 18 个之一。界面按分类取词、宿主按分类写日志，
   // 多出来一个没人认得的码就是「界面不响、日志也看不出」的那种失败。
   const produced = new Set([
     classifyCapture({ peak: 0, durationMs: 100, bytes: 0, allZero: true }),
@@ -138,9 +147,13 @@ console.log('[4] 错误码清单稳定（界面与宿主共用同一套分类）
     classifyGetUserMediaError('Weird'),
     classifyHttpStatus(undefined),
     classifyHttpStatus(401),
+    classifyHttpStatus(402),
+    classifyHttpStatus(404),
+    classifyHttpStatus(400),
+    classifyHttpStatus(408),
     classifyHttpStatus(429),
     classifyHttpStatus(503),
-    classifyHttpStatus(400),
+    classifyHttpStatus(500),
   ])
   check('分类函数只会回已知的码', [...produced].every((code) => codes.includes(code)), [...produced].join(','))
   check('「一定失败」那种情况归到 failed（不是静音、不是网络）', classifyGetUserMediaError('Weird') === 'failed', '')

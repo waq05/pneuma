@@ -8,7 +8,15 @@
  * @module @pneuma/voice/tests/voice
  */
 import { describe, expect, test } from 'vitest'
-import { DEFAULT_VOICE_CONFIG, isVoiceConfigured, normalizeMaxSeconds, normalizeVoiceLanguage, readVoiceConfig } from '../config.js'
+import {
+  DEFAULT_VOICE_CONFIG,
+  isVoiceConfigured,
+  normalizeChannel,
+  normalizeMaxSeconds,
+  normalizeVoiceLanguage,
+  readVoiceConfig,
+  voiceReady,
+} from '../config.js'
 import { VoiceEngineError, voiceFailure } from '../engine.js'
 
 describe('readVoiceConfig：段在不在、缺项怎么补', () => {
@@ -42,6 +50,13 @@ describe('readVoiceConfig：段在不在、缺项怎么补', () => {
 })
 
 describe('字段归一：错值不该让功能不可用', () => {
+  test('通道只认 deepseek / openai，其余（含旧配置没有这个字段）回 deepseek', () => {
+    expect(normalizeChannel('openai')).toBe('openai')
+    expect(normalizeChannel('deepseek')).toBe('deepseek')
+    expect(normalizeChannel(undefined)).toBe('deepseek')
+    expect(normalizeChannel('siliconflow')).toBe('deepseek')
+  })
+
   test('语言只认 zh / en，其余回 auto', () => {
     expect(normalizeVoiceLanguage('zh')).toBe('zh')
     expect(normalizeVoiceLanguage('en')).toBe('en')
@@ -56,6 +71,22 @@ describe('字段归一：错值不该让功能不可用', () => {
     expect(normalizeMaxSeconds(99999)).toBe(600)
     expect(normalizeMaxSeconds('abc')).toBe(DEFAULT_VOICE_CONFIG.maxSeconds)
     expect(normalizeMaxSeconds(Number.NaN)).toBe(DEFAULT_VOICE_CONFIG.maxSeconds)
+  })
+})
+
+describe('voiceReady：此刻能不能发请求', () => {
+  test('deepseek 通道只看有没有 key——没写过任何配置也能用', () => {
+    const config = readVoiceConfig({}, false)
+    expect(config.configured).toBe(false)
+    expect(voiceReady(config, (name) => name === 'DEEPSEEK_API_KEY')).toBe(true)
+    expect(voiceReady(config, () => false)).toBe(false)
+  })
+
+  test('openai 通道要写过配置且模型名非空', () => {
+    const written = readVoiceConfig({ channel: 'openai', model: 'whisper-1' }, true)
+    expect(voiceReady(written, () => false)).toBe(true)
+    const empty = readVoiceConfig({ channel: 'openai' }, false)
+    expect(voiceReady(empty, () => true)).toBe(false)
   })
 })
 

@@ -39,7 +39,7 @@ export interface VoiceTranscribeView {
   text: string
   /** 这次识别花了多久（毫秒）：界面用它决定要不要给一句「有点慢」的提示。 */
   durationMs: number
-  /** 实际用到的端点与模型（界面在设置页回显 / 排错时看它）。 */
+  /** 实际用到的通道（`deepseek` / `openai`）与模型名（界面在设置页回显 / 排错时看它）。 */
   provider: string
   model: string
 }
@@ -47,12 +47,17 @@ export interface VoiceTranscribeView {
 /**
  * 语音输入这一片界面投影（`surfaces.voice`）。
  *
- * 界面要靠它决定三件事：麦克风钮**画不画**（没配 `voice:` 段就不画，而不是画出来点了才报错）、
+ * 界面要靠它决定三件事：麦克风钮**画不画**（用不了就不画，而不是画出来点了才报错）、
  * 录到多久自动停（`maxSeconds`）、录的时候用哪个麦克风（`device`）。三者都是宿主知道、
  * 页面猜不出来的。
  */
 export interface VoiceSurface {
-  /** `config.yaml` 里有 `voice:` 段（且模型名非空）。 */
+  /**
+   * **此刻能不能发请求**，不是「配置文件写过没」。
+   *
+   * `deepseek` 通道有 `DEEPSEEK_API_KEY` 就算能用（用户什么都不配也可以），`openai` 通道
+   * 才要求写 `voice:` 段且端点解析得出来。
+   */
   configured: boolean
   /** 单次录音上限（秒）：到点自动停止并照常识别。 */
   maxSeconds: number

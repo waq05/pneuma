@@ -190,6 +190,15 @@ function voiceFaultText(code: string): string {
       return t('voice.error.deviceMissing')
     case 'device_busy':
       return t('voice.error.deviceBusy')
+    // 四类「换个通道才管用」的失败：重试没有意义，文案直接说该改哪里。
+    case 'endpoint_missing':
+      return t('voice.error.endpointMissing')
+    case 'quota_exceeded':
+      return t('voice.error.quotaExceeded')
+    case 'invalid_audio':
+      return t('voice.error.invalidAudio')
+    case 'timeout':
+      return t('voice.error.timeout')
     default:
       return t('voice.error.failed')
   }
@@ -770,6 +779,15 @@ function ComposerBox(): ReactNode {
   const voiceHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** 这条错误能不能一键跳去系统设置（`null` = 与设备无关，不给按钮）。 */
   const [voiceFaultTarget, setVoiceFaultTarget] = useState<VoiceSettingsTarget | null>(null)
+  /**
+   * 录音条上的电平历史（最多 80 格，每格 100ms）。
+   *
+   * 为什么用 ref 而不是 state：录音时每 100ms 就进来一格，塞进 state 会让整个输入区
+   * （浮层、附件、历史记录都在里面）每 100ms 重渲染一次。波形组件自己按帧读它。
+   */
+  const voiceLevelsRef = useRef<number[]>([])
+  /** 这次失败值不值得给一颗「重录」：端点没接口 / 额度用完这类，重试只会再错一次。 */
+  const [voiceRetryable, setVoiceRetryable] = useState(false)
   const voiceAvailable = voice?.configured === true
 
   const clearVoiceTimer = (): void => {
@@ -824,6 +842,7 @@ function ComposerBox(): ReactNode {
       if (failure !== null) {
         setFault(voiceFaultText(failure))
         setVoiceFaultTarget(voiceSettingsTarget(failure))
+        setVoiceRetryable(true)
         return
       }
       const audioRef = await uploadPcm(pcm)
@@ -838,6 +857,7 @@ function ComposerBox(): ReactNode {
       })
     } catch (reason) {
       setFault(reason instanceof Error ? reason.message : String(reason))
+      setVoiceRetryable(true)
     } finally {
       voiceAttemptRef.current = ''
       setVoiceState('idle')
@@ -881,13 +901,21 @@ function ComposerBox(): ReactNode {
   const startVoice = async (): Promise<void> => {
     setFault(null)
     setVoiceFaultTarget(null)
+    setVoiceRetryable(false)
+    // 新的一次录音从一条空基线开始：上一轮的波形不该延续过来。
+    voiceLevelsRef.current = []
     const attempt = crypto.randomUUID()
     voiceAttemptRef.current = attempt
     voiceCaretRef.current = area.current?.selectionStart ?? text.length
     setVoiceState('recording')
     try {
       const capture = await startVoiceCapture(
-        () => undefined, // 波形这一版没做（README 的已知限制里写着）
+        (peak) => {
+          // 每 100ms 一格，只留最近 80 格（波形从右往左流）。
+          const levels = voiceLevelsRef.current
+          levels.push(peak)
+          if (levels.length > VOICE_WAVE_BARS) levels.shift()
+        },
         () => {
           // 录音中设备被拔掉：按「正常结束」收尾，让宿主去说「没识别到」。
           void stopVoice()
@@ -921,6 +949,7 @@ function ComposerBox(): ReactNode {
       }
       voiceAttemptRef.current = ''
       setVoiceState('idle')
+      setVoiceRetryable(true)
     }
   }
 
@@ -1122,6 +1151,19 @@ function ComposerBox(): ReactNode {
           ) : null
         }
       />
+
+      {/* 录音条（输入框上方那一行）：左边取消、中间波形、右边停止。
+          位置与形状对着 DSH 的 `conversation.input.activity` 那条 captureRow。 */}
+      {voiceState === 'idle' ? null : (
+        <VoiceBar
+          phase={voiceState}
+          levels={voiceLevelsRef}
+          onCancel={cancelVoice}
+          onStop={() => {
+            void stopVoice()
+          }}
+        />
+      )}
 
       {/* 输入框本体：这一层的描边 + 圆角说的才是「这里可以打字」。贴图 / 拖文件那三个
           事件挂在它上面（不在外层那一列上）：命中面就是看得见的那个框。 */}
@@ -1494,6 +1536,17 @@ function ComposerBox(): ReactNode {
               {t('voice.openSettings')}
             </button>
           )}
+          {voiceRetryable ? (
+            <button
+              type="button"
+              className="shell-composer-link"
+              onClick={() => {
+                void startVoice()
+              }}
+            >
+              {t('voice.retry')}
+            </button>
+          ) : null}
         </div>
       )}
       {voiceHint === '' ? null : <div className="shell-composer-hint">{voiceHint}</div>}
@@ -1509,6 +1562,107 @@ function ComposerBox(): ReactNode {
         />
       )}
     </div>
+  )
+}
+
+// ── 录音条（输入框上方那一行）────────────────────────────────────────────
+
+/** 波形条数：80 格 × 100ms = 看得到最近 8 秒（DSH 同款长度）。 */
+const VOICE_WAVE_BARS = 80
+
+/**
+ * 录音条：左边取消、中间波形（或「正在识别」）、右边停止。
+ *
+ * 与输入框的麦克风钮并存而不是替代它：钮回答「开始 / 停止」，这条回答「现在在干什么」。
+ * 识别中也留着这条——把波形换成「正在识别」，用户才知道那几秒不是卡死了。
+ */
+function VoiceBar(props: {
+  phase: 'recording' | 'transcribing'
+  levels: { readonly current: number[] }
+  onCancel: () => void
+  onStop: () => void
+}): ReactNode {
+  return (
+    <div className="voice-bar" data-voice-phase={props.phase}>
+      <button
+        type="button"
+        className="voice-bar-btn"
+        aria-label={t('voice.cancelAria')}
+        title={t('voice.cancelAria')}
+        onClick={props.onCancel}
+      >
+        <IconClose size={14} />
+      </button>
+      {props.phase === 'recording' ? (
+        <VoiceWave levels={props.levels} label={t('voice.recordingHint')} />
+      ) : (
+        <span className="voice-bar-text" role="status">
+          <span className="voice-bar-dot" aria-hidden="true" />
+          {t('voice.transcribingHint')}
+        </span>
+      )}
+      {props.phase === 'recording' ? (
+        <button type="button" className="voice-bar-btn" aria-label={t('voice.stop')} title={t('voice.stopTip')} onClick={props.onStop}>
+          <IconStop size={14} />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * 波形：80 根竖线，每 50ms 把电平历史推到新的位置。
+ *
+ * 为什么不走 React state：录音时每 100ms 一格，用 state 会让整个输入区跟着重渲染。
+ * 这里只改 SVG 线段的 `y1` / `y2`（一次 `querySelectorAll` + 80 次 setAttribute，
+ * 比一次 React diff 便宜）。电平历史由 `startVoice` 的 `onLevel` 推进。
+ */
+function VoiceWave(props: { levels: { readonly current: number[] }; label: string }): ReactNode {
+  const svg = useRef<SVGSVGElement>(null)
+  useEffect(() => {
+    let frame = 0
+    let previous = -Infinity
+    const draw = (now: number): void => {
+      // 50ms 一帧：比 100ms 的电平更新快一倍，波形看起来是「流」而不是「跳」。
+      if (now - previous >= 50) {
+        previous = now
+        const lines = svg.current?.querySelectorAll('line')
+        if (lines !== undefined && lines.length > 0) {
+          const values = props.levels.current
+          // 历史不足 80 格时前面留空位，新的从右边进来。
+          const offset = values.length - lines.length
+          for (let index = 0; index < lines.length; index += 1) {
+            const raw = offset + index >= 0 ? values[offset + index] ?? 0 : 0
+            const height = 1 + Math.min(1, raw * 5) * 17
+            lines[index].setAttribute('y1', String(20 - height))
+            lines[index].setAttribute('y2', String(20 + height))
+          }
+        }
+      }
+      frame = requestAnimationFrame(draw)
+    }
+    frame = requestAnimationFrame(draw)
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [props.levels])
+  return (
+    <svg className="voice-wave" viewBox="0 0 640 40" preserveAspectRatio="none" role="img" aria-label={props.label}>
+      {Array.from({ length: VOICE_WAVE_BARS }, (_, index) => (
+        <line
+          key={index}
+          x1={index * 8 + 4}
+          x2={index * 8 + 4}
+          y1={19}
+          y2={21}
+          stroke="currentColor"
+          strokeWidth={3}
+          strokeLinecap="round"
+          // 越靠右越亮：从旧到新有一条很淡的方向感，不靠动画也能看出「在动」。
+          opacity={0.25 + index / 120}
+        />
+      ))}
+    </svg>
   )
 }
 
