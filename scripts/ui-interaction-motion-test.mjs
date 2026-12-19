@@ -44,6 +44,10 @@ const superagentUi = read('src/packages/ui-superagent/ui/ui.tsx')
 const foot = read('src/packages/ui-transcript/ui/rows/foot.tsx')
 const orb = read('src/packages/ui-transcript/ui/live-orb.tsx')
 
+/** 对话/轨迹入场动画挂定位壳（而不是滚动容器 .chat）：见 styles.css 的注释。 */
+const chatWrapperAnimated = (css) => /\.chat-wrap\s*,\s*\.trace-page\s*\{[^}]*animation:\s*dsc-tab-in[^}]*\}/.test(css)
+const chatScrollerAnimated = (css) => /\.chat-wrap\s*>\s*\.chat\s*,\s*\.trace-page\s*>\s*\.chat\s*\{[^}]*animation:\s*dsc-tab-in/.test(css)
+
 console.log('\n[1] 统一 Presence：进退场基元')
 {
   check('motion.tsx 导出 Presence 且默认 180ms 退场', motion.includes('export function Presence') && motion.includes('exitMs = 180'))
@@ -74,7 +78,8 @@ console.log('\n[3] 页面/页签切换 + 按钮按压反馈')
   check('设置切页：settings-body 与标题按 pageId 重挂并播 dsc-settings-page-in',
     settingsUi.includes('key={pageId}') && settingsUi.includes('dsc-settings-page-in') && styles.includes('.dsc-settings-page-in {') && styles.includes('@keyframes dsc-page-in'))
   check('整页切换：技能/插件根容器播 dsc-page-in', /\.skills,\s*\.plugins\s*\{[^}]*animation: dsc-page-in/.test(styles))
-  check('页签切换：dsc-tab-panel-in 与对话/轨迹内容入场', styles.includes('.dsc-tab-panel-in {') && /\.chat-wrap > \.chat,\s*\.trace-page > \.chat\s*\{[^}]*animation: dsc-tab-in/.test(styles))
+  check('页签切换：dsc-tab-panel-in 与对话/轨迹内容入场', styles.includes('.dsc-tab-panel-in {') && chatWrapperAnimated(styles) && !chatScrollerAnimated(styles), '动画挂定位壳 .chat-wrap/.trace-page，不挂滚动容器 .chat')
+  check('对话/轨迹入场动画不写 fill both（防 translate 常驻、定位壳变层叠上下文）', !/\.chat-wrap\s*,\s*\.trace-page\s*\{[^}]*animation:\s*dsc-tab-in[^}]*\bboth\b/.test(styles))
   check('技能已安装/市场、插件列表/详情、Super Agent 页签都带稳定 key 触发重挂',
     skillsUi.includes('key="installed"') && skillsUi.includes('key="market"') && pluginsUi.includes('key="detail"') && pluginsUi.includes('key="list"') && superagentUi.includes('key={tab}'))
   check('按钮按压：通用 :active 缩 0.96，transition 挂 scale 令牌', styles.includes(':active:not(:disabled)') && styles.includes('scale: 0.96') && styles.includes('scale var(--dsc-dur-fast) var(--dsc-ease-standard)'))
@@ -100,6 +105,9 @@ console.log('\n[5] 负向自证')
   const hasFlow = (css, src) => css.includes('@keyframes dsc-gradient-flow') && src.includes('ORB_POINT_COUNT = 105')
   check('负向：去掉模型浮层退场规则后判据变假', hasLeavingRule(styles.replace(".model-pop[data-leaving='1']", ".model-pop[data-gone='1']")) === false)
   check('负向：改坏流光/点数后判据变假', hasFlow(styles.replace('@keyframes dsc-gradient-flow', '@keyframes x'), orb) === false && hasFlow(styles, orb.replace('ORB_POINT_COUNT = 105', 'ORB_POINT_COUNT = 99')) === false)
+  check('负向：入场动画挂回滚动容器 .chat 后判据变假',
+    chatScrollerAnimated(styles) === false
+      && chatScrollerAnimated(`${styles}\n.chat-wrap > .chat, .trace-page > .chat { animation: dsc-tab-in 200ms linear; }`) === true)
 }
 
 if (failed > 0) {

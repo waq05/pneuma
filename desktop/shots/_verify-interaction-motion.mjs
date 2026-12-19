@@ -170,13 +170,20 @@ try {
     const navBack = [...document.querySelectorAll('.nav-item')].find((el) => el.textContent?.includes('技能'))
     navBack?.click()
     await wait(60)
+    const chatWrap = document.querySelector('.chat-wrap')
+    const chatAnimation = chatWrap === null ? null : getComputedStyle(chatWrap).animationName
+    await wait(240)
+    // 入场动画结束（200ms）后滚动容器上不许留下 translate：有残留会把 .chat 变成
+    // absolute 后代的包含块，「回到底部」胶囊会随内容滚走（2026-12-20 报障）。
     const chat = document.querySelector('.chat-wrap > .chat')
-    const chatAnimation = chat === null ? null : getComputedStyle(chat).animationName
-    return { pageAnimation, tabAnimation, chatAnimation }
+    const chatTranslate = chat === null ? null : getComputedStyle(chat).translate
+    const wrapTranslate = chatWrap === null ? null : getComputedStyle(chatWrap).translate
+    return { pageAnimation, tabAnimation, chatAnimation, chatTranslate, wrapTranslate }
   `)
   assert('技能页入场播 dsc-page-in', String(pages.pageAnimation).includes('dsc-page-in'), JSON.stringify(pages))
   assert('技能页签切换播 dsc-tab-in', String(pages.tabAnimation).includes('dsc-tab-in'), JSON.stringify(pages))
-  assert('返回对话正文播 dsc-tab-in', String(pages.chatAnimation).includes('dsc-tab-in'), JSON.stringify(pages))
+  assert('返回对话正文播 dsc-tab-in（挂在 .chat-wrap）', String(pages.chatAnimation).includes('dsc-tab-in'), JSON.stringify(pages))
+  assert('入场动画收尾后 .chat 没有 translate 残留', pages.chatTranslate === 'none' && pages.wrapTranslate === 'none', JSON.stringify(pages))
 
   await sleep(150)
   await cdp.shot(join(outDir, 'interaction-page.png'))
