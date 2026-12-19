@@ -8,6 +8,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { IconBranch, IconCopy, createT } from '@dsc/ui'
 import { formatTokens } from '@dsc/ui-primitives'
+import { LiveOrb } from '../live-orb'
 import { formatClock, formatDuration, roundDuration, type RoundInfo } from '../timing'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../../locale/ui.zh.json'
@@ -170,10 +171,12 @@ export function TurnStatusLine(props: {
     : t('transcript.status.withDuration', { label: props.text, duration: used })
   return (
     <div className="turn-status" title={props.hint}>
-      <span className="turn-status-spin" aria-hidden="true" />
-      {/* data-shimmer 的值就是 ::after 要复制的那串文字（见 views.css 里那条共用规则）：
-          扫光盖在整句上，用时跟着一起亮，读起来才是「还在往前走」。 */}
-      <span className="turn-status-stage" data-shimmer={line} role="status">
+      <span className="turn-status-spin" aria-hidden="true">
+        <LiveOrb />
+      </span>
+      {/* data-shimmer 留给旧探针认行面文案；真正播的是 ZCode 同款流光渐变（dsc-live-gradient）：
+          整句连用时一起随渐变缓慢流动，读起来才是「还在往前走」。 */}
+      <span className="turn-status-stage dsc-live-gradient" data-shimmer={line} role="status">
         {line}
       </span>
       <span className="turn-status-dots" aria-hidden="true">

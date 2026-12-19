@@ -356,7 +356,7 @@ function PluginsView(): ReactNode {
   if (detail !== null) {
     return (
       <div className="plugins">
-        <div className="plugins-inner">
+        <div className="plugins-inner dsc-tab-panel-in" key="detail">
           <PluginDetail plugin={detail} onToggle={toggle} onBack={() => setDetailFile(null)} />
         </div>
       </div>
@@ -365,7 +365,7 @@ function PluginsView(): ReactNode {
 
   return (
     <div className="plugins">
-      <div className="plugins-inner">
+      <div className="plugins-inner dsc-tab-panel-in" key="list">
         <div className="plugins-head">
           <div>
             <h1>{t('plugins.page.title')}</h1>
