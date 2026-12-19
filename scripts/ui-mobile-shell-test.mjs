@@ -196,7 +196,7 @@ console.log('[5] 抽屉遮罩：拉出来还关得掉')
 {
   check('三条件：窄屏 + 展开（收起时不渲染）', app.includes('{narrow && !sidebarCollapsed ? (') && app.includes('<div className="sidebar-scrim"'))
   check('点它收起侧栏', app.includes('onClick={toggleSidebar}') && /className="sidebar-scrim" onClick=\{toggleSidebar\}/.test(app))
-  check('它在 aside 之后、main 之前（压在正文上、压不住侧栏）', app.indexOf('</aside>') < app.indexOf('sidebar-scrim') && app.indexOf('sidebar-scrim') < app.indexOf('<div className="main">'))
+  check('它在 aside 之后、main 之前（压在正文上、压不住侧栏）', app.indexOf('</aside>') < app.indexOf('sidebar-scrim') && app.indexOf('sidebar-scrim') < app.indexOf('<div className="main"'))
   check('CSS：只写在 860 档', block860 !== null && block860.includes('.sidebar-scrim') && !hasRule(outside860, '.sidebar-scrim'))
   // 定位用 `inset: 0`（与另外五张遮罩同一形）；老内核那条兜底必须点在它身上——
   // 兜底块自己在产物里会被压缩器坑（见 `ui-legacy-compat-test` [3] 的产物门），

@@ -29,7 +29,10 @@ const read = (rel) => readFileSync(`${root}${rel}`, 'utf8')
 
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
 /** `@dsc/ui-core` 的桩：只把真契约原样转出去，归一逻辑仍是生产那一份。 */
-const coreStub = stub(`export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/fonts.ts`).href)}`)
+const coreStub = stub(
+  `export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/fonts.ts`).href)}\n` +
+    `export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/session.ts`).href)}`,
+)
 /** `@dsc/ui-primitives` 的桩：原生桥缺席 + 读不到颜色（`applyAppearance` 里两段都成空操作）。 */
 const primitivesStub = stub(
   'export const getHostNative = () => ({ available: false, invoke: () => Promise.resolve() })\n' +

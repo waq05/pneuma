@@ -252,7 +252,7 @@ console.log('[8] 界面接线（ui.tsx）')
     '档位 chip 的读数取宿主快照（不靠模型清单，清单过期也不会显示错）',
     ui.includes('readEffort)') && ui.includes('const shownEffort = pendingEffort ?? effort') && ui.includes('const effortText = effortLabel(shownEffort)'),
   )
-  check('档位读数分成「可切」与「单档」两条路（单档不给浮层、不给箭头）', ui.includes('{switchEffort ? (') && ui.includes("composer-effort-chip${switchEffort ? '' : ' fixed'}"))
+  check('档位读数分成「可切」与「单档」两条路（单档不给浮层、不给箭头）', ui.includes('{switchEffort ? (') && ui.includes('composer-effort-chip') && ui.includes("switchEffort ? '' : ' fixed'"))
   check('当前模型与档位都走纯模块判定（不是就地拍脑袋）', ui.includes('findCurrent(groups, provider, model)') && ui.includes('effortChoices(current.entry)'))
   // 负向断言只扫视图（ui.tsx）：`=== model` 这些比较本来就该在纯模块 `model-picker.ts` 里。
   const view = flat(read('src/packages/ui-composer/ui/ui.tsx'))

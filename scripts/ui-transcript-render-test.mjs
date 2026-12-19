@@ -433,7 +433,7 @@ console.log('[5] 整轮过程区的开合动画（0.6.69 第四轮报障）')
   check('留一格 0 高 flex 项会多算座位 gap，用负 margin 抵掉', /\.turn-process\[data-fold='closed'\] \{[\s\S]{0,200}margin-top: calc\(-1 \* var\(--dsc-stack-gap\)\)/.test(css))
   check('时长取令牌：motion 从 viewport 的 readSlowMs 读，模块里没有写死毫秒', /import \{ readSlowMs/.test(motion) && /const total = readSlowMs\(\)/.test(motion) && !/\b(?:const|let)\s+\w+\s*=\s*(?:180|200)\b/.test(motion))
   check('三段比例照参考实现（淡出 44% / 高度延迟 31% / 高度跑 69%）', motion.includes('70 / 160') && motion.includes('50 / 160'))
-  check('--dsc-dur-slow 两份声明都还在（旧默认值 + 现行设计覆盖，有意保留）', tokens.includes('--dsc-dur-slow: 180ms') && read('src/packages/ui-renderer/ui/styles/styles.css').includes('--dsc-dur-slow: 200ms'))
+  check('--dsc-dur-slow 只有一份真源（tokens.css 200ms，styles.css 不再重复覆盖）', tokens.includes('--dsc-dur-slow: 200ms') && !read('src/packages/ui-renderer/ui/styles/styles.css').includes('--dsc-dur-slow: 180ms'))
 
   // 收起方向要「内容还在、行自己先收」：摘 / 挂 hidden 的时刻归 motion 判，钩子不自己抢先。
   // 工作区按 LF 存，但别写跨行字面量——跨行一律 `\s*\n\s*`，换行风格变了也不会假红。
