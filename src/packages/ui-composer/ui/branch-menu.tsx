@@ -14,6 +14,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { HUMAN_WAIT_TIMEOUT_MS, IconBranch, IconCheck, IconChevronDown, IconGitGraph, IconPlus, IconSearch, openDockTab, toastOk, useHostChannel, type GitSurface } from '@dsc/ui'
 import { createT } from '@dsc/ui'
+import { Presence } from '@dsc/ui-primitives'
 // 本包自己的中英对照：中文原文是语义真源，英文是译本（构建时内联进插件 bundle）。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -174,15 +175,22 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
           <span className="git-branch-name">{git.branch}</span>
           <IconChevronDown size={12} />
         </button>
-        {open ? (
+        <Presence show={open}>
+          {(leaving) => (
           <>
             <div
               className="pop-mask"
+              data-leaving={leaving ? '1' : undefined}
               onClick={() => {
                 onOpenChange(false)
               }}
             />
-            <div className="model-pop git-pop" role="menu" aria-label={t('branch.menu.aria')}>
+            <div
+              className="model-pop git-pop"
+              data-leaving={leaving ? '1' : undefined}
+              role="menu"
+              aria-label={t('branch.menu.aria')}
+            >
               <div className="git-search">
                 <IconSearch size={13} />
                 <input
@@ -271,7 +279,8 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
               </div>
             </div>
           </>
-        ) : null}
+          )}
+        </Presence>
       </div>
       {/* 弹框挂在按钮这一层而不是菜单里面：菜单收起（提交时）它要留下，失败时能接着改。 */}
       {createOpen ? (

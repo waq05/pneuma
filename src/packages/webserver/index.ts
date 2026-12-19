@@ -158,6 +158,20 @@ export const webserverPlugin: Plugin.Object = {
           }
         }
       })
+      /**
+       * 实时语音识别事件的扇出（`dsc/voice-event` → SSE `event: voice`）。
+       * 与 ask 同一条纪律：插件发事件，webserver 负责订阅与转发，runtime 不认识 SSE。
+       */
+      const voiceEvents: { listeners: Set<(event: unknown) => void> } = { listeners: new Set() }
+      const offVoiceEvent = ctx.on('dsc/voice-event', (payload) => {
+        for (const listener of [...voiceEvents.listeners]) {
+          try {
+            listener(payload)
+          } catch {
+            // 同上：一个订阅者炸了不拖垮别的
+          }
+        }
+      })
       const pushPlugins = (frame: UiHmrFrame): void => {
         graphFrames.push(frame)
       }
@@ -217,6 +231,15 @@ export const webserverPlugin: Plugin.Object = {
             askChunks.listeners.add(listener)
             return () => {
               askChunks.listeners.delete(listener)
+            }
+          },
+        },
+        // 实时语音识别：`event: voice`（瞬时事件，不补帧——见 core/ui-events.ts 的注释）。
+        voice: {
+          subscribe: (listener) => {
+            voiceEvents.listeners.add(listener)
+            return () => {
+              voiceEvents.listeners.delete(listener)
             }
           },
         },

@@ -1,15 +1,21 @@
 /**
- * 语音输入的对外契约：一次转写、一次取消。
+ * 语音输入的对外契约：批量转写（一次请求）+ 实时流式识别（开始 / 送块 / 结束 / 取消）。
  *
  * 分工写在签名里：**页面负责录音，宿主负责转写**。所以这里没有「开始录音」这类方法——
  * 麦克风只在浏览器语境里存在（桌面窗口、本机浏览器、手机壳都是同一份网页），而宿主要做的
- * 只是把一段已经落成附件的字节换成文字。
+ * 只是把音频换成文字。
+ *
+ * 两条路：`voiceTranscribe` 是批量（录完整段 → 一次请求 → 最终文本）；`voiceStart` +
+ * `voiceAudio` + `voiceFinish` 是实时（见 {@link VoiceStreamEvent}，宿主把中间结果经
+ * 界面事件 `voice` 推回来）。界面按 `surfaces.voice.realtime` 选走哪条——实时通道配好时
+ * 走实时，否则走批量（DeepSeek / OpenAI 兼容）。
  *
  * `requestId` 由页面生成（uuid），取消与结果都按它对齐：分屏里两个输入框同时录音时，
  * 各收各的结果，不会串。
  *
  * @module dsc/contract/voice
  */
+import type { VoiceErrorCode } from '../core/voice.js'
 
 /** 一次转写请求。 */
 export interface VoiceTranscribeInput {
@@ -34,7 +40,7 @@ export interface VoiceTranscribeInput {
   requestId: string
 }
 
-/** 转写结果。**只有最终文本**：第一版是批量识别，没有中间态。 */
+/** 转写结果。**只有最终文本**：批量识别没有中间态（实时通道走 `voiceStart` 那一套）。 */
 export interface VoiceTranscribeView {
   text: string
   /** 这次识别花了多久（毫秒）：界面用它决定要不要给一句「有点慢」的提示。 */
@@ -43,6 +49,37 @@ export interface VoiceTranscribeView {
   provider: string
   model: string
 }
+
+/** 开始一次实时识别。 */
+export interface VoiceStartInput {
+  /** 票据：页面生成的 uuid；实时事件、结束、取消都按它对齐。 */
+  requestId: string
+  /** 识别语言；省略 = 跟随设置（`auto` 时按界面语言）。 */
+  language?: 'zh' | 'en'
+}
+
+/**
+ * 一个实时音频块：16kHz 单声道 PCM16LE 的 base64。
+ *
+ * 为什么用 base64：界面通道（`POST /api/invoke`）是 JSON，带不了二进制；每块 100ms
+ * 只有 3200 字节（base64 后约 4.3KB），本地网卡上按 10Hz 送没有压力。
+ */
+export interface VoiceAudioInput {
+  requestId: string
+  chunk: string
+}
+
+/**
+ * 宿主 → 页面的实时识别事件（SSE `event: voice`）。
+ *
+ * `partial` 是**当前已识别文本的完整快照**（整段替换，不是增量）——服务端每次回的是
+ * 全量文本，界面拿它整段替换输入框里的语音文字；`final` 是最终文本（可能为空串）。
+ */
+export type VoiceStreamEvent =
+  | { requestId: string; type: 'started' }
+  | { requestId: string; type: 'partial'; text: string }
+  | { requestId: string; type: 'final'; text: string }
+  | { requestId: string; type: 'error'; code: VoiceErrorCode; message: string }
 
 /**
  * 语音输入这一片界面投影（`surfaces.voice`）。
@@ -69,6 +106,11 @@ export interface VoiceSurface {
    * 枚举、自己匹配出 deviceId（匹配不到就回落系统默认）。
    */
   device: string
+  /**
+   * 实时流式识别可用吗：true = 走 `voiceStart` / `voiceAudio` / `voiceFinish` 并收
+   * `event: voice`；false / 缺席 = 走批量 `voiceTranscribe`（老宿主没有这个字段，按批量）。
+   */
+  realtime?: boolean
 }
 
 declare module './snapshot.js' {
@@ -80,7 +122,16 @@ declare module './snapshot.js' {
      * 没听清」等分好类）。界面据此在输入框下面显示那一行，**不解析错误码**。
      */
     voiceTranscribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView>
-    /** 撤掉一次正在进行的转写；不认识票据返回 false（已经结束的也算不认识）。 */
+    /**
+     * 开始一次实时识别：宿主连上实时 ASR 服务，之后每块音频用 `voiceAudio` 送，
+     * 结束时 `voiceFinish`；中间结果从界面事件 `voice` 回来（{@link VoiceStreamEvent}）。
+     */
+    voiceStart(input: VoiceStartInput): Promise<void>
+    /** 送一个实时音频块（16kHz 单声道 PCM16LE，base64）。连接的建立与排队由宿主负责。 */
+    voiceAudio(input: VoiceAudioInput): Promise<void>
+    /** 结束实时识别：宿主发完尾包后等服务端给出最终文本（经 `voice` 事件的 `final`）。 */
+    voiceFinish(requestId: string): Promise<void>
+    /** 撤掉一次正在进行的转写或实时识别；不认识票据返回 false（已经结束的也算不认识）。 */
     voiceCancel(requestId: string): Promise<boolean>
   }
 }

@@ -61,6 +61,20 @@ describe('分区身份与控件清单', () => {
     expect(fieldKeys(section.fields())).toEqual(['channel', 'device', 'language', 'maxSeconds'])
   })
 
+  test('volcengine 通道出现凭据与资源 id 四栏', () => {
+    const { section } = makeSection({ channel: 'volcengine' })
+    expect(fieldKeys(section.fields())).toEqual([
+      'channel',
+      'appId',
+      'accessToken',
+      'apiKey',
+      'resourceId',
+      'device',
+      'language',
+      'maxSeconds',
+    ])
+  })
+
   test('openai 通道才出现「转写模型」那一栏', () => {
     const { section } = makeSection({ channel: 'openai' })
     expect(fieldKeys(section.fields())).toEqual(['channel', 'model', 'device', 'language', 'maxSeconds'])
@@ -118,10 +132,20 @@ describe('分区身份与控件清单', () => {
 })
 
 describe('values：缺省与当前值', () => {
-  test('五个键齐全，缺省是 deepseek + 空设备 + whisper-1 + auto + 120', async () => {
+  test('键齐全，缺省是 deepseek + 空设备 + whisper-1 + auto + 120', async () => {
     const { section } = makeSection()
     const values = (await section.values()) as SettingsValues
-    expect(values).toEqual({ channel: 'deepseek', device: '', model: 'whisper-1', language: 'auto', maxSeconds: 120 })
+    expect(values).toEqual({
+      channel: 'deepseek',
+      device: '',
+      model: 'whisper-1',
+      appId: '',
+      accessToken: '',
+      apiKey: '',
+      resourceId: 'volc.bigasr.sauc.duration',
+      language: 'auto',
+      maxSeconds: 120,
+    })
   })
 
   test('读的是此刻的配置，不是建分区那一刻的快照', async () => {
@@ -222,6 +246,30 @@ describe('save：单次上限', () => {
     const { section, writes } = makeSection()
     failureOf(await section.save!('maxSeconds', 300))
     expect(writes).toEqual([])
+  })
+})
+
+describe('save：火山凭据与通道', () => {
+  test('通道接受 volcengine', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('channel', 'volcengine')).toBeUndefined()
+    expect(writes).toEqual([{ channel: 'volcengine' }])
+  })
+
+  test('凭据去掉首尾空白；空串合法（清除）', async () => {
+    const { section, writes } = makeSection({ channel: 'volcengine' })
+    expect(await section.save!('appId', ' app-1 ')).toBeUndefined()
+    expect(await section.save!('accessToken', 'token-1')).toBeUndefined()
+    expect(await section.save!('apiKey', '')).toBeUndefined()
+    expect(writes).toEqual([{ appId: 'app-1' }, { accessToken: 'token-1' }, { apiKey: '' }])
+  })
+
+  test('超长凭据当场拒；资源 id 空串回落缺省值', async () => {
+    const { section, writes } = makeSection({ channel: 'volcengine' })
+    failureOf(await section.save!('accessToken', 't'.repeat(5000)))
+    expect(writes).toEqual([])
+    expect(await section.save!('resourceId', '  ')).toBeUndefined()
+    expect(writes).toEqual([{ resourceId: 'volc.bigasr.sauc.duration' }])
   })
 })
 

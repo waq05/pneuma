@@ -524,6 +524,7 @@ export {
   VOICE_WORKLET_PATH,
   classifyCapture,
   classifyGetUserMediaError,
+  voiceWaveLevel,
 } from '@dsc/ui-core'
 // 宿主视图类型原样转出去：插件按它们写渲染，宿主改字段时插件这边编不过（而不是线上画空）。
 export type {
@@ -607,6 +608,7 @@ export type {
   UserFileAttachment,
   VizCardView,
   VoiceSurface,
+  VoiceStreamEvent,
   VoiceTranscribeInput,
   VoiceTranscribeView,
   WorktreeCreationView,

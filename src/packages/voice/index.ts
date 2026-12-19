@@ -1,25 +1,31 @@
 /**
- * voice 插件：把一段刚录好的音频换成文字，交给输入框直接显示。
+ * voice 插件：把麦克风录到的音频换成文字，交给输入框直接显示。
  *
  * ## 它做什么、不做什么
  *
- * 做：收下界面递来的音频引用（`/api/attachments/<sha>`）→ 读附件字节 → 按配置的通道
- * 发一次转写请求 → 把文本交回去。带取消票据，用户按住 Escape 时当场收摊。
+ * 做（批量）：收下界面递来的音频引用（`/api/attachments/<sha>`）→ 读附件字节 → 按配置的
+ * 通道发一次转写请求 → 把文本交回去。带取消票据，用户按住 Escape 时当场收摊。
+ *
+ * 做（实时）：`startRealtime` 在宿主侧建一个到火山引擎大模型流式语音识别的 WebSocket；
+ * 页面每个 100ms 的 PCM 块经 `sendRealtime` 排队/转发，服务端回的全量文本经 `dsc/voice-event`
+ * 推给界面（`partial` / `final` / `error`）；`finishRealtime` 发尾包、等最终结果。
  *
  * 不做：**不认识麦克风**。采集在页面里（`getUserMedia` + AudioWorklet），这里只处理已经
- * 落成附件的那段字节。这样宿主不必碰设备权限，手机壳也能共用同一条链路。
+ * 落成附件或已经送来的字节。这样宿主不必碰设备权限，手机壳也能共用同一条链路。
  *
  * 不做：**不记识别文本**。日志里只有分类与耗时——音频和转写结果都不落盘，落盘的只有
  * 用户最后发出去的那句话（会话 jsonl 本来就记这个）。
  *
- * ## 两条通道
+ * ## 三条通道
  *
  * - `deepseek`（缺省）：DeepSeek 官方 `POST /v1/tools/asr`。端点与密钥借 `config.yaml`
  *   里 `deepseek` 端点那一份——**用户不需要为语音再配一遍**，有聊天用的 key 就能听写。
  * - `openai`：任意 OpenAI 兼容端点。需要用户显式写 `voice:` 段（端点 + 模型名）。
+ * - `volcengine`：火山引擎大模型实时识别（WebSocket）。需要显式写火山凭据；说话时实时出字，
+ *   由宿主直接连火山（不依赖 zcode-server）。
  *
- * 为什么默认前者：跟 DSH 的云端模式是同一条接口、同一个计费口子，且零额外注册。
- * 后者留着给「端点已经换到别家」的人。
+ * 为什么缺省是前者：跟 DSH 的云端模式是同一条接口、同一个计费口子，且零额外注册。
+ * 后两者留着给「端点已经换到别家」或要实时出字的人。
  *
  * @module dsc/plugins/voice
  */
@@ -27,8 +33,15 @@ import { readFile } from 'node:fs/promises'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { attachmentStore, parseAttachmentUrl } from '@pneuma/runtime/core/attachments.js'
 import { readConfig, resolveCredentialRef } from '@pneuma/runtime/core/config.js'
-import { buildWavHeader, VOICE_DEEPSEEK_MAX_SECONDS } from '@pneuma/runtime/core/voice.js'
-import type { VoiceSurface, VoiceTranscribeInput, VoiceTranscribeView } from '@pneuma/runtime/contract.js'
+import { buildWavHeader, VOICE_DEEPSEEK_MAX_SECONDS, VOICE_VOLCENGINE_RESOURCE_ID } from '@pneuma/runtime/core/voice.js'
+import type {
+  VoiceAudioInput,
+  VoiceStartInput,
+  VoiceStreamEvent,
+  VoiceSurface,
+  VoiceTranscribeInput,
+  VoiceTranscribeView,
+} from '@pneuma/runtime/contract.js'
 import type { VoiceService } from '@pneuma/runtime/services/types.js'
 import {
   DEEPSEEK_BASE_URL,
@@ -36,10 +49,12 @@ import {
   DEFAULT_VOICE_CONFIG,
   resolveVoiceConfig,
   voiceReady,
+  volcengineAuthReady,
   type VoiceConfig,
 } from './config.js'
 import { VoiceEngineError, transcribeAudio, voiceFailure } from './engine.js'
 import { createVoiceSection } from './settings.js'
+import { VolcengineRealtimeSession, type VolcengineAuth } from './volcengine.js'
 
 export const voicePlugin: Plugin.Object = {
   name: 'voice',
@@ -48,6 +63,8 @@ export const voicePlugin: Plugin.Object = {
   apply(ctx, config) {
     /** 正在跑的转写：requestId → 取消控制器。同一时刻可以有多条（分屏的两个输入框）。 */
     const running = new Map<string, AbortController>()
+    /** 正在跑的实时识别会话：requestId → 会话。结束后从表里摘掉，迟到的音频块直接丢弃。 */
+    const streams = new Map<string, VolcengineRealtimeSession>()
 
     /**
      * DeepSeek 通道的端点。
@@ -92,6 +109,26 @@ export const voicePlugin: Plugin.Object = {
     }
 
     /**
+     * 火山实时通道的凭据：新版控制台 `apiKey` 优先，旧版是 `appId` + `accessToken`。
+     *
+     * 资源 id 统一在配置归一里补齐（空串回落 `volc.bigasr.sauc.duration`），这里只做兜底。
+     */
+    const resolveVolcengineAuth = (settings: VoiceConfig): VolcengineAuth => {
+      if (!volcengineAuthReady(settings)) {
+        throw voiceFailure(
+          'unconfigured',
+          '还没有火山实时语音识别的凭据：请在 设置 → 语音输入 里填 App ID 与 Access Token（或 API Key）',
+        )
+      }
+      return {
+        appId: settings.appId,
+        accessToken: settings.accessToken,
+        apiKey: settings.apiKey,
+        resourceId: settings.resourceId || VOICE_VOLCENGINE_RESOURCE_ID,
+      }
+    }
+
+    /**
      * 这份配置此刻能不能发请求（界面画不画麦克风钮就看它）。
      *
      * 比 `configured` 严一档：`deepseek` 通道只要有 key 就算能用（用户什么都没配也可以），
@@ -106,6 +143,7 @@ export const voicePlugin: Plugin.Object = {
           return false
         }
       }
+      if (settings.channel === 'volcengine') return volcengineAuthReady(settings)
       if (!voiceReady(settings, () => true)) return false
       try {
         resolveOpenAiEndpoint(settings.provider)
@@ -115,9 +153,23 @@ export const voicePlugin: Plugin.Object = {
       }
     }
 
+    /** 把一条实时识别事件推给界面（SSE `event: voice`）；发射失败不该拖垮会话。 */
+    const emitVoiceEvent = (event: VoiceStreamEvent): void => {
+      try {
+        ctx.emit('dsc/voice-event', event)
+      } catch (error) {
+        ctx.logger.warn(
+          `voice event emit failed request=${event.requestId} type=${event.type}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
     const service: VoiceService = {
       async transcribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView> {
         const settings = resolveVoiceConfig(config)
+        if (settings.channel === 'volcengine') {
+          throw voiceFailure('unconfigured', '当前选中的是实时识别通道，请用实时语音输入')
+        }
 
         // 音频引用 → 附件仓库里的字节。认不出引用形状就是调用方传错了，明确说。
         const sha = parseAttachmentUrl(input.audioRef)
@@ -177,7 +229,66 @@ export const voicePlugin: Plugin.Object = {
         }
       },
 
+      async startRealtime(input: VoiceStartInput): Promise<void> {
+        const settings = resolveVoiceConfig(config)
+        if (settings.channel !== 'volcengine') {
+          throw voiceFailure('unconfigured', '当前通道不是实时语音识别：请在 设置 → 语音输入 里选「火山引擎实时识别」')
+        }
+        const auth = resolveVolcengineAuth(settings)
+        const previous = streams.get(input.requestId)
+        if (previous !== undefined) previous.abort()
+        const startedAt = Date.now()
+        const requestId = input.requestId
+        const session = new VolcengineRealtimeSession({
+          auth,
+          requestId,
+          onStarted: () => {
+            ctx.logger.info(`voice stream started request=${requestId}`)
+            emitVoiceEvent({ requestId, type: 'started' })
+          },
+          onPartial: (text) => {
+            emitVoiceEvent({ requestId, type: 'partial', text })
+          },
+          onFinal: (text) => {
+            streams.delete(requestId)
+            // 日志只记长度与耗时，不记识别文本（用户说的是私事）。
+            ctx.logger.info(
+              `voice stream final request=${requestId} chars=${String(text.length)} ms=${String(Date.now() - startedAt)}`,
+            )
+            emitVoiceEvent({ requestId, type: 'final', text })
+          },
+          onError: (code, message) => {
+            streams.delete(requestId)
+            ctx.logger.warn(
+              `voice stream failed request=${requestId} code=${code} ms=${String(Date.now() - startedAt)}`,
+            )
+            emitVoiceEvent({ requestId, type: 'error', code, message })
+          },
+        })
+        streams.set(requestId, session)
+        session.start()
+      },
+
+      async sendRealtime(input: VoiceAudioInput): Promise<void> {
+        const session = streams.get(input.requestId)
+        // 已结束 / 过期的票据：迟到或取消后的音频块直接丢弃（与 ZCode 的 attemptId 口径一致）。
+        if (session === undefined) return
+        const chunk = Buffer.from(input.chunk, 'base64')
+        if (chunk.length === 0) return
+        session.sendAudio(chunk)
+      },
+
+      async finishRealtime(requestId: string): Promise<void> {
+        streams.get(requestId)?.finish()
+      },
+
       cancel(requestId: string): boolean {
+        const stream = streams.get(requestId)
+        if (stream !== undefined) {
+          stream.abort()
+          streams.delete(requestId)
+          return true
+        }
         const controller = running.get(requestId)
         if (controller === undefined) return false
         controller.abort()
@@ -208,6 +319,9 @@ export const voicePlugin: Plugin.Object = {
                 ? Math.min(maxSeconds, VOICE_DEEPSEEK_MAX_SECONDS)
                 : maxSeconds,
             device: settings.device,
+            // 实时通道（火山）走流式接口；选中它时界面用 voiceStart/voiceAudio/voiceFinish +
+            // `event: voice`，其余通道继续走批量 voiceTranscribe。
+            realtime: settings.channel === 'volcengine',
           }
         }),
       'voice: surfaces.register',
@@ -237,9 +351,11 @@ export const voicePlugin: Plugin.Object = {
         ),
       'voice: settings.registerSection',
     )
-    // 插件卸载时把在跑的请求都收掉：宿主退出不该留一个悬着的 fetch。
+    // 插件卸载时把在跑的请求都收掉：宿主退出不该留一个悬着的 fetch / WebSocket。
     ctx.effect(
       () => () => {
+        for (const session of streams.values()) session.abort()
+        streams.clear()
         for (const controller of running.values()) controller.abort()
         running.clear()
       },

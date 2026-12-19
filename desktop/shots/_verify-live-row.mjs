@@ -15,11 +15,12 @@ process.on('unhandledRejection', () => {})
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const root = 'D:/dsc'
 const shots = join(root, 'desktop/shots')
-const home = join(shots, '_verify-live-home')
+const home = join(tmpdir(), 'dsc-live-row-home')
 const dsc = join(home, '.dsc')
 const userData = join(home, 'electron-userdata')
 const fakePort = 18982
@@ -28,6 +29,7 @@ const debugPort = 9351
 rmSync(home, { recursive: true, force: true })
 mkdirSync(join(dsc, 'sessions'), { recursive: true })
 mkdirSync(join(dsc, 'usage'), { recursive: true })
+mkdirSync(userData, { recursive: true })
 writeFileSync(join(dsc, 'config.yaml'), [
   'default:', '  provider: fake', '  model: fake-live', 'providers:', '  fake:',
   '    displayName: 自检假端点',
@@ -47,7 +49,7 @@ const fake = spawn(process.execPath, [join(shots, '_verify-stream-caret-fake-llm
 await new Promise((r) => setTimeout(r, 800))
 
 const electron = spawn(join(root, 'desktop/node_modules/electron/dist/electron.exe'), [
-  join(root, 'desktop/out/main/index.js'), '--remote-debugging-port=' + debugPort,
+  join(root, 'desktop/out/main/index.js'), '--remote-debugging-port=' + debugPort, '--no-sandbox',
 ], { cwd: join(root, 'desktop'), env, stdio: ['ignore', 'pipe', 'pipe'] })
 let log = ''
 electron.stdout.on('data', (d) => { log += String(d) })
@@ -154,7 +156,6 @@ const probe = await evaluate(`
   const stage = row.querySelector('.turn-status-stage')
   const cs = getComputedStyle(row)
   const stageCs = getComputedStyle(stage)
-  const after = getComputedStyle(stage, '::after')
   const rect = row.getBoundingClientRect()
   const composer = document.querySelector('.composer-zone')?.getBoundingClientRect() ?? null
   const scroller = row.closest('.chat')
@@ -165,13 +166,14 @@ const probe = await evaluate(`
     visibility: document.visibilityState,
     advanced: first !== second,
     spinPresent: row.querySelector('.turn-status-spin') !== null,
+    orbCircles: row.querySelectorAll('.turn-status-spin .dsc-live-orb circle').length,
     dotsPresent: row.querySelectorAll('.turn-status-dots i').length,
     borderTop: cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor,
     color: cs.color,
     alignSelf: cs.alignSelf,
     stageShimmer: stage.getAttribute('data-shimmer'),
-    afterContent: after.content,
-    afterAnimation: after.animationName + ' / ' + after.animationDuration,
+    stageLiveClass: stage.classList.contains('dsc-live-gradient'),
+    stageAnimation: stageCs.animationName + ' / ' + stageCs.animationDuration,
     stageOverflow: stageCs.overflow + ' / ' + stageCs.whiteSpace,
     rect: { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), width: Math.round(rect.width) },
     composerTop: composer === null ? null : Math.round(composer.top),
@@ -204,12 +206,14 @@ if (probe.error) failures.push(probe.error)
 if (!/Numa 工作中，用时 \d+/.test(probe.first ?? '')) failures.push('行面文案不是「Numa 工作中，用时 X」：' + probe.first)
 if (probe.advanced !== true) failures.push('用时没有每秒跳动')
 if (!/^0\.[5-7]\d*px solid/.test(String(probe.borderTop))) failures.push('顶部没有细线分隔（0.5px 按 DPI 缩放）：' + probe.borderTop)
-if (probe.afterAnimation?.startsWith('dsc-think-shimmer') !== true) failures.push('整句没有扫光：' + probe.afterAnimation)
+if (probe.stageAnimation?.startsWith('dsc-gradient-flow') !== true) failures.push('整句没有流光渐变：' + probe.stageAnimation)
+if (probe.stageLiveClass !== true) failures.push('直播行没挂 dsc-live-gradient')
 if (probe.aboveComposer !== true) failures.push('不在输入框上方：' + JSON.stringify(probe.rect) + ' vs ' + probe.composerTop)
 if (probe.afterHasContent !== false) failures.push('后面还有正文/轮，没贴在流末尾')
 if (probe.insideScroller !== true) failures.push('不在滚动容器 .chat 里')
 if (probe.spinPresent !== true) failures.push('转圈没了')
+if (probe.orbCircles !== 105) failures.push('变形球点数不对：' + probe.orbCircles)
 if (probe.dotsPresent !== 3) failures.push('三点动画是 ' + probe.dotsPresent + ' 个')
 
-console.log(failures.length === 0 ? '\nPASS 直播行：一行、带用时、扫光、贴在输入框上方' : '\nFAIL\n - ' + failures.join('\n - '))
+console.log(failures.length === 0 ? '\nPASS 直播行：一行、带用时、流光渐变、球体↔Z 变形、贴在输入框上方' : '\nFAIL\n - ' + failures.join('\n - '))
 process.exit(failures.length === 0 ? 0 : 1)
