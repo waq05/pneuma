@@ -47,7 +47,7 @@ const fake = spawn(process.execPath, [join(shots, '_verify-stream-caret-fake-llm
 await new Promise((r) => setTimeout(r, 800))
 
 const electron = spawn(join(root, 'desktop/node_modules/electron/dist/electron.exe'), [
-  join(root, 'desktop/out/main/index.js'), '--remote-debugging-port=' + debugPort,
+  join(root, 'desktop/out/main/index.js'), '--remote-debugging-port=' + debugPort, '--no-sandbox',
 ], { cwd: join(root, 'desktop'), env, stdio: ['ignore', 'pipe', 'pipe'] })
 let log = ''
 electron.stdout.on('data', (d) => { log += String(d) })
