@@ -20,6 +20,7 @@ import {
   classifyGitFailure,
   isSamePath,
   parseWorktreeListPorcelain,
+  startPointErrorText,
   type PorcelainWorktree,
   type WorktreeErrorCode,
 } from '@pneuma/runtime/core/worktree.js'
@@ -71,13 +72,31 @@ export async function resolveCommit(repoRoot: string, ref?: string): Promise<str
   const target = ref === undefined || ref.trim() === '' ? 'HEAD' : ref.trim()
   const result = await gitRun(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${target}^{commit}`])
   const sha = result.stdout.trim()
-  if (!result.ok || sha === '') {
-    throw new WorktreeGitError(
-      result.ok ? 'invalid-start-ref' : classifyGitFailure(result.stderr),
-      result.stderr.trim() || `解析不到起点：${target}`,
-    )
-  }
-  return sha
+  if (result.ok && sha !== '') return sha
+  // 探测那次带 `--quiet`，git 的原因连同退出码一起被吞了（用户只看到一句「解析不到起点」）。
+  // 不带 `--quiet` 再问一次：起点是分支名时那句 `ambiguous argument` 才有内容可给，
+  // 也才是 `classifyGitFailure` 认得出的原文。
+  const loud = await gitRun(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${target}^{commit}`])
+  // 用户给的是起点名字时，「解析不到」就是「起点无效」；按 stderr 的措辞归不到这一类
+  // （名字不存在时 git 只说 `Needed a single revision`，那句话对分类没有信息量）。
+  const failure = classifyGitFailure(loud.stderr)
+  throw new WorktreeGitError(
+    loud.ok || target !== 'HEAD' ? 'invalid-start-ref' : failure,
+    // 一个提交都没有的仓库，两次都只剩 `Needed a single revision`：真正的解释按仓库状态说，
+    // 不然用户看到的是行话，不知道是该提交一次还是该换目录（2026-12-14 现场）。
+    startPointErrorText({
+      target,
+      headRef: await readHeadRef(repoRoot),
+      reason: loud.stderr.trim() || result.stderr.trim(),
+    }),
+  )
+}
+
+/** `git symbolic-ref --short HEAD` 给出的分支名；HEAD 不指向任何分支（分离 / 坏掉）时 null。 */
+async function readHeadRef(repoRoot: string): Promise<string | null> {
+  const result = await gitRun(repoRoot, ['symbolic-ref', '--short', 'HEAD'])
+  const name = result.stdout.trim()
+  return result.ok && name !== '' ? name : null
 }
 
 /**

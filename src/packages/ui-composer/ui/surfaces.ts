@@ -331,5 +331,7 @@ export function readGit(snapshot: HostSnapshot | null): GitSurface {
     branch: typeof record['branch'] === 'string' ? record['branch'] : '',
     detached: record['detached'] === true,
     dirtyFileCount: typeof record['dirtyFileCount'] === 'number' ? record['dirtyFileCount'] : 0,
+    // 只在真时给：省略与 false 在界面里是同一件事（老宿主没有这一项）。
+    ...(record['headMissing'] === true ? { headMissing: true } : {}),
   }
 }

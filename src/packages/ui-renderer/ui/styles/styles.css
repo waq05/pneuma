@@ -2592,6 +2592,20 @@
   color: var(--dsc-text-primary);
 }
 
+/* 仓库里一个提交都没有：钮照画（藏起来会被读成「功能没了」），但明确点不动。
+   hover 也要压回去，否则鼠标一过它又亮一遍，看着还是可点的。 */
+.worktree-check.blocked,
+.worktree-check:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.worktree-check.blocked:hover,
+.worktree-check:disabled:hover {
+  border-color: var(--dsc-stroke-3);
+  color: var(--dsc-text-tertiary);
+}
+
 .worktree-check-name {
   font-family: var(--dsc-font-mono);
 }

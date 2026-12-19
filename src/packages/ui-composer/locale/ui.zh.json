@@ -136,6 +136,7 @@
   "worktree.creating": "正在创建工作树",
   "worktree.preparing": "正在准备检出…",
   "worktree.noCommand": "首条消息不能是 / 命令：工作树建好之后才有会话，命令要在会话里执行",
+  "worktree.noHead": "这个仓库里一个提交都没有（HEAD 解析不到），工作树无从检出：先在仓库里提交一次，或者把会话工作目录换到真正的仓库目录",
   "voice.start": "语音输入",
   "voice.stop": "停止录音",
   "voice.tip": "点一下开始说话，再点一下结束，识别结果填进输入框（不自动发送）",

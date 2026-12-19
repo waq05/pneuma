@@ -266,3 +266,40 @@ export function classifyGitFailure(stderr: string): WorktreeErrorCode {
   if (text.includes('invalid reference')) return 'invalid-start-ref'
   return 'git-failed'
 }
+
+/**
+ * 「起点解析不到」时给用户看的那句话。
+ *
+ * 为什么不能只把 git 的 stderr 甩出去：探测那次带 `--quiet`，git 自己的原因被吞掉了；
+ * 不带 `--quiet` 再问一次，仓库里一个提交都没有时也只得到 `fatal: Needed a single
+ * revision` 这种行话——用户看了不知道该动哪儿。真正的区别只有两种：
+ *
+ *   - 起点是 HEAD、仓库里一个提交都没有：要么刚 `git init`（HEAD 指向 `master` 还在等
+ *     第一次提交），要么 clone / fetch 半途失败（HEAD 停在 `refs/heads/.invalid`）——
+ *     两种都得换仓库目录或先提交一次；
+ *   - 起点是某个分支 / tag 名，这个名字在仓库里不存在。
+ *
+ * @param input.target - 用户给的起点（空 = HEAD）
+ * @param input.headRef - `git symbolic-ref --short HEAD` 的输出；HEAD 不指向任何分支时给 null
+ * @param input.reason - git 的 stderr（可能多行，只取第一行）
+ */
+export function startPointErrorText(input: {
+  target: string
+  headRef: string | null
+  reason: string
+}): string {
+  const first = input.reason.split('\n')[0]?.trim() ?? ''
+  // `rev-parse --verify <名字>^{commit}` 认不出这个名字时只吐这一行，它不解释任何东西
+  // （git 对「名字不存在」没有更具体的话）。当它不存在，改用我们自己的说法。
+  const reason = /^fatal: needed a single revision$/i.test(first) ? '' : first
+  if (input.target !== 'HEAD') {
+    return reason === ''
+      ? `解析不到起点：${input.target}。这个仓库里没有这个名字的分支或提交。`
+      : `解析不到起点：${input.target}。git 说：${reason}`
+  }
+  const head =
+    input.headRef === null
+      ? 'HEAD 不指向任何分支，多半是 clone / fetch 没跑完'
+      : `HEAD 指向 ${input.headRef}，那里还没有第一次提交`
+  return `解析不到起点：HEAD。这个仓库里一个提交都没有（${head}），工作树无从检出——先在仓库里提交一次，或者把会话工作目录换到真正的仓库目录。`
+}

@@ -132,7 +132,9 @@ export const gitPlugin: Plugin.Object = {
         const dirtyFileCount = parsePorcelainZ(porcelain).filter(
           (entry) => toWorkspacePath(entry.file, prefix) !== null,
         ).length
-        next = { repo: true, branch, detached, dirtyFileCount }
+        // 读不到分支名 = 这个仓库没有可用的 HEAD（一次提交都没有，含 clone 半途失败停在
+        // `refs/heads/.invalid` 那种）。界面据此把工作树开关置灰：树要按 HEAD 检出。
+        next = { repo: true, branch, detached, dirtyFileCount, ...(head === '' ? { headMissing: true } : {}) }
       } catch {
         next = EMPTY_GIT
       }

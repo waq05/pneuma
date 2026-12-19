@@ -53,7 +53,7 @@
  *
  * @module dsc-ui-shell/plugins/composer
  */
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconLayers, IconMic, IconPackage, IconShield, IconStop, classifyCapture, classifyGetUserMediaError } from '@dsc/ui'
 import {
   createT,
@@ -265,6 +265,23 @@ function ComposerBox(): ReactNode {
 
   const [text, setText] = useState('')
   const [fault, setFault] = useState<string | null>(null)
+  /**
+   * 这条错误能不能一键跳去系统设置（`null` = 与设备无关，不给按钮）。
+   *
+   * 与 `fault` 并排声明，是因为两者必须一起看：那颗「打开系统设置」只属于麦克风那几条
+   * 错误（见 `showFault`）。放在语音那一段声明，会让「新错误要不要撤掉旧按钮」变成一条
+   * 跨半屏的暗约定——2026-12-14 现场就是它挂了整整一轮，工作树报错旁边还站着声音设置入口。
+   */
+  const [voiceFaultTarget, setVoiceFaultTarget] = useState<VoiceSettingsTarget | null>(null)
+  /**
+   * 报错行唯一的口子：除了麦克风自己那几条，任何新报错都先把上一颗「打开系统设置」撤掉。
+   *
+   * 麦克风的三条失败路径直接调 `setFault` 并同时设置 `voiceFaultTarget`（它们才该有那颗钮）。
+   */
+  const showFault = useCallback((message: string | null) => {
+    setVoiceFaultTarget(null)
+    setFault(message)
+  }, [])
   const [sending, setSending] = useState(false)
   /** 待发附件（上传中带进度，上传完带宿主引用；会话切换时随草稿一起搬运）。 */
   const [attachments, setAttachments] = useState<readonly DraftAttachment[]>([])
@@ -283,7 +300,7 @@ function ComposerBox(): ReactNode {
   // 模型 / 思考档位（一颗合并 chip + 三层浮层）：状态仍住在这个组件里，代码在 model-controls.tsx。
   const controls = useModelControls({
     channel,
-    onFault: setFault,
+    onFault: showFault,
     onTakeOver: () => {
       setPermOpen(false)
       setBranchOpen(false)
@@ -397,7 +414,15 @@ function ComposerBox(): ReactNode {
    * 三个条件缺一不可：非 git 项目建不出树；正在跑的时候建树会把当前回合和新建的会话搅在
    * 一起（首条消息不知道该进哪条）。写在 `working` 之后是必须的——它要用这个值。
    */
-  const worktreeAvailable = worktreeSurface !== undefined && git.repo && !working
+  const worktreeVisible = worktreeSurface !== undefined && git.repo && !working
+  /**
+   * 钮画出来、但点不动：这个仓库一个提交都没有（`git.headMissing`）。
+   *
+   * 工作树要先解析起点（默认 HEAD）才建得出来。`git init` 之后还没提交，或者 clone / fetch
+   * 半途失败（HEAD 停在 `refs/heads/.invalid`）的仓库，点发送只会换来一句「解析不到起点：
+   * HEAD」。钮藏起来会让人以为功能被砍了，能点又必然失败——所以照画、置灰、tooltip 说清原因。
+   */
+  const worktreeBlocked = git.headMissing === true
 
   /**
    * 挂回来时先捡回进程存档里那一份（只捡一次）。
@@ -493,7 +518,7 @@ function ComposerBox(): ReactNode {
     // 用户贴了图就是在发内容（与下面那条规矩一致）。
     const claim = attachments.length === 0 ? command.claim(value) : null
     if (claim !== null) {
-      setFault(null)
+      showFault(null)
       command.adopt(claim.insert)
       return
     }
@@ -506,7 +531,7 @@ function ComposerBox(): ReactNode {
       // 清单上（见宿主 packages/commands-core/commands-completion.ts），清单外的名字由宿主明确报错。
       // 输出（/status、/diff、/usage…）是宿主写进会话的系统条目，与 TUI 同一份。
       const target = value
-      setFault(null)
+      showFault(null)
       void channel
         .invoke<boolean>('runUiCommand', [target])
         .then(() => {
@@ -516,7 +541,7 @@ function ComposerBox(): ReactNode {
         })
         .catch((reason: unknown) => {
           const message = reason instanceof Error ? reason.message : String(reason)
-          setFault(
+          showFault(
             PROTOCOL_DENIED_MARKS.some((mark) => message.includes(mark))
               ? t('error.commandUnsupported')
               : message,
@@ -526,20 +551,25 @@ function ComposerBox(): ReactNode {
     }
     // 还有附件在传：这一刻发出去只能发个半成品，明确拦下。
     if (attachments.some((item) => item.uploading !== null)) {
-      setFault(t('error.uploading'))
+      showFault(t('error.uploading'))
       return
     }
     // 独立工作树：这次发送先建树、在树里开会话、再把首条消息发出去（宿主一步做完）。
     // 为什么不走 submit 再补建：会话已经切过去了才建树，等于把首条消息发在旧目录里。
     if (worktreeOn) {
+      // 勾上之后仓库才变坏（换了工作区、仓库被重置）：当场说清楚，别去建一棵必失败的树。
+      if (worktreeBlocked) {
+        showFault(t('worktree.noHead'))
+        return
+      }
       if (value.startsWith('/')) {
         // 首条消息是 slash 命令时宿主没法在树里跑它（命令要读的配置属于项目主目录）。
-        setFault(t('worktree.noCommand'))
+        showFault(t('worktree.noCommand'))
         return
       }
       const payload = composeSubmit(attachments)
       setSending(true)
-      setFault(null)
+      showFault(null)
       void (async () => {
         try {
           await channel.invoke('createWorktreeSession', [
@@ -561,7 +591,7 @@ function ComposerBox(): ReactNode {
           setWorktreeOn(false)
           void channel.invoke('refreshSessions').catch(() => undefined)
         } catch (reason) {
-          setFault(reason instanceof Error ? reason.message : String(reason))
+          showFault(reason instanceof Error ? reason.message : String(reason))
         } finally {
           setSending(false)
         }
@@ -571,7 +601,7 @@ function ComposerBox(): ReactNode {
     const payload = composeSubmit(attachments)
     const steerIndex = steer && working ? queuedCount : null
     setSending(true)
-    setFault(null)
+    showFault(null)
     void (async () => {
       try {
         // 没有附件时保持老调用形状（只传正文）；有图没文件就省掉第三参。
@@ -591,15 +621,15 @@ function ComposerBox(): ReactNode {
         void channel.invoke('refreshSessions').catch(() => undefined)
         if (steerIndex !== null) {
           const done = await channel.invoke<boolean>('steerQueued', [steerIndex])
-          if (done !== true) setFault(t('error.steerMissed'))
+          if (done !== true) showFault(t('error.steerMissed'))
         }
         setText('')
         clearDraftAttachments()
         if (payload.dropped > 0) {
-          setFault(t('error.imageLimit', { max: MAX_IMAGES, dropped: payload.dropped }))
+          showFault(t('error.imageLimit', { max: MAX_IMAGES, dropped: payload.dropped }))
         }
       } catch (reason) {
-        setFault(reason instanceof Error ? reason.message : String(reason))
+        showFault(reason instanceof Error ? reason.message : String(reason))
       } finally {
         setSending(false)
       }
@@ -607,9 +637,9 @@ function ComposerBox(): ReactNode {
   }
 
   const interrupt = (): void => {
-    setFault(null)
+    showFault(null)
     void channel.invoke('interrupt').catch((reason: unknown) => {
-      setFault(reason instanceof Error ? reason.message : String(reason))
+      showFault(reason instanceof Error ? reason.message : String(reason))
     })
   }
 
@@ -621,10 +651,10 @@ function ComposerBox(): ReactNode {
    */
   const choosePermissionPreset = (name: string, label: string): void => {
     setPermOpen(false)
-    setFault(null)
+    showFault(null)
     const native = getHostNative()
     if (!native.available) {
-      setFault(t('error.presetNativeOnly'))
+      showFault(t('error.presetNativeOnly'))
       return
     }
     void native
@@ -633,7 +663,7 @@ function ComposerBox(): ReactNode {
         toastOk(t('toast.presetSwitched', { label }))
       })
       .catch((reason: unknown) => {
-        setFault(t('error.presetFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
+        showFault(t('error.presetFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
       })
   }
 
@@ -669,7 +699,7 @@ function ComposerBox(): ReactNode {
     },
     onUnavailable: () => {
       // 宿主没接这条路（老版本 / 远程档没放行）：说一句，别让「打了 / 什么都没发生」。
-      setFault(t('error.commandChannel'))
+      showFault(t('error.commandChannel'))
     },
   })
 
@@ -777,8 +807,6 @@ function ComposerBox(): ReactNode {
   /** 「上次选的麦克风不在」这类中性告知：与错误分开，免得用户以为录音坏了。 */
   const [voiceHint, setVoiceHint] = useState('')
   const voiceHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** 这条错误能不能一键跳去系统设置（`null` = 与设备无关，不给按钮）。 */
-  const [voiceFaultTarget, setVoiceFaultTarget] = useState<VoiceSettingsTarget | null>(null)
   /**
    * 录音条上的电平历史（最多 80 格，每格 100ms）。
    *
@@ -840,6 +868,7 @@ function ComposerBox(): ReactNode {
       // 省一次上传与一次必然失败的请求。
       const failure = classifyCapture(stats)
       if (failure !== null) {
+        // 麦克风自己的失败：红字 + 「打开系统设置」一起给（下面那行设 target）。
         setFault(voiceFaultText(failure))
         setVoiceFaultTarget(voiceSettingsTarget(failure))
         setVoiceRetryable(true)
@@ -856,7 +885,8 @@ function ComposerBox(): ReactNode {
         return inserted.value
       })
     } catch (reason) {
-      setFault(reason instanceof Error ? reason.message : String(reason))
+      // 识别失败与麦克风无关：走 `showFault`（顺带撤掉上一颗「打开系统设置」）。
+      showFault(reason instanceof Error ? reason.message : String(reason))
       setVoiceRetryable(true)
     } finally {
       voiceAttemptRef.current = ''
@@ -899,7 +929,7 @@ function ComposerBox(): ReactNode {
   }
 
   const startVoice = async (): Promise<void> => {
-    setFault(null)
+    showFault(null)
     setVoiceFaultTarget(null)
     setVoiceRetryable(false)
     // 新的一次录音从一条空基线开始：上一轮的波形不该延续过来。
@@ -942,6 +972,7 @@ function ComposerBox(): ReactNode {
         setFault(t('voice.error.capture', { message: error.message }))
         setVoiceFaultTarget(null)
       } else {
+        // 打不开麦克风：红字 + 「打开系统设置」一起给（下面那行设 target）。
         const name = error instanceof DOMException ? error.name : 'UnknownError'
         const code = classifyGetUserMediaError(name)
         setFault(voiceFaultText(code))
@@ -1037,7 +1068,7 @@ function ComposerBox(): ReactNode {
       URL.revokeObjectURL(localUrl)
       setAttachments((list) => list.filter((item) => item.id !== id))
       patchDraftsAttachment(id, null)
-      setFault(t('error.uploadFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
+      showFault(t('error.uploadFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
     }
   }
 
@@ -1047,7 +1078,7 @@ function ComposerBox(): ReactNode {
    */
   const addFiles = (files: readonly File[]): void => {
     if (files.length === 0) return
-    setFault(null)
+    showFault(null)
     let rejected = false
     for (const file of files) {
       const kind = kindOf(file)
@@ -1057,7 +1088,7 @@ function ComposerBox(): ReactNode {
       }
       void addOneFile(file, kind)
     }
-    if (rejected) setFault(t('error.imageUnsupported'))
+    if (rejected) showFault(t('error.imageUnsupported'))
   }
 
   const placeholder =
@@ -1130,14 +1161,16 @@ function ComposerBox(): ReactNode {
         onFault={setFault}
         // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
         // 只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择。
+        // 仓库里一个提交都没有时照画但置灰：那颗钮要的是 HEAD，这种仓库没有可检出的起点。
         trailing={
-          worktreeAvailable ? (
+          worktreeVisible ? (
             <button
               type="button"
-              className={`worktree-check${worktreeOn ? ' on' : ''}`}
+              className={`worktree-check${worktreeOn ? ' on' : ''}${worktreeBlocked ? ' blocked' : ''}`}
               aria-pressed={worktreeOn}
               aria-label={t('worktree.aria')}
-              data-tip={t('worktree.tip')}
+              data-tip={worktreeBlocked ? t('worktree.noHead') : t('worktree.tip')}
+              disabled={worktreeBlocked}
               onClick={() => {
                 setWorktreeOn((on) => !on)
                 setBranchOpen(false)

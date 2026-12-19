@@ -136,6 +136,7 @@
   "worktree.creating": "Creating worktree",
   "worktree.preparing": "Preparing the checkout…",
   "worktree.noCommand": "The first message cannot be a / command: the session only exists after the worktree is created, and commands run inside a session",
+  "worktree.noHead": "This repository has no commit yet (HEAD cannot be resolved), so a worktree cannot be created: commit once, or open the session in the real repository",
   "voice.start": "Voice input",
   "voice.stop": "Stop recording",
   "voice.tip": "Tap to start talking, tap again to stop; the text lands in the composer (it is not sent)",

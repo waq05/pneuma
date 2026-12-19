@@ -253,6 +253,15 @@ export interface GitSurface {
   detached: boolean
   /** 工作目录内有改动的文件数（含未跟踪；口径与「变更」页签一致）。 */
   dirtyFileCount: number
+  /**
+   * 仓库里没有可用的 HEAD（一次提交都没有）：刚 `git init`，或者 clone / fetch 半途失败，
+   * HEAD 停在 `refs/heads/.invalid` 这种名字上。
+   *
+   * 用途只有一个：输入区那颗工作树开关据此置灰。工作树要先解析起点（默认 HEAD）才建得出来，
+   * 这种仓库点了发送只会收到一句「解析不到起点」，不如在钮上就说清楚（2026-12-14 现场）。
+   * 省略 = false（老宿主不认这一项）。
+   */
+  headMissing?: boolean
 }
 
 /**

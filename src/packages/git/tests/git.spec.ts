@@ -199,7 +199,15 @@ test('有改动的仓库：读完一拍，下一次轮询排在 12s 后', async 
   const harness = createHarness(root)
   await readOnce(harness, 12_000)
   const service = must(harness.provided.get('git') as GitService | undefined, 'ctx.provide 的 git 服务')
-  expect(service.snapshot()).toEqual({ repo: true, branch: '(无提交)', detached: false, dirtyFileCount: 1 })
+  // 一次提交都没有的仓库：分支兜底成「(无提交)」，同时报 `headMissing`——输入区据此把
+  // 工作树开关置灰（树要按 HEAD 检出，这种仓库没有可检出的起点）。
+  expect(service.snapshot()).toEqual({
+    repo: true,
+    branch: '(无提交)',
+    detached: false,
+    dirtyFileCount: 1,
+    headMissing: true,
+  })
 }, 60_000)
 
 test('干净的仓库：读完一拍，下一次轮询排在 30s 后', async () => {
@@ -255,6 +263,7 @@ test('读数只数工作目录内的改动，空仓库的分支兜底是「(无�
   expect(surface.dirtyFileCount).toBe(1)
   expect(surface.detached).toBe(false)
   expect(surface.branch).toBe('(无提交)')
+  expect(surface.headMissing, 'HEAD 不可用的仓库要让界面知道').toBe(true)
   // 读数变了（空 → 有仓库）：推一帧。
   expect(harness.emitted).toContain('dsc/changed')
 }, 60_000)

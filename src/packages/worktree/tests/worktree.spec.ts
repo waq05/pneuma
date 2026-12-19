@@ -10,6 +10,7 @@
  * @module dsc/plugins/worktree/tests/worktree
  */
 import { describe, expect, test } from 'vitest'
+import { startPointErrorText } from '@pneuma/runtime/core/worktree.js'
 import { removalRefusal, sessionsUnder } from '../sessions.js'
 
 const ROOT = 'C:\\data\\worktrees\\3f2a\\numa'
@@ -83,5 +84,49 @@ describe('反向对照：只按字符串前缀判归属会永远删不掉', () =
     const naive = (root: string, cwd: string): boolean => cwd.startsWith(root)
     expect(naive(ROOT, `${ROOT}-backup`)).toBe(true)
     expect(sessionsUnder([{ id: 'sibling', cwd: `${ROOT}-backup` }], ROOT)).toEqual([])
+  })
+})
+
+/**
+ * 起点解析不到时那句话。
+ *
+ * 2026-12-14 现场：用户的会话目录是个 clone 半途失败的仓库（HEAD 停在
+ * `refs/heads/.invalid`），界面只显示「解析不到起点：HEAD」——不知道是该提交、还是
+ * 该换目录。这两条分支必须说得出人话，且**不能**把 `Needed a single revision` 当解释。
+ */
+describe('startPointErrorText：起点解析不到时说什么', () => {
+  const BROKEN = "fatal: Needed a single revision\n"
+
+  test('HEAD 不指向任何分支（clone / fetch 没跑完）：说清是仓库坏了，并给两条出路', () => {
+    const text = startPointErrorText({ target: 'HEAD', headRef: null, reason: BROKEN })
+    expect(text).toContain('一个提交都没有')
+    expect(text).toContain('clone / fetch 没跑完')
+    expect(text).toContain('提交一次')
+    expect(text).toContain('换到真正的仓库目录')
+    // 行话不许漏给人看。
+    expect(text).not.toContain('Needed a single revision')
+  })
+
+  test('HEAD 指向还没出生的分支（刚 git init）：点出分支名', () => {
+    const text = startPointErrorText({ target: 'HEAD', headRef: 'master', reason: BROKEN })
+    expect(text).toContain('HEAD 指向 master')
+    expect(text).not.toContain('clone / fetch')
+  })
+
+  test('指定起点不存在：带上 git 的第一行原文，且只带第一行', () => {
+    const text = startPointErrorText({
+      target: 'feat/nope',
+      headRef: 'master',
+      reason: "fatal: ambiguous argument 'feat/nope^{commit}': unknown revision\nUse '--' to separate paths\n",
+    })
+    expect(text).toContain('解析不到起点：feat/nope')
+    expect(text).toContain('unknown revision')
+    expect(text).not.toContain('Use \'--\'')
+  })
+
+  test('指定起点不存在、git 也没话说：自己补一句', () => {
+    expect(startPointErrorText({ target: 'v0.0.0', headRef: 'master', reason: '' })).toBe(
+      '解析不到起点：v0.0.0。这个仓库里没有这个名字的分支或提交。',
+    )
   })
 })
