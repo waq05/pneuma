@@ -97,6 +97,8 @@ export const INVOKABLE_METHODS = [
   'liveRealtimeImage',
   'liveRealtimeText',
   'liveSetContext',
+  'liveSetPlannerHold',
+  'liveSetPreference',
   'liveRealtimeStop',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问

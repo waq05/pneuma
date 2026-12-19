@@ -135,6 +135,36 @@ test('坐标换算与屏幕矩形校验：归一化 0–1000 → 物理屏幕像
   assert.deepEqual(physicalPoint(500, 500, { x: 100, y: 200, width: 1001, height: 501 }), { x: 600, y: 450 })
 })
 
+test('parsePlanArgs：显式确认、顶部标签与清层字段', () => {
+  const plan = parsePlanArgs({
+    say: '准备执行',
+    label: ' 步骤一 ',
+    clearAnnotations: true,
+    confirm: { title: '确认关闭', detail: '将关闭当前窗口' },
+    annotations: [],
+    actions: [{ type: 'click', x: 1, y: 2 }],
+  })
+  assert.equal(plan.label, '步骤一')
+  assert.equal(plan.clearAnnotations, true)
+  assert.deepEqual(plan.confirm, { title: '确认关闭', detail: '将关闭当前窗口' })
+  assert.equal(plan.actions.length, 1)
+
+  const actionConfirm = parsePlanArgs({
+    say: '需要确认',
+    annotations: [],
+    actions: [
+      { type: 'computer.confirm', title: '删除文件', detail: '不可恢复' },
+      { type: 'click', x: 2, y: 3 },
+    ],
+  })
+  assert.deepEqual(actionConfirm.confirm, { title: '删除文件', detail: '不可恢复' })
+  assert.equal(actionConfirm.actions.length, 1)
+  assert.equal(actionConfirm.actions[0].type, 'click')
+
+  const boolConfirm = parsePlanArgs({ say: '确认一下', confirm: true, annotations: [], actions: [] })
+  assert.equal(boolConfirm.confirm?.title, '需要你确认')
+})
+
 test('describeAction 输出可读摘要', () => {
   assert.equal(describeAction({ type: 'click', x: 1, y: 2 }), 'click(1,2)')
   assert.equal(describeAction({ type: 'type', text: 'hello' }), 'type "hello"')

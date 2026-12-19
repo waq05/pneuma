@@ -160,6 +160,7 @@ export interface LiveStatusView {
   providers?: LiveRealtimeProviderInfo[]
   realtime?: LiveRealtimeRuntimeView
   preferences?: LiveRuntimePreferences
+  plannerHold?: boolean
 }
 
 /** 统一内部实时事件（宿主经 SSE `event: live` 推来）。 */

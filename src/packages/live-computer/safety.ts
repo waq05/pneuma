@@ -77,6 +77,12 @@ export interface ParsedPlan {
   actions: LiveAction[]
   /** 被丢弃的脏字段说明（写进审计，不回给模型当动作）。 */
   notes: string[]
+  /** 顶部标签（显示 3–5 秒）。 */
+  label?: string
+  /** 先清空叠加层已有标注。 */
+  clearAnnotations?: boolean
+  /** 显式请求用户确认（title / detail）；批准后才执行 actions。 */
+  confirm?: { title: string; detail: string }
 }
 
 /** 把数字收进 [min, max]；不是有限数给 undefined。 */
@@ -331,11 +337,49 @@ export function parsePlanArgs(raw: unknown): ParsedPlan {
   if (record === null) return { say: '', annotations: [], actions: [], notes: ['模型输出不是合法 JSON 对象'] }
   const sayRaw = typeof record['say'] === 'string' ? record['say'].trim().slice(0, MAX_SAY) : ''
   const notes: string[] = []
+  const labelRaw = typeof record['label'] === 'string' ? record['label'].trim().slice(0, 200) : ''
+  const clearAnnotations = record['clearAnnotations'] === true || record['clear_annotations'] === true
+  const parseConfirmValue = (value: unknown): { title: string; detail: string } | null => {
+    if (value === true) return { title: '需要你确认', detail: '' }
+    if (typeof value === 'string' && value.trim() !== '') {
+      return { title: value.trim().slice(0, 200), detail: '' }
+    }
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const rec = value as Record<string, unknown>
+      const titleRaw =
+        typeof rec['title'] === 'string'
+          ? rec['title']
+          : typeof rec['text'] === 'string'
+            ? rec['text']
+            : typeof rec['message'] === 'string'
+              ? rec['message']
+              : ''
+      const detailRaw =
+        typeof rec['detail'] === 'string'
+          ? rec['detail']
+          : typeof rec['reason'] === 'string'
+            ? rec['reason']
+            : ''
+      const title = titleRaw.trim().slice(0, 200) || '需要你确认'
+      return { title, detail: detailRaw.trim().slice(0, 500) }
+    }
+    return null
+  }
+  let confirm: { title: string; detail: string } | undefined = parseConfirmValue(record['confirm']) ?? undefined
   const actions: LiveAction[] = []
   const rawActions = Array.isArray(record['actions']) ? record['actions'] : []
   if (rawActions.length > MAX_ACTIONS) notes.push(`动作超过 ${String(MAX_ACTIONS)} 条，超出部分已丢弃`)
   for (let index = 0; index < Math.min(rawActions.length, MAX_ACTIONS); index += 1) {
-    const action = parseAction(rawActions[index], index, notes)
+    const item = rawActions[index]
+    if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+      const itemRecord = item as Record<string, unknown>
+      const rawType = typeof itemRecord['type'] === 'string' ? itemRecord['type'] : ''
+      if (normalizeActionType(rawType) === 'confirm') {
+        if (confirm === undefined) confirm = parseConfirmValue(itemRecord) ?? undefined
+        continue
+      }
+    }
+    const action = parseAction(item, index, notes)
     if (action !== null) actions.push(action)
   }
   const annotations: LiveAnnotation[] = []
@@ -345,7 +389,15 @@ export function parsePlanArgs(raw: unknown): ParsedPlan {
     const annotation = parseAnnotation(rawAnnotations[index], index, notes)
     if (annotation !== null) annotations.push(annotation)
   }
-  return { say: sayRaw, annotations, actions, notes }
+  return {
+    say: sayRaw,
+    annotations,
+    actions,
+    notes,
+    ...(labelRaw === '' ? {} : { label: labelRaw }),
+    ...(clearAnnotations ? { clearAnnotations: true } : {}),
+    ...(confirm === undefined ? {} : { confirm }),
+  }
 }
 
 /** 规则清单：逗号分隔字符串 → 去空白的数组。 */

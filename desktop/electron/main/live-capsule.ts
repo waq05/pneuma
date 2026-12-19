@@ -54,6 +54,9 @@ const CAPSULE_ACTIONS = new Set([
   'settings',
   'clear',
   'context',
+  'planner-hold',
+  'system-audio-toggle',
+  'readback-toggle',
 ])
 
 let capsuleWindow: BrowserWindow | null = null
@@ -181,7 +184,8 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
 .meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #a1a1aa; }
 .meta .spacer { flex: 1 1 auto; }
 .confirm { display: none; flex-direction: column; gap: 6px; padding: 8px; border-radius: 10px; border: 1px solid rgba(245,158,11,0.55); background: rgba(245,158,11,0.12); }
-.confirm-reason { font-size: 12px; color: #fde68a; font-weight: 600; }
+.confirm-reason { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: #fde68a; font-weight: 600; }
+.confirm-countdown { opacity: 0.8; font-weight: 500; flex: 0 0 auto; }
 .confirm-actions { margin: 0; padding-left: 18px; font-size: 12px; color: #e4e4e7; max-height: 84px; overflow-y: auto; }
 .confirm-btns { display: flex; gap: 8px; }
 .confirm-btns button { flex: 1 1 0; height: 28px; border-radius: 8px; border: 0; font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -201,7 +205,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
 .log-role.action { color: #67e8f9; }
 .log-role.blocked { color: #fca5a5; }
 .log-text { white-space: pre-wrap; word-break: break-word; color: #e4e4e7; }
-.footer { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.footer { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; flex-wrap: wrap; }
 .footer label { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #a1a1aa; cursor: pointer; }
 .footer button { height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.16); background: transparent; color: #d4d4d8; font-size: 11px; cursor: pointer; }
 .footer button:hover { background: rgba(255,255,255,0.1); }
@@ -226,7 +230,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
   <div class="panel">
     <div class="meta"><span id="model"></span><span class="spacer"></span><span id="auth-note"></span></div>
     <div id="confirm-card" class="confirm">
-      <div id="confirm-reason" class="confirm-reason"></div>
+      <div id="confirm-reason" class="confirm-reason"><span id="confirm-reason-text"></span><span id="confirm-countdown" class="confirm-countdown"></span></div>
       <ul id="confirm-actions" class="confirm-actions"></ul>
       <div class="confirm-btns">
         <button id="confirm" type="button">Allow</button>
@@ -241,6 +245,9 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     <div id="log"></div>
     <div class="footer">
       <label><input id="overlay-toggle" type="checkbox"> <span id="overlay-label"></span></label>
+      <label><input id="system-audio-toggle" type="checkbox"> <span id="system-audio-label"></span></label>
+      <label><input id="readback-toggle" type="checkbox"> <span id="readback-label"></span></label>
+      <label><input id="planner-hold-toggle" type="checkbox"> <span id="planner-hold-label"></span></label>
       <span class="spacer" style="flex:1 1 auto"></span>
       <button id="clear" type="button"></button>
       <button id="settings" type="button"></button>
@@ -253,6 +260,15 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
   if (!bridge) return;
   var state = null;
   var lastInputValue = null;
+  var countdownTimer = 0;
+  var confirmExpiresAt = 0;
+  function updateCountdown() {
+    var node = el('confirm-countdown');
+    if (!confirmExpiresAt) { text(node, ''); return; }
+    var remain = Math.max(0, Math.ceil((confirmExpiresAt - Date.now()) / 1000));
+    text(node, remain > 0 ? remain + 's' : '');
+    if (remain <= 0 && countdownTimer) { clearInterval(countdownTimer); countdownTimer = 0; }
+  }
   var labels = {
     zh: {
       placeholder: '说点什么，或输入指令…',
@@ -265,6 +281,9 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       logTitle: '活动',
       contextPlaceholder: '会话上下文（保存后模型立刻遵循，并写入设置）',
       saveContext: '保存上下文',
+      plannerHold: 'Planner Hold',
+      systemAudio: '系统音频',
+      readback: '朗读',
     },
     en: {
       placeholder: 'Say something or type a command…',
@@ -277,6 +296,9 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       logTitle: 'Activity',
       contextPlaceholder: 'Session context (applies immediately and is saved to settings)',
       saveContext: 'Save context',
+      plannerHold: 'Planner Hold',
+      systemAudio: 'System audio',
+      readback: 'Read aloud',
     },
   };
   function el(id) { return document.getElementById(id); }
@@ -317,7 +339,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     var card = el('confirm-card');
     if (pending) {
       card.style.display = 'flex';
-      text(el('confirm-reason'), pending.reason || L.confirmTitle);
+      text(el('confirm-reason-text'), pending.reason || L.confirmTitle);
       var list = el('confirm-actions');
       list.innerHTML = '';
       var items = Array.isArray(next.pendingActions) ? next.pendingActions : [];
@@ -328,8 +350,15 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       }
       text(el('confirm'), L.allow);
       text(el('reject'), L.reject);
+      confirmExpiresAt = typeof pending.expiresAt === 'number' ? pending.expiresAt : 0;
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = 0; }
+      updateCountdown();
+      if (confirmExpiresAt) countdownTimer = setInterval(updateCountdown, 500);
     } else {
       card.style.display = 'none';
+      confirmExpiresAt = 0;
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = 0; }
+      text(el('confirm-countdown'), '');
     }
     var contextInput = el('context-input');
     contextInput.placeholder = L.contextPlaceholder;
@@ -357,6 +386,12 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     log.scrollTop = log.scrollHeight;
     el('overlay-toggle').checked = !!next.overlayOn;
     text(el('overlay-label'), L.overlay);
+    el('system-audio-toggle').checked = !!next.systemAudio;
+    text(el('system-audio-label'), L.systemAudio);
+    el('readback-toggle').checked = !!next.readback;
+    text(el('readback-label'), L.readback);
+    el('planner-hold-toggle').checked = !!next.plannerHold;
+    text(el('planner-hold-label'), L.plannerHold);
     text(el('clear'), L.clear);
     text(el('settings'), L.settings);
   }
@@ -377,6 +412,18 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       send('reject');
     }
   });
+  document.addEventListener('keydown', function (event) {
+    if (!state || !state.pendingConfirm) return;
+    var tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (event.key === 'y' || event.key === 'Y') {
+      event.preventDefault();
+      send('confirm');
+    } else if (event.key === 'n' || event.key === 'N' || event.key === 'Escape') {
+      event.preventDefault();
+      send('reject');
+    }
+  });
   el('mic').addEventListener('click', function () { send('mic-toggle'); });
   el('observe').addEventListener('click', function () { send('observe'); });
   el('stop').addEventListener('click', function () { send('stop'); });
@@ -386,6 +433,9 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
   el('confirm').addEventListener('click', function () { send('confirm'); });
   el('reject').addEventListener('click', function () { send('reject'); });
   el('overlay-toggle').addEventListener('change', function () { send('overlay-toggle'); });
+  el('system-audio-toggle').addEventListener('change', function () { send('system-audio-toggle'); });
+  el('readback-toggle').addEventListener('change', function () { send('readback-toggle'); });
+  el('planner-hold-toggle').addEventListener('change', function () { send('planner-hold'); });
   el('clear').addEventListener('click', function () { send('clear'); });
   el('settings').addEventListener('click', function () { send('settings'); });
   el('context-save').addEventListener('click', function () {

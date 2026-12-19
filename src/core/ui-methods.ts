@@ -216,6 +216,8 @@ export const UI_METHODS = [
   'liveRealtimeImage',
   'liveRealtimeText',
   'liveSetContext',
+  'liveSetPlannerHold',
+  'liveSetPreference',
   'liveRealtimeStop',
 ] as const satisfies readonly InvokableMethod[]
 
@@ -549,6 +551,10 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   liveRealtimeText: [{ shape: { kind: 'json', maxBytes: 32 * 1024 } }],
   // 会话上下文：`{ text }`（≤8k 字符，JSON 上限 16KB）。
   liveSetContext: [{ shape: { kind: 'json', maxBytes: 16 * 1024 } }],
+  // Planner Hold：`{ hold }`。
+  liveSetPlannerHold: [{ shape: { kind: 'json', maxBytes: 1024 } }],
+  // 运行偏好：`{ key: 'systemAudio'|'readback', value }`。
+  liveSetPreference: [{ shape: { kind: 'json', maxBytes: 1024 } }],
   liveRealtimeStop: [],
 }
 

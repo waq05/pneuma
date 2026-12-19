@@ -30,9 +30,10 @@
  * @module @pneuma/live-computer/qwen-realtime
  */
 import { WebSocket } from 'ws'
-import type { LiveRealtimeEvent, LiveScreenRect } from '@pneuma/runtime/contract.js'
+import type { LiveAnnotation, LivePoint, LiveRealtimeEvent, LiveScreenRect } from '@pneuma/runtime/contract.js'
 import type { LiveComputerConfig } from './config.js'
 import { liveToolDefinition } from './planner.js'
+import { ANNOTATION_TYPES } from './safety.js'
 
 /** 测试/运行时都认的最小 socket 形状（`ws` 的 WebSocket 满足）。 */
 export interface QwenSocketLike {
@@ -221,6 +222,151 @@ export function sanitizeAudioBase64(raw: string): string {
   return body
 }
 
+function clampUnitNumber(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.min(1000, Math.max(0, Math.round(value)))
+}
+
+/** 把流式里解析出的局部对象收成安全标注（与 safety.parseAnnotation 同口径，允许 ink 只有 1 个点）。 */
+function sanitizePartialAnnotation(rec: Record<string, unknown>): LiveAnnotation | null {
+  const rawType = typeof rec['type'] === 'string' ? rec['type'].trim() : ''
+  if (!(ANNOTATION_TYPES as readonly string[]).includes(rawType)) return null
+  const type = rawType as LiveAnnotation['type']
+  const annotation: LiveAnnotation = { type }
+  for (const key of ['x', 'y', 'width', 'height', 'toX', 'toY'] as const) {
+    const value = clampUnitNumber(rec[key])
+    if (value !== undefined) annotation[key] = value
+  }
+  if (typeof rec['text'] === 'string' && rec['text'] !== '') annotation.text = rec['text'].slice(0, 500)
+  if (typeof rec['color'] === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec['color'])) annotation.color = rec['color']
+  if (type === 'ink') {
+    const rawPoints = Array.isArray(rec['points']) ? rec['points'] : []
+    const points: LivePoint[] = []
+    for (const item of rawPoints.slice(0, 200)) {
+      if (item === null || typeof item !== 'object') continue
+      const point = item as Record<string, unknown>
+      const x = clampUnitNumber(point['x'])
+      const y = clampUnitNumber(point['y'])
+      if (x !== undefined && y !== undefined) points.push({ x, y })
+    }
+    if (points.length === 0) return null
+    annotation.points = points
+    return annotation
+  }
+  if (type === 'box' || type === 'rect') {
+    if (annotation.width === undefined || annotation.height === undefined || annotation.width <= 0 || annotation.height <= 0) {
+      return null
+    }
+  }
+  if (type === 'line' || type === 'arrow') {
+    if (annotation.x === undefined || annotation.y === undefined || annotation.toX === undefined || annotation.toY === undefined) {
+      return null
+    }
+  }
+  if (type === 'text' || type === 'label') {
+    if (annotation.text === undefined) return null
+  }
+  return annotation
+}
+
+/** 解析流式工具参数里的单个对象；完整对象走 JSON.parse，未闭合对象做容错提取。 */
+function parsePartialObject(piece: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(piece)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    // 未闭合的流式片段：走下面的容错提取
+  }
+  const typeMatch = /"type"\s*:\s*"([a-zA-Z_]+)"/.exec(piece)
+  if (typeMatch === null || typeMatch[1] === undefined) return null
+  const rec: Record<string, unknown> = { type: typeMatch[1].toLowerCase() }
+  for (const key of ['x', 'y', 'width', 'height', 'toX', 'toY'] as const) {
+    const match = new RegExp(`"${key}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`).exec(piece)
+    if (match !== null && match[1] !== undefined) rec[key] = Number(match[1])
+  }
+  const textMatch = /"text"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(piece)
+  if (textMatch !== null && textMatch[1] !== undefined) {
+    try {
+      rec['text'] = JSON.parse(`"${textMatch[1]}"`) as string
+    } catch {
+      rec['text'] = textMatch[1]
+    }
+  }
+  const colorMatch = /"color"\s*:\s*"(#[0-9a-fA-F]{6})"/.exec(piece)
+  if (colorMatch !== null && colorMatch[1] !== undefined) rec['color'] = colorMatch[1]
+  if (rec['type'] === 'ink') {
+    const points: LivePoint[] = []
+    const pair = /"x"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(-?\d+(?:\.\d+)?)/g
+    let match: RegExpExecArray | null = pair.exec(piece)
+    while (match !== null && points.length < 200) {
+      const x = clampUnitNumber(Number(match[1]))
+      const y = clampUnitNumber(Number(match[2]))
+      if (x !== undefined && y !== undefined) points.push({ x, y })
+      match = pair.exec(piece)
+    }
+    if (points.length > 0) rec['points'] = points
+  }
+  return rec
+}
+
+/**
+ * 从流式累积的 live_computer 参数里提取“当前已能看见”的标注（供流式墨迹/标注预览）。
+ * 只做预览用：不完整/非法项直接跳过，最终结果仍以完整参数解析为准。
+ */
+export function extractPartialAnnotations(raw: string): LiveAnnotation[] {
+  if (typeof raw !== 'string' || raw === '') return []
+  const keyIndex = raw.indexOf('"annotations"')
+  if (keyIndex < 0) return []
+  const start = raw.indexOf('[', keyIndex)
+  if (start < 0) return []
+  const pieces: string[] = []
+  let depth = 0
+  let inString = false
+  let escape = false
+  let objectStart = -1
+  for (let index = start + 1; index < raw.length; index += 1) {
+    const ch = raw[index]
+    if (inString) {
+      if (escape) escape = false
+      else if (ch === '\\') escape = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      continue
+    }
+    if (ch === '{') {
+      if (depth === 0) objectStart = index
+      depth += 1
+      continue
+    }
+    if (ch === '}') {
+      depth -= 1
+      if (depth === 0 && objectStart >= 0) {
+        pieces.push(raw.slice(objectStart, index + 1))
+        objectStart = -1
+        if (pieces.length >= 40) break
+      } else if (depth < 0) {
+        break
+      }
+      continue
+    }
+    if (ch === ']' && depth === 0) break
+  }
+  if (objectStart >= 0 && pieces.length < 40) pieces.push(raw.slice(objectStart))
+  const annotations: LiveAnnotation[] = []
+  for (const piece of pieces) {
+    const rec = parsePartialObject(piece)
+    if (rec === null) continue
+    const annotation = sanitizePartialAnnotation(rec)
+    if (annotation !== null) annotations.push(annotation)
+  }
+  return annotations
+}
+
 export class QwenRealtimeSession {
   private socket: QwenSocketLike | null = null
   private opened = false
@@ -234,6 +380,8 @@ export class QwenRealtimeSession {
   private readonly handledCalls = new Set<string>()
   private readonly model: string
   private connectTimer: ReturnType<typeof setTimeout> | null = null
+  private previewJson = ''
+  private previewAt = 0
 
   constructor(private readonly options: QwenRealtimeOptions) {
     this.model = options.config.realtimeModel.trim() || 'qwen3.8-omni-flash-realtime'
@@ -410,13 +558,30 @@ export class QwenRealtimeSession {
     if (done) {
       this.callArgs.delete(key)
       this.fireToolCall(current.callId, current.name, current.args)
+    } else {
+      this.maybeEmitPreview(current.args)
     }
+  }
+
+  /** 函数参数流式到达时，尽可能早地把已闭合/未闭合的标注预览推给界面。 */
+  private maybeEmitPreview(args: string): void {
+    const now = Date.now()
+    if (now - this.previewAt < 60) return
+    const annotations = extractPartialAnnotations(args)
+    if (annotations.length === 0) return
+    const json = JSON.stringify(annotations)
+    if (json === this.previewJson) return
+    this.previewAt = now
+    this.previewJson = json
+    this.emit({ type: 'annotations-preview', annotations, at: now })
   }
 
   private fireToolCall(callId: string, name: string, args: string): void {
     const key = callId || `${name}:${args.slice(0, 32)}`
     if (this.handledCalls.has(key)) return
     this.handledCalls.add(key)
+    this.previewJson = ''
+    this.previewAt = 0
     void Promise.resolve(
       this.options.onToolCall({
         callId: callId || key,
@@ -560,6 +725,8 @@ export class QwenRealtimeSession {
     this.ready = false
     this.responseActive = false
     this.callArgs.clear()
+    this.previewJson = ''
+    this.previewAt = 0
     this.emit({ type: 'closed', message: reason, at: Date.now() })
   }
 }

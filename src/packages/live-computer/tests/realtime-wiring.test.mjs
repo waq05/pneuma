@@ -315,6 +315,131 @@ test('空闲超时：实时会话无活动自动结束并广播 closed', async (
   assert.equal(live.status().active, false)
 })
 
+test('显式确认、标签/清层事件与 Planner Hold 暂停动作', async () => {
+  const { ctx, events, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    idleTimeoutSeconds: 0,
+  })
+  const live = provided.liveComputer
+  await live.start()
+  await live.realtimeStart({ provider: 'qwen' })
+  assert.equal(await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'ready')), true)
+  received.length = 0
+
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_confirm',
+        type: 'function_call',
+        call_id: 'call_confirm',
+        name: 'live_computer',
+        arguments: JSON.stringify({
+          say: '准备执行',
+          label: '步骤一',
+          clearAnnotations: true,
+          annotations: [{ type: 'box', x: 100, y: 120, width: 80, height: 40, text: '按钮' }],
+          confirm: { title: '关闭窗口', detail: '确认要关闭吗' },
+          actions: [{ type: 'wait', waitMs: 1 }],
+        }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'pending-confirm')),
+    true,
+  )
+  const pendingEvent = events.find((item) => item.name === 'dsc/live-event' && item.payload.type === 'pending-confirm')
+  assert.match(pendingEvent.payload.pendingConfirm.reason, /关闭窗口.*确认要关闭吗/)
+  assert.equal(pendingEvent.payload.pendingConfirm.actions.length, 1)
+
+  const approved = await live.confirm({ token: pendingEvent.payload.pendingConfirm.token, approve: true })
+  assert.equal(approved.ok, true)
+  assert.ok(approved.executed.some((action) => action.type === 'wait'))
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'annotations-clear')),
+    true,
+  )
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'label-updated')),
+    true,
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const approvalOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  assert.ok(approvalOutput)
+  assert.match(approvalOutput.message.item.output, /"ok":true/)
+
+  const holdStatus = await live.setPlannerHold({ hold: true })
+  assert.equal(holdStatus.plannerHold, true)
+  assert.equal(
+    await waitFor(
+      () =>
+        events.some(
+          (item) =>
+            item.name === 'dsc/live-event' && item.payload.type === 'planner-setting' && item.payload.hold === true,
+        ),
+    ),
+    true,
+  )
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_hold',
+        type: 'function_call',
+        call_id: 'call_hold',
+        name: 'live_computer',
+        arguments: JSON.stringify({ say: '动作暂停', annotations: [], actions: [{ type: 'wait', waitMs: 1 }] }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const holdOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  const holdPayload = JSON.parse(holdOutput.message.item.output)
+  assert.equal(holdPayload.ok, false)
+  assert.match(holdPayload.error, /Planner Hold/)
+  const released = await live.setPlannerHold({ hold: false })
+  assert.equal(released.plannerHold, false)
+  const pref = await live.setPreference({ key: 'readback', value: true })
+  assert.equal(pref.preferences?.readback, true)
+  await assert.rejects(() => live.setPreference({ key: 'bogus', value: true }))
+  await live.realtimeStop()
+  await live.stop()
+})
+
 test('清理假服务与临时目录', async () => {
   for (const client of wss.clients) client.terminate()
   await new Promise((resolve) => wss.close(resolve))

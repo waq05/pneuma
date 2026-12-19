@@ -33,6 +33,8 @@ import type { VoiceAudioInput, VoiceStartInput, VoiceStreamEvent, VoiceTranscrib
 import type {
   LiveConfirmInput,
   LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
   LiveRealtimeAudioInput,
   LiveRealtimeEvent,
   LiveRealtimeImageInput,
@@ -1460,6 +1462,8 @@ export interface LiveComputerService {
   realtimeImage(input: LiveRealtimeImageInput): Promise<void>
   realtimeText(input: LiveRealtimeTextInput): Promise<void>
   setContext(input: LiveContextInput): Promise<LiveStatusView>
+  setPlannerHold(input: LivePlannerHoldInput): Promise<LiveStatusView>
+  setPreference(input: LivePreferenceInput): Promise<LiveStatusView>
   realtimeStop(): Promise<LiveStatusView>
 }
 

@@ -27,6 +27,8 @@ import type {
   DscRuntime,
   LiveConfirmInput,
   LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
   LiveRealtimeAudioInput,
   LiveRealtimeImageInput,
   LiveRealtimeStartInput,
@@ -312,6 +314,18 @@ export const runtimePlugin: Plugin.Object = {
         const live = ctx.get('liveComputer')
         if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
         return live.setContext(input)
+      },
+
+      async liveSetPlannerHold(input: LivePlannerHoldInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.setPlannerHold(input)
+      },
+
+      async liveSetPreference(input: LivePreferenceInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.setPreference(input)
       },
 
       async liveRealtimeStop() {

@@ -16,6 +16,7 @@ const OLD_HOME = process.env.DSC_HOME
 process.env.DSC_HOME = HOME
 
 const {
+  extractPartialAnnotations,
   normalizeQwenEvent,
   qwenRealtimeUrl,
   qwenSessionUpdate,
@@ -407,6 +408,57 @@ test('连接超时：服务端迟迟不发 session.updated 时给出错误并关
   await new Promise((resolve) => setTimeout(resolve, 60))
   assert.ok(events.some((event) => event.type === 'error' && /超时/.test(event.error)))
   assert.equal(events.at(-1).type, 'closed')
+})
+
+test('extractPartialAnnotations：从流式参数里预览已闭合标注与未闭合 ink 点列', () => {
+  const partial =
+    '{"say":"画线","annotations":[{"type":"box","x":100,"y":120,"width":80,"height":40,"text":"按钮"},' +
+    '{"type":"ink","points":[{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":60}'
+  const annotations = extractPartialAnnotations(partial)
+  assert.equal(annotations.length, 2)
+  assert.equal(annotations[0].type, 'box')
+  assert.equal(annotations[0].text, '按钮')
+  assert.equal(annotations[1].type, 'ink')
+  assert.deepEqual(annotations[1].points, [
+    { x: 10, y: 20 },
+    { x: 30, y: 40 },
+    { x: 50, y: 60 },
+  ])
+  assert.deepEqual(extractPartialAnnotations('{"say":"没有标注"}'), [])
+  assert.deepEqual(extractPartialAnnotations('not json'), [])
+})
+
+test('流式工具参数：annotations-preview 在 delta 期间推送', () => {
+  const socket = fakeSocket()
+  const events = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: (event) => events.push(event),
+    onToolCall: () => {},
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  socket.message({ type: 'session.updated' })
+  socket.message({
+    type: 'response.output_item.added',
+    item: { id: 'item_1', type: 'function_call', call_id: 'call_1', name: 'live_computer', arguments: '' },
+  })
+  socket.message({
+    type: 'response.function_call_arguments.delta',
+    item_id: 'item_1',
+    call_id: 'call_1',
+    delta: '{"say":"画线","annotations":[{"type":"ink","points":[{"x":10,"y":20},{"x":30,"y":40}]}]',
+  })
+  const preview = events.find((event) => event.type === 'annotations-preview')
+  assert.ok(preview)
+  assert.equal(preview.annotations?.[0]?.type, 'ink')
+  assert.deepEqual(preview.annotations?.[0]?.points, [
+    { x: 10, y: 20 },
+    { x: 30, y: 40 },
+  ])
 })
 
 test('sendContext：只追加会话上下文，不主动触发 response.create', () => {

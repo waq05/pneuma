@@ -74,12 +74,13 @@ export function systemPrompt(request: Pick<LivePlanRequest, 'allowlist' | 'disab
     '- 标注要少而准：只标用户需要看的位置，不要把整屏都框满。',
     '',
     '## 动作（actions）',
-    '- click / double_click / right_click / move：x,y；可选 button=left|right|middle。',
-    '- drag：x,y（起点）到 toX,toY（终点）。',
-    '- scroll：x,y，amount 为滚轮档数（正数向上，1 档约 120）。',
-    '- type：text（要输入的文本，中文可直接输入）。',
-    '- key：key（单个键名，如 enter / tab / esc / f5）；hotkey：key（组合键如 ctrl+c / alt+tab）。',
-    '- wait：waitMs（等待毫秒）。',
+    '- click / double_click / right_click / middle_click / move：x,y；可选 button=left|right|middle，click 可带 count=2。',
+    '- drag：x,y（起点）到 toX,toY（终点），可选 durationMs；scroll：x,y，amount 为滚轮档数（正数向上），axis=vertical|horizontal。',
+    '- type：text（要输入的文本，中文可直接输入）；text 也可写作 type 的别名。',
+    '- key：key（单个键名，如 enter / tab / esc / f5）；hotkey：key（组合键如 ctrl+c / alt+tab），也支持 modifiers 数组。',
+    '- wait：waitMs（等待毫秒）；release：释放挂起键鼠；inspect：只读查看前台窗口；stop / hangup：结束会话。',
+    '- confirm：可选动作 {type:"confirm", title, detail} 或顶层字段 confirm:{title,detail}；先让用户确认再执行 actions。',
+    '- 顶层可选字段：label（顶部标签，3–5 秒）、clearAnnotations（先清空叠加层）。',
     '- 坐标动作的 x,y 一律是上述归一化坐标；一次计划最多 8 个动作，能一步做完就别拆成十步。',
     '',
     '## 行为规则',
@@ -106,6 +107,16 @@ export function liveToolDefinition(): Record<string, unknown> {
         type: 'object',
         properties: {
           say: { type: 'string', description: '对用户说的一句简短中文' },
+          label: { type: 'string', description: '可选：叠加层顶部短标签（显示 3–5 秒）' },
+          clearAnnotations: { type: 'boolean', description: '可选：执行前先清空叠加层已有标注' },
+          confirm: {
+            type: 'object',
+            description: '可选：显式请求用户确认（批准后才执行 actions）',
+            properties: {
+              title: { type: 'string' },
+              detail: { type: 'string' },
+            },
+          },
           annotations: {
             type: 'array',
             maxItems: 40,
@@ -146,9 +157,13 @@ export function liveToolDefinition(): Record<string, unknown> {
                 toY: { type: 'number' },
                 button: { type: 'string', enum: ['left', 'right', 'middle'] },
                 amount: { type: 'number' },
+                axis: { type: 'string', enum: ['vertical', 'horizontal'] },
+                durationMs: { type: 'number' },
                 text: { type: 'string' },
                 key: { type: 'string' },
                 waitMs: { type: 'number' },
+                title: { type: 'string' },
+                detail: { type: 'string' },
                 sensitive: { type: 'boolean' },
               },
               required: ['type'],
@@ -214,6 +229,9 @@ export function parsePlannerResponse(payload: unknown): LiveModelPlan {
       say: parsed.say === '' ? '（模型没有说明）' : parsed.say,
       annotations: parsed.annotations,
       actions: parsed.actions,
+      ...(parsed.label === undefined ? {} : { label: parsed.label }),
+      ...(parsed.clearAnnotations === true ? { clearAnnotations: true } : {}),
+      ...(parsed.confirm === undefined ? {} : { confirm: parsed.confirm }),
     }
   }
   const content = message['content']
@@ -225,6 +243,9 @@ export function parsePlannerResponse(payload: unknown): LiveModelPlan {
         say: plan.say === '' ? '（模型没有说明）' : plan.say,
         annotations: plan.annotations,
         actions: plan.actions,
+        ...(plan.label === undefined ? {} : { label: plan.label }),
+        ...(plan.clearAnnotations === true ? { clearAnnotations: true } : {}),
+        ...(plan.confirm === undefined ? {} : { confirm: plan.confirm }),
       }
     }
     return { say: content.trim().slice(0, 2000), annotations: [], actions: [] }

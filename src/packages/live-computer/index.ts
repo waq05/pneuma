@@ -42,6 +42,8 @@ import type {
   LiveModelPlan,
   LivePendingConfirm,
   LivePlanRequest,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
   LiveRealtimeAudioInput,
   LiveRealtimeEvent,
   LiveRealtimeImageInput,
@@ -68,6 +70,7 @@ import {
 import { QwenRealtimeSession, type QwenToolCall } from './qwen-realtime.js'
 import {
   ALLOWLIST_EXEMPT_TYPES,
+  CONTROL_ACTION_TYPES,
   classifyAction,
   describeAction,
   disabledNameOf,
@@ -110,6 +113,8 @@ interface LiveSession {
   lastActivityAt: number
   /** 当前会话上下文（设置里可改，胶囊也可改）。 */
   context: string
+  /** Planner Hold：开启时暂停执行模型的新动作。 */
+  plannerHold: boolean
   /** 停止/超时时打断进行中的等待或拖拽。 */
   abort: AbortController
 }
@@ -128,6 +133,8 @@ interface PendingState {
     say: string
     annotations: LiveAnnotation[]
     blocked: string[]
+    label?: string
+    clearAnnotations?: boolean
   }
 }
 
@@ -153,6 +160,7 @@ function buildRealtimeInstructions(config: LiveComputerConfig, extra: string): s
     '- drag：x,y 到 toX,toY（可选 durationMs）；scroll：x,y,amount（正数向上），axis=vertical|horizontal；type：text（支持中文）；',
     '- key：单个键名；hotkey：组合键（如 ctrl+c / alt+tab）；wait：waitMs（毫秒，最长 30 秒，可被停止打断）。',
     '- release：释放挂起键鼠；inspect：只读查看前台窗口信息；stop / hangup：结束本次会话。',
+    '- 可选顶层字段：label（顶部短标签，3–5 秒）、clearAnnotations（先清空叠加层）、confirm:{title,detail}（先让用户确认再执行 actions）。',
     '- 一次工具调用最多 8 个动作；先看清画面再决定，不确定时只标注并说明。',
     '',
     '## 行为与安全',
@@ -370,6 +378,7 @@ export const liveComputerPlugin: Plugin.Object = {
           captureDisplay: config.captureDisplay,
           context: session?.context ?? config.context,
         },
+        plannerHold: session?.plannerHold ?? false,
         realtime: {
           active: realtimeSession !== null,
           provider: realtimeInfo.provider,
@@ -525,6 +534,7 @@ export const liveComputerPlugin: Plugin.Object = {
         pending: null,
         lastActivityAt: now,
         context: config.context,
+        plannerHold: false,
         abort: new AbortController(),
       }
       const allowText = session.allowlist.length > 0 ? session.allowlist.join('、') : '不限应用'
@@ -624,6 +634,9 @@ export const liveComputerPlugin: Plugin.Object = {
             say: parsed.say === '' ? '（模型没有说明）' : parsed.say,
             annotations: parsed.annotations,
             actions: parsed.actions,
+            ...(parsed.label === undefined ? {} : { label: parsed.label }),
+            ...(parsed.clearAnnotations === true ? { clearAnnotations: true } : {}),
+            ...(parsed.confirm === undefined ? {} : { confirm: parsed.confirm }),
           }
         } else {
           const resolution = resolvePlannerEndpoint(config)
@@ -650,23 +663,35 @@ export const liveComputerPlugin: Plugin.Object = {
       const plannedActions = observe ? [] : plan.actions
       const evaluation = evaluateActions(plannedActions, current)
       const blockedReasons = [...evaluation.blocked]
+      if (current.plannerHold && evaluation.allowed.length > 0) {
+        blockedReasons.push('Planner Hold 开启中，动作未执行')
+        evaluation.allowed = []
+        evaluation.confirmReason = null
+      }
+      const explicitConfirm = observe ? undefined : plan.confirm
+      const confirmReason =
+        explicitConfirm !== undefined
+          ? explicitConfirm.detail !== ''
+            ? `${explicitConfirm.title}：${explicitConfirm.detail}`
+            : explicitConfirm.title
+          : evaluation.confirmReason
       let executed: LiveAction[] = []
       let pendingConfirm: LivePendingConfirm | null = null
 
       if (observe) {
         // 观察模式不执行任何动作
-      } else if (evaluation.confirmReason !== null && evaluation.allowed.length > 0) {
+      } else if (confirmReason !== null && (evaluation.allowed.length > 0 || explicitConfirm !== undefined)) {
         const token = randomUUID()
         const expiresAt = Date.now() + config.confirmTimeoutSeconds * 1000
         current.pending = {
           token,
-          reason: evaluation.confirmReason,
+          reason: confirmReason,
           actions: evaluation.allowed,
           expiresAt,
           screen,
           instruction: text,
         }
-        pendingConfirm = { token, reason: evaluation.confirmReason, actions: evaluation.allowed, expiresAt }
+        pendingConfirm = { token, reason: confirmReason, actions: evaluation.allowed, expiresAt }
         audit({
           kind: 'step',
           sessionId: current.id,
@@ -675,7 +700,7 @@ export const liveComputerPlugin: Plugin.Object = {
           actions: evaluation.allowed.map(describeAction),
           annotations: plan.annotations.length,
           result: 'pending',
-          detail: evaluation.confirmReason,
+          detail: confirmReason,
         })
         note(
           `实时看屏等待确认：${redact(text).slice(0, 300)} → ${redact(plan.say).slice(0, 300)}（${evaluation.allowed.map(describeAction).join('; ')}）`,
@@ -707,6 +732,12 @@ export const liveComputerPlugin: Plugin.Object = {
             (executed.length > 0 ? `；已执行 ${executed.map(describeAction).join('; ')}` : '') +
             (blockedReasons.length > 0 ? `；拦截 ${blockedReasons.join('；').slice(0, 300)}` : ''),
         )
+      }
+
+      if (plan.clearAnnotations === true) emitLive({ type: 'annotations-clear' })
+      if (plan.label !== undefined && plan.label !== '') emitLive({ type: 'label-updated', text: plan.label })
+      if (blockedReasons.length > 0) {
+        emitLive({ type: 'safety', message: blockedReasons.join('；').slice(0, 200) })
       }
 
       return {
@@ -786,6 +817,7 @@ export const liveComputerPlugin: Plugin.Object = {
           ? `已确认，但执行中断：${outcome.blocked.join('；')}`
           : `已确认并执行 ${String(outcome.executed.length)} 个动作`
       if (pendingRealtime !== undefined) {
+        if (pendingRealtime.clearAnnotations === true) emitLive({ type: 'annotations-clear' })
         realtimeSession?.sendToolOutput(pendingRealtime.callId, {
           ok: outcome.blocked.length === 0,
           say: pendingRealtime.say,
@@ -794,6 +826,9 @@ export const liveComputerPlugin: Plugin.Object = {
           ...(outcome.inspect.length > 0 ? { observed: outcome.inspect } : {}),
         })
         emitLive({ type: 'annotations', annotations: pendingRealtime.annotations, text: pendingRealtime.say })
+        if (pendingRealtime.label !== undefined && pendingRealtime.label !== '') {
+          emitLive({ type: 'label-updated', text: pendingRealtime.label })
+        }
         if (outcome.stopRequested) {
           finishSession('model-stop', '模型请求结束会话')
           emitLive({ type: 'closed', message: '模型请求结束会话' })
@@ -822,6 +857,10 @@ export const liveComputerPlugin: Plugin.Object = {
       const blockedReasons = [...evaluation.blocked]
       let allowed = evaluation.allowed
       const screen: LiveScreenRect = parsedScreen ?? { x: 0, y: 0, width: 1920, height: 1080 }
+      if (current.plannerHold && allowed.some((action) => !CONTROL_ACTION_TYPES.has(action.type))) {
+        blockedReasons.push('Planner Hold 开启中，动作未执行')
+        allowed = allowed.filter((action) => CONTROL_ACTION_TYPES.has(action.type))
+      }
       if (parsedScreen === null && allowed.length > 0) {
         const needsScreen = allowed.filter((action) => !ALLOWLIST_EXEMPT_TYPES.has(action.type))
         if (needsScreen.length > 0) {
@@ -836,12 +875,20 @@ export const liveComputerPlugin: Plugin.Object = {
         })
         return
       }
-      if (evaluation.confirmReason !== null && allowed.length > 0) {
+      if (parsed.actions.length > 0) emitLive({ type: 'tool-call', message: '执行动作中' })
+      const explicitConfirm = parsed.confirm
+      const confirmReason =
+        explicitConfirm !== undefined
+          ? explicitConfirm.detail !== ''
+            ? `${explicitConfirm.title}：${explicitConfirm.detail}`
+            : explicitConfirm.title
+          : evaluation.confirmReason
+      if (confirmReason !== null && (allowed.length > 0 || explicitConfirm !== undefined)) {
         const token = randomUUID()
         const expiresAt = Date.now() + config.confirmTimeoutSeconds * 1000
         current.pending = {
           token,
-          reason: evaluation.confirmReason,
+          reason: confirmReason,
           actions: allowed,
           expiresAt,
           screen,
@@ -852,11 +899,13 @@ export const liveComputerPlugin: Plugin.Object = {
             say: parsed.say,
             annotations: parsed.annotations,
             blocked: blockedReasons,
+            ...(parsed.label === undefined ? {} : { label: parsed.label }),
+            ...(parsed.clearAnnotations === true ? { clearAnnotations: true } : {}),
           },
         }
         const pendingConfirm: LivePendingConfirm = {
           token,
-          reason: evaluation.confirmReason,
+          reason: confirmReason,
           actions: allowed,
           expiresAt,
         }
@@ -867,7 +916,7 @@ export const liveComputerPlugin: Plugin.Object = {
           actions: allowed.map(describeAction),
           annotations: parsed.annotations.length,
           result: 'pending',
-          detail: evaluation.confirmReason,
+          detail: confirmReason,
         })
         note(
           `实时看屏等待确认（实时）：${redact(parsed.say).slice(0, 300)}（${allowed.map(describeAction).join('; ')}）`,
@@ -876,8 +925,11 @@ export const liveComputerPlugin: Plugin.Object = {
           type: 'pending-confirm',
           pendingConfirm,
           text: parsed.say,
-          message: evaluation.confirmReason,
+          message: confirmReason,
         })
+        if (blockedReasons.length > 0) {
+          emitLive({ type: 'safety', message: blockedReasons.join('；').slice(0, 200) })
+        }
         return
       }
       let executed: LiveAction[] = []
@@ -909,8 +961,15 @@ export const liveComputerPlugin: Plugin.Object = {
           (inspectLines.length > 0 ? `；检查 ${inspectLines.join('；').slice(0, 200)}` : '') +
           (blockedReasons.length > 0 ? `；拦截 ${blockedReasons.join('；').slice(0, 300)}` : ''),
       )
+      if (parsed.clearAnnotations === true) emitLive({ type: 'annotations-clear' })
       if (parsed.say !== '' || parsed.annotations.length > 0) {
         emitLive({ type: 'annotations', annotations: parsed.annotations, text: parsed.say })
+      }
+      if (parsed.label !== undefined && parsed.label !== '') {
+        emitLive({ type: 'label-updated', text: parsed.label })
+      }
+      if (blockedReasons.length > 0) {
+        emitLive({ type: 'safety', message: blockedReasons.join('；').slice(0, 200) })
       }
       const output = {
         ok: !failed,
@@ -1059,6 +1118,50 @@ export const liveComputerPlugin: Plugin.Object = {
       return statusView()
     }
 
+    /** 切换 Planner Hold：开启时模型的新动作暂停执行（控制类仍放行）。 */
+    async function setPlannerHold(input: LivePlannerHoldInput): Promise<LiveStatusView> {
+      expireIfNeeded()
+      const hold = input?.hold === true
+      const current = session
+      if (current !== null) {
+        current.plannerHold = hold
+        touch(current)
+        audit({ kind: 'realtime', sessionId: current.id, detail: `planner-hold=${String(hold)}` })
+        note(hold ? '实时看屏进入 Planner Hold：模型的新动作暂停执行' : '实时看屏已退出 Planner Hold')
+      }
+      emitLive({ type: 'planner-setting', hold })
+      return statusView()
+    }
+
+    /** 切换运行偏好（系统音频 / 本地朗读）并写回配置。 */
+    async function setPreference(input: LivePreferenceInput): Promise<LiveStatusView> {
+      expireIfNeeded()
+      const key = input?.key
+      if (key !== 'systemAudio' && key !== 'readback') {
+        throw new Error('只支持切换 systemAudio / readback 两个运行偏好')
+      }
+      const value = input?.value === true
+      writePluginConfig(CONFIG_KEY, { [key]: value })
+      const current = session
+      if (current !== null) {
+        touch(current)
+        audit({ kind: 'realtime', sessionId: current.id, detail: `pref-${key}=${String(value)}` })
+        note(`实时看屏偏好：${key}=${String(value)}`)
+      }
+      emitLive({
+        type: 'info',
+        message:
+          key === 'systemAudio'
+            ? value
+              ? '系统音频已开启'
+              : '系统音频已关闭'
+            : value
+              ? '本地朗读已开启'
+              : '本地朗读已关闭',
+      })
+      return statusView()
+    }
+
     /** 关闭实时链路（管线由界面/会话收尾；幂等）。 */
     async function realtimeStop(): Promise<LiveStatusView> {
       if (realtimeSession !== null) {
@@ -1081,6 +1184,8 @@ export const liveComputerPlugin: Plugin.Object = {
       realtimeImage,
       realtimeText,
       setContext,
+      setPlannerHold,
+      setPreference,
       realtimeStop,
     }
     ctx.provide('liveComputer', service)

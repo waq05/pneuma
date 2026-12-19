@@ -16,6 +16,8 @@ import type { VoiceSurface } from './voice.js'
 import type {
   LiveConfirmInput,
   LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
   LiveRealtimeAudioInput,
   LiveRealtimeImageInput,
   LiveRealtimeStartInput,
@@ -579,6 +581,10 @@ declare module './snapshot.js' {
     liveRealtimeText(input: LiveRealtimeTextInput): Promise<void>
     /** 更新会话上下文（写配置并在实时会话里告知模型）。 */
     liveSetContext(input: LiveContextInput): Promise<LiveStatusView>
+    /** 切换 Planner Hold（暂停/恢复模型的新动作）。 */
+    liveSetPlannerHold(input: LivePlannerHoldInput): Promise<LiveStatusView>
+    /** 切换运行偏好（systemAudio / readback）并写回配置。 */
+    liveSetPreference(input: LivePreferenceInput): Promise<LiveStatusView>
     /** 停止实时链路并收尾。 */
     liveRealtimeStop(): Promise<LiveStatusView>
   }

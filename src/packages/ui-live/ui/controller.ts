@@ -21,7 +21,7 @@
  */
 import { getHostNative, uiLanguage } from '@dsc/ui'
 import { MicCapture, PcmPlayer, blobToBase64 } from './audio'
-import { ScreenCapture, type CaptureSnapshot } from './capture'
+import { ScreenCapture, type CaptureSnapshot, type CaptureStartOptions } from './capture'
 import { t } from './i18n'
 import {
   captureScreenRect,
@@ -87,8 +87,11 @@ export interface LiveUiState {
   prefs: LiveRuntimePreferences | null
   context: string
   readback: boolean
+  systemAudio: boolean
   plannerHold: boolean
   inputValue: string
+  listening: boolean
+  acting: boolean
 }
 
 const EMPTY_CAPTURE: CaptureSnapshot = {
@@ -192,8 +195,11 @@ class LiveController {
     prefs: null,
     context: '',
     readback: false,
+    systemAudio: false,
     plannerHold: false,
     inputValue: '',
+    listening: false,
+    acting: false,
   }
   private capture: ScreenCapture
   private mic: MicCapture
@@ -316,6 +322,7 @@ class LiveController {
         if (this.state.phase === 'idle' || this.state.phase === 'error') {
           patch.context = prefs.context
           patch.readback = prefs.readback
+          patch.systemAudio = prefs.systemAudio
         }
       }
       if (this.state.phase === 'idle' || this.state.phase === 'error') {
@@ -323,6 +330,7 @@ class LiveController {
         patch.provider = host.provider
         patch.model = host.model
       }
+      if (host.plannerHold !== undefined) patch.plannerHold = host.plannerHold === true
       this.update(patch)
     } catch (error) {
       this.update({ error: errorMessage(error) })
@@ -360,6 +368,8 @@ class LiveController {
       overlayOn: true,
       plannerHold: false,
       inputValue: '',
+      listening: false,
+      acting: false,
     })
     const alive = (): boolean => this.lifecycle === token && !this.disposed
     try {
@@ -383,6 +393,7 @@ class LiveController {
         prefs,
         context: prefs?.context ?? '',
         readback: prefs?.readback ?? false,
+        systemAudio: prefs?.systemAudio ?? false,
       })
       await native.invoke('liveOverlay', ['show'])
       await native.invoke('liveCapsule', ['show'])
@@ -533,6 +544,7 @@ class LiveController {
     switch (event.type) {
       case 'ready': {
         if (this.state.phase === 'starting') this.update({ phase: 'active' })
+        if (this.state.acting) this.update({ acting: false })
         const host = this.state.host
         if (host !== null) {
           this.update({
@@ -557,7 +569,13 @@ class LiveController {
       case 'closed': {
         const host = this.state.host
         if (host !== null && host.realtime !== undefined) {
-          this.update({ host: { ...host, realtime: { ...host.realtime, state: 'closed', active: false } } })
+          this.update({
+            host: { ...host, realtime: { ...host.realtime, state: 'closed', active: false } },
+            listening: false,
+            acting: false,
+          })
+        } else if (this.state.listening || this.state.acting) {
+          this.update({ listening: false, acting: false })
         }
         if (this.state.phase === 'stopping' || this.state.phase === 'idle') break
         const message = typeof event.message === 'string' && event.message !== '' ? event.message : t('log.closed')
@@ -571,6 +589,8 @@ class LiveController {
         if (host !== null && host.realtime !== undefined) {
           this.update({
             host: { ...host, realtime: { ...host.realtime, state: 'error', problem: message } },
+            listening: false,
+            acting: false,
           })
         }
         this.pushLog('blocked', message)
@@ -580,10 +600,11 @@ class LiveController {
       case 'speech-started': {
         this.player.clear()
         this.stopSpeaking()
-        if (this.state.speaking) this.update({ speaking: false })
+        this.update({ listening: true, acting: false, ...(this.state.speaking ? { speaking: false } : {}) })
         break
       }
       case 'speech-stopped': {
+        if (this.state.listening) this.update({ listening: false })
         break
       }
       case 'user-transcript': {
@@ -593,6 +614,7 @@ class LiveController {
         }
         const finalText = (event.text ?? this.partialUser).trim()
         this.partialUser = ''
+        if (this.state.listening) this.update({ listening: false })
         if (finalText === '') break
         if (finalText === this.lastUserEcho) {
           this.lastUserEcho = ''
@@ -603,17 +625,31 @@ class LiveController {
       }
       case 'assistant-delta': {
         this.partialAssistant += event.delta ?? ''
-        this.update({ reply: this.partialAssistant.slice(0, 2000) })
+        this.update({
+          reply: this.partialAssistant.slice(0, 2000),
+          ...(this.state.acting ? { acting: false } : {}),
+        })
         break
       }
       case 'assistant-done': {
         const finalText = (event.text ?? this.partialAssistant).trim()
         this.partialAssistant = ''
+        if (this.state.acting) this.update({ acting: false })
         if (finalText !== '') {
           this.update({ reply: finalText.slice(0, 2000) })
           this.pushLog('assistant', finalText)
           this.speak(finalText)
         }
+        break
+      }
+      case 'tool-call': {
+        if (!this.state.acting) this.update({ acting: true })
+        break
+      }
+      case 'annotations-preview': {
+        this.lastAnnotations = event.annotations ?? []
+        void this.drawAnnotations(this.lastAnnotations)
+        if (this.state.acting) this.update({ acting: false })
         break
       }
       case 'audio-delta': {
@@ -636,6 +672,7 @@ class LiveController {
       case 'annotations': {
         this.lastAnnotations = event.annotations ?? []
         void this.drawAnnotations(this.lastAnnotations)
+        if (this.state.acting) this.update({ acting: false })
         if (typeof event.text === 'string' && event.text.trim() !== '') {
           const text = event.text.trim()
           this.update({ reply: text.slice(0, 2000) })
@@ -683,6 +720,7 @@ class LiveController {
       case 'planner-setting': {
         const hold = event.hold === true
         this.update({ plannerHold: hold })
+        this.pushLog('system', hold ? t('log.plannerHold') : t('log.plannerResume'))
         if (hold) void this.showBanner(t('banner.hold'), 'warn', 0)
         else void this.showBanner('', 'info', 0)
         break
@@ -697,14 +735,13 @@ class LiveController {
         if (event.pendingConfirm !== undefined && event.pendingConfirm !== null) {
           this.setPending(event.pendingConfirm)
           this.pushLog('system', t('log.pending', { reason: event.pendingConfirm.reason }))
-          this.update({ capsuleExpanded: true })
+          this.update({ capsuleExpanded: true, acting: false })
         } else {
           this.clearPending()
         }
         break
       }
       case 'usage':
-      case 'tool-call':
       case 'voice-activity':
       default:
         break
@@ -806,7 +843,7 @@ class LiveController {
       }
       return
     }
-    this.update({ phase: 'stopping', busy: false, pending: null, pendingActions: [], speaking: false })
+    this.update({ phase: 'stopping', busy: false, pending: null, pendingActions: [], speaking: false, listening: false, acting: false })
     this.clearImageLoop()
     this.stopSpeaking()
     this.player.clear()
@@ -846,6 +883,8 @@ class LiveController {
       capsuleExpanded: false,
       plannerHold: false,
       inputValue: '',
+      listening: false,
+      acting: false,
     })
     if (!silent) this.pushLog('system', t('log.stopped'))
   }
@@ -976,6 +1015,119 @@ class LiveController {
     }
   }
 
+  /** 切换 Planner Hold（开启后宿主暂停执行模型的新动作）。 */
+  private async setPlannerHold(hold: boolean): Promise<void> {
+    this.update({ error: '' })
+    try {
+      const status = await this.call<LiveStatusView>('liveSetPlannerHold', [{ hold }])
+      const next = status.plannerHold === true
+      this.update({ host: status, plannerHold: next })
+      if (next) void this.showBanner(t('banner.hold'), 'warn', 0)
+      else void this.showBanner('', 'info', 0)
+    } catch (error) {
+      const message = errorMessage(error)
+      this.pushLog('blocked', t('error.generic', { message }))
+      this.update({ error: message })
+    }
+  }
+
+  /** 切换运行偏好并写回设置；失败如实提示。 */
+  private async setPreference(key: 'systemAudio' | 'readback', value: boolean): Promise<boolean> {
+    try {
+      const status = await this.call<LiveStatusView>('liveSetPreference', [{ key, value }])
+      const prefs = status.preferences ?? this.state.prefs
+      this.update({
+        host: status,
+        prefs,
+        ...(key === 'systemAudio' ? { systemAudio: value } : { readback: value }),
+      })
+      return true
+    } catch (error) {
+      const message = errorMessage(error)
+      this.pushLog('blocked', t('error.generic', { message }))
+      this.update({ error: message })
+      return false
+    }
+  }
+
+  private async toggleReadback(): Promise<void> {
+    const target = !this.state.readback
+    if (!(await this.setPreference('readback', target))) return
+    if (!target) this.stopSpeaking()
+    this.pushLog('system', target ? t('log.readbackOn') : t('log.readbackOff'))
+  }
+
+  private captureStartOptions(systemAudio: boolean): CaptureStartOptions {
+    const prefs = this.state.prefs
+    const display = this.display
+    return {
+      fps: prefs?.captureFps ?? 15,
+      systemAudio,
+      layout:
+        this.captureMode === 'all' && display !== null
+          ? {
+              displays: orderedDisplays(display).map((item) => ({ bounds: item.bounds })),
+              virtualBounds: display.virtualBounds,
+            }
+          : null,
+    }
+  }
+
+  /** 运行中切换系统音频：重开采集与麦克风混音管线，保持会话不中断。 */
+  private async toggleSystemAudio(): Promise<void> {
+    const target = !this.state.systemAudio
+    const saved = await this.setPreference('systemAudio', target)
+    if (!saved) return
+    if (this.state.phase !== 'active' || this.state.mode !== 'realtime') {
+      this.pushLog('system', target ? t('log.systemAudioOn') : t('log.systemAudioOff'))
+      return
+    }
+    const token = this.lifecycle
+    const prefs = this.state.prefs
+    this.pushLog('system', t('log.systemAudioRestarting'))
+    this.clearImageLoop()
+    try {
+      await this.mic.stop().catch(() => undefined)
+      await this.capture.stop().catch(() => undefined)
+      if (this.lifecycle !== token || this.disposed || this.state.phase !== 'active') return
+      await withTimeout(this.capture.start(this.captureStartOptions(target)), 12_000, t('error.captureTimeout'))
+      if (prefs?.micEnabled === false) {
+        this.update({ micAvailable: false, micMuted: true })
+      } else {
+        try {
+          await withTimeout(
+            this.mic.start({
+              deviceLabel: prefs?.micDevice ?? '',
+              systemStream: target ? this.capture.audioStream : null,
+            }),
+            8_000,
+            t('error.micTimeout'),
+          )
+          this.update({ micAvailable: true, micMuted: false })
+          if (target) {
+            this.pushLog(
+              'system',
+              this.mic.systemAudioActive ? t('log.systemAudioOn') : t('log.systemAudioUnavailable'),
+            )
+          } else {
+            this.pushLog('system', t('log.systemAudioOff'))
+          }
+        } catch (error) {
+          this.pushLog('system', t('log.micUnavailable', { message: errorMessage(error) }))
+          this.update({ micAvailable: false, micMuted: true })
+        }
+      }
+      this.captureFailures = 0
+      this.update({ capture: this.capture.stats })
+      if (this.state.phase === 'active' && this.state.mode === 'realtime') this.startImageLoop(token)
+    } catch (error) {
+      const message = errorMessage(error)
+      this.pushLog('blocked', t('error.capture', { message }))
+      this.update({ error: message })
+      void this.stop(true)
+    }
+  }
+
   /** 胶囊动作（桌面主进程转发的原生事件）。 */
   onCapsuleAction(raw: unknown): void {
     if (raw === null || typeof raw !== 'object') return
@@ -1033,6 +1185,15 @@ class LiveController {
       case 'context':
         void this.saveContext(typeof record['text'] === 'string' ? record['text'] : '')
         break
+      case 'planner-hold':
+        void this.setPlannerHold(!this.state.plannerHold)
+        break
+      case 'system-audio-toggle':
+        void this.toggleSystemAudio()
+        break
+      case 'readback-toggle':
+        void this.toggleReadback()
+        break
       case 'settings':
         try {
           window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'live-computer' } }))
@@ -1080,6 +1241,12 @@ class LiveController {
       if (state.mode === 'realtime') {
         if (state.speaking) {
           statusText = t('status.speaking')
+          tone = 'blue'
+        } else if (state.acting) {
+          statusText = t('status.acting')
+          tone = 'blue'
+        } else if (state.listening) {
+          statusText = t('status.listening')
           tone = 'blue'
         } else if (!realtimeReady) {
           statusText = t('status.realtimeConnecting')
@@ -1149,7 +1316,7 @@ class LiveController {
             : '',
       context: state.context,
       readback: state.readback,
-      systemAudio: state.prefs?.systemAudio === true,
+      systemAudio: state.systemAudio,
       plannerHold: state.plannerHold,
       ...(state.inputValue !== '' ? { inputValue: state.inputValue } : {}),
     }

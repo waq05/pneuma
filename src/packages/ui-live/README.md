@@ -8,7 +8,8 @@
 - 不直接调用模型：实时模式下把麦克风 100ms PCM 块经 `liveRealtimeAudio`、1fps JPEG 画面经 `liveRealtimeImage` 交给宿主 `@pneuma/live-computer`（由它连 Qwen-Omni-Realtime）；回退模式下把帧上传附件仓库再调 `liveStep` 走 DeepSeek 视觉工具调用。
 - 宿主推来的统一实时事件（`dsc/live-event` → SSE `event: live` → `HostChannel.onLive`）驱动字幕、音频播放（24k PCM）、叠加层标注/横幅与确认卡；也处理 `annotations-clear`、`label-updated`、`safety`、`audio-clear`、`submit-text`、`mic-level`、`planner-setting`、`log` 等归一事件。
 - 运行偏好来自 `liveStatus.preferences`：采集帧率、主屏/全部显示器、是否开麦、麦克风设备名、系统音频 loopback、TTS 回读、空闲/确认超时与当前上下文。全部显示器模式把多屏合成为一张虚拟桌面画面并按虚拟桌面换算坐标；系统音频由屏幕采集的 loopback 轨与麦克风在 WebAudio 里混音；回读用 `speechSynthesis` 朗读最终回复，打断/清音频时立即取消。
-- 胶囊展开面板可编辑会话上下文（保存调 `liveSetContext` 并立即告知模型）、查看日志、清空标注、开关叠加层；控制台在待确认时在叠加层顶部显示横幅，标注/标签/安全提示复用同一横幅。
+- 胶囊展开面板可编辑会话上下文（保存调 `liveSetContext` 并立即告知模型）、查看日志、清空标注、开关叠加层/系统音频/本地朗读/Planner Hold；控制台在待确认时显示倒计时与动作摘要（支持胶囊聚焦时 Y/N/Esc），并在叠加层顶部显示横幅（待确认 / 标签 / 安全提示 / Planner Hold）。运行中切换系统音频会重开采集与麦克风混音管线；切换朗读用 `liveSetPreference` 写回设置。
+- 实时状态细化：胶囊显示「正在听… / 正在操作… / 正在说话… / 实时看屏中 / Planner Hold」；`annotations-preview` 事件用于流式墨迹/标注预览，随后由最终 `annotations` 覆盖。
 - 界面画到桌面上的标注来自宿主返回的归一化 0–1000 坐标，经 `toOverlayOps` 换算成叠加层窗口局部 DIP 坐标（ui/protocol.ts）；主屏模式映射主屏矩形，全部显示器模式映射虚拟桌面。
 - 停用本单元后：模型侧能力不变（宿主插件仍可被其他界面调用），只是桌面端不再有开关、胶囊与叠加层绘制。
 

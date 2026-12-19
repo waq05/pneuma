@@ -141,6 +141,8 @@ export interface LiveStatusView {
   realtime?: LiveRealtimeRuntimeView
   /** 界面需要遵循的运行偏好（来自 live-computer 配置）。 */
   preferences?: LiveRuntimePreferences
+  /** Planner Hold 是否开启（开启时模型的新动作暂停执行）。 */
+  plannerHold?: boolean
 }
 
 /** 界面需要知道的运行偏好（音频设备、回读、超时、采集帧率、会话上下文）。 */
@@ -158,6 +160,17 @@ export interface LiveRuntimePreferences {
 /** 更新会话上下文（写入设置并在实时会话里告知模型）。 */
 export interface LiveContextInput {
   text: string
+}
+
+/** 切换 Planner Hold（开启时暂停执行模型的新动作）。 */
+export interface LivePlannerHoldInput {
+  hold: boolean
+}
+
+/** 切换运行偏好（系统音频 / 本地朗读），同时写回设置。 */
+export interface LivePreferenceInput {
+  key: 'systemAudio' | 'readback'
+  value: boolean
 }
 
 /** 一次规划的入参：用户指令 + 当前帧引用 + 画面在物理屏幕上的矩形。 */
@@ -240,6 +253,9 @@ export interface LiveModelPlan {
   say: string
   annotations: LiveAnnotation[]
   actions: LiveAction[]
+  label?: string
+  clearAnnotations?: boolean
+  confirm?: { title: string; detail: string }
 }
 
 /**
@@ -347,6 +363,7 @@ export type LiveRealtimeEventType =
   | 'audio-done'
   | 'tool-call'
   | 'annotations'
+  | 'annotations-preview'
   | 'annotations-clear'
   | 'label-updated'
   | 'safety'
