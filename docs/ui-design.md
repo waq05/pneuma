@@ -390,6 +390,8 @@ VS Code 蓝、复制蓝灰）。后一类跟主题明暗无关，换成 `--dsc-*
 - 过渡用 `var(--dsc-dur) var(--dsc-ease)`（140ms）或 `--dsc-dur-slow`（200ms）；底部停靠卡进/退场用 `--dsc-dur-enter` / `--dsc-dur-exit`。**不许写 `transition: all`**，也不许在热交互上做布局动画。
 - 动效跟着状态走，**绝不延迟状态**：选中、按下、拖拽目标当帧就位。工具栏读数切换走 200ms 纵向滚动（`.dsc-roll-text`），状态读数更新走 160ms 逐字翻牌（`FlipMetric`），流式正文只对新后缀做 300ms opacity 显现（`.md-stream-new`，不碰行高）。
 - 面板开合 200ms；期间给 `.app` 加 `.panel-animating` 锁正文列宽，拖动/缩放不锁。侧栏宽度动画只在展开态生效。
+- 交互层（2026-12）：统一用 `Presence` 包浮层/菜单/设置弹窗——进场 160–260ms 淡入 + 上浮/缩放，`show` 转 false 后保留上一帧 180ms 播退场再卸载（无 `matchMedia` 的纯 DOM 测试环境立即卸载）；模型三页、权限/模式/分支/`/`/`@` 面板、设置搜索弹窗、设置下拉 `Select` 全走这一套。设置面板遮罩淡入 + 面板 260ms 上浮，设置切页按 `pageId` 重挂播 180ms `dsc-page-in`；技能/插件整页、已安装↔市场、插件列表↔详情、Super Agent 页签、对话↔轨迹都播 200–220ms 入场。按钮（`.icon-btn`/`.model-btn`/`.preset-chip`/侧栏与设置导航/主次按钮/菜单项等）`:active` 缩 0.96、120ms 回弹。
+- 直播行（2026-12，对照 ZCode `ChatLoading`）：`LiveOrb` 105 个点做球体↔Z 字形变形（约 8.24s 一轮，rAF 只在运行期跑，reduced-motion 停静态 Z），「Numa 工作中，用时 X」整句用 `dsc-live-gradient` 4s 流光渐变（强色 0–34%/66–100%、中间透明带）；运行中/准备中工具行的动词、状态、待办当前项同样套流光。`data-motion='reduced'` 与系统 reduce-motion 下流光关闭并还原语义字色，不让透明字色把内容藏掉。
 - 特色特效：空态品牌点阵（`BrandIntro`，一次约 3.5s、播完即停）+ 输入区星光（`Starfield`，120ms 拍、15s 后 1s 淡出）；`max` 档切换触发一次性 effort 点火（Wave/Ribbon/Pulse，约 1s）。以上都受 `data-motion` 与系统 `prefers-reduced-motion` 管。
 - `base.css` 已经处理了两件事：`prefers-reduced-motion` 时一律瞬时到位；`styles.css` 的 `:root[data-motion='reduced']` 对应用内总开关。`prefers-reduced-transparency` 时撤掉所有 `backdrop-filter`（模糊层每帧重采样，贵）。
 - 直接操作先画界面、后落盘，失败可见地回滚（原则 7）。
