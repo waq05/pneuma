@@ -8,6 +8,7 @@
  * @module desktop/main
  */
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell, utilityProcess, type UtilityProcess } from 'electron'
@@ -47,6 +48,36 @@ let suppressHostExit = false
 
 /** 当前宿主工作目录（会话 cwd；desktop.json 记忆）。 */
 let hostCwd = ''
+
+/**
+ * 还活着的系统通知：保留最近 20 条的强引用。
+ *
+ * 为什么不能只写 `const notification = new Notification(...)`：函数返回后 JS 包装随时
+ * 可能被回收，Windows 侧按 tag 找不到原来的通知对象，实例上的 click / reply 监听就丢了
+ * （通知还在屏幕上，点下去什么也不发生）；对象回收还可能把通知从通知中心一并撤下。
+ * Electron 44 的 `Notification.handleActivation` 能兜住被回收 / 通知中心旧通知 / 冷启动
+ * 这几种情况，这份引用再让通知在系统通知中心留得久一点。上限 20 条防止无限攒对象。
+ */
+const liveNotifications = new Set<Notification>()
+const NOTIFICATION_KEEP = 20
+
+/**
+ * 通知 id（Windows toast 的 tag）→ 产生它的会话路径。
+ *
+ * 内联回复要投回原会话：激活参数里只有 `type=reply&tag=<id>`，把会话路径表留在主进程，
+ * 回复时才能先 `openSession` 再 `submit`。上限留最近 50 条，长时间运行不攒无界表。
+ */
+const notificationSessions = new Map<string, string>()
+const NOTIFICATION_SESSION_LIMIT = 50
+
+/** 写进通知的回复框占位文案（对齐 Codex 的 "Reply to ChatGPT"）。 */
+const NOTIFY_REPLY_PLACEHOLDER = 'Reply to Pneuma'
+
+/** 最近一帧快照里的当前会话路径：发通知那一刻，它正好是产生通知的那条会话。 */
+let latestSessionPath: string | null = null
+
+/** `Notification.handleActivation` 的回调实参类型（Electron 的 ActivationArguments）。 */
+type NotificationActivationDetails = Parameters<Parameters<typeof Notification.handleActivation>[0]>[0]
 
 /** 原生窗口控件区的高度：renderer 的窗口控件条（caption-bar）是 36px，多给 2px 让按钮命中区不裁边。 */
 const CAPTION_HEIGHT = 38
@@ -420,9 +451,15 @@ function startHost(cwd: string): void {
     (homeRest === '' || homeRest.startsWith('\\') || homeRest.startsWith('/'))
   const cwdShown = underHome ? `~${homeRest}` : cwd
   bootNote(`拉起宿主：${entry}（cwd=${cwdShown}）`)
+  // 换宿主后第一帧快照到之前，上一任的会话路径不该被新通知拿去当归属。
+  latestSessionPath = null
   protocol = new HostProtocol(entry, cwd, hostEnv(assetsDir))
 
   protocol.onSnapshot((snapshot) => {
+    const status = (snapshot as { status?: unknown } | null)?.status
+    const sessionPath =
+      typeof status === 'object' && status !== null ? (status as { sessionPath?: unknown }).sessionPath : undefined
+    latestSessionPath = typeof sessionPath === 'string' && sessionPath !== '' ? sessionPath : null
     mainWindow?.webContents.send('dsc:snapshot', snapshot)
   })
   protocol.onUi((action) => {
@@ -673,6 +710,8 @@ function showMainWindow(): void {
   }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
+  // 从通知/托盘唤回时窗口可能被别的窗口压着：show 之后不保证 z-order 到顶。
+  mainWindow.moveTop()
   mainWindow.focus()
 }
 
@@ -1065,26 +1104,157 @@ function applyThemeSource(mode: unknown): void {
   nativeTheme.themeSource = resolved
 }
 
-/** 系统通知：点通知 = 回到主窗口（缩托盘/最小化时尤其实用）。返回是否真的弹了。 */
+/**
+ * 系统通知：点通知 = 回到主窗口（缩托盘/最小化时尤其实用）；带上 Reply 输入框，
+ * 回复直接投回产生通知的会话。返回是否真的弹了。
+ */
 function notifyUser(payload: unknown): boolean {
   if (mainWindow === null) return false
-  const title = typeof (payload as { title?: unknown } | null)?.title === 'string' ? (payload as { title: string }).title.trim() : ''
+  const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : null
+  const title = typeof record?.['title'] === 'string' ? record['title'].trim() : ''
   if (title === '') return false
-  const rawBody = typeof (payload as { body?: unknown } | null)?.body === 'string' ? (payload as { body: string }).body.trim() : ''
+  const rawBody = typeof record?.['body'] === 'string' ? record['body'].trim() : ''
   const iconDir = app.isPackaged ? process.resourcesPath : join(__dirname, '..', '..', 'build')
   const iconFile = [join(iconDir, 'icon.png'), join(iconDir, 'icon-tray.png')].find((p) => existsSync(p))
+  const id = randomUUID()
+  if (latestSessionPath !== null) {
+    notificationSessions.set(id, latestSessionPath)
+    while (notificationSessions.size > NOTIFICATION_SESSION_LIMIT) {
+      const oldest = notificationSessions.keys().next().value
+      if (oldest === undefined) break
+      notificationSessions.delete(oldest)
+    }
+  }
+  const supportsReply = process.platform === 'win32' || process.platform === 'darwin'
   const notification = new Notification({
+    id,
     title,
     ...(rawBody !== '' ? { body: rawBody } : {}),
     ...(iconFile !== undefined ? { icon: iconFile } : {}),
+    // 与 Codex 同款：Windows 11 在卡片底部画一个输入框 + Reply 按钮（回复事件走
+    // handleActivation，文本由系统从 `reply` / `userInputs.reply` 带回）。
+    ...(supportsReply ? { hasReply: true, replyPlaceholder: NOTIFY_REPLY_PLACEHOLDER } : {}),
     silent: true,
   })
   if (isSelfCheck()) {
     process.stderr.write(`[selfcheck] 系统通知：${title}${rawBody === '' ? '' : ` / ${rawBody}`}\n`)
   }
-  notification.on('click', () => showMainWindow())
+  liveNotifications.add(notification)
+  while (liveNotifications.size > NOTIFICATION_KEEP) {
+    const oldest = liveNotifications.values().next().value
+    if (oldest === undefined) break
+    liveNotifications.delete(oldest)
+  }
+  notification.on('failed', (_event, error) => {
+    liveNotifications.delete(notification)
+    process.stderr.write(`[dsc] 系统通知弹出失败（${title}）：${error}\n`)
+  })
+  if (!usesGlobalNotificationActivation()) {
+    // Windows 44+ 统一走 handleActivation（对象被 GC、通知中心里的旧通知、冷启动都兜得住）；
+    // 其它平台（或没有这条 API 的 Electron）仍用实例事件。
+    notification.on('click', () => handleNotificationActivation({ type: 'click', arguments: '' }))
+    notification.on('reply', (details) =>
+      handleNotificationActivation({ type: 'reply', arguments: '', reply: details.reply }),
+    )
+  }
   notification.show()
   return true
+}
+
+/** 这台 Electron 有没有 `Notification.handleActivation`（Windows 44+ 的全局激活口子）。 */
+function usesGlobalNotificationActivation(): boolean {
+  return process.platform === 'win32' && typeof Notification.handleActivation === 'function'
+}
+
+/**
+ * 解析 Windows 通知激活参数里的 tag（Electron 生成的是 `type=reply&tag=<id>` 这类 query）。
+ * @param raw - ActivationArguments.arguments 原文
+ */
+function notificationTagOf(raw: string): string | null {
+  const match = /(?:^|&)tag=([^&]+)/.exec(raw)
+  if (match === null) return null
+  const value = match[1] ?? ''
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/**
+ * 通知被点击 / 回复 / 按钮激活后的统一出口。
+ *
+ * 为什么统一走这里：Windows 的 toast 激活由系统回调到主进程（`Notification.handleActivation`），
+ * 即使原来的 Notification 对象已经被回收也能收到。先把主窗口叫回来；是回复就再经宿主把
+ * 文本投回产生通知的那条会话（先切会话再 submit，和界面上手输一样走同一套宿主方法）。
+ */
+function handleNotificationActivation(details: NotificationActivationDetails): void {
+  const rawArgs = typeof details.arguments === 'string' ? details.arguments : ''
+  const tag = notificationTagOf(rawArgs)
+  const replyText =
+    typeof details.reply === 'string'
+      ? details.reply.trim()
+      : typeof details.userInputs?.['reply'] === 'string'
+        ? details.userInputs['reply'].trim()
+        : ''
+  const isReply = details.type === 'reply' || /(?:^|&)type=reply(?:&|$)/.test(rawArgs) || replyText !== ''
+  if (isSelfCheck()) {
+    selfcheckNote(
+      `[selfcheck] 通知激活：type=${details.type}${tag === null ? '' : ` tag=${tag}`}${replyText === '' ? '' : ` 回复=${replyText}`}\n`,
+    )
+  }
+  showMainWindow()
+  if (isReply) {
+    if (replyText !== '') void replyToNotification(tag, replyText)
+    return
+  }
+  // 点通知正文：能把 tag 对到会话就切过去；对不到（部分系统点击不带 tag）停在前台当前会话。
+  if (tag !== null) void openNotificationSession(tag)
+}
+
+/** 把窗口切到这条通知对应的会话（拿不到映射就什么都不做）。 */
+async function openNotificationSession(tag: string): Promise<void> {
+  const host = protocol
+  const sessionPath = notificationSessions.get(tag)
+  if (host === null || sessionPath === undefined || sessionPath === '') return
+  try {
+    await host.invoke('openSession', [sessionPath])
+  } catch (error) {
+    process.stderr.write(`[dsc-desktop] 通知切换会话失败：${error instanceof Error ? error.message : String(error)}\n`)
+  }
+}
+
+/** 把内联回复投回通知所属会话：先切会话（同会话是 no-op），再走宿主的 submit。 */
+async function replyToNotification(tag: string | null, text: string): Promise<void> {
+  const host = protocol
+  if (host === null) return
+  const sessionPath = tag === null ? undefined : notificationSessions.get(tag)
+  if (sessionPath !== undefined && sessionPath !== '') {
+    try {
+      await host.invoke('openSession', [sessionPath])
+    } catch (error) {
+      process.stderr.write(`[dsc-desktop] 通知回复切会话失败：${error instanceof Error ? error.message : String(error)}\n`)
+    }
+  }
+  try {
+    await host.invoke('submit', [text])
+  } catch (error) {
+    process.stderr.write(`[dsc-desktop] 通知回复投递失败：${error instanceof Error ? error.message : String(error)}\n`)
+  }
+}
+
+/**
+ * 注册 Windows 通知激活回调（应用启动时调一次）。
+ *
+ * 为什么不能在每条通知上只挂 `notification.on('click')`：实例被 GC 后监听就随对象消失；
+ * `Notification.handleActivation` 是 Electron 44 提供的全局口子，启动早于通知激活时还会
+ * 立即补发此前积压的那一次（冷启动点通知）。
+ */
+function registerNotificationActivation(): void {
+  if (!usesGlobalNotificationActivation()) return
+  Notification.handleActivation((details) => {
+    handleNotificationActivation(details)
+  })
 }
 
 /**
@@ -1662,6 +1832,9 @@ if (!gotLock) {
       protocol?.browserEvent(event)
     })
     createWindow()
+    // 必须在窗口建好之后注册：冷启动点通知时 Electron 会立刻补发积压的激活事件，
+    // 回调里会调 showMainWindow()（窗口还没建时它会自己 createWindow）。
+    registerNotificationActivation()
     // 检查更新排期：时机现读 settings.json，所以改设置不用重启就生效（见 update.ts）。
     // 退出动作复用托盘那条「完全退出」——装完要真的把应用关掉，安装器才换得动文件。
     startUpdateChecks({ window: () => mainWindow, quit: quitApp })

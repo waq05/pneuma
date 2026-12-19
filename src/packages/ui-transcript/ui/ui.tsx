@@ -31,7 +31,7 @@
  * @module dsc-ui-shell/plugins/transcript
  */
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { IconSpark, createT, defineUiPlugin, getHostNative, toastErr, toastOk, useActions, useHostChannel, useHostSelector, useService, ACTIONS_SERVICE, type ActionsHandle, type ApprovalRequestView, type AskUserView, type HostSnapshot, type PlanView, type SlotComponentProps, type TranscriptEntry } from '@dsc/ui'
+import { IconSpark, createT, defineUiPlugin, getHostNative, toastErr, toastOk, useActions, useHostChannel, useHostSelector, useService, ACTIONS_SERVICE, type ActionsHandle, type ApprovalRequestView, type AskUserView, type HostSnapshot, type PlanView, type SessionSummary, type SlotComponentProps, type TranscriptEntry } from '@dsc/ui'
 import { buildRoundFolds, processFoldPolicy, useFoldMemory, type ProcessFold } from './round-fold'
 import { liveActivity, turnStartedAt } from './timing'
 import { internalLabel, splitRounds } from './rounds'
@@ -75,6 +75,18 @@ const NOTICE_TITLES: Readonly<Record<string, string>> = {
   'transcript.notify.question': t('transcript.notify.question'),
   'transcript.notify.approval': t('transcript.notify.approval'),
   'transcript.notify.plan': t('transcript.notify.plan'),
+}
+
+/**
+ * 当前会话在会话清单里显示的标题（完成通知的粗体标题用它）。
+ *
+ * 按 `SessionSummary.id`（jsonl 绝对路径）精确匹配；清单里还没这一条、或标题尚未生成时
+ * 给空串，调用方回落到状态文案（「任务完成」）。
+ */
+function titleOfSession(sessions: readonly SessionSummary[], path: string | null): string {
+  if (path === null) return ''
+  const found = sessions.find((session) => session.id === path)
+  return found?.title?.trim() ?? ''
 }
 
 // 本插件对外交出去的那几样仍从 `ui.tsx` 出（槽名、服务形状、行/渲染形状）：
@@ -172,6 +184,9 @@ function TranscriptFlow({
   const compactingSince = useHostSelector(readCompactingSince)
   const sessionPath = useHostSelector(readSessionPath)
   const sessionId = useHostSelector(readSessionId)
+  // 会话清单在首屏「接着上次做」与完成通知标题两处都用：挂在效应前，通知里按
+  // sessionPath 找当前会话的标题（对齐 Codex 把会话名当通知粗体标题）。
+  const sessions = useHostSelector(readSessions)
   const cwd = useHostSelector(readCwd) ?? ''
   // 挂着的「等人的卡」（审批 → 计划 → 提问）：通知用，界面本身由 ui-prompt 画。
   const waitingCard = useHostSelector(readWaitingCard, sameWaitingCard)
@@ -260,6 +275,8 @@ function TranscriptFlow({
   const prevState = useRef<string>(turnState)
   const behaviorRef = useRef(behavior)
   behaviorRef.current = behavior
+  const sessionsRef = useRef(sessions)
+  sessionsRef.current = sessions
   const sessionRef = useRef(sessionPath)
   useEffect(() => {
     const was = prevState.current
@@ -276,7 +293,11 @@ function TranscriptFlow({
     const background = document.hidden || !document.hasFocus()
     const native = getHostNative()
     if (background && behaviorNow.notify && native.available) {
-      const title = NOTICE_TITLES[notice.titleKey] ?? t(notice.titleKey)
+      const statusTitle = NOTICE_TITLES[notice.titleKey] ?? t(notice.titleKey)
+      // 完成通知对齐 Codex 的层级：粗体标题用会话标题（用户问题 / 自动生成的标题），
+      // 失败 / 超长这类需要强调结局的仍用状态标题，别把「任务失败」藏进正文。
+      const title =
+        notice.kind === 'done' ? titleOfSession(sessionsRef.current, sessionPath) || statusTitle : statusTitle
       void native
         .invoke('notify', [{ title, body: notice.body }])
         .catch(() => undefined)
@@ -615,7 +636,6 @@ function TranscriptFlow({
 
   // 首屏的「接着上次做」：最近七天内改过、且有标题的那条会话（排除当前这条）。
   // 为什么按七天截断：再久的东西不该在空会话首屏上抢位置——侧栏里还找得到。
-  const sessions = useHostSelector(readSessions)
   const resume = useMemo(() => {
     const now = Date.now()
     return (
