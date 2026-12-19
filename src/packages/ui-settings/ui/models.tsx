@@ -659,6 +659,34 @@ export function ModelsGroup(): ReactNode {
     })
   }
 
+  /** 选择配置文件：原生文件对话框选一份 YAML，再交给宿主校验并切换活动配置。 */
+  const chooseConfig = (): void => {
+    if (!native.available) {
+      toastErr(t('settings.models.configNoBridge'))
+      return
+    }
+    void native
+      .invoke<string>('pickConfigFile')
+      .then((picked) => {
+        if (typeof picked !== 'string' || picked === '') return undefined
+        return native.invoke<SettingsMutation>('setConfigFile', [picked]).then((result) => {
+          if (!result.ok) {
+            toastErr(t('settings.models.opFailed', { message: result.error }))
+            return
+          }
+          toastOk(result.notice ?? t('settings.models.configSwitched'))
+          setSelected('')
+          setDraft(null)
+          setModelDraft(null)
+          setBulk(null)
+          reload()
+        })
+      })
+      .catch((error: unknown) => {
+        toastErr(t('settings.models.opFailed', { message: text(error) }))
+      })
+  }
+
   return (
     <div className="settings-fields models models-page">
       <div className="setting-row">
@@ -776,6 +804,17 @@ export function ModelsGroup(): ReactNode {
                 </span>
               </span>
             </div>
+            {editable ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                data-models-choose-config="1"
+                style={{ justifyContent: 'center', width: '100%' }}
+                onClick={chooseConfig}
+              >
+                {t('settings.models.rail.chooseConfig')}
+              </button>
+            ) : null}
           </div>
         </aside>
 

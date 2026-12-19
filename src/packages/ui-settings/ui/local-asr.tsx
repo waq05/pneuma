@@ -8,7 +8,7 @@
  * @module dsc-ui-shell/plugins/settings/local-asr
  */
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { createT, useHostChannel, type LocalAsrStatusView, type SettingsMutation } from '@dsc/ui'
+import { createT, getHostNative, useHostChannel, type LocalAsrStatusView, type SettingsMutation } from '@dsc/ui'
 import { errText as text, humanErrorText } from '@dsc/ui-primitives'
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -176,6 +176,26 @@ export function LocalAsrPanel(): ReactNode {
   const ready = status.ready
   const percent = status.percent
   const showProgress = preparing && percent !== undefined
+  const pickPath = (key: 'modelDirectory' | 'vadModelPath', mode: 'file' | 'directory'): void => {
+    if (busy) return
+    const native = getHostNative()
+    if (!native.available) {
+      setNote({ tone: 'error', text: t('settings.ui.pickPathNoBridge') })
+      return
+    }
+    const picking =
+      mode === 'directory' ? native.invoke<string>('pickDirectory') : native.invoke<string>('pickFile')
+    void picking
+      .then((picked) => {
+        if (typeof picked !== 'string' || picked === '') return
+        if (key === 'modelDirectory') setModelDirDraft(picked)
+        else setVadPathDraft(picked)
+        savePath(key, picked, key === 'modelDirectory' ? status.modelDir : status.vadPath ?? '')
+      })
+      .catch((error: unknown) => {
+        setNote({ tone: 'error', text: t('settings.ui.pickPathFailed', { message: humanErrorText(error).text }) })
+      })
+  }
 
   return (
     <div className="settings-fields settings-card local-asr">
@@ -260,9 +280,13 @@ export function LocalAsrPanel(): ReactNode {
           <div className="setting-label">{t('localAsr.modelDir.label')}</div>
           <div className="setting-help">{t('localAsr.modelDir.help')}</div>
         </div>
-        <div className="setting-control">
+        <div
+          className="setting-control"
+          style={{ alignItems: 'center', flexDirection: 'row', gap: 6 }}
+        >
           <input
             className="setting-input mono"
+            style={{ flex: '1 1 auto', minWidth: 0 }}
             aria-label={t('localAsr.modelDir.label')}
             value={modelDirDraft ?? status.modelDir}
             disabled={preparing || !status.pluginRunning}
@@ -276,6 +300,16 @@ export function LocalAsrPanel(): ReactNode {
               if (event.key === 'Enter') event.currentTarget.blur()
             }}
           />
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={preparing || busy || !status.pluginRunning}
+            onClick={() => {
+              pickPath('modelDirectory', 'directory')
+            }}
+          >
+            {t('settings.ui.chooseDirectory')}
+          </button>
         </div>
       </div>
 
@@ -284,9 +318,13 @@ export function LocalAsrPanel(): ReactNode {
           <div className="setting-label">{t('localAsr.vadPath.label')}</div>
           <div className="setting-help">{t('localAsr.vadPath.help')}</div>
         </div>
-        <div className="setting-control">
+        <div
+          className="setting-control"
+          style={{ alignItems: 'center', flexDirection: 'row', gap: 6 }}
+        >
           <input
             className="setting-input mono"
+            style={{ flex: '1 1 auto', minWidth: 0 }}
             aria-label={t('localAsr.vadPath.label')}
             value={vadPathDraft ?? status.vadPath ?? ''}
             disabled={preparing || !status.pluginRunning}
@@ -300,6 +338,16 @@ export function LocalAsrPanel(): ReactNode {
               if (event.key === 'Enter') event.currentTarget.blur()
             }}
           />
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={preparing || busy || !status.pluginRunning}
+            onClick={() => {
+              pickPath('vadModelPath', 'file')
+            }}
+          >
+            {t('settings.ui.chooseFile')}
+          </button>
         </div>
       </div>
 

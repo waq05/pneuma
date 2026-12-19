@@ -77,6 +77,7 @@ export const NATIVE_OPS = [
   'setThemeSource',
   'chooseDirectory',
   'pickDirectory',
+  'pickFile',
   'rememberCwd',
   'switchCwd',
   'recentCwds',
@@ -389,6 +390,13 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
    * 目录是会话自己的数据，不必重启宿主，所以需要这个没有副作用的取路径口。
    */
   pickDirectory: [],
+  /**
+   * 弹系统文件选择框，只返回路径、不碰其他状态（取消给空串）。
+   *
+   * 设置里的文件路径字段（ffmpeg、VAD 模型、浏览器可执行文件等）用它打开资源管理器挑文件，
+   * 挑完仍由对应设置分区自己的 save 校验与落盘。过滤条件由主进程定死，页面递不进来。
+   */
+  pickFile: [],
   /**
    * 记一笔「最近用过的工作区」（写 desktop.json 的 recentCwds / lastCwd）。
    *
