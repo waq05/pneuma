@@ -7007,3 +7007,474 @@ a.user-file-card:hover {
     padding: 12px;
   }
 }
+
+/* ══════════ 交互动效（2026-12）：弹层进退场 / 页面切换 / 按钮按压 / 直播行流光 ══════════
+ *
+ * 全部只动 opacity / translate / scale（独立变换属性，不抢元素原有的 inline transform，
+ * 例如模型面板窄屏的 translateX(panelShift)）；时长与缓动走 tokens.css 的既有令牌，
+ * reduced-motion（系统媒体查询 + 应用内 data-motion='reduced'）统一降级。 */
+
+/* ── 1. 按钮按压反馈：按下缩 4%，松开 120ms 回弹 ── */
+:is(
+  .icon-btn,
+  .btn-primary,
+  .btn-ghost,
+  .model-btn,
+  .preset-chip,
+  .rail-btn,
+  .rail-logo,
+  .nav-item,
+  .settings-nav-item,
+  .pop-item,
+  .model-sheet-row,
+  .model-pane-back,
+  .skills-tabs button,
+  .skills-scope button,
+  .settings-search-item,
+  .settings-search-trigger,
+  .settings-search-clear,
+  .tc-collapse,
+  .switch,
+  .sp-icon-btn,
+  .sp-menu-item,
+  .sp-section-head,
+  .round-act,
+  .user-act,
+  .model-picker-row,
+  .git-foot-btn,
+  .slash-item,
+  .mention-item,
+  .select-trigger,
+  .select-opt
+) {
+  transition:
+    background var(--dsc-dur) var(--dsc-ease),
+    color var(--dsc-dur) var(--dsc-ease),
+    border-color var(--dsc-dur) var(--dsc-ease),
+    box-shadow var(--dsc-dur) var(--dsc-ease),
+    opacity var(--dsc-dur) var(--dsc-ease),
+    scale var(--dsc-dur-fast) var(--dsc-ease-standard);
+}
+
+:is(
+  .icon-btn,
+  .btn-primary,
+  .btn-ghost,
+  .model-btn,
+  .preset-chip,
+  .rail-btn,
+  .rail-logo,
+  .nav-item,
+  .settings-nav-item,
+  .pop-item,
+  .model-sheet-row,
+  .model-pane-back,
+  .skills-tabs button,
+  .skills-scope button,
+  .settings-search-item,
+  .settings-search-trigger,
+  .settings-search-clear,
+  .tc-collapse,
+  .switch,
+  .sp-icon-btn,
+  .sp-menu-item,
+  .sp-section-head,
+  .round-act,
+  .user-act,
+  .model-picker-row,
+  .git-foot-btn,
+  .slash-item,
+  .mention-item,
+  .select-trigger,
+  .select-opt
+):active:not(:disabled) {
+  scale: 0.96;
+}
+
+/* ── 2. 浮层/菜单进退场（Presence 负责延迟卸载；data-leaving='1' 切退场 keyframes） ── */
+@keyframes dsc-pop-up-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+}
+
+@keyframes dsc-pop-up-out {
+  from {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+  to {
+    opacity: 0;
+    translate: 0 4px;
+    scale: 0.97;
+  }
+}
+
+@keyframes dsc-pop-down-in {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+}
+
+@keyframes dsc-pop-down-out {
+  from {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.97;
+  }
+}
+
+@keyframes dsc-mask-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dsc-mask-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.pop-mask {
+  animation: dsc-mask-in var(--dsc-dur) var(--dsc-ease-standard) both;
+}
+
+.pop-mask[data-leaving='1'] {
+  animation: dsc-mask-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+.model-pop {
+  transform-origin: bottom right;
+  animation: dsc-pop-up-in 180ms var(--dsc-ease-enter) both;
+}
+
+.model-pop[data-leaving='1'] {
+  animation: dsc-pop-up-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+/* 顶栏模式胶囊向下开（legacy/views.css 那条方向覆盖的同一口径）。 */
+.preset-header .model-pop.preset-pop {
+  transform-origin: top left;
+  animation-name: dsc-pop-down-in;
+}
+
+.preset-header .model-pop.preset-pop[data-leaving='1'] {
+  animation-name: dsc-pop-down-out;
+}
+
+.slash-pop,
+.mention-pop,
+.select-pop {
+  transform-origin: bottom center;
+  animation: dsc-pop-up-in 160ms var(--dsc-ease-enter) both;
+}
+
+.slash-pop[data-leaving='1'],
+.mention-pop[data-leaving='1'],
+.select-pop[data-leaving='1'] {
+  animation: dsc-pop-up-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+/* ── 3. 设置弹窗 / 搜索弹窗 / 设置页切换 ── */
+@keyframes dsc-modal-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+    scale: 0.985;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+}
+
+@keyframes dsc-modal-out {
+  from {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+  to {
+    opacity: 0;
+    translate: 0 6px;
+    scale: 0.99;
+  }
+}
+
+.settings-mask {
+  animation: dsc-mask-in 200ms var(--dsc-ease-standard) both;
+}
+
+/* 压过旧 `.settings { animation: dsc-pop-in }`（那一条只有 -4px / 0.99，几乎看不出来）。 */
+.settings-mask .settings {
+  animation: dsc-modal-in var(--dsc-dur-enter) var(--dsc-ease-enter) both;
+}
+
+.settings-mask[data-leaving='1'] {
+  animation: dsc-mask-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+.settings-mask[data-leaving='1'] .settings {
+  animation: dsc-modal-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+}
+
+.settings-search-mask {
+  animation: dsc-mask-in 180ms var(--dsc-ease-standard) both;
+}
+
+.settings-search-dialog {
+  transform-origin: top center;
+  animation: dsc-pop-down-in 180ms var(--dsc-ease-enter) both;
+}
+
+.settings-search-mask[data-leaving='1'] {
+  animation: dsc-mask-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+.settings-search-dialog[data-leaving='1'] {
+  animation: dsc-pop-down-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+}
+
+@keyframes dsc-page-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+@keyframes dsc-tab-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+.dsc-settings-page-in {
+  animation: dsc-page-in 180ms var(--dsc-ease-standard) both;
+}
+
+/* ── 4. 整页 / 页签切换 ── */
+.skills,
+.plugins {
+  animation: dsc-page-in 220ms var(--dsc-ease-enter) both;
+}
+
+.dsc-tab-panel-in {
+  animation: dsc-tab-in 200ms var(--dsc-ease-standard) both;
+}
+
+.chat-wrap > .chat,
+.trace-page > .chat {
+  animation: dsc-tab-in 200ms var(--dsc-ease-standard) both;
+}
+
+/* 分支创建弹框 / 手机配对弹窗也有入场，不再从虚空中瞬现。 */
+.git-dialog-backdrop {
+  animation: dsc-mask-in 160ms var(--dsc-ease-standard) both;
+}
+
+.git-dialog {
+  animation: dsc-modal-in 200ms var(--dsc-ease-enter) both;
+}
+
+/* ── 5. 直播行：ZCode 同款流光文字 + 球体↔Z 变形图标 ──
+ *
+ * ZCode 的 `animated-gradient-text`：强色铺 0–34% / 66–100%，中间 50% 留一段透明带，
+ * 背景宽 300%，`background-position` 4s 线性往复，形成一道宽亮带缓缓扫过整句。
+ * `turn-status-stage` 上的独立渐变覆盖此前 `data-shimmer` 的伪元素扫光（旧规则在
+ * views.css；这里把它关掉，避免两层文字叠在一起）。
+ */
+@keyframes dsc-gradient-flow {
+  0% {
+    background-position: 100% 0;
+  }
+  50% {
+    background-position: 0% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+.dsc-live-gradient,
+.tool-card.status-running .tool-head .verb,
+.tool-card.status-preparing .tool-head .verb,
+.tool-card.status-running .tool-head .status,
+.tool-card.status-preparing .tool-head .status,
+.tool-card.status-running .tc-todo-active,
+.tool-card.status-preparing .tc-todo-active {
+  background-clip: text;
+  -webkit-background-clip: text;
+  background-image: linear-gradient(
+    90deg,
+    var(--dsc-live-strong) 0%,
+    var(--dsc-live-strong) 34%,
+    var(--dsc-live-soft) 50%,
+    var(--dsc-live-strong) 66%,
+    var(--dsc-live-strong) 100%
+  );
+  background-size: 300% 100%;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: dsc-gradient-flow 4s linear infinite;
+  will-change: background-position;
+}
+
+.dsc-live-gradient {
+  --dsc-live-strong: var(--dsc-text-primary);
+  --dsc-live-soft: color-mix(in srgb, var(--dsc-text-primary) 22%, transparent);
+}
+
+/* 直播行沿用原来的品牌蓝，不改成正文黑；读数仍然是「还在跑」的那一档色。 */
+.turn-status-stage.dsc-live-gradient {
+  --dsc-live-strong: var(--dsc-accent-text);
+  --dsc-live-soft: color-mix(in srgb, var(--dsc-accent) 24%, transparent);
+}
+
+.tool-card.status-running .tool-head .verb,
+.tool-card.status-preparing .tool-head .verb,
+.tool-card.status-running .tool-head .status,
+.tool-card.status-preparing .tool-head .status,
+.tool-card.status-running .tc-todo-active,
+.tool-card.status-preparing .tc-todo-active {
+  --dsc-live-strong: var(--dsc-accent-text);
+  --dsc-live-soft: color-mix(in srgb, var(--dsc-accent) 22%, transparent);
+}
+
+.turn-status-stage[data-shimmer]::after {
+  animation: none;
+  content: none;
+}
+
+/* 旧圈换成 105 点变形球（LiveOrb）；外框仍留 `.turn-status-spin` 兼容既有探针。 */
+.turn-status-spin {
+  align-items: center;
+  animation: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--dsc-accent);
+  display: inline-flex;
+  flex: none;
+  height: 16px;
+  justify-content: center;
+  width: 16px;
+}
+
+.dsc-live-orb {
+  color: var(--dsc-accent);
+  display: block;
+  height: 16px;
+  overflow: visible;
+  width: 16px;
+}
+
+/* reduced-motion：流光静下来时把透明字色还原，内容不能因为关了动效而消失。 */
+@media (prefers-reduced-motion: reduce) {
+  .dsc-live-gradient,
+  .tool-card.status-running .tool-head .verb,
+  .tool-card.status-preparing .tool-head .verb,
+  .tool-card.status-running .tool-head .status,
+  .tool-card.status-preparing .tool-head .status,
+  .tool-card.status-running .tc-todo-active,
+  .tool-card.status-preparing .tc-todo-active {
+    animation: none;
+    background-image: none;
+    color: inherit;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+:root[data-motion='reduced'] .dsc-live-gradient,
+:root[data-motion='reduced'] .tool-card.status-running .tool-head .verb,
+:root[data-motion='reduced'] .tool-card.status-preparing .tool-head .verb,
+:root[data-motion='reduced'] .tool-card.status-running .tool-head .status,
+:root[data-motion='reduced'] .tool-card.status-preparing .tool-head .status,
+:root[data-motion='reduced'] .tool-card.status-running .tc-todo-active,
+:root[data-motion='reduced'] .tool-card.status-preparing .tc-todo-active {
+  animation: none !important;
+  background-image: none !important;
+  color: inherit !important;
+  -webkit-text-fill-color: currentColor !important;
+}
+
+/* 降级后把原来的语义色还回来（刚才那条通用兜底把 color 压成了 inherit）。 */
+@media (prefers-reduced-motion: reduce) {
+  .turn-status-stage.dsc-live-gradient {
+    color: var(--dsc-accent);
+  }
+
+  .tool-card.status-running .tool-head .verb,
+  .tool-card.status-preparing .tool-head .verb {
+    color: var(--dsc-text-secondary);
+  }
+
+  .tool-card.status-running .tool-head .status,
+  .tool-card.status-preparing .tool-head .status {
+    color: var(--dsc-accent-text);
+  }
+
+  .tool-card.status-running .tc-todo-active,
+  .tool-card.status-preparing .tc-todo-active {
+    color: var(--dsc-text-tertiary);
+  }
+}
+
+:root[data-motion='reduced'] .turn-status-stage.dsc-live-gradient {
+  color: var(--dsc-accent) !important;
+}
+
+:root[data-motion='reduced'] .tool-card.status-running .tool-head .verb,
+:root[data-motion='reduced'] .tool-card.status-preparing .tool-head .verb {
+  color: var(--dsc-text-secondary) !important;
+}
+
+:root[data-motion='reduced'] .tool-card.status-running .tool-head .status,
+:root[data-motion='reduced'] .tool-card.status-preparing .tool-head .status {
+  color: var(--dsc-accent-text) !important;
+}
+
+:root[data-motion='reduced'] .tool-card.status-running .tc-todo-active,
+:root[data-motion='reduced'] .tool-card.status-preparing .tc-todo-active {
+  color: var(--dsc-text-tertiary) !important;
+}

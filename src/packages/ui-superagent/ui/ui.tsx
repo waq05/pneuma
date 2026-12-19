@@ -203,7 +203,7 @@ function PageBody(): ReactNode {
           </div>
         ) : null}
 
-        <div role="tabpanel">
+        <div role="tabpanel" key={tab} className="dsc-tab-panel-in">
           {surface === null ? (
             // 宿主插件默认关着：这一格整个缺席。给一句能操作的，别画成空白页。
             <div className="plugins-empty">{t('superagent.state.missing')}</div>

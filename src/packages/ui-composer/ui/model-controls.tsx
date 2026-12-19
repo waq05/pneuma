@@ -20,6 +20,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createT, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconPackage, useHostChannel, useHostSelector, type EffortLevel, type ModelChoiceView } from '@dsc/ui'
+import { Presence } from '@dsc/ui-primitives'
 // 本包自己的中英对照：中文原文是语义真源，英文是译本（构建时内联进插件 bundle）。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -570,16 +571,19 @@ export function useModelControls({ channel, onFault, onTakeOver }: ModelControls
                         <IconChevronDown size={12} />
                       </button>
                       {/* ── 根页：两行卡 ─────────────────────────────────────────── */}
-                      {sheetOpen ? (
+                      <Presence show={sheetOpen}>
+                        {(leaving) => (
                         <>
                           <div
                             className="pop-mask"
+                            data-leaving={leaving ? '1' : undefined}
                             onClick={() => {
                               setSheetOpen(false)
                             }}
                           />
                           <div
                             className="model-pop model-sheet"
+                            data-leaving={leaving ? '1' : undefined}
                             role="menu"
                             aria-label={t('model.sheet.aria')}
                             ref={sheetRef}
@@ -647,17 +651,21 @@ export function useModelControls({ channel, onFault, onTakeOver }: ModelControls
                             )}
                           </div>
                         </>
-                      ) : null}
-                      {modelOpen ? (
+                        )}
+                      </Presence>
+                      <Presence show={modelOpen}>
+                        {(leaving) => (
                         <>
                           <div
                             className="pop-mask"
+                            data-leaving={leaving ? '1' : undefined}
                             onClick={() => {
                               setModelOpen(false)
                             }}
                           />
                           <div
                             className={`model-pop model-picker${twoLevel ? '' : ' flat'}`}
+                            data-leaving={leaving ? '1' : undefined}
                             role="menu"
                             aria-label={t('model.menu.aria')}
                             ref={modelPanelRef}
@@ -804,22 +812,30 @@ export function useModelControls({ channel, onFault, onTakeOver }: ModelControls
                             </button>
                           </div>
                         </>
-                      ) : null}
+                        )}
+                      </Presence>
                       {/* ── 第二页：思考档位（从根页第二行翻进来）────────────────────
                           读数取 status.effort（**不依赖模型清单**），清单过期也不会显示错；刚点下去
                           那一小段用乐观值顶（见 pendingEffort），免得数字先弹回去再跳过来。
                           档位清单里不再摆「默认」（它不是刻度上的位置，见 ./effort-slider 的文件头）。 */}
-                      {effortOpen ? (
+                      <Presence show={effortOpen}>
+                        {(leaving) => (
                         <>
                           <div
                             className="pop-mask"
+                            data-leaving={leaving ? '1' : undefined}
                             onClick={() => {
                               setEffortOpen(false)
                             }}
                           />
                           {/* 滑杆卡（2026-10-26 换掉原来那一列按钮）：档位有顺序，滑杆把顺序画出来。
                               选完不关卡片：拖着扫档时关掉，等于每试一档都要重开一次。 */}
-                          <div className="model-pop effort-pop" role="group" aria-label={t('model.effort.menu.aria')}>
+                          <div
+                            className="model-pop effort-pop"
+                            data-leaving={leaving ? '1' : undefined}
+                            role="group"
+                            aria-label={t('model.effort.menu.aria')}
+                          >
                             <div className="model-pane-head">
                               <button
                                 type="button"
@@ -844,7 +860,8 @@ export function useModelControls({ channel, onFault, onTakeOver }: ModelControls
                             />
                           </div>
                         </>
-                      ) : null}
+                        )}
+                      </Presence>
                     </div>
       </>
     ),

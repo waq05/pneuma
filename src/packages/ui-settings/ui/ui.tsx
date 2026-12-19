@@ -100,6 +100,7 @@ import {
 } from './search'
 // 基元从平台种子（`@dsc/ui-primitives`）取：与壳内部同一份实现，不再内联（E6）。
 import {
+  Presence,
   Select,
   Skeleton,
   SkeletonText,
@@ -622,8 +623,6 @@ function SettingsPanel(): ReactNode {
     )
   }, [actions, nav, sections])
 
-  if (!open) return null
-
   // active 可能指到一个「并进父页」的分区（命令面板或侧栏事件带过来的历史 id）：
   // 先按清单找到它，再沿 parent 链落到真正要画的那一页。虚拟页面（外观 / 交互与通知）
   // 不在宿主分区表里，直接就是 pageId。
@@ -635,8 +634,11 @@ function SettingsPanel(): ReactNode {
   const head = nav.find((item) => item.id === pageId)
 
   return (
+    <Presence show={open}>
+      {(leaving) => (
     <div
       className="settings-mask"
+      data-leaving={leaving ? '1' : undefined}
       onMouseDown={(event) => {
         // 只有点在遮罩本身上才关（点面板里面不关）。
         if (event.target === event.currentTarget) setSettingsOpen(false)
@@ -694,7 +696,7 @@ function SettingsPanel(): ReactNode {
         </nav>
         <div className="settings-main">
           <div className="settings-head">
-            <div className="settings-head-text">
+            <div className="settings-head-text dsc-settings-page-in" key={pageId}>
               <h2>{head?.title ?? t('settings.app.title')}</h2>
               {head?.subtitle === undefined ? null : <p>{head.subtitle}</p>}
             </div>
@@ -713,7 +715,10 @@ function SettingsPanel(): ReactNode {
           {/* 模型分区要的是「两栏各自滚」（左端点列表 + 右详情，见 legacy/views.css 的
               模型分区那一段）：给正文加一个 fill 类，取消整页滚动、让子元素吃满高度。
               其余分区照旧从上往下堆、整页滚。 */}
-          <div className={`settings-body${pageId === 'models' ? ' settings-body-fill' : ''}`}>
+          <div
+            key={pageId}
+            className={`settings-body dsc-settings-page-in${pageId === 'models' ? ' settings-body-fill' : ''}`}
+          >
             {active === '' ? (
               loadError === '' ? (
                 // 数据还没回来：画骨架而不是一行灰字（P0-2）。高度按真实分区估：
@@ -779,6 +784,8 @@ function SettingsPanel(): ReactNode {
       />
       </SearchTargetContext.Provider>
     </div>
+      )}
+    </Presence>
   )
 }
 

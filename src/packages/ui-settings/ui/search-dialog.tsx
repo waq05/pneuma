@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createT } from '@dsc/ui'
-import { IconClose, IconSearch, useDialogFocus } from '@dsc/ui-primitives'
+import { IconClose, IconSearch, Presence, useDialogFocus } from '@dsc/ui-primitives'
 import { searchSettingsEntries, type SettingsSearchEntry, type SettingsSearchResult } from './search'
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -52,8 +52,6 @@ export function SearchDialog({
       item.scrollIntoView({ block: 'nearest' })
     }
   }, [activeIndex, dialog.ref, results.length])
-
-  if (!open) return null
 
   const title = t('settings.ui.search.title')
   const pick = (result: SettingsSearchResult | undefined): void => {
@@ -107,8 +105,11 @@ export function SearchDialog({
   }
 
   return (
+    <Presence show={open}>
+      {(leaving) => (
     <div
       className="settings-search-mask"
+      data-leaving={leaving ? '1' : undefined}
       onMouseDown={(event) => {
         event.stopPropagation()
         if (event.target === event.currentTarget) onClose()
@@ -117,6 +118,7 @@ export function SearchDialog({
       <div
         ref={dialog.ref}
         className="settings-search-dialog"
+        data-leaving={leaving ? '1' : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -195,5 +197,7 @@ export function SearchDialog({
         </div>
       </div>
     </div>
+      )}
+    </Presence>
   )
 }
