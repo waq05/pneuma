@@ -111,6 +111,7 @@
     "mermaid": "^12.4.1",
     "papaparse": "^5.7.0",
     "pdfjs-dist": "^6.3.289",
+    "pinyin-pro": "3.29.4",
     "qrcode": "^1.5.4",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",

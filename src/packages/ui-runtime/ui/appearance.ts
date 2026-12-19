@@ -33,11 +33,16 @@
 import type { MotionPrefsView, ThemeMode, UiDensity, UiFontSize, UiPrefsView } from '@dsc/ui-core'
 import {
   DEFAULT_MOTION_PREFS,
+  DEFAULT_THEME_MODE,
   FONT_SIZE_PX_DEFAULT,
   fontScaleFromTextSizePx,
+  isThemeMode,
   normalizeFontList,
   normalizeMotionPrefs,
   normalizeTextSizePx,
+  normalizeThemeMode,
+  resolveThemeId,
+  resolveThemeKind,
   textSizePxFromLegacy,
 } from '@dsc/ui-core'
 import { getHostNative, readCssColor } from '@dsc/ui-primitives'
@@ -78,7 +83,7 @@ export interface Appearance {
  * 或 localStorage 镜像为空的那一帧也落在同一个主题上（0.7.2 起默认由 dark 改成 claude）。
  */
 export const DEFAULT_APPEARANCE: Appearance = {
-  themeMode: 'claude',
+  themeMode: DEFAULT_THEME_MODE,
   textSizePx: FONT_SIZE_PX_DEFAULT,
   // 空串 = 不写 CSS 变量，界面用 tokens.css 里的内置栈。
   textFontFamily: '',
@@ -93,16 +98,6 @@ export const DEFAULT_APPEARANCE: Appearance = {
 /** 密度只有三档；认不出的值回落 standard。 */
 function normalizeDensity(value: unknown): UiDensity {
   return value === 'compact' || value === 'roomy' ? value : 'standard'
-}
-
-/** 主题四档（与 `src/core/prefs.ts` 的 `THEME_MODES` 同一份口径）。 */
-const THEME_MODES: readonly ThemeMode[] = ['dark', 'light', 'claude', 'system']
-
-/** 主题只有四档；认不出的值回落 claude（与出厂默认一致）。 */
-function normalizeTheme(value: unknown): ThemeMode {
-  return typeof value === 'string' && (THEME_MODES as readonly string[]).includes(value)
-    ? (value as ThemeMode)
-    : 'claude'
 }
 
 /**
@@ -137,7 +132,7 @@ export function appearanceFromPrefs(prefs: Partial<UiPrefsView> | null | undefin
       ? normalizeTextSizePx(prefs.textSizePx)
       : textSizePxFromLegacy(prefs?.fontSize) ?? FONT_SIZE_PX_DEFAULT
   return {
-    themeMode: normalizeTheme(prefs?.themeMode),
+    themeMode: normalizeThemeMode(prefs?.themeMode),
     textSizePx,
     textFontFamily: normalizeFontList(prefs?.textFontFamily),
     codeFontFamily: normalizeFontList(prefs?.codeFontFamily),
@@ -168,13 +163,13 @@ export function applyAppearance(appearance: Appearance): void {
   current = appearance
   const root = document.documentElement
   const requested = appearance.themeMode
-  // claude 是「浅色的暖米白」那一档，自己就是一个 data-theme 值——
-  // 它不参与 system 的解析：跟随系统只在 dark / light 之间翻。
-  const mode: 'dark' | 'light' | 'claude' = requested === 'system' ? (media?.matches ? 'light' : 'dark') : requested
-
-  // data-theme 是 tokens.css 里浅色主题的开关；这里永远不会写出 'system'，
-  // 免得样式表去猜系统偏好、和 JS 的判断各说一套。
-  root.dataset.theme = mode
+  // 具体主题 id 与明暗类别都从契约主题表解析：system 只在 system light / dark 之间翻，
+  // 其他主题保留自己的 id（给 tokens.css 的 [data-theme='…'] 用）。
+  const prefersLight = media?.matches === true
+  root.dataset.theme = resolveThemeId(requested, prefersLight)
+  // 明暗类别给只关心深浅的消费者（代码高亮、原生弹层、mermaid 等）：新增浅/深主题时它们
+  // 不必逐个枚举主题名，读到 data-theme-kind 自动跟随。永远不会写出 'system'。
+  root.dataset.themeKind = resolveThemeKind(requested, prefersLight)
   root.dataset.density = appearance.density
   // 动效开关落到根节点：CSS 用 :root[data-motion='reduced'] 关过渡，JS 特效读它；
   // 系统 prefers-reduced-motion 由样式表和消费方再叠一层硬降级。
@@ -293,8 +288,11 @@ export function loadCachedAppearance(): Appearance {
  */
 function bootTheme(): ThemeMode | null {
   if (typeof window === 'undefined') return null
-  const match = /[?&]theme=(dark|light|claude)/.exec(window.location.search)
-  return match === null ? null : (match[1] as ThemeMode)
+  const match = /[?&]theme=([^&]+)/.exec(window.location.search)
+  if (match === null) return null
+  const raw = decodeURIComponent(match[1] ?? '')
+  // 认不出的值不覆盖本地镜像；白名单来自 contract/theme.ts，新增主题自动生效。
+  return isThemeMode(raw) ? raw : null
 }
 
 /**

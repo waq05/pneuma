@@ -27,6 +27,7 @@ import type {
   SlotMatchedOf as SlotMatchedOfMap,
   SlotOwnerOf as SlotOwnerOfMap,
   SlotRegistry,
+  ThemeMode,
   UiHostInfo,
   UiPluginApi as CoreUiPluginApi,
   UiPluginModule,
@@ -245,7 +246,7 @@ export function hostStatus(snapshot: HostSnapshot | null): HostStatusView | null
  * 再 `setUiPrefs(patch)` 落盘；写失败就再 `requestAppearance(原值)` 回滚。
  */
 export type AppearancePatch = {
-  themeMode?: 'dark' | 'light' | 'claude' | 'system'
+  themeMode?: ThemeMode
   /**
    * 字号缩放倍数。
    *
@@ -465,6 +466,26 @@ export {
   textSizePxFromLegacy,
 } from '@dsc/ui-core'
 export { DEFAULT_MOTION_PREFS, normalizeMotionPrefs } from '@dsc/ui-core'
+/**
+ * 主题注册表与纯函数（设置页列主题选项、壳归一化与首帧校验共用契约里那一份）。
+ * 加一套主题只改 `contract/theme.ts` 与 `tokens.css`，这里不再列白名单。
+ */
+export {
+  DEFAULT_THEME_MODE,
+  SYSTEM_DARK_THEME,
+  SYSTEM_LIGHT_THEME,
+  THEME_DEFINITIONS,
+  THEME_IDS,
+  THEME_MODES,
+  isThemeId,
+  isThemeMode,
+  normalizeThemeMode,
+  resolveThemeId,
+  resolveThemeKind,
+  themeDefinitionOf,
+  themeKindOf,
+} from '@dsc/ui-core'
+export type { ThemeBootPaint, ThemeDefinition, ThemeId, ThemeKind } from '@dsc/ui-core'
 /**
  * 模型能力枚举与中文标签（设置 → 模型页的思考档位 / 档位字段 / 输入模态三组勾选读它）：
  * 与宿主发请求时用的 `core/model-caps.ts` 是**同一份文件**（见 src/packages/ui-core/index.ts 的说明），

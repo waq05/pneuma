@@ -41,8 +41,8 @@ interface SvgResult {
   failed: boolean
 }
 
-/** mermaid 的主题名（壳的三档外观映射到 mermaid 的两套配色）。 */
-type Theme = 'light' | 'dark' | 'claude'
+/** mermaid 的主题名（壳的明暗类别映射到 mermaid 的两套配色）。 */
+type Theme = 'light' | 'dark'
 
 type MermaidApi = (typeof import('mermaid'))['default']
 
@@ -53,10 +53,14 @@ let renderSeq = 0
 /** 串行队列：mermaid 的 render 内部共用一个解析器，并发画多张会互相踩。 */
 let queue: Promise<unknown> = Promise.resolve()
 
-/** 读壳当前的显示主题（没写属性时按浅色）。 */
+/**
+ * 读壳当前的明暗类别（没写属性时按浅色）。
+ *
+ * 只看 `data-theme-kind`（appearance.ts / theme.js 写的解析结果），不枚举具体主题名：
+ * 新增浅色或深色主题时 mermaid 自动跟随。
+ */
 function themeOf(): Theme {
-  const value = document.documentElement.dataset['theme']
-  return value === 'dark' ? 'dark' : value === 'claude' ? 'claude' : 'light'
+  return document.documentElement.dataset['themeKind'] === 'dark' ? 'dark' : 'light'
 }
 
 /** 缓存键：源码 + 主题（主题变了要重画，所以它也是键的一部分）。 */

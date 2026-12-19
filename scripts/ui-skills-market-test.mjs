@@ -683,6 +683,10 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 会话状态点（2026-12-06）：SessionRunState 加 `'error'`（后台那一轮以失败收尾）。
   // 纯加法：不认识的消费方读不到映射就当没有状态点（侧栏退回图钉），已有三态一个没动。
   'src/contract/snapshot.ts',
+  // 主题框架（2026-12-19）：新建 `contract/theme.ts` 集中主题注册表与归一化纯函数，
+  // ThemeMode 从 session.ts 迁到 theme.ts 并由 contract.ts 转出（导出面不变）。
+  'src/contract/theme.ts',
+  'src/contract/theme.spec.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)

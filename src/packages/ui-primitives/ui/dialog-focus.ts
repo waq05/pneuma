@@ -27,13 +27,17 @@ const FOCUSABLE =
 /**
  * 给一个弹层接上焦点管理。
  *
- * @param active   弹层是否开着（false 时什么都不做，也不还原焦点）
- * @param onClose  Esc 时调它；不传就只做焦点循环（例如只读浮层）
+ * @param active    弹层是否开着（false 时什么都不做，也不还原焦点）
+ * @param onClose   Esc 时调它；不传就只做焦点循环（例如只读浮层）
+ * @param restoreFocus 关闭时是否把焦点还给打开前的元素（默认 true）。
+ *   嵌套搜索弹窗传 false：由外层负责把焦点交给搜索入口或定位到的设置行，
+ *   否则内层 cleanup 会把外层刚设的焦点又抢回搜索按钮。
  * @returns `ref` 挂到弹层根元素上
  */
 export function useDialogFocus(
   active: boolean,
   onClose?: () => void,
+  restoreFocus = true,
 ): { ref: RefObject<HTMLDivElement | null> } {
   const ref = useRef<HTMLDivElement | null>(null)
   // 回调走 ref：调用方几乎都传内联箭头，直接进依赖会让 effect 每次渲染重跑——
@@ -90,9 +94,9 @@ export function useDialogFocus(
     dialog.addEventListener('keydown', onKeyDown)
     return () => {
       dialog.removeEventListener('keydown', onKeyDown)
-      if (last !== null && last.isConnected) last.focus({ preventScroll: true })
+      if (restoreFocus && last !== null && last.isConnected) last.focus({ preventScroll: true })
     }
-  }, [active])
+  }, [active, restoreFocus])
 
   return { ref }
 }

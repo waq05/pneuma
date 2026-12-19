@@ -385,21 +385,42 @@ export function fallbackDecls(tokens) {
 
 /* ── 五、拼产物 ────────────────────────────────────────────────────────────────── */
 
-/** 三套主题要重放的状态（深色 / 浅色 / Claude 暖米白）。加主题档就在这里加一行。 */
-const THEMES = [
-  { attrs: { 'data-theme': 'dark', 'data-density': 'standard' }, systemLight: false },
-  { attrs: { 'data-theme': 'light', 'data-density': 'standard' }, systemLight: false },
-  { attrs: { 'data-theme': 'claude', 'data-density': 'standard' }, systemLight: false },
-]
+/**
+ * 从 tokens.css 里发现所有具体主题（`:root[data-theme='<id>']` 且带自定义属性的块）。
+ *
+ * 为什么不在这里手抄主题清单：新增主题只改契约主题表和 tokens.css 两处；这里自动
+ * 发现新块，就不会出现「tokens.css 加了主题、兜底生成器忘了它」的漂移。
+ */
+function discoverThemeIds(rules) {
+  const ids = []
+  for (const rule of rules) {
+    if (rule.media !== null || rule.decls.size === 0) continue
+    for (const part of rule.selector.split(',')) {
+      const match = /^:root\[data-theme=['"]([^'"]+)['"]\]$/.exec(part.trim())
+      if (match === null || match[1] === 'dark') continue
+      if (!ids.includes(match[1])) ids.push(match[1])
+    }
+  }
+  return ids
+}
 
 /**
  * 生成整份兜底 CSS。
  * @param {string} tokensCss - tokens.css 的原文
- * @returns {{ css: string, counts: number[] }}
+ * @returns {{ css: string, counts: number[], themeIds: string[] }}
  */
 export function buildFallbackCss(tokensCss) {
   const rules = parseRules(stripComments(tokensCss))
-  const themes = THEMES.map((state) => collectTokens(rules, state.attrs, state.systemLight))
+  const themeIds = discoverThemeIds(rules)
+  const states = [
+    { label: null, attrs: { 'data-theme': 'dark', 'data-density': 'standard' }, systemLight: false },
+    ...themeIds.map((id) => ({
+      label: id,
+      attrs: { 'data-theme': id, 'data-density': 'standard' },
+      systemLight: false,
+    })),
+  ]
+  const themes = states.map((state) => collectTokens(rules, state.attrs, state.systemLight))
   const header = `/*
  * 老内核的调色板兜底（**生成物，别手改**）。
  *
@@ -409,36 +430,30 @@ export function buildFallbackCss(tokensCss) {
  * （Chromium < 111，手机上的老 WebView 常见）靠这一块拿到整套底色/文字色/描边；
  * 认得的内核**整块不生效**，主题永远以 tokens.css 为唯一真源。
  *
+ * 主题块从 tokens.css 的 :root[data-theme='…'] 自动发现，加主题不必改本脚本。
  * 改了 tokens.css 就重跑一次：node ui-shell/scripts/build-color-fallback.mjs
  * 漂移由 \`scripts/ui-color-fallback-test.mjs\` 逐字节比对把关。
  */
 `
   const indent = (lines) => lines.map((line) => `    ${line}`)
-  const body = [
-    '@supports not (color: color-mix(in srgb, red, blue)) {',
-    '  :root {',
-    ...indent(fallbackDecls(themes[0])),
-    '  }',
-    '',
-    "  :root[data-theme='light'] {",
-    ...indent(fallbackDecls(themes[1])),
-    '  }',
-    '',
-    "  :root[data-theme='claude'] {",
-    ...indent(fallbackDecls(themes[2])),
-    '  }',
-    '}',
-    '',
-  ].join('\n')
-  return { css: `${header}\n${body}`, counts: themes.map((t) => fallbackDecls(t).length) }
+  const blocks = []
+  states.forEach((state, index) => {
+    if (index > 0) blocks.push('')
+    blocks.push(state.label === null ? '  :root {' : `  :root[data-theme='${state.label}'] {`)
+    blocks.push(...indent(fallbackDecls(themes[index])))
+    blocks.push('  }')
+  })
+  const body = ['@supports not (color: color-mix(in srgb, red, blue)) {', ...blocks, '}', ''].join('\n')
+  return { css: `${header}\n${body}`, counts: themes.map((t) => fallbackDecls(t).length), themeIds }
 }
 
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
 if (isMain) {
-  const { css, counts } = buildFallbackCss(readFileSync(TOKENS_PATH, 'utf8'))
+  const { css, counts, themeIds } = buildFallbackCss(readFileSync(TOKENS_PATH, 'utf8'))
   // 入库的文件跟仓库其它文本一样是 CRLF（见 docs：工作区是 CRLF，别用脚本把它整篇变 LF）。
   writeFileSync(OUT_PATH, css.replace(/\n/g, '\r\n'), 'utf8')
+  const labels = ['深色', ...themeIds]
   process.stdout.write(
-    `[color-fallback] 深色 ${String(counts[0])} 条 / 浅色 ${String(counts[1])} 条 / Claude ${String(counts[2])} 条 → ${OUT_PATH}\n`,
+    `[color-fallback] ${labels.map((label, index) => `${label} ${String(counts[index])} 条`).join(' / ')} → ${OUT_PATH}\n`,
   )
 }

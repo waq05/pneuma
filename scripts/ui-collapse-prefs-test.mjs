@@ -206,7 +206,8 @@ console.log('\n[6] 源码钉：契约 / 归一 / 设置页 / 词典')
   check('壳的归一化接住 foldedReplies', /foldedReplies: normalizeFoldedReplies\(prefs\?\.foldedReplies\)/.test(appearance))
   check('壳的默认外观也带这两项', /collapseTiming: 'completion'/.test(appearance) && /foldedReplies: 'final'/.test(appearance))
 
-  const settingsUi = read('src/packages/ui-settings/ui/ui.tsx')
+  // 外观与交互行已从「通用」页拆到虚拟页「交互与通知」（appearance.tsx）。
+  const settingsUi = read('src/packages/ui-settings/ui/appearance.tsx')
   check('设置页有折叠时机下拉', /settings\.ui\.collapseTiming\.label/.test(settingsUi))
   check('设置页有收起后回复下拉', /settings\.ui\.foldedReplies\.label/.test(settingsUi))
   check(
