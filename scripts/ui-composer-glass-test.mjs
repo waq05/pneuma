@@ -92,7 +92,7 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
   }
   check('浅色外层玻璃 74% 白', light.includes('--dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);'))
   check('Claude 内层玻璃 78% 暖米白', claude.includes('--dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);'))
-  check('三主题玻璃边缘各有一档', light.includes('--dsc-glass-edge: color-mix(in srgb, #17171a 8%, transparent);') && claude.includes('--dsc-glass-edge: color-mix(in srgb, #141413 9%, transparent);') && dark.includes('--dsc-glass-edge: color-mix(in srgb, #fff 10%, transparent);'))
+  check('三主题玻璃边缘各有一档（浅色/Claude 11%、深色 12%）', light.includes('--dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);') && claude.includes('--dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);') && dark.includes('--dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);'))
 }
 
 // ── [2] 浮动定位与正文避让 ─────────────────────────────────────────────────────
@@ -199,8 +199,17 @@ console.log('[6] 浮层菜单玻璃与文字渲染')
   check('浮层玻璃规则没有硬编码色值', popover !== '' && !hasLiteralColor(popover))
 }
 
-// ── [7] 负向自证 ──────────────────────────────────────────────────────────────
-console.log('[7] 负向自证（判据不空转）')
+// ── [7] 对照 ZCode / Codex 的细节补强 ────────────────────────────────────────
+console.log('[7] 对照 ZCode / Codex 的细节补强')
+{
+  const title = ruleBody(styles, '.topbar .title')
+  check('顶栏标题用 16px 标题令牌（与 Codex 同档）', title.includes('font-size: var(--dsc-fs-title);'))
+  const bubble = ruleBody(styles, '.entry-user')
+  check('用户气泡用大圆角（--dsc-r-card，右上小尾角）', bubble.includes('border-radius: var(--dsc-r-card) var(--dsc-r-block) var(--dsc-r-card) var(--dsc-r-card);'))
+}
+
+// ── [8] 负向自证 ──────────────────────────────────────────────────────────────
+console.log('[8] 负向自证（判据不空转）')
 {
   const fakeShell = '.composer-shell {\n  backdrop-filter: blur(20px);\n}\n'
   check('壳上直接挂 backdrop-filter 会被抓到', /backdrop-filter/.test(ruleBody(fakeShell, '.composer-shell')))

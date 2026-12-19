@@ -7751,6 +7751,19 @@ a.user-file-card:hover {
  * 独立一档（20px）比输入框外壳略轻，浮层里的小字不被过度糊掉。
  * 文字渲染：关闭字重合成（缺字重时不再假装粗体）并交还浏览器的自动渲染策略；
  * 字体栈保持系统栈（见 tokens.css），不引入打包字体。 */
+/* ══════════ 对照 ZCode / Codex 的细节补强（2026-12） ══════════
+ * - 顶栏标题与 Codex（16px）同一档；ZCode 约 15px，取标题令牌后长标题仍省略；
+ * - 用户气泡改大圆角（14px，右上留 7px 小尾角）：两个参考的右侧气泡都明显更圆；
+ * - 玻璃边缘已在 tokens.css 提亮（浅色/Claude 11%、深色 12%），让白底上的卡片
+ *   像 Codex 的输入卡一样有清楚的细边。 */
+.topbar .title {
+  font-size: var(--dsc-fs-title);
+}
+
+.entry-user {
+  border-radius: var(--dsc-r-card) var(--dsc-r-block) var(--dsc-r-card) var(--dsc-r-card);
+}
+
 body {
   font-synthesis-weight: none;
   text-rendering: auto;

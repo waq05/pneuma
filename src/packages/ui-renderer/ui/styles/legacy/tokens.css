@@ -363,8 +363,8 @@
   --dsc-glass-saturate: 1.6;
   --dsc-glass-outer: color-mix(in srgb, #2c2c2e 72%, transparent);
   --dsc-glass-inner: color-mix(in srgb, #232324 68%, transparent);
-  --dsc-glass-edge: color-mix(in srgb, #fff 10%, transparent);
-  --dsc-glass-edge-hi: color-mix(in srgb, #fff 26%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
   --dsc-glass-shadow: 0 16px 40px rgb(0 0 0 / 45%), 0 2px 8px rgb(0 0 0 / 30%);
@@ -459,7 +459,7 @@
   /* 浅色玻璃：白底上的透光壳，边缘用墨色细线收住，高光用白色提亮。 */
   --dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);
   --dsc-glass-inner: color-mix(in srgb, #fff 82%, transparent);
-  --dsc-glass-edge: color-mix(in srgb, #17171a 8%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 45%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
@@ -567,7 +567,7 @@
   /* Claude 玻璃：外层白、内层暖米白（Ivory #faf9f5），边缘用 Slate 细线。 */
   --dsc-glass-outer: color-mix(in srgb, #fff 72%, transparent);
   --dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);
-  --dsc-glass-edge: color-mix(in srgb, #141413 9%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 50%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
