@@ -131,7 +131,7 @@ hermes 的 `DESIGN.md` 开头有七条，逐条换成 dsc 的说法：
 | --- | --- | --- |
 | 阴影 | `--dsc-shadow-xs` `-sm` `-md` `-float` `-composer` | `xs` 贴地、`md` 菜单与下拉、`float` 弹层与对话框、`composer` 输入区 |
 | 层级 | `--dsc-z-dock` 20 / `-handle` 24 / `-menu` 40 / `-backdrop` 120 / `-modal` 130 / `-modal-popover` 140 / `-toast` 200 / `-tip` 210 / `-picker` 220 / `-crash` 1500 | 选一档，**不许写 `z-index: 9999`**。正文右上角的胶囊取 `-menu` − 1（39）：它要盖正文，但永远让位给菜单 |
-| 动效 | `--dsc-dur` 100ms / `--dsc-dur-slow` 180ms / `--dsc-ease` `cubic-bezier(0.4, 0, 0.2, 1)` | 过渡只写 `var(--dsc-dur) var(--dsc-ease)`。缓动先加速后减速，收尾不硬停 |
+| 动效 | `--dsc-dur-fast` 120ms / `--dsc-dur` 140ms / `--dsc-dur-slow` 200ms / `--dsc-dur-enter` 260ms / `--dsc-dur-exit` 180ms / `--dsc-ease` `cubic-bezier(0.16, 1, 0.3, 1)` / `--dsc-ease-standard` / `--dsc-ease-enter` | 真源统一在 `legacy/tokens.css`（`styles.css` 不再重复覆盖）；常规过渡用 `var(--dsc-dur) var(--dsc-ease)`，底部停靠卡进出用 enter/exit 两档 |
 | 提示 | `--dsc-tip-delay` 200ms / `--dsc-tip-warm` 300ms | 令牌还在，但没有消费方：本壳没有自绘提示层，见 §7 |
 
 **故意保留的颜色字面量只有两类**：界面自己的 6 处（品牌渐变 logo 和它上面的白字、彩底上的白色图标、
@@ -180,9 +180,11 @@ VS Code 蓝、复制蓝灰）。后一类跟主题明暗无关，换成 `--dsc-*
 
 ## 4. 布局与几何
 
-- 三栏：56px 图标窄栏 → 可拖宽的侧栏（默认 237px）→ 正文列。侧栏和正文列两侧都能拖
+- 三栏：56px 图标窄栏 → 可拖宽的侧栏（默认 264px，拖拽下限仍 200px）→ 正文列。侧栏和正文列两侧都能拖
   （`src/packages/ui-primitives/ui/thread-resizer.tsx`，拖出来的宽度写成根元素上的 CSS 变量，
   同时镜像进 `settings.json` 的 `ui.panelWidths`，换端口/换工作目录回来还是这个宽度）。
+- **独立面板（布局 B，2026-12）**：桌面窗口里主区与右侧 dock 各自成框（`--dsc-panel-gap: 4px`、`--dsc-panel-radius: 12px`，细边框 + 轻阴影），外沿与 gap 露出侧栏底色；`.workspace-panels` 包住 `.main[data-workspace-frame='conversation']` 与 `.dock-frame`。窄屏（≤860px）退回无框通栏。状态胶囊从顶栏页签行移到输入框上方（`[data-composer-status-host]`），展开浮层不推挤消息列。
+- 动效开关：`ui.motion = { animations, starfield }`（`appearance.ts` 写到根节点 `data-motion` / `data-starfield`）；系统 `prefers-reduced-motion` 与总开关都会让动效瞬时到位。宠物本轮不做。
 - 页面左右留白用 `--dsc-page-inset`，内容最大宽度 `--dsc-page-max`；正文段落宽度 `--dsc-thread-max`（96ch，没拖过时的默认值）。
 - 列表行之间**默认不加分隔线**，用间距分开；确实需要时用一条 `--dsc-stroke-3` 发丝线。
 - 顶栏高度和原生控件条联动，见 §10。
@@ -385,11 +387,11 @@ VS Code 蓝、复制蓝灰）。后一类跟主题明暗无关，换成 `--dsc-*
 
 ## 8. 动效与直接操作
 
-- 过渡用 `var(--dsc-dur) var(--dsc-ease)`（100ms）或 `--dsc-dur-slow`（180ms）。**不许写 `transition: all`**，
-  也不许在热交互上做布局动画。
-- 动效跟着状态走，**绝不延迟状态**：选中、按下、拖拽目标当帧就位。
-- `base.css` 已经处理了两件事：`prefers-reduced-motion` 时一律瞬时到位；
-  `prefers-reduced-transparency` 时撤掉所有 `backdrop-filter`（模糊层每帧重采样，贵）。
+- 过渡用 `var(--dsc-dur) var(--dsc-ease)`（140ms）或 `--dsc-dur-slow`（200ms）；底部停靠卡进/退场用 `--dsc-dur-enter` / `--dsc-dur-exit`。**不许写 `transition: all`**，也不许在热交互上做布局动画。
+- 动效跟着状态走，**绝不延迟状态**：选中、按下、拖拽目标当帧就位。工具栏读数切换走 200ms 纵向滚动（`.dsc-roll-text`），状态读数更新走 160ms 逐字翻牌（`FlipMetric`），流式正文只对新后缀做 300ms opacity 显现（`.md-stream-new`，不碰行高）。
+- 面板开合 200ms；期间给 `.app` 加 `.panel-animating` 锁正文列宽，拖动/缩放不锁。侧栏宽度动画只在展开态生效。
+- 特色特效：空态品牌点阵（`BrandIntro`，一次约 3.5s、播完即停）+ 输入区星光（`Starfield`，120ms 拍、15s 后 1s 淡出）；`max` 档切换触发一次性 effort 点火（Wave/Ribbon/Pulse，约 1s）。以上都受 `data-motion` 与系统 `prefers-reduced-motion` 管。
+- `base.css` 已经处理了两件事：`prefers-reduced-motion` 时一律瞬时到位；`styles.css` 的 `:root[data-motion='reduced']` 对应用内总开关。`prefers-reduced-transparency` 时撤掉所有 `backdrop-filter`（模糊层每帧重采样，贵）。
 - 直接操作先画界面、后落盘，失败可见地回滚（原则 7）。
 - 隐藏不等于卸载：贵的界面保持挂载，用 `hidden` / `inert` 控制可见性。
 
