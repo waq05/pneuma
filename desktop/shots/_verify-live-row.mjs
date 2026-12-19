@@ -15,11 +15,12 @@ process.on('unhandledRejection', () => {})
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const root = 'D:/dsc'
 const shots = join(root, 'desktop/shots')
-const home = join(shots, '_verify-live-home')
+const home = join(tmpdir(), 'dsc-live-row-home')
 const dsc = join(home, '.dsc')
 const userData = join(home, 'electron-userdata')
 const fakePort = 18982
