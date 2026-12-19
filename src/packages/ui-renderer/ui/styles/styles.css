@@ -7312,9 +7312,19 @@ a.user-file-card:hover {
   animation: dsc-tab-in 200ms var(--dsc-ease-standard) both;
 }
 
-.chat-wrap > .chat,
-.trace-page > .chat {
-  animation: dsc-tab-in 200ms var(--dsc-ease-standard) both;
+/* 对话 / 轨迹页签入场：动画挂在定位壳 `.chat-wrap` / `.trace-page` 上，**不挂在滚动容器
+   `.chat` 上**。
+   为什么（2026-12-20 报障「回到底部按钮卡住」）：入场动画的 `translate` 会建立包含块，
+   而且 `both` 填满模式让动画结束后 computed `translate` 仍停在 `0px`（不是 `none`）——
+   写在 `.chat` 上时，`.chat` 就成了 `position: absolute` 后代的包含块：`.chat-to-bottom`
+   的 `bottom: 12px` 改成相对滚动内容的 padding box，不再钉在聊天区右下角，而是跟着内容
+   一起滚走（滚远一点胶囊直接滚出屏幕，点不到）。定位壳本身就是胶囊与刻度条的包含块
+   （`position: relative`），挂在这儿视觉不变，也不把滚动容器变成包含块。
+   入场动画不写 `both`：终值（opacity 1 / translate none）就是元素常态，留 fill 只会让
+   translate 常驻并把定位壳永久变成层叠上下文。 */
+.chat-wrap,
+.trace-page {
+  animation: dsc-tab-in 200ms var(--dsc-ease-standard);
 }
 
 /* 分支创建弹框 / 手机配对弹窗也有入场，不再从虚空中瞬现。 */
