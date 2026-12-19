@@ -222,6 +222,9 @@
   --dsc-r-card: 10px;
   /* 输入容器是全局唯一放宽的一档：比卡片圆，但远不到胶囊。 */
   --dsc-r-composer: 8px;
+  /* 输入区外层玻璃壳与内层输入卡（styles.css 的 .composer-shell 段）。 */
+  --dsc-r-composer-shell: 22px;
+  --dsc-r-composer-inner: 16px;
   --dsc-r-pill: 999px;
 
   /* ── 字号阶梯（可被 --dsc-font-scale 整体缩放）── */

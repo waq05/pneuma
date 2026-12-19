@@ -1367,9 +1367,11 @@ function ComposerBox(): ReactNode {
   if (cwdMissing) {
     return (
       <div className="composer-stack" style={{ marginTop: 10 }}>
-        <div className="composer composer-readonly" role="note" data-composer-cwd-missing="">
-          <span className="composer-readonly-title">{t('cwdMissing.title')}</span>
-          <span className="composer-readonly-body">{t('cwdMissing.body', { path: draftCwd })}</span>
+        <div className="composer-shell">
+          <div className="composer composer-readonly" role="note" data-composer-cwd-missing="">
+            <span className="composer-readonly-title">{t('cwdMissing.title')}</span>
+            <span className="composer-readonly-body">{t('cwdMissing.body', { path: draftCwd })}</span>
+          </div>
         </div>
       </div>
     )
@@ -1381,9 +1383,11 @@ function ComposerBox(): ReactNode {
   if (!acceptsInput) {
     return (
       <div className="composer-stack" style={{ marginTop: 10 }}>
-        <div className="composer composer-readonly" role="note" data-composer-readonly="">
-          <span className="composer-readonly-title">{t('readonly.title')}</span>
-          <span className="composer-readonly-body">{t('readonly.body')}</span>
+        <div className="composer-shell">
+          <div className="composer composer-readonly" role="note" data-composer-readonly="">
+            <span className="composer-readonly-title">{t('readonly.title')}</span>
+            <span className="composer-readonly-body">{t('readonly.body')}</span>
+          </div>
         </div>
       </div>
     )
@@ -1399,69 +1403,74 @@ function ComposerBox(): ReactNode {
       {/* 正在创建工作树：这一块是创建期间唯一的数据源（会话那时还不存在）。
           git 的输出实时滚在下面那一行，用户看得见它在动，而不是点完发送没反应。 */}
       {creating === null ? null : (
-        <div className="composer composer-readonly" role="status" data-worktree-creating="">
-          <span className="composer-readonly-title">{t('worktree.creating')}</span>
-          <span className="composer-readonly-body">
-            {lastOutputLine(creating.output) || t('worktree.preparing')}
-          </span>
+        <div className="composer-shell">
+          <div className="composer composer-readonly" role="status" data-worktree-creating="">
+            <span className="composer-readonly-title">{t('worktree.creating')}</span>
+            <span className="composer-readonly-body">
+              {lastOutputLine(creating.output) || t('worktree.preparing')}
+            </span>
+          </div>
         </div>
       )}
-      {/* 分支控制（输入框上方那一行）：读数 / 开关 / 写口都在 branch-menu.tsx。 */}
-      <BranchMenu
-        open={branchOpen}
-        onOpenChange={(open) => {
-          setBranchOpen(open)
-          if (!open) return
-          // 浮层互斥：开这一张就把输入区里别的收掉（旧界面同款）。
-          setPermOpen(false)
-          controls.close()
-        }}
-        git={git}
-        channel={channel}
-        onFault={setFault}
-        // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
-        // 只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择。
-        // 仓库里一个提交都没有时照画但置灰：那颗钮要的是 HEAD，这种仓库没有可检出的起点。
-        trailing={
-          worktreeVisible ? (
-            <button
-              type="button"
-              className={`worktree-check${worktreeOn ? ' on' : ''}${worktreeBlocked ? ' blocked' : ''}`}
-              aria-pressed={worktreeOn}
-              aria-label={t('worktree.aria')}
-              data-tip={worktreeBlocked ? t('worktree.noHead') : t('worktree.tip')}
-              disabled={worktreeBlocked}
-              onClick={() => {
-                setWorktreeOn((on) => !on)
-                setBranchOpen(false)
-              }}
-            >
-              <span className="worktree-check-name">worktree</span>
-              <span className="worktree-check-box" aria-hidden="true">
-                {worktreeOn ? <IconCheck size={10} /> : null}
-              </span>
-            </button>
-          ) : null
-        }
-      />
-
-      {/* 录音条（输入框上方那一行）：左边取消、中间波形、右边停止。
-          位置与形状对着 DSH 的 `conversation.input.activity` 那条 captureRow。 */}
-      {voiceState === 'idle' ? null : (
-        <VoiceBar
-          phase={voiceState}
-          subscribeLevel={subscribeVoiceLevel}
-          onCancel={cancelVoice}
-          onStop={() => {
-            void stopVoice()
+      {/* 输入外壳：分支行、录音条与输入框本体同住一张外层玻璃卡片，顺序与层级由
+          `.composer-shell` 统一管；提示与故障行留在壳外，贴在外层下面。 */}
+      <div className="composer-shell">
+        {/* 分支控制（输入框上方那一行）：读数 / 开关 / 写口都在 branch-menu.tsx。 */}
+        <BranchMenu
+          open={branchOpen}
+          onOpenChange={(open) => {
+            setBranchOpen(open)
+            if (!open) return
+            // 浮层互斥：开这一张就把输入区里别的收掉（旧界面同款）。
+            setPermOpen(false)
+            controls.close()
           }}
+          git={git}
+          channel={channel}
+          onFault={setFault}
+          // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
+          // 只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择。
+          // 仓库里一个提交都没有时照画但置灰：那颗钮要的是 HEAD，这种仓库没有可检出的起点。
+          trailing={
+            worktreeVisible ? (
+              <button
+                type="button"
+                className={`worktree-check${worktreeOn ? ' on' : ''}${worktreeBlocked ? ' blocked' : ''}`}
+                aria-pressed={worktreeOn}
+                aria-label={t('worktree.aria')}
+                data-tip={worktreeBlocked ? t('worktree.noHead') : t('worktree.tip')}
+                disabled={worktreeBlocked}
+                onClick={() => {
+                  setWorktreeOn((on) => !on)
+                  setBranchOpen(false)
+                }}
+              >
+                <span className="worktree-check-name">worktree</span>
+                <span className="worktree-check-box" aria-hidden="true">
+                  {worktreeOn ? <IconCheck size={10} /> : null}
+                </span>
+              </button>
+            ) : null
+          }
         />
-      )}
 
-      {/* 输入框本体：这一层的描边 + 圆角说的才是「这里可以打字」。贴图 / 拖文件那三个
-          事件挂在它上面（不在外层那一列上）：命中面就是看得见的那个框。 */}
-      <div
-        className="composer"
+        {/* 录音条（输入框上方那一行）：左边取消、中间波形、右边停止。
+            位置与形状对着 DSH 的 `conversation.input.activity` 那条 captureRow。 */}
+        {voiceState === 'idle' ? null : (
+          <VoiceBar
+            phase={voiceState}
+            subscribeLevel={subscribeVoiceLevel}
+            onCancel={cancelVoice}
+            onStop={() => {
+              void stopVoice()
+            }}
+          />
+        )}
+
+        {/* 输入框本体：这一层的描边 + 圆角说的才是「这里可以打字」。贴图 / 拖文件那三个
+            事件挂在它上面（不在外层那一列上）：命中面就是看得见的那个框。 */}
+        <div
+          className="composer"
         // 点框内那圈内边距、或输入区与底栏之间的缝，也算「点输入框」：文字区上面那条
         // 10px 内边距原来点了什么都不发生，手指会再往旁边那颗钮上摸一次——手机上这就是
         // 误触的来源（2026-10-15 报障）。命中按钮与浮层时不动：它们自己管自己，
@@ -1833,6 +1842,7 @@ function ComposerBox(): ReactNode {
             ) : null}
           </div>
         </div>
+      </div>
       </div>
 
       {inputHint === null ? null : <div className="shell-composer-hint">{inputHint}</div>}

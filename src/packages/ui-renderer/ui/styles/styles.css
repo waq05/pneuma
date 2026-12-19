@@ -2964,38 +2964,81 @@
   min-width: 0;
 }
 
-.composer-git {
+/* 外层壳：分支行与输入框同住一张卡，输入框不再是唯一的长方形轮廓。
+   不设 overflow: hidden——分支菜单、命令/提及面板都要能往上翻出壳外。 */
+.composer-shell {
   display: flex;
-  align-items: center;
-  /* 行搬到框外之后，这里要的是「与下面那个框的间隔」（往下留 6px），
-     不再是原来框内的上内距。左边不缩进：钮的左缘与输入框左缘同一条起跑线。 */
-  padding: 0 0 6px;
-  /* 这一行现在不止一颗钮（分支 + 工作树开关），两颗粒之间要留缝。 */
-  gap: 8px;
+  flex-direction: column;
+  min-width: 0;
+  position: relative;
+  border-radius: var(--dsc-r-composer-shell);
 }
 
-/* 工作树开关：与分支钮同排的「文字 + 右侧小方框」。
-   文字固定写 worktree、不随状态变（状态只由方框表达），这样点下去时行宽不跳。 */
-.worktree-check {
-  display: flex;
+/* 输入框本体嵌在壳里：四周内缩 6px，圆角比外壳小一档，成为第二层卡片。 */
+.composer-shell > .composer {
+  border-radius: var(--dsc-r-composer-inner);
+  margin: 0 6px 6px;
+}
+
+.composer-shell > .composer:first-child {
+  margin-top: 6px;
+}
+
+.composer-git {
   align-items: center;
+  display: flex;
   gap: 6px;
-  padding: 2px 8px 2px 10px;
-  border: 1px solid var(--dsc-stroke-3);
-  border-radius: 999px;
+  min-height: 36px;
+  padding: 8px 10px 6px;
+}
+
+/* 分支钮与工作树开关：壳内的无边框控件（ghost）。
+   hover / 展开只给一层淡淡的填充与文字提亮，不再用描边把它们读成一颗粒子。 */
+.model-btn.git-btn,
+.worktree-check,
+.worktree-check.on {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  display: flex;
+  min-height: 28px;
+  padding: 0 8px;
+}
+
+.model-btn.git-btn {
+  max-width: 220px;
+}
+
+.worktree-check {
   color: var(--dsc-text-tertiary);
   font-size: var(--dsc-fs-tool);
+  gap: 6px;
   line-height: 1.6;
+  margin-left: auto;
 }
 
+.model-btn.git-btn:hover,
+.model-btn.git-btn.open,
 .worktree-check:hover {
-  border-color: var(--dsc-stroke-2);
+  background: var(--dsc-control-hover-bg);
   color: var(--dsc-text-primary);
+}
+
+.model-btn.git-btn:focus-visible,
+.worktree-check:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
 }
 
 .worktree-check.on {
-  border-color: color-mix(in srgb, var(--dsc-accent) 55%, transparent);
   color: var(--dsc-text-primary);
+}
+
+.worktree-check.blocked:hover,
+.worktree-check:disabled:hover {
+  background: transparent;
+  color: var(--dsc-text-tertiary);
 }
 
 /* 仓库里一个提交都没有：钮照画（藏起来会被读成「功能没了」），但明确点不动。
@@ -3030,18 +3073,6 @@
   border-color: var(--dsc-accent);
   background: color-mix(in srgb, var(--dsc-accent) 16%, transparent);
   color: var(--dsc-accent);
-}
-
-.model-btn.git-btn {
-  /* 描边把这一颗读成「一颗钮」：输入框也是同样的描边色，但它是整块方底 + 圆角 8px，
-     这一颗是透明底的小胶囊，加上它在框外单独一行，两者一眼分得开。 */
-  border: 1px solid var(--dsc-stroke-3);
-  max-width: 220px;
-}
-
-.model-btn.git-btn:hover,
-.model-btn.git-btn.open {
-  border-color: var(--dsc-stroke-2);
 }
 
 .model-btn .git-branch-name {
@@ -7495,4 +7526,67 @@ a.user-file-card:hover {
   width: 12px;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* ══════════ 视觉收敛：顶栏去边框控件（ghost） ══════════
+ * 顶栏的模式按钮与右上角文件夹组不再画方框：静息只有图标/文字，hover 与展开给
+ * 一层淡淡的填充，键盘焦点画内嵌强调环。去掉边框后它们与标题、页签读起来是同一排，
+ * 不再像两枚贴上去的标签。 */
+.preset-chip {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--dsc-text-secondary);
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+}
+
+.preset-chip:hover,
+.preset-chip.open {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.preset-chip:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
+}
+
+.ws-open {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  gap: 0;
+  height: 26px;
+}
+
+.ws-open-main,
+.ws-open-caret {
+  border-radius: 6px;
+  transition:
+    background var(--dsc-dur) var(--dsc-ease),
+    color var(--dsc-dur) var(--dsc-ease);
+}
+
+.ws-open-main {
+  width: 26px;
+}
+
+.ws-open-caret {
+  border-left: 0;
+  width: 18px;
+}
+
+.ws-open-main:hover,
+.ws-open-caret:hover,
+.ws-open-caret.on {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.ws-open-main:focus-visible,
+.ws-open-caret:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
 }
