@@ -1123,10 +1123,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 4px 6px;
-  border: 1px solid var(--dsc-stroke-4);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--dsc-bg-card) 60%, transparent);
+  padding: 2px 0;
 }
 
 .sidebar-user-trigger {
@@ -1198,7 +1195,7 @@
   margin-left: auto;
 }
 
-/* 右侧快捷图标键（实时看屏 / Super Agent）：方形圆角 + 细描边，选中或运行中走强调色。 */
+/* 右侧快捷图标键（实时看屏 / Super Agent）：无边框，悬停 / 选中才出底色，运行中走强调色。 */
 .sidebar-user-action {
   position: relative;
   display: inline-flex;
@@ -1208,7 +1205,6 @@
   height: 30px;
   flex-shrink: 0;
   border-radius: 8px;
-  border: 1px solid var(--dsc-stroke-3);
   background: transparent;
   color: var(--dsc-text-secondary);
   cursor: pointer;
@@ -1222,19 +1218,16 @@
 
 .sidebar-user-action:hover {
   background: var(--dsc-row-hover-bg);
-  border-color: var(--dsc-stroke-2);
   color: var(--dsc-text-primary);
 }
 
 .sidebar-user-action.on {
   background: var(--dsc-row-active-bg);
-  border-color: color-mix(in srgb, var(--dsc-accent) 55%, var(--dsc-stroke-3));
   color: var(--dsc-text-primary);
 }
 
 .sidebar-user-action.live {
   color: var(--dsc-accent);
-  border-color: color-mix(in srgb, var(--dsc-accent) 60%, var(--dsc-stroke-3));
 }
 
 .sidebar-user-action-badge {
