@@ -1471,378 +1471,378 @@ function ComposerBox(): ReactNode {
             事件挂在它上面（不在外层那一列上）：命中面就是看得见的那个框。 */}
         <div
           className="composer"
-        // 点框内那圈内边距、或输入区与底栏之间的缝，也算「点输入框」：文字区上面那条
-        // 10px 内边距原来点了什么都不发生，手指会再往旁边那颗钮上摸一次——手机上这就是
-        // 误触的来源（2026-10-15 报障）。命中按钮与浮层时不动：它们自己管自己，
-        // 抢焦点会把刚点开的菜单收掉。文字区本身不用管（原生就聚焦）。
-        onClick={(event) => {
-          const target = event.target as HTMLElement | null
-          if (target !== null && target.closest('button, textarea, input, .model-pop, .pop-mask') !== null) return
-          area.current?.focus()
-        }}
-        onPaste={(event) => {
-          // 截图粘贴就是 `clipboardData.files` 里的一个 PNG；有多张也一并接。
-          const files = Array.from(event.clipboardData.files)
-          if (files.length === 0) return
-          // 有文件时不要再让浏览器把「文件名文本」插进输入框。
-          event.preventDefault()
-          addFiles(files)
-        }}
-        onDrop={(event) => {
-          const files = Array.from(event.dataTransfer.files)
-          setDragOver(false)
-          if (files.length === 0) return
-          event.preventDefault()
-          addFiles(files)
-        }}
-        onDragEnter={(event) => {
-          if (!event.dataTransfer.types.includes('Files')) return
-          event.preventDefault()
-          setDragOver(true)
-        }}
-        onDragOver={(event) => {
-          if (!event.dataTransfer.types.includes('Files')) return
-          event.preventDefault()
-          setDragOver(true)
-        }}
-        onDragLeave={(event) => {
-          // 从输入框移到它内部某个子节点不算离开（否则拖过文字区就会闪一下）。
-          const next = event.relatedTarget
-          if (next instanceof Node && event.currentTarget.contains(next)) return
-          setDragOver(false)
-        }}
-        data-drag={dragOver ? '1' : undefined}
-      >
-        {/* 空输入区的星光场（codex 星光特效）：只铺在输入框底色之上、内容之下；
-            有草稿/附件时淡出，15s 后自动淡出，受设置与 reduced-motion 管。 */}
-        <Starfield active={text === '' && attachments.length === 0 && !blocked && !sending} />
-        {/* 待发附件：贴在 textarea 上方、`/` 与 `@` 浮层下方的一条横向滚动卡片。
-            只写结构，尺寸 / 间距 / 圆角归壳的 `styles.css`（主控统一写）。 */}
-        {attachments.length === 0 ? null : (
-          <div className="composer-attachments" aria-label={t('attach.pending.aria')}>
-            {attachments.map((item) => (
-              <div
-                className="attach-item"
-                key={item.id}
-                data-kind={item.kind}
-                data-uploading={item.uploading !== null ? '1' : undefined}
-              >
-                {item.kind === 'file' ? (
-                  <div className="attach-file">
-                    <IconPackage size={14} />
-                    <span className="attach-name" title={item.name}>
-                      {item.name}
+          // 点框内那圈内边距、或输入区与底栏之间的缝，也算「点输入框」：文字区上面那条
+          // 10px 内边距原来点了什么都不发生，手指会再往旁边那颗钮上摸一次——手机上这就是
+          // 误触的来源（2026-10-15 报障）。命中按钮与浮层时不动：它们自己管自己，
+          // 抢焦点会把刚点开的菜单收掉。文字区本身不用管（原生就聚焦）。
+          onClick={(event) => {
+            const target = event.target as HTMLElement | null
+            if (target !== null && target.closest('button, textarea, input, .model-pop, .pop-mask') !== null) return
+            area.current?.focus()
+          }}
+          onPaste={(event) => {
+            // 截图粘贴就是 `clipboardData.files` 里的一个 PNG；有多张也一并接。
+            const files = Array.from(event.clipboardData.files)
+            if (files.length === 0) return
+            // 有文件时不要再让浏览器把「文件名文本」插进输入框。
+            event.preventDefault()
+            addFiles(files)
+          }}
+          onDrop={(event) => {
+            const files = Array.from(event.dataTransfer.files)
+            setDragOver(false)
+            if (files.length === 0) return
+            event.preventDefault()
+            addFiles(files)
+          }}
+          onDragEnter={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return
+            event.preventDefault()
+            setDragOver(true)
+          }}
+          onDragOver={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return
+            event.preventDefault()
+            setDragOver(true)
+          }}
+          onDragLeave={(event) => {
+            // 从输入框移到它内部某个子节点不算离开（否则拖过文字区就会闪一下）。
+            const next = event.relatedTarget
+            if (next instanceof Node && event.currentTarget.contains(next)) return
+            setDragOver(false)
+          }}
+          data-drag={dragOver ? '1' : undefined}
+        >
+          {/* 空输入区的星光场（codex 星光特效）：只铺在输入框底色之上、内容之下；
+              有草稿/附件时淡出，15s 后自动淡出，受设置与 reduced-motion 管。 */}
+          <Starfield active={text === '' && attachments.length === 0 && !blocked && !sending} />
+          {/* 待发附件：贴在 textarea 上方、`/` 与 `@` 浮层下方的一条横向滚动卡片。
+              只写结构，尺寸 / 间距 / 圆角归壳的 `styles.css`（主控统一写）。 */}
+          {attachments.length === 0 ? null : (
+            <div className="composer-attachments" aria-label={t('attach.pending.aria')}>
+              {attachments.map((item) => (
+                <div
+                  className="attach-item"
+                  key={item.id}
+                  data-kind={item.kind}
+                  data-uploading={item.uploading !== null ? '1' : undefined}
+                >
+                  {item.kind === 'file' ? (
+                    <div className="attach-file">
+                      <IconPackage size={14} />
+                      <span className="attach-name" title={item.name}>
+                        {item.name}
+                      </span>
+                      <span className="attach-bytes">{formatBytes(item.bytes)}</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="attach-thumb">
+                        {/* 图片做成按钮：整块缩略图都是点击面，点开走自己的浮层
+                            （贴图是 dataURL，`<a target="_blank">` 打不开）。视频这轮不预览。 */}
+                        {item.kind === 'image' ? (
+                          <button
+                            type="button"
+                            className="attach-zoom"
+                            data-tip={t('attach.zoom.tip')}
+                            aria-label={t('attach.preview.aria', { name: item.name })}
+                            onClick={() => {
+                              setZoom({ src: item.previewUrl, alt: item.name })
+                            }}
+                          >
+                            <img src={item.previewUrl} alt={item.name} />
+                          </button>
+                        ) : (
+                          <video
+                            muted
+                            playsInline
+                            preload="metadata"
+                            src={item.previewUrl}
+                            aria-label={item.name}
+                          />
+                        )}
+                      </div>
+                      <span className="attach-name" title={item.name}>
+                        {item.name}
+                      </span>
+                      <span className="attach-bytes">{formatBytes(item.bytes)}</span>
+                      {item.frames.length === 0 ? null : (
+                        <span className="attach-hint">{t('attach.frames', { count: item.frames.length })}</span>
+                      )}
+                    </>
+                  )}
+                  {item.uploading === null ? null : (
+                    <span className="attach-progress" aria-hidden="true">
+                      <span style={{ width: `${String(Math.round(item.uploading * 100))}%` }} />
                     </span>
-                    <span className="attach-bytes">{formatBytes(item.bytes)}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="attach-remove"
+                    aria-label={t('attach.remove.aria', { name: item.name })}
+                    title={t('attach.remove.aria', { name: item.name })}
+                    onClick={() => {
+                      removeAttachment(item.id)
+                    }}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <textarea
+            ref={area}
+            rows={1}
+            value={text}
+            placeholder={placeholder}
+            disabled={blocked}
+            aria-label={t('input.aria')}
+            onChange={(event) => {
+              onTextChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
+            }}
+            onKeyDown={onKeyDown}
+          />
+
+          {/* `/` 命令候选面板：与 @ 提及同一块位置（输入框上方），两者不会同时开。 */}
+          <Presence show={command.open}>
+            {(leaving) => (
+              <div className="slash-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('slash.aria')}>
+              {command.loading ? (
+                <div className="slash-item" data-loading="1">
+                  {t('slash.loading')}
+                </div>
+              ) : command.rows.length === 0 ? (
+                <div className="slash-item" data-empty="1">
+                  {t('slash.empty')}
+                </div>
+              ) : (
+                <>
+                  {/* 分组标题：壳的菜单只列命令这一类（dsh 那张菜单分「添加 / 指令 / 技能」，
+                      我们这边没有另外两类，标题照它留一个，行才不会被当成无主的一串）。 */}
+                  <div className="slash-section" role="presentation">
+                    {t('slash.section')}
                   </div>
-                ) : (
+                  {command.rows.map((row, index) => {
+                    const off = blockedNow(row, working)
+                    const Glyph = commandGlyph(row.name)
+                    return (
+                      <button
+                        type="button"
+                        key={row.name}
+                        role="option"
+                        aria-selected={index === command.at}
+                        className={`slash-item${index === command.at ? ' on' : ''}${off ? ' off' : ''}`}
+                        title={row.description}
+                        onMouseDown={(event) => {
+                          // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
+                          event.preventDefault()
+                          command.pick()
+                        }}
+                      >
+                        {/* 图标格固定 14px：没有图标的命令也占着，中文名才不会一行行错开。 */}
+                        <span className="slash-icon" aria-hidden="true">
+                          {Glyph === null ? null : <Glyph size={14} />}
+                        </span>
+                        <span className="slash-label">{row.label ?? `/${row.name}`}</span>
+                        {row.label === undefined ? null : <span className="slash-name">{row.name}</span>}
+                        {off ? <span className="slash-flag">{t('slash.blocked')}</span> : null}
+                        <span className="slash-desc">{row.description}</span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
+              <div className="slash-hint">{t('slash.hint')}</div>
+            </div>
+            )}
+          </Presence>
+
+          {/* @ 文件提及的候选面板：贴在输入框上方（textarea 是 relative 容器的兄弟）。 */}
+          <Presence show={mention.open}>
+            {(leaving) => (
+              <div className="mention-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('mention.aria')}>
+              {mention.loading ? (
+                <div className="mention-item" data-loading="1">
+                  {t('mention.loading')}
+                </div>
+              ) : mention.items.length === 0 ? (
+                <div className="mention-item" data-empty="1">
+                  {t('mention.empty')}
+                </div>
+              ) : (
+                mention.items.map((path, index) => (
+                  <button
+                    type="button"
+                    key={path}
+                    role="option"
+                    aria-selected={index === mention.at}
+                    className={`mention-item${index === mention.at ? ' on' : ''}`}
+                    title={path}
+                    onMouseDown={(event) => {
+                      // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
+                      event.preventDefault()
+                      mention.pick()
+                    }}
+                  >
+                    {path}
+                  </button>
+                ))
+              )}
+              <div className="mention-hint">{t('mention.hint')}</div>
+            </div>
+            )}
+          </Presence>
+
+          <div className="composer-bar" ref={controls.barRef}>
+            <div className="bar-left">
+              {/* 「+」钮（旧界面同款）：正文为空时点击插入 "/"，把用户带到指令清单的门口。 */}
+              <button
+                type="button"
+                className="icon-btn"
+                data-tip={t('insert.tip')}
+                aria-label={t('insert.aria')}
+                onClick={() => {
+                  if (text.trim() !== '') return
+                  setText('/')
+                  window.requestAnimationFrame(() => {
+                    area.current?.focus()
+                    area.current?.setSelectionRange(1, 1)
+                  })
+                }}
+              >
+                +
+              </button>
+              {/* 权限预设（旧界面同款：一颗能切的旋钮 + 菜单）。清单来自快照
+                  surfaces.permissionPresets，写口走原生桥（见 choosePermissionPreset 的注释）。
+                  一颗管三件事（沙箱 + 权限模式 + 审阅者）：分开选会出现「完全访问 + 沙箱仍工作区可写」
+                  这种自相矛盾的组合。 */}
+              {/* 权限那颗的浮层在手机上是一块**贴住输入卡片**的面板（`model-anchor-sheet`，
+                  见 styles.css 的窄屏段）：它原来锚在自己那颗 chip 上（右缘对齐），手机上 chip 排在
+                  行中间，300/320px 的面板会探出屏幕左缘、行文字被裁成只剩尾字。合并后的模型 chip
+                  不挂这个类——它有自己一套窄面板 + 悬浮飞出。 */}
+              <div className="model-anchor model-anchor-sheet">
+                <button
+                  type="button"
+                  className={`model-btn${permOpen ? ' open' : ''}`}
+                  data-tip={permOption?.description ?? t('preset.unknown')}
+                  aria-haspopup="menu"
+                  aria-expanded={permOpen}
+                  /* 手机档只画图标（styles.css ≤560 把文字藏掉），所以当前档位读什么要靠这条：
+                     文字被 CSS 藏起来之后，读屏与 aria-label 是仅剩的两条解释。 */
+                  aria-label={t('preset.aria', { label: permOption?.label ?? t('preset.custom') })}
+                  onClick={() => {
+                    setPermOpen((open) => !open)
+                    controls.close()
+                    setBranchOpen(false)
+                  }}
+                >
+                  <IconShield size={13} />
+                  <span className="chip-label">{permOption?.label ?? t('preset.custom')}</span>
+                  <IconChevronDown size={12} />
+                </button>
+                <Presence show={permOpen}>
+                  {(leaving) => (
                   <>
-                    <div className="attach-thumb">
-                      {/* 图片做成按钮：整块缩略图都是点击面，点开走自己的浮层
-                          （贴图是 dataURL，`<a target="_blank">` 打不开）。视频这轮不预览。 */}
-                      {item.kind === 'image' ? (
-                        <button
-                          type="button"
-                          className="attach-zoom"
-                          data-tip={t('attach.zoom.tip')}
-                          aria-label={t('attach.preview.aria', { name: item.name })}
-                          onClick={() => {
-                            setZoom({ src: item.previewUrl, alt: item.name })
-                          }}
-                        >
-                          <img src={item.previewUrl} alt={item.name} />
-                        </button>
+                    <div
+                      className="pop-mask"
+                      data-leaving={leaving ? '1' : undefined}
+                      onClick={() => {
+                        setPermOpen(false)
+                      }}
+                    />
+                    <div
+                      className="model-pop policy-pop"
+                      data-leaving={leaving ? '1' : undefined}
+                      role="menu"
+                      aria-label={t('preset.menu.aria')}
+                    >
+                      <div className="pop-label">
+                        {t('preset.label')}
+                        <span className="pop-note">{t('preset.note')}</span>
+                      </div>
+                      {permissionPresets.options.length === 0 ? (
+                        <div className="pop-item">
+                          <span className="name">{t('list.empty')}</span>
+                        </div>
                       ) : (
-                        <video
-                          muted
-                          playsInline
-                          preload="metadata"
-                          src={item.previewUrl}
-                          aria-label={item.name}
-                        />
+                        permissionPresets.options.map((item) => (
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={item.name === permissionPresets.current}
+                            key={item.name}
+                            className={`pop-item${item.name === permissionPresets.current ? ' on' : ''}`}
+                            title={item.description}
+                            disabled={item.name === permissionPresets.current}
+                            onClick={() => {
+                              choosePermissionPreset(item.name, item.label)
+                            }}
+                          >
+                            <span className="name">{item.label}</span>
+                            {item.name === permissionPresets.current ? <IconCheck size={14} className="check" /> : null}
+                          </button>
+                        ))
                       )}
                     </div>
-                    <span className="attach-name" title={item.name}>
-                      {item.name}
-                    </span>
-                    <span className="attach-bytes">{formatBytes(item.bytes)}</span>
-                    {item.frames.length === 0 ? null : (
-                      <span className="attach-hint">{t('attach.frames', { count: item.frames.length })}</span>
-                    )}
                   </>
-                )}
-                {item.uploading === null ? null : (
-                  <span className="attach-progress" aria-hidden="true">
-                    <span style={{ width: `${String(Math.round(item.uploading * 100))}%` }} />
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="attach-remove"
-                  aria-label={t('attach.remove.aria', { name: item.name })}
-                  title={t('attach.remove.aria', { name: item.name })}
-                  onClick={() => {
-                    removeAttachment(item.id)
-                  }}
-                >
-                  <IconClose size={12} />
-                </button>
+                  )}
+                </Presence>
               </div>
-            ))}
-          </div>
-        )}
-
-        <textarea
-          ref={area}
-          rows={1}
-          value={text}
-          placeholder={placeholder}
-          disabled={blocked}
-          aria-label={t('input.aria')}
-          onChange={(event) => {
-            onTextChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
-          }}
-          onKeyDown={onKeyDown}
-        />
-
-        {/* `/` 命令候选面板：与 @ 提及同一块位置（输入框上方），两者不会同时开。 */}
-        <Presence show={command.open}>
-          {(leaving) => (
-            <div className="slash-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('slash.aria')}>
-            {command.loading ? (
-              <div className="slash-item" data-loading="1">
-                {t('slash.loading')}
-              </div>
-            ) : command.rows.length === 0 ? (
-              <div className="slash-item" data-empty="1">
-                {t('slash.empty')}
-              </div>
-            ) : (
-              <>
-                {/* 分组标题：壳的菜单只列命令这一类（dsh 那张菜单分「添加 / 指令 / 技能」，
-                    我们这边没有另外两类，标题照它留一个，行才不会被当成无主的一串）。 */}
-                <div className="slash-section" role="presentation">
-                  {t('slash.section')}
-                </div>
-                {command.rows.map((row, index) => {
-                  const off = blockedNow(row, working)
-                  const Glyph = commandGlyph(row.name)
-                  return (
-                    <button
-                      type="button"
-                      key={row.name}
-                      role="option"
-                      aria-selected={index === command.at}
-                      className={`slash-item${index === command.at ? ' on' : ''}${off ? ' off' : ''}`}
-                      title={row.description}
-                      onMouseDown={(event) => {
-                        // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
-                        event.preventDefault()
-                        command.pick()
-                      }}
-                    >
-                      {/* 图标格固定 14px：没有图标的命令也占着，中文名才不会一行行错开。 */}
-                      <span className="slash-icon" aria-hidden="true">
-                        {Glyph === null ? null : <Glyph size={14} />}
-                      </span>
-                      <span className="slash-label">{row.label ?? `/${row.name}`}</span>
-                      {row.label === undefined ? null : <span className="slash-name">{row.name}</span>}
-                      {off ? <span className="slash-flag">{t('slash.blocked')}</span> : null}
-                      <span className="slash-desc">{row.description}</span>
-                    </button>
-                  )
-                })}
-              </>
-            )}
-            <div className="slash-hint">{t('slash.hint')}</div>
-          </div>
-          )}
-        </Presence>
-
-        {/* @ 文件提及的候选面板：贴在输入框上方（textarea 是 relative 容器的兄弟）。 */}
-        <Presence show={mention.open}>
-          {(leaving) => (
-            <div className="mention-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('mention.aria')}>
-            {mention.loading ? (
-              <div className="mention-item" data-loading="1">
-                {t('mention.loading')}
-              </div>
-            ) : mention.items.length === 0 ? (
-              <div className="mention-item" data-empty="1">
-                {t('mention.empty')}
-              </div>
-            ) : (
-              mention.items.map((path, index) => (
-                <button
-                  type="button"
-                  key={path}
-                  role="option"
-                  aria-selected={index === mention.at}
-                  className={`mention-item${index === mention.at ? ' on' : ''}`}
-                  title={path}
-                  onMouseDown={(event) => {
-                    // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
-                    event.preventDefault()
-                    mention.pick()
-                  }}
-                >
-                  {path}
-                </button>
-              ))
-            )}
-            <div className="mention-hint">{t('mention.hint')}</div>
-          </div>
-          )}
-        </Presence>
-
-        <div className="composer-bar" ref={controls.barRef}>
-          <div className="bar-left">
-            {/* 「+」钮（旧界面同款）：正文为空时点击插入 "/"，把用户带到指令清单的门口。 */}
-            <button
-              type="button"
-              className="icon-btn"
-              data-tip={t('insert.tip')}
-              aria-label={t('insert.aria')}
-              onClick={() => {
-                if (text.trim() !== '') return
-                setText('/')
-                window.requestAnimationFrame(() => {
-                  area.current?.focus()
-                  area.current?.setSelectionRange(1, 1)
-                })
-              }}
-            >
-              +
-            </button>
-            {/* 权限预设（旧界面同款：一颗能切的旋钮 + 菜单）。清单来自快照
-                surfaces.permissionPresets，写口走原生桥（见 choosePermissionPreset 的注释）。
-                一颗管三件事（沙箱 + 权限模式 + 审阅者）：分开选会出现「完全访问 + 沙箱仍工作区可写」
-                这种自相矛盾的组合。 */}
-            {/* 权限那颗的浮层在手机上是一块**贴住输入卡片**的面板（`model-anchor-sheet`，
-                见 styles.css 的窄屏段）：它原来锚在自己那颗 chip 上（右缘对齐），手机上 chip 排在
-                行中间，300/320px 的面板会探出屏幕左缘、行文字被裁成只剩尾字。合并后的模型 chip
-                不挂这个类——它有自己一套窄面板 + 悬浮飞出。 */}
-            <div className="model-anchor model-anchor-sheet">
-              <button
-                type="button"
-                className={`model-btn${permOpen ? ' open' : ''}`}
-                data-tip={permOption?.description ?? t('preset.unknown')}
-                aria-haspopup="menu"
-                aria-expanded={permOpen}
-                /* 手机档只画图标（styles.css ≤560 把文字藏掉），所以当前档位读什么要靠这条：
-                   文字被 CSS 藏起来之后，读屏与 aria-label 是仅剩的两条解释。 */
-                aria-label={t('preset.aria', { label: permOption?.label ?? t('preset.custom') })}
-                onClick={() => {
-                  setPermOpen((open) => !open)
-                  controls.close()
-                  setBranchOpen(false)
-                }}
-              >
-                <IconShield size={13} />
-                <span className="chip-label">{permOption?.label ?? t('preset.custom')}</span>
-                <IconChevronDown size={12} />
-              </button>
-              <Presence show={permOpen}>
-                {(leaving) => (
-                <>
-                  <div
-                    className="pop-mask"
-                    data-leaving={leaving ? '1' : undefined}
-                    onClick={() => {
-                      setPermOpen(false)
-                    }}
-                  />
-                  <div
-                    className="model-pop policy-pop"
-                    data-leaving={leaving ? '1' : undefined}
-                    role="menu"
-                    aria-label={t('preset.menu.aria')}
-                  >
-                    <div className="pop-label">
-                      {t('preset.label')}
-                      <span className="pop-note">{t('preset.note')}</span>
-                    </div>
-                    {permissionPresets.options.length === 0 ? (
-                      <div className="pop-item">
-                        <span className="name">{t('list.empty')}</span>
-                      </div>
-                    ) : (
-                      permissionPresets.options.map((item) => (
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={item.name === permissionPresets.current}
-                          key={item.name}
-                          className={`pop-item${item.name === permissionPresets.current ? ' on' : ''}`}
-                          title={item.description}
-                          disabled={item.name === permissionPresets.current}
-                          onClick={() => {
-                            choosePermissionPreset(item.name, item.label)
-                          }}
-                        >
-                          <span className="name">{item.label}</span>
-                          {item.name === permissionPresets.current ? <IconCheck size={14} className="check" /> : null}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </>
-                )}
-              </Presence>
+              {/* 独立工作树那颗钮搬到输入框上方的分支行里了（与 git 钮同排，见 BranchMenu 的 trailing）：
+                  它管的是「这次发送落在哪」，和分支钮是同一类东西，放底栏反而像附件开关。 */}
             </div>
-            {/* 独立工作树那颗钮搬到输入框上方的分支行里了（与 git 钮同排，见 BranchMenu 的 trailing）：
-                它管的是「这次发送落在哪」，和分支钮是同一类东西，放底栏反而像附件开关。 */}
-          </div>
 
-          <div className="bar-right">
-            {/* 语音输入：录完把结果填进输入框（不自动发送）。只在宿主说「配好了」时画；
-                识别中转圈，再点与 Esc 都不放结果。 */}
-            {voiceAvailable ? (
-              <button
-                type="button"
-                className={`icon-btn voice-btn${voiceState === 'idle' ? '' : ' on'}`}
-                aria-label={voiceState === 'recording' ? t('voice.stop') : t('voice.start')}
-                data-tip={voiceState === 'recording' ? t('voice.stopTip') : t('voice.tip')}
-                disabled={blocked || sending || voiceState === 'transcribing'}
-                onClick={() => {
-                  if (voiceState === 'idle') void startVoice()
-                  else if (voiceState === 'recording') void stopVoice()
-                }}
-              >
-                {voiceState === 'transcribing' ? <IconClock size={14} /> : <IconMic size={14} />}
-              </button>
-            ) : null}
+            <div className="bar-right">
+              {/* 语音输入：录完把结果填进输入框（不自动发送）。只在宿主说「配好了」时画；
+                  识别中转圈，再点与 Esc 都不放结果。 */}
+              {voiceAvailable ? (
+                <button
+                  type="button"
+                  className={`icon-btn voice-btn${voiceState === 'idle' ? '' : ' on'}`}
+                  aria-label={voiceState === 'recording' ? t('voice.stop') : t('voice.start')}
+                  data-tip={voiceState === 'recording' ? t('voice.stopTip') : t('voice.tip')}
+                  disabled={blocked || sending || voiceState === 'transcribing'}
+                  onClick={() => {
+                    if (voiceState === 'idle') void startVoice()
+                    else if (voiceState === 'recording') void stopVoice()
+                  }}
+                >
+                  {voiceState === 'transcribing' ? <IconClock size={14} /> : <IconMic size={14} />}
+                </button>
+              ) : null}
 
-            {controls.node}
+              {controls.node}
 
-            {working ? (
-              <button
-                type="button"
-                className={`send-btn stop${queueing ? ' dim' : ''}`}
-                aria-label={t('stop.aria')}
-                data-tip={t('stop.tip')}
-                onClick={interrupt}
-              >
-                <IconStop size={16} />
-              </button>
-            ) : null}
-            {!working || queueing ? (
-              <button
-                type="button"
-                className="send-btn"
-                aria-label={working ? t('send.queueAria') : t('send.aria')}
-                disabled={!sendable || blocked || sending || (voiceState === 'transcribing' && !voiceStreamingRef.current)}
-                data-tip={working ? t('send.queueTip') : t('send.tip')}
-                onClick={() => {
-                  send(false)
-                }}
-              >
-                <IconArrowUp size={16} />
-              </button>
-            ) : null}
+              {working ? (
+                <button
+                  type="button"
+                  className={`send-btn stop${queueing ? ' dim' : ''}`}
+                  aria-label={t('stop.aria')}
+                  data-tip={t('stop.tip')}
+                  onClick={interrupt}
+                >
+                  <IconStop size={16} />
+                </button>
+              ) : null}
+              {!working || queueing ? (
+                <button
+                  type="button"
+                  className="send-btn"
+                  aria-label={working ? t('send.queueAria') : t('send.aria')}
+                  disabled={!sendable || blocked || sending || (voiceState === 'transcribing' && !voiceStreamingRef.current)}
+                  data-tip={working ? t('send.queueTip') : t('send.tip')}
+                  onClick={() => {
+                    send(false)
+                  }}
+                >
+                  <IconArrowUp size={16} />
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
       </div>
 
       {inputHint === null ? null : <div className="shell-composer-hint">{inputHint}</div>}
