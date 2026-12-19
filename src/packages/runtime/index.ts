@@ -28,6 +28,8 @@ import type {
   RemoveWorktreeInput,
   SettingsMutation,
   UiPrefsView,
+  VoiceAudioInput,
+  VoiceStartInput,
   VoiceTranscribeInput,
 } from '@pneuma/runtime/contract.js'
 import {
@@ -192,11 +194,30 @@ export const runtimePlugin: Plugin.Object = {
         return worktree.remove(input)
       },
 
-      // 语音两条：宿主只做转写，采集在页面里。插件缺席时说清楚为什么不灵。
+      // 语音五条：批量转写（录完一次请求）+ 实时流式（开始 / 送块 / 结束 / 取消）。
+      // 宿主只做识别，采集在页面里。插件缺席时说清楚为什么不灵。
       async voiceTranscribe(input: VoiceTranscribeInput) {
         const voice = ctx.get('voice')
         if (voice === undefined) throw new Error('语音识别插件没开')
         return voice.transcribe(input)
+      },
+
+      async voiceStart(input: VoiceStartInput) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.startRealtime(input)
+      },
+
+      async voiceAudio(input: VoiceAudioInput) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.sendRealtime(input)
+      },
+
+      async voiceFinish(requestId: string) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.finishRealtime(requestId)
       },
 
       async voiceCancel(requestId: string) {

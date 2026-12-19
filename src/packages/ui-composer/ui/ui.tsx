@@ -54,7 +54,7 @@
  * @module dsc-ui-shell/plugins/composer
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconLayers, IconMic, IconPackage, IconShield, IconStop, classifyCapture, classifyGetUserMediaError } from '@dsc/ui'
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconLayers, IconMic, IconPackage, IconShield, IconStop, classifyCapture, classifyGetUserMediaError, voiceWaveLevel } from '@dsc/ui'
 import {
   createT,
   defineUiPlugin,
@@ -92,7 +92,8 @@ import { NoticeStrip } from './notice-strip'
 import { QueueDock } from './queue-dock'
 import { Starfield } from './starfield'
 import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
-import { insertAtCaret, startVoiceCapture, uploadPcm, VoiceCaptureError, type VoiceCapture } from './voice'
+import { insertAtCaret, bytesToBase64, startVoiceCapture, uploadPcm, VoiceCaptureError, type VoiceCapture } from './voice'
+import { applyVoiceText, beginVoiceText, removeVoiceText, settleVoiceText, type VoiceTextRegion } from './voice-text'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
@@ -509,9 +510,17 @@ function ComposerBox(): ReactNode {
     const typed = text.trim()
     const picked = command.open && typed !== '/' ? (command.insertText()?.trim() ?? null) : null
     const value = picked ?? typed
+    if (blocked || sending) return
+    // 实时语音还在录 / 识别中：先收尾，等最终文本写进输入框后再按最新内容发（ZCode 的
+    // settle('submit') 同口径）。等待由 voiceState 变回 idle 的 effect 接着走。
+    if (voiceState !== 'idle' && voiceStreamingRef.current) {
+      pendingSendRef.current = { steer }
+      if (voiceState === 'recording') void stopVoice()
+      return
+    }
     // 正文为空但有附件也算能发（只发一张图不写字是常见用法）。
-    if ((value === '' && attachments.length === 0) || blocked || sending) return
-    // 正在识别：这时候发出去的是「还没收到识别结果」的那一版，等它回来再说。
+    if (value === '' && attachments.length === 0) return
+    // 正在识别（批量）：这时候发出去的是「还没收到识别结果」的那一版，等它回来再说。
     // （按钮同时是禁用的；这里再拦一道是因为回车与快捷键也会走到这条路径。）
     if (voiceState === 'transcribing') return
     // 要收输入的命令（`/review`）：回车只把 `/<名字> ` 补进输入框并给一行提示，**不执行**。
@@ -636,6 +645,11 @@ function ComposerBox(): ReactNode {
       }
     })()
   }
+
+  // 待发语音的 effect 调的是最新一版 send（闭包里有最新的 text / attachments / 状态）。
+  useEffect(() => {
+    sendRef.current = send
+  })
 
   const interrupt = (): void => {
     showFault(null)
@@ -784,8 +798,12 @@ function ComposerBox(): ReactNode {
    */
   const onTextChange = (value: string, caret: number): void => {
     // 用户开始打字就收尾（与宿主那边的「单写者」口径一致：编辑器只有一个人能写）。
-    // 语音这一版是批量识别，没有「临时结果」，所以这里不必像流式那样判断谁改了什么。
-    if (voiceState === 'recording') void stopVoice()
+    // 实时模式还要标记「用户接管」：之后的临时结果不再写回；最终结果只替换未被动过的语音文字。
+    if (voiceState === 'recording' || voiceState === 'transcribing') {
+      voiceUserTookOverRef.current = true
+      if (voiceState === 'recording') void stopVoice()
+    }
+    textRef.current = value
     setText(value)
     setHistoryAt(null)
     command.track(value, caret)
@@ -794,9 +812,11 @@ function ComposerBox(): ReactNode {
   }
 
   const sendable = text.trim() !== '' || attachments.length > 0
-  // ── 语音输入（2026-12-05）───────────────────────────────────────────────────
-  // 三档、没有「部分结果」：第一版是批量转写，识别结果一次性回来（设计稿 §4.1）。
-  // 因此也不需要 ZCode 那套「语音文字受管区间」——结果只在最后插一次，用 insertAtCaret。
+  // ── 语音输入（2026-12-05；2026-12-19 加实时流式）────────────────────────────
+  // 三档状态（idle / recording / transcribing），两条路：
+  //   - 实时通道（surfaces.voice.realtime）：宿主把 partial 经 `event: voice` 推回来，
+  //     用 `voice-text.ts` 的受管区间整段替换；final 收尾，用户打字接管 / 发送 / Escape 照 ZCode；
+  //   - 批量通道：录完整段一次 voiceTranscribe，结果用 insertAtCaret 插一次（设计稿 §4.1）。
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const voiceCaptureRef = useRef<VoiceCapture | null>(null)
   const voiceAttemptRef = useRef<string>('')
@@ -809,15 +829,46 @@ function ComposerBox(): ReactNode {
   const [voiceHint, setVoiceHint] = useState('')
   const voiceHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /**
-   * 录音条上的电平历史（最多 80 格，每格 100ms）。
+   * 录音电平的订阅者（波形组件自己订阅、只在自己组件内 setState）。
    *
-   * 为什么用 ref 而不是 state：录音时每 100ms 就进来一格，塞进 state 会让整个输入区
-   * （浮层、附件、历史记录都在里面）每 100ms 重渲染一次。波形组件自己按帧读它。
+   * 为什么不用一个数组 ref + 整个输入区重渲染：录音时每 100ms 进一格，塞进 ComposerBox 的
+   * state 会让浮层、附件、历史记录跟着重画；照 ZCode 的做法把订阅放到波形组件内部。
    */
-  const voiceLevelsRef = useRef<number[]>([])
+  const voiceLevelListenersRef = useRef(new Set<(peak: number) => void>())
+  const subscribeVoiceLevel = useCallback((listener: (peak: number) => void) => {
+    voiceLevelListenersRef.current.add(listener)
+    return () => {
+      voiceLevelListenersRef.current.delete(listener)
+    }
+  }, [])
   /** 这次失败值不值得给一颗「重录」：端点没接口 / 额度用完这类，重试只会再错一次。 */
   const [voiceRetryable, setVoiceRetryable] = useState(false)
   const voiceAvailable = voice?.configured === true
+  /** 实时流式识别可用吗（宿主 `surfaces.voice.realtime`）：true 走流式，false 走批量。 */
+  const voiceRealtime = voice?.realtime === true
+  /** 当前这次录音走的是实时还是批量（在 startVoice 那一刻定死，录音中配置变了不影响）。 */
+  const voiceStreamingRef = useRef(false)
+  /** 实时识别的受管文字区间；null = 不是流式或已收尾。逻辑在 `./voice-text.ts`。 */
+  const voiceRegionRef = useRef<VoiceTextRegion | null>(null)
+  /** 用户已经开始打字：之后的临时结果不写回，最终结果只替换未被动过的语音文字。 */
+  const voiceUserTookOverRef = useRef(false)
+  /** 音频块必须按顺序到宿主：串行链保证后一块的 invoke 不会先到。 */
+  const voiceSendChainRef = useRef<Promise<void>>(Promise.resolve())
+  /** 录音 / 识别中点了发送：等最终文本写入后再发（ZCode 的 `settle('submit')` 同口径）。 */
+  const pendingSendRef = useRef<{ steer: boolean } | null>(null)
+  /** 最新一版 send 的引用（待发 effect 里调用，避免拿旧闭包）。 */
+  const sendRef = useRef<(steer: boolean) => void>(() => undefined)
+  /** 当前文本的同步读本：语音事件异步到达时，setText 的更新未必已渲染。 */
+  const textRef = useRef(text)
+  textRef.current = text
+  /** 渲染期同步一份 voiceState：事件订阅只注册一次，闭包里要读最新状态。 */
+  const voiceStateRef = useRef(voiceState)
+  voiceStateRef.current = voiceState
+  /** 改状态的同时同步 ref：语音事件可能在 React 下一次渲染前就到达。 */
+  const setVoicePhase = useCallback((next: 'idle' | 'recording' | 'transcribing') => {
+    voiceStateRef.current = next
+    setVoiceState(next)
+  }, [])
 
   const clearVoiceTimer = (): void => {
     if (voiceTimerRef.current !== null) {
@@ -825,6 +876,101 @@ function ComposerBox(): ReactNode {
       voiceTimerRef.current = null
     }
   }
+
+  /** 写入一条实时中间结果：整段替换受管文字（`./voice-text.ts` 的规则）。 */
+  const writeVoicePartial = useCallback((next: string): void => {
+    const region = voiceRegionRef.current
+    if (region === null) return
+    const applied = applyVoiceText(textRef.current, region, next)
+    if (applied.caret === null || applied.value === textRef.current) return
+    textRef.current = applied.value
+    voiceRegionRef.current = applied.region
+    pendingCaretRef.current = applied.caret
+    setText(applied.value)
+  }, [])
+
+  /** 用最终文本收尾（空串 = 删掉临时文字）；用户接管过就不移动光标。 */
+  const commitVoiceText = useCallback((finalText: string): void => {
+    const region = voiceRegionRef.current
+    if (region === null) return
+    voiceRegionRef.current = null
+    const settled = settleVoiceText(textRef.current, region, finalText, {
+      userTookOver: voiceUserTookOverRef.current,
+    })
+    if (settled.value !== textRef.current) {
+      textRef.current = settled.value
+      setText(settled.value)
+      if (settled.caret !== null) pendingCaretRef.current = settled.caret
+    }
+  }, [])
+
+  /** Escape / 取消：删掉语音文字并保留用户后缀（用户改过语音文字中间就不冒险删）。 */
+  const dropVoiceText = useCallback((): void => {
+    const region = voiceRegionRef.current
+    voiceRegionRef.current = null
+    if (region === null) return
+    const removed = removeVoiceText(textRef.current, region)
+    if (removed.value !== textRef.current) {
+      textRef.current = removed.value
+      setText(removed.value)
+      if (removed.caret !== null) pendingCaretRef.current = removed.caret
+    }
+  }, [])
+
+  /**
+   * 实时语音事件（宿主经 SSE `event: voice` 推过来）：按 requestId 只认当前这次录音。
+   *
+   * `partial` 是完整快照；`final` 收尾；`error` 保留已写入的临时文字（变成普通文本）并报错。
+   * 用户已接管输入后，临时结果一律丢弃（只等 final 替换未被动过的语音文字）。
+   */
+  useEffect(() => {
+    const off = channel.onVoice?.((event) => {
+      const requestId = voiceAttemptRef.current
+      if (requestId === '' || event.requestId !== requestId) return
+      if (event.type === 'started') return
+      if (event.type === 'partial') {
+        if (voiceUserTookOverRef.current || voiceStateRef.current !== 'recording') return
+        writeVoicePartial(event.text)
+        return
+      }
+      if (event.type === 'final') {
+        commitVoiceText(event.text)
+        voiceAttemptRef.current = ''
+        voiceUserTookOverRef.current = false
+        voiceStreamingRef.current = false
+        setVoicePhase('idle')
+        return
+      }
+      // error：已写入的临时文字保留为普通文本；清掉受管区间但不动文字。
+      // 录音中收到错误（连接失败 / 服务端拒绝）：顺手把还在采的麦克风关掉。
+      const live = voiceCaptureRef.current
+      voiceCaptureRef.current = null
+      live?.abort()
+      if (voiceTimerRef.current !== null) {
+        clearTimeout(voiceTimerRef.current)
+        voiceTimerRef.current = null
+      }
+      voiceRegionRef.current = null
+      voiceAttemptRef.current = ''
+      voiceUserTookOverRef.current = false
+      voiceStreamingRef.current = false
+      setVoicePhase('idle')
+      showFault(event.message)
+      setVoiceRetryable(true)
+    })
+    return () => {
+      off?.()
+    }
+  }, [channel, commitVoiceText, writeVoicePartial, showFault])
+
+  /** 实时模式下点了发送：等最终文本落进输入框后，再走正常发送（含排队 / 工作树逻辑）。 */
+  useEffect(() => {
+    if (voiceState !== 'idle') return
+    const pending = pendingSendRef.current
+    if (pending === null) return
+    pendingSendRef.current = null
+    sendRef.current(pending.steer)
+  }, [voiceState, text])
 
   /**
    * 显示一句中性告知，8 秒后自己消失。
@@ -845,15 +991,25 @@ function ComposerBox(): ReactNode {
     }, 8000)
   }
 
-  // 组件卸载时收掉提示定时器（录音上限那个由 stopVoice/cancelVoice 各自收）。
+  // 组件卸载时收掉定时器与还在跑的采集 / 宿主会话（页面走了不该留一个悬着的 WebSocket）。
   useEffect(
     () => () => {
       if (voiceHintTimerRef.current !== null) {
         clearTimeout(voiceHintTimerRef.current)
         voiceHintTimerRef.current = null
       }
+      if (voiceTimerRef.current !== null) {
+        clearTimeout(voiceTimerRef.current)
+        voiceTimerRef.current = null
+      }
+      const capture = voiceCaptureRef.current
+      voiceCaptureRef.current = null
+      capture?.abort()
+      const requestId = voiceAttemptRef.current
+      voiceAttemptRef.current = ''
+      if (requestId !== '') void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
     },
-    [],
+    [channel],
   )
 
   /** 结束录音并转写：点停止、开始打字、到时长上限三条路都走这里。 */
@@ -862,9 +1018,32 @@ function ComposerBox(): ReactNode {
     if (capture === null) return
     voiceCaptureRef.current = null
     clearVoiceTimer()
-    setVoiceState('transcribing')
+    setVoicePhase('transcribing')
+    const streaming = voiceStreamingRef.current
+    const requestId = voiceAttemptRef.current
     try {
       const { pcm, stats } = await capture.stop()
+      if (streaming) {
+        // 尾块已由 onChunk 进发送队列；先等队列全部落地再发 finish，保证音频顺序。
+        await voiceSendChainRef.current
+        if (voiceAttemptRef.current !== requestId) return
+        // 与批量同一套采集判定（太短 / 全静音 / 太轻）：不合格就撤掉宿主会话。
+        const failure = classifyCapture(stats)
+        if (failure !== null) {
+          voiceRegionRef.current = null
+          voiceAttemptRef.current = ''
+          voiceStreamingRef.current = false
+          setVoicePhase('idle')
+          setFault(voiceFaultText(failure))
+          setVoiceFaultTarget(voiceSettingsTarget(failure))
+          setVoiceRetryable(true)
+          void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
+          return
+        }
+        // 不在这里回 idle：等宿主 voice 事件的 final / error 收尾（超时由宿主报 error）。
+        await channel.invoke('voiceFinish', [requestId])
+        return
+      }
       // 「太短 / 全静音 / 太轻」的阈值与宿主共用同一份（core/voice.ts）：界面先挡一道，
       // 省一次上传与一次必然失败的请求。
       const failure = classifyCapture(stats)
@@ -889,22 +1068,39 @@ function ComposerBox(): ReactNode {
       // 识别失败与麦克风无关：走 `showFault`（顺带撤掉上一颗「打开系统设置」）。
       showFault(reason instanceof Error ? reason.message : String(reason))
       setVoiceRetryable(true)
+      if (streaming) {
+        // 失败时已写入的临时文字保留为普通文本。
+        voiceRegionRef.current = null
+        voiceAttemptRef.current = ''
+        voiceStreamingRef.current = false
+        setVoicePhase('idle')
+      }
     } finally {
-      voiceAttemptRef.current = ''
-      setVoiceState('idle')
+      // 批量模式在这里收尾；实时模式等 final / error 事件（或上面的失败分支）才回 idle。
+      if (!streaming) {
+        voiceAttemptRef.current = ''
+        setVoicePhase('idle')
+      }
     }
   }
 
-  /** 放弃这次录音：不放结果、通知宿主撤掉可能在跑的转写。 */
-  const cancelVoice = (): void => {    const capture = voiceCaptureRef.current
+  /** 放弃这次录音：不放结果、通知宿主撤掉可能在跑的转写 / 实时会话。 */
+  const cancelVoice = (): void => {
+    const capture = voiceCaptureRef.current
     voiceCaptureRef.current = null
     clearVoiceTimer()
     capture?.abort()
-    if (voiceAttemptRef.current !== '') {
-      void channel.invoke('voiceCancel', [voiceAttemptRef.current]).catch(() => undefined)
+    const requestId = voiceAttemptRef.current
+    if (requestId !== '') {
+      void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
     }
     voiceAttemptRef.current = ''
-    setVoiceState('idle')
+    pendingSendRef.current = null
+    voiceUserTookOverRef.current = false
+    // 实时通道：Escape 要删掉语音文字（用户后缀保留）；批量通道没有受管区间。
+    if (voiceRegionRef.current !== null) dropVoiceText()
+    voiceStreamingRef.current = false
+    setVoicePhase('idle')
   }
 
   /**
@@ -933,19 +1129,40 @@ function ComposerBox(): ReactNode {
     showFault(null)
     setVoiceFaultTarget(null)
     setVoiceRetryable(false)
-    // 新的一次录音从一条空基线开始：上一轮的波形不该延续过来。
-    voiceLevelsRef.current = []
+    // 新的一次录音从一条空基线开始：上一轮的波形不该延续过来（VoiceWave 重新挂载即归零）。
     const attempt = crypto.randomUUID()
+    const streaming = voiceRealtime
     voiceAttemptRef.current = attempt
-    voiceCaretRef.current = area.current?.selectionStart ?? text.length
-    setVoiceState('recording')
+    voiceStreamingRef.current = streaming
+    voiceUserTookOverRef.current = false
+    voiceSendChainRef.current = Promise.resolve()
+    pendingSendRef.current = null
+    const caret = area.current?.selectionStart ?? text.length
+    voiceCaretRef.current = caret
+    // 实时通道：在光标处开一块受管区间，中间结果（partial）整段替换它。
+    voiceRegionRef.current = streaming ? beginVoiceText(textRef.current, caret) : null
+    setVoicePhase('recording')
     try {
+      if (streaming) {
+        // 先让宿主连实时服务（握手前的音频块由宿主排队），同时开始采集。
+        void channel.invoke('voiceStart', [{ requestId: attempt }]).catch((reason: unknown) => {
+          if (voiceAttemptRef.current !== attempt) return
+          const live = voiceCaptureRef.current
+          voiceCaptureRef.current = null
+          live?.abort()
+          clearVoiceTimer()
+          voiceAttemptRef.current = ''
+          voiceStreamingRef.current = false
+          voiceRegionRef.current = null
+          setVoicePhase('idle')
+          showFault(reason instanceof Error ? reason.message : String(reason))
+          setVoiceRetryable(true)
+        })
+      }
       const capture = await startVoiceCapture(
         (peak) => {
-          // 每 100ms 一格，只留最近 80 格（波形从右往左流）。
-          const levels = voiceLevelsRef.current
-          levels.push(peak)
-          if (levels.length > VOICE_WAVE_BARS) levels.shift()
+          // 每 100ms 一格：把峰值发给波形组件（订阅者在组件内部更新自己的 state）。
+          for (const listener of voiceLevelListenersRef.current) listener(peak)
         },
         () => {
           // 录音中设备被拔掉：按「正常结束」收尾，让宿主去说「没识别到」。
@@ -953,6 +1170,16 @@ function ComposerBox(): ReactNode {
         },
         // 设置里选的麦克风；空串 = 系统默认。名字找不到时 startVoiceCapture 会回落。
         voice?.device ?? '',
+        streaming
+          ? (bytes) => {
+              if (voiceAttemptRef.current !== attempt) return
+              const chunk = bytesToBase64(bytes)
+              // 串行发送：后一块的 invoke 必须等前一块到达宿主，否则音频顺序会乱。
+              voiceSendChainRef.current = voiceSendChainRef.current
+                .then(() => channel.invoke<void>('voiceAudio', [{ requestId: attempt, chunk }]))
+                .catch(() => undefined)
+            }
+          : undefined,
       )
       // 等权限的这段时间里用户可能已经按了 Esc：那个 attempt 已经不是当前的了。
       if (voiceAttemptRef.current !== attempt) {
@@ -979,11 +1206,43 @@ function ComposerBox(): ReactNode {
         setFault(voiceFaultText(code))
         setVoiceFaultTarget(voiceSettingsTarget(code))
       }
+      if (streaming) {
+        // 采集没起来：把可能已经建立的宿主会话撤掉，受管区间清掉（还没写入任何字）。
+        void channel.invoke('voiceCancel', [attempt]).catch(() => undefined)
+        voiceRegionRef.current = null
+        voiceStreamingRef.current = false
+      }
       voiceAttemptRef.current = ''
-      setVoiceState('idle')
+      setVoicePhase('idle')
       setVoiceRetryable(true)
     }
   }
+
+  // 切换会话时把还在录 / 识别的语音收掉：临时文字随旧草稿留下，不能把 A 的语音写进 B。
+  // 这里只清状态与宿主会话，不动输入框文本（文本已由上面的换草稿逻辑换成新会话的）。
+  const voiceDraftKeyRef = useRef(draftScope.key)
+  useEffect(() => {
+    if (voiceDraftKeyRef.current === draftScope.key) return
+    voiceDraftKeyRef.current = draftScope.key
+    if (voiceStateRef.current === 'idle') return
+    const capture = voiceCaptureRef.current
+    voiceCaptureRef.current = null
+    capture?.abort()
+    if (voiceTimerRef.current !== null) {
+      clearTimeout(voiceTimerRef.current)
+      voiceTimerRef.current = null
+    }
+    const requestId = voiceAttemptRef.current
+    voiceAttemptRef.current = ''
+    voiceRegionRef.current = null
+    voiceStreamingRef.current = false
+    voiceUserTookOverRef.current = false
+    pendingSendRef.current = null
+    if (requestId !== '') void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
+    setVoicePhase('idle')
+    // 依赖只认草稿归属键：其余都是 ref / setState，不需要重挂监听。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftScope.key, channel])
 
   // 录音或识别中按 Escape 只取消语音，不触发「停止生成」那一类 Escape 行为。
   // 捕获阶段注册：外层还有别的 Escape 监听，抢在它们前面。
@@ -1191,7 +1450,7 @@ function ComposerBox(): ReactNode {
       {voiceState === 'idle' ? null : (
         <VoiceBar
           phase={voiceState}
-          levels={voiceLevelsRef}
+          subscribeLevel={subscribeVoiceLevel}
           onCancel={cancelVoice}
           onStop={() => {
             void stopVoice()
@@ -1563,7 +1822,7 @@ function ComposerBox(): ReactNode {
                 type="button"
                 className="send-btn"
                 aria-label={working ? t('send.queueAria') : t('send.aria')}
-                disabled={!sendable || blocked || sending || voiceState === 'transcribing'}
+                disabled={!sendable || blocked || sending || (voiceState === 'transcribing' && !voiceStreamingRef.current)}
                 data-tip={working ? t('send.queueTip') : t('send.tip')}
                 onClick={() => {
                   send(false)
@@ -1627,7 +1886,7 @@ const VOICE_WAVE_BARS = 80
  */
 function VoiceBar(props: {
   phase: 'recording' | 'transcribing'
-  levels: { readonly current: number[] }
+  subscribeLevel: (listener: (peak: number) => void) => () => void
   onCancel: () => void
   onStop: () => void
 }): ReactNode {
@@ -1643,7 +1902,7 @@ function VoiceBar(props: {
         <IconClose size={14} />
       </button>
       {props.phase === 'recording' ? (
-        <VoiceWave levels={props.levels} label={t('voice.recordingHint')} />
+        <VoiceWave subscribeLevel={props.subscribeLevel} label={t('voice.recordingHint')} />
       ) : (
         <span className="voice-bar-text" role="status">
           <span className="voice-bar-dot" aria-hidden="true" />
@@ -1660,58 +1919,39 @@ function VoiceBar(props: {
 }
 
 /**
- * 波形：80 根竖线，每 50ms 把电平历史推到新的位置。
+ * 波形：80 根圆头竖条，每 100ms 推进一格，新的从右侧进入、旧的向左移。
  *
- * 为什么不走 React state：录音时每 100ms 一格，用 state 会让整个输入区跟着重渲染。
- * 这里只改 SVG 线段的 `y1` / `y2`（一次 `querySelectorAll` + 80 次 setAttribute，
- * 比一次 React diff 便宜）。电平历史由 `startVoice` 的 `onLevel` 推进。
+ * 两条照 ZCode 的做法（`packages/ui/src/voice-input/ui/VoiceInputControls.tsx`）：
+ *   - 电平先过 dBFS 映射（`voiceWaveLevel`，-50 ~ -10 dBFS → 0..1），轻声说话也看得出跳动；
+ *     线性幅度在 0.005~0.02 的麦克风峰值下几乎是一条直线。
+ *   - 订阅在组件内部用 state 更新，不碰父组件：录音时每 100ms 只重画这 80 根竖条。
+ *     高度 3px（静音圆点）～ 18px（满格），CSS transition 让相邻两格之间是「滑」而不是「跳」。
  */
-function VoiceWave(props: { levels: { readonly current: number[] }; label: string }): ReactNode {
-  const svg = useRef<SVGSVGElement>(null)
-  useEffect(() => {
-    let frame = 0
-    let previous = -Infinity
-    const draw = (now: number): void => {
-      // 50ms 一帧：比 100ms 的电平更新快一倍，波形看起来是「流」而不是「跳」。
-      if (now - previous >= 50) {
-        previous = now
-        const lines = svg.current?.querySelectorAll('line')
-        if (lines !== undefined && lines.length > 0) {
-          const values = props.levels.current
-          // 历史不足 80 格时前面留空位，新的从右边进来。
-          const offset = values.length - lines.length
-          for (let index = 0; index < lines.length; index += 1) {
-            const raw = offset + index >= 0 ? values[offset + index] ?? 0 : 0
-            const height = 1 + Math.min(1, raw * 5) * 17
-            lines[index].setAttribute('y1', String(20 - height))
-            lines[index].setAttribute('y2', String(20 + height))
-          }
-        }
-      }
-      frame = requestAnimationFrame(draw)
-    }
-    frame = requestAnimationFrame(draw)
-    return () => {
-      cancelAnimationFrame(frame)
-    }
-  }, [props.levels])
+function VoiceWave(props: {
+  subscribeLevel: (listener: (peak: number) => void) => () => void
+  label: string
+}): ReactNode {
+  const [levels, setLevels] = useState<readonly number[]>(() =>
+    Array.from({ length: VOICE_WAVE_BARS }, () => 0),
+  )
+  useEffect(
+    () =>
+      props.subscribeLevel((peak) => {
+        const level = voiceWaveLevel(peak)
+        setLevels((previous) => [...previous.slice(1), level])
+      }),
+    [props.subscribeLevel],
+  )
   return (
-    <svg className="voice-wave" viewBox="0 0 640 40" preserveAspectRatio="none" role="img" aria-label={props.label}>
-      {Array.from({ length: VOICE_WAVE_BARS }, (_, index) => (
-        <line
+    <div className="voice-wave" role="img" aria-label={props.label}>
+      {levels.map((level, index) => (
+        <span
           key={index}
-          x1={index * 8 + 4}
-          x2={index * 8 + 4}
-          y1={19}
-          y2={21}
-          stroke="currentColor"
-          strokeWidth={3}
-          strokeLinecap="round"
-          // 越靠右越亮：从旧到新有一条很淡的方向感，不靠动画也能看出「在动」。
-          opacity={0.25 + index / 120}
+          className="voice-wave-bar"
+          style={{ height: `${String(3 + 15 * level)}px`, opacity: 0.25 + index / 120 }}
         />
       ))}
-    </svg>
+    </div>
   )
 }
 

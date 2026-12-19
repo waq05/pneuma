@@ -95,6 +95,8 @@ export interface TranscribeRequest {
 const DEFAULT_TIMEOUT_MS: Readonly<Record<VoiceChannel, number>> = {
   deepseek: 30_000,
   openai: 60_000,
+  // 实时通道不走这里（`transcribeAudio` 只被批量通道调用）；占位让类型表完整。
+  volcengine: 30_000,
 }
 
 /**

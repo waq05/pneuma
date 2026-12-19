@@ -30,6 +30,7 @@ const {
   classifyHttpStatus,
   normalizeTranscript,
   resolveVoiceLanguage,
+  voiceWaveLevel,
 } = voice
 
 let passed = 0
@@ -190,6 +191,21 @@ console.log('[6] 录音 worklet：同源伺服，内容与块长都对')
   check('会处理 flush（停止时吐尾块，否则截掉最后一个音节）', VOICE_WORKLET_SOURCE.includes('"flush"'), '')
   check('峰值只报该块的（post 之后清零）', VOICE_WORKLET_SOURCE.includes('this.peak = 0'), '')
   check('源码是纯字符串、非模板（不随运行期变化）', typeof VOICE_WORKLET_SOURCE === 'string' && !VOICE_WORKLET_SOURCE.includes('${'), '')
+}
+
+console.log('[6.5] 波形电平：dBFS 映射（照 ZCode，-50 ~ -10 dBFS → 0..1）')
+{
+  check('静音（0）是 0 档', voiceWaveLevel(0) === 0, String(voiceWaveLevel(0)))
+  check('低于 -50 dBFS（0.002）是 0 档', voiceWaveLevel(0.002) === 0, String(voiceWaveLevel(0.002)))
+  check('0.01（-40 dBFS）是 0.25 档', Math.abs(voiceWaveLevel(0.01) - 0.25) < 1e-9, String(voiceWaveLevel(0.01)))
+  check('0.1（-20 dBFS）是 0.75 档', Math.abs(voiceWaveLevel(0.1) - 0.75) < 1e-9, String(voiceWaveLevel(0.1)))
+  check('1（0 dBFS）夹到 1 档', voiceWaveLevel(1) === 1, String(voiceWaveLevel(1)))
+  check('越界不会算出负数或超过 1', voiceWaveLevel(100) === 1 && voiceWaveLevel(-1) === 0, '')
+  check(
+    '单调递增：轻声到大声档位一路变高',
+    voiceWaveLevel(0.005) < voiceWaveLevel(0.02) && voiceWaveLevel(0.02) < voiceWaveLevel(0.2),
+    `${String(voiceWaveLevel(0.005))} < ${String(voiceWaveLevel(0.02))} < ${String(voiceWaveLevel(0.2))}`,
+  )
 }
 
 console.log(`\n语音纯逻辑：${String(passed)}/${String(passed + failures)} 通过`)

@@ -3,7 +3,7 @@
   "entries": [
     {
       "file": "src/core/ui-events.ts",
-      "line": 444,
+      "line": 475,
       "reason": "宿主事件桥把线上来的方法名原样转给宿主：方法名来自协议消息，运行期才定，编译期无法收窄",
       "owner": "内核"
     },

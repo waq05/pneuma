@@ -196,10 +196,13 @@ export const UI_METHODS = [
   'createWorktreeSession',
   'listWorktrees',
   'removeWorktree',
-  // 语音输入：录完把音频交给宿主转写、放弃时撤掉。
+  // 语音输入：批量转写 / 取消 + 实时流式（开始 / 送块 / 结束）。
   // 手机远控暂不放行（`REMOTE_SHELL_METHODS` 不加）：手机上的录音链路这一版没有验收过，
   // 放上去等于把没测过的路径交给最难排查的一端。
   'voiceTranscribe',
+  'voiceStart',
+  'voiceAudio',
+  'voiceFinish',
   'voiceCancel',
 ] as const satisfies readonly InvokableMethod[]
 
@@ -296,6 +299,11 @@ const MAX_PATHS = 500
 const MAX_PREF_JSON = 32000
 /** 取消票据（旁问 requestId）的长度上限：它是壳自己发的 uuid，不需要更长。 */
 const MAX_TICKET = 64
+/**
+ * 实时语音一个音频块的 JSON 上限：100ms 的 16kHz 单声道 PCM16 是 3200 字节，
+ * base64 后约 4.3KB，加上 requestId 与 JSON 外壳留足 16KB 余量。
+ */
+const MAX_VOICE_AUDIO_JSON = 16_384
 /**
  * 工单 id 的长度上限：正常是 32 位十六进制，`/sa` 命令还允许前缀。
  * 200 与 `MAX_NAME` 同档，够宽松也不至于让一次调用塞进一整段文本。
@@ -500,6 +508,12 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   // 转写：`{ audioRef, language?, requestId }`。音频本体早就走附件口落盘了，这里只有一个
   // 短引用 + 两个短串，所以按 MAX_TICKET_JSON 这一档收。
   voiceTranscribe: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 实时开始：`{ requestId, language? }`，只有两个短串。
+  voiceStart: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 实时送块：`{ requestId, chunk }`，chunk 是 100ms PCM 的 base64（约 4.3KB）。
+  voiceAudio: [{ shape: { kind: 'json', maxBytes: MAX_VOICE_AUDIO_JSON } }],
+  // 实时结束：一张票据（uuid）。
+  voiceFinish: [{ shape: { kind: 'string', max: MAX_TICKET } }],
   // 取消：一张票据（uuid），长度与旁问的 requestId 同档。
   voiceCancel: [{ shape: { kind: 'string', max: MAX_TICKET } }],
 }

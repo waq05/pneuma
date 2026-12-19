@@ -98,6 +98,17 @@ export const VOICE_DEEPSEEK_PATH = '/v1/tools/asr'
 export const VOICE_DEEPSEEK_MAX_SECONDS = 120
 export const VOICE_DEEPSEEK_MAX_BYTES = 8 * 1024 * 1024
 
+/**
+ * 火山引擎大模型流式语音识别的双向流端点与缺省资源 id。
+ *
+ * 照着火山的 WebSocket 二进制协议（`wss://openspeech.bytedance.com/api/v3/sauc/bigmodel`：
+ * 4 字节帧头 + 可选序号 + 4 字节长度 + payload，gzip 压缩的 JSON `full client request`，
+ * 之后是 `audio only` 的裸 PCM 帧）。资源 id 选按时长计费的 `duration` 档；
+ * 用户买了并发包时可在 `voice.resourceId` 里改成 `volc.bigasr.sauc.concurrent`。
+ */
+export const VOICE_VOLCENGINE_URL = 'wss://openspeech.bytedance.com/api/v3/sauc/bigmodel'
+export const VOICE_VOLCENGINE_RESOURCE_ID = 'volc.bigasr.sauc.duration'
+
 /** 采集侧统计。`allZero` 与 `peak` 分开报，因为「没收到声音」和「声音太小」的修法不同。 */
 export interface VoiceCaptureStats {
   /** 本次录音的峰值电平，满量程 1。 */
@@ -149,7 +160,19 @@ export type VoiceLanguage = 'zh' | 'en'
  * 为什么放在 core：配置归一（宿主、设置页）与请求发起（`packages/voice`）两边都要写这个名字，
  * 各写一份字符串迟早对不上。
  */
-export type VoiceChannel = 'deepseek' | 'openai'
+export type VoiceChannel = 'deepseek' | 'openai' | 'volcengine'
+
+/**
+ * 波形竖条的音量档位（0..1）：照 ZCode 的 dBFS 映射，-50 dBFS 以下为 0，-10 dBFS 以上为 1。
+ *
+ * 为什么不用线性幅度 `peak * k`：麦克风收到的轻声说话峰值常在 0.005~0.02，线性下几乎
+ * 看不出高度变化（一排点像死的）；dB 尺度把这段低音量拉开，-26 dBFS（0.05）就有 0.6 档。
+ * 下界与 `VOICE_SILENCE_PEAK` 同一条线（-50 dBFS），保证「判成静音」的正好是最低一档。
+ */
+export function voiceWaveLevel(peak: number): number {
+  if (!(peak > 0)) return 0
+  return Math.min(1, Math.max(0, (20 * Math.log10(peak) + 50) / 40))
+}
 
 /**
  * 界面语言 → 识别语言。

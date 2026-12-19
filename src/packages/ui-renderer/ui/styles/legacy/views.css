@@ -4154,13 +4154,32 @@ span.tc-web-link {
 }
 
 .voice-wave {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
   flex: 1;
-  width: 0;
-  height: 24px;
   min-width: 24px;
+  height: 24px;
   color: var(--dsc-text-tertiary);
-  overflow: visible;
+  overflow: hidden;
+}
+
+/* 每根竖条：静音 3px 圆点，满格 18px。高度由组件的 dBFS 档位写进内联 style，
+   这里只给圆角、颜色与过渡；减少动态效果时取消过渡（直接跳到新高度）。 */
+.voice-wave-bar {
+  flex: none;
+  width: 3px;
+  min-height: 3px;
+  border-radius: 999px;
+  background: currentColor;
+  transition: height 100ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-wave-bar {
+    transition: none;
+  }
 }
 
 .voice-bar-text {

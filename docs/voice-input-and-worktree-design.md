@@ -174,6 +174,8 @@ ZCode 用 `workspace_key = 项目主目录` 把 worktree 会话绑回原项目�
 
 **引擎选择。** 复用已有 provider 的 `baseUrl` + `apiKey`（`src/core/config.ts:37-51`），走 OpenAI 兼容的 `POST /v1/audio/transcriptions`（multipart）。这条协议被 whisper-1、gpt-4o-transcribe、以及国内多数兼容网关支持。理由是 numa 的密钥本来就在 `config.yaml` 的 providers 里，不新增一套凭据存储。
 
+> **2026-12-19 补：火山实时通道。** 用户要求「说话时实时出字」后新增 `volcengine` 通道：宿主直连火山大模型流式语音识别（`wss://openspeech.bytedance.com/api/v3/sauc/bigmodel`，不依赖 zcode-server），页面每 100ms 送一块 PCM（`voiceAudio`），服务端的 `result.text` 全量快照经 SSE `event: voice` 推回，界面用 `voice-text.ts` 的受管区间整段替换；停止后 `voiceFinish` 等 `final`。批量两条通道保留为缺省与回落。设计细节见 `src/packages/voice/README.md`。
+
 ### 4.2 架构与数据流
 
 ```text

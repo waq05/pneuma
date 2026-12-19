@@ -50,9 +50,10 @@ describe('readVoiceConfig：段在不在、缺项怎么补', () => {
 })
 
 describe('字段归一：错值不该让功能不可用', () => {
-  test('通道只认 deepseek / openai，其余（含旧配置没有这个字段）回 deepseek', () => {
+  test('通道只认 deepseek / openai / volcengine，其余（含旧配置没有这个字段）回 deepseek', () => {
     expect(normalizeChannel('openai')).toBe('openai')
     expect(normalizeChannel('deepseek')).toBe('deepseek')
+    expect(normalizeChannel('volcengine')).toBe('volcengine')
     expect(normalizeChannel(undefined)).toBe('deepseek')
     expect(normalizeChannel('siliconflow')).toBe('deepseek')
   })
@@ -80,6 +81,16 @@ describe('voiceReady：此刻能不能发请求', () => {
     expect(config.configured).toBe(false)
     expect(voiceReady(config, (name) => name === 'DEEPSEEK_API_KEY')).toBe(true)
     expect(voiceReady(config, () => false)).toBe(false)
+  })
+
+  test('volcengine 通道要凭据：apiKey 或 appId + accessToken', () => {
+    const withKey = readVoiceConfig({ channel: 'volcengine', apiKey: 'k' }, true)
+    expect(voiceReady(withKey, () => false)).toBe(true)
+    const withPair = readVoiceConfig({ channel: 'volcengine', appId: 'a', accessToken: 't' }, true)
+    expect(voiceReady(withPair, () => false)).toBe(true)
+    const missing = readVoiceConfig({ channel: 'volcengine' }, true)
+    expect(voiceReady(missing, () => true)).toBe(false)
+    expect(missing.resourceId).toBe('volc.bigasr.sauc.duration')
   })
 
   test('openai 通道要写过配置且模型名非空', () => {
