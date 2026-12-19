@@ -356,18 +356,27 @@
 
   /* ── 液体玻璃（只服务 Composer 外壳与浮层菜单，不铺全屏/侧栏/正文）──
      三层：外层壳 `--dsc-glass-outer`、内层输入卡 `--dsc-glass-inner`、浮层菜单
-     `--dsc-glass-popover`；边缘 / 高光 / 阴影各一档。模糊半径与饱和度三主题共用，
-     浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
+     `--dsc-glass-popover`；边缘分两档：外壳主轮廓 `--dsc-glass-rim-strong` 比内层与菜单
+     的 `--dsc-glass-edge` 亮一截（对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
+     座舱磨砂幕布 `--dsc-glass-dock` 盖在输入区下方，让滚过去的正文先被糊开再淡出；
+     模糊半径与饱和度三主题共用，浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
   --dsc-glass-blur: 24px;
-  --dsc-glass-blur-pop: 20px;
+  --dsc-glass-blur-pop: 24px;
+  --dsc-glass-blur-dock: 16px;
   --dsc-glass-saturate: 1.6;
   --dsc-glass-outer: color-mix(in srgb, #2c2c2e 72%, transparent);
   --dsc-glass-inner: color-mix(in srgb, #232324 68%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);
+  --dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
-  --dsc-glass-shadow: 0 16px 40px rgb(0 0 0 / 45%), 0 2px 8px rgb(0 0 0 / 30%);
+  --dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 78%, transparent);
+  /* 贴边 1px 2px + 中距扩散 + 超软环境影，三层叠出悬浮厚度而不是一圈黑晕。 */
+  --dsc-glass-shadow:
+    0 1px 2px rgb(0 0 0 / 35%),
+    0 10px 32px rgb(0 0 0 / 42%),
+    0 24px 48px -24px rgb(0 0 0 / 35%);
 
   /* ── 模态遮罩：设置面板、会话选择、确认框共用这一档 ──
      以前三处各写一个值（设置面板 55% 不带模糊、确认框 40% 带模糊），
@@ -460,10 +469,14 @@
   --dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);
   --dsc-glass-inner: color-mix(in srgb, #fff 82%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);
+  --dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 45%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
-  --dsc-glass-shadow: 0 14px 36px rgb(23 23 26 / 10%), 0 2px 6px rgb(23 23 26 / 6%);
+  --dsc-glass-shadow:
+    0 1px 2px rgb(23 23 26 / 6%),
+    0 10px 32px rgb(23 23 26 / 9%),
+    0 24px 48px -24px rgb(23 23 26 / 6%);
 
   /* 下面这一组是「浅色主题今天实际生效的那些百分比」：以前它们继承深色块的默认值，
      深色按 dsh 改成纯白半透明之后必须显式写全，否则浅色会跟着一起变。
@@ -568,10 +581,14 @@
   --dsc-glass-outer: color-mix(in srgb, #fff 72%, transparent);
   --dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);
+  --dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 50%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
-  --dsc-glass-shadow: 0 14px 36px rgb(20 20 19 / 10%), 0 2px 6px rgb(20 20 19 / 6%);
+  --dsc-glass-shadow:
+    0 1px 2px rgb(20 20 19 / 6%),
+    0 10px 32px rgb(20 20 19 / 9%),
+    0 24px 48px -24px rgb(20 20 19 / 6%);
 
   /* 品牌色不进填充与描边（见文件头第 2 条），所以五档混比全是 0；
      刻度沿用浅色那一套（填充 10/7/5/4/3%、描边 14/10/7/4%），层次手感一致。 */

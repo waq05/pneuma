@@ -72,7 +72,7 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
 {
   check('浮层输入区层级 30（handle 24 < composer 30 < menu 40）', /--dsc-z-handle: 24;[\s\S]*?--dsc-z-composer: 30;[\s\S]*?--dsc-z-menu: 40;/.test(tokens))
   check('外层壳圆角 22 / 内层卡圆角 16', tokens.includes('--dsc-r-composer-shell: 22px;') && tokens.includes('--dsc-r-composer-inner: 16px;'))
-  check('模糊与饱和度令牌（24px / 1.6 / 浮层 20px）', tokens.includes('--dsc-glass-blur: 24px;') && tokens.includes('--dsc-glass-saturate: 1.6;') && tokens.includes('--dsc-glass-blur-pop: 20px;'))
+  check('模糊与饱和度令牌（24px / 1.6 / 浮层 24px / 幕布 16px）', tokens.includes('--dsc-glass-blur: 24px;') && tokens.includes('--dsc-glass-saturate: 1.6;') && tokens.includes('--dsc-glass-blur-pop: 24px;') && tokens.includes('--dsc-glass-blur-dock: 16px;'))
 
   const dark = themeBlock(tokens, ':root')
   const light = themeBlock(tokens, ":root[data-theme='light']")
@@ -81,6 +81,7 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
     '--dsc-glass-outer',
     '--dsc-glass-inner',
     '--dsc-glass-edge',
+    '--dsc-glass-rim-strong',
     '--dsc-glass-edge-hi',
     '--dsc-glass-highlight',
     '--dsc-glass-popover',
@@ -93,6 +94,11 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
   check('浅色外层玻璃 74% 白', light.includes('--dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);'))
   check('Claude 内层玻璃 78% 暖米白', claude.includes('--dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);'))
   check('三主题玻璃边缘各有一档（浅色/Claude 11%、深色 12%）', light.includes('--dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);') && claude.includes('--dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);') && dark.includes('--dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);'))
+  check('外壳主轮廓比内层亮一档（深 24%、浅/Claude 18%，对照插件的 rim-strong）', dark.includes('--dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);') && light.includes('--dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);') && claude.includes('--dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);'))
+  check('座舱幕布底色由页底派生（:root 写一次、三主题各按自己的 --dsc-bg-page 算）', dark.includes('--dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 78%, transparent);'))
+  for (const [label, block] of [['深色', dark], ['浅色', light], ['Claude', claude]]) {
+    check(`${label}玻璃阴影是三层（贴边 1px 2px + 扩散 10px 32px + 环境 24px 48px）`, block.includes('0 1px 2px rgb(') && block.includes('0 10px 32px rgb(') && block.includes('0 24px 48px -24px rgb('))
+  }
 }
 
 // ── [2] 浮动定位与正文避让 ─────────────────────────────────────────────────────
@@ -106,7 +112,10 @@ console.log('[2] 浮动定位 / 指针 / 避让')
   check('空态不命中绝对定位（没有 .thread-main-empty > .composer-zone 的 absolute 规则）', !/(?:^|\n)\s*\.thread-main-empty[ >][^{]*\{[^}]*position:\s*absolute/.test(stripComments(styles)))
 
   const glow = ruleBody(styles, '.thread-main:not(.thread-main-empty) > .composer-zone::before')
-  check('底部渐隐带挂在伪元素上（top -36px / z-index -1）', /top: -36px;/.test(glow) && /z-index: -1;/.test(glow) && /var\(--dsc-bg-page\)/.test(glow) && /transparent 100%/.test(glow))
+  check('底部磨砂幕布挂在伪元素上（top -36px / z-index -1）', /top: -36px;/.test(glow) && /z-index: -1;/.test(glow))
+  check('幕布底色读 --dsc-glass-dock（半透明页底，不再用页面色硬盖）', glow.includes('background: var(--dsc-glass-dock);') && !/background:\s*linear-gradient/.test(glow))
+  check('幕布用 backdrop-filter 糊开正文（16px、webkit + 标准）', glow.includes('backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));') && glow.includes('-webkit-backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));'))
+  check('幕布用 mask-image 向上渐隐（顶部 28px）', glow.includes('-webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px);') && glow.includes('mask-image: linear-gradient(to bottom, transparent 0, #000 28px);'))
 
   check(
     '只有真实控件吃指针（状态胶囊 / 状态栏 / 槽条目）',
@@ -137,6 +146,7 @@ console.log('[3] 液体玻璃壳')
 
   const rim = ruleBody(styles, '.composer-shell::after')
   check('::after 用 1px 渐变边缘 + mask-composite 掏空', rim.includes('padding: 1px;') && rim.includes('mask-composite: exclude;') && rim.includes('-webkit-mask-composite: xor;') && rim.includes('var(--dsc-glass-edge-hi)'))
+  check('::after 中段用更强的外壳轮廓 --dsc-glass-rim-strong', rim.includes('var(--dsc-glass-rim-strong) 18%') && rim.includes('var(--dsc-glass-edge) 44%'))
 
   const inner = ruleBody(styles, '.composer-shell > .composer')
   check('内层输入卡走玻璃内层底色 + 玻璃边缘', inner.includes('background: var(--dsc-glass-inner);') && inner.includes('border: 1px solid var(--dsc-glass-edge);') && inner.includes('border-radius: var(--dsc-r-composer-inner);') && inner.includes('margin: 0 6px 6px;'))
@@ -164,8 +174,8 @@ console.log('[4] 测量接线：ResizeObserver 写 --dsc-composer-h')
 // ── [5] 降级与移动端 ──────────────────────────────────────────────────────────
 console.log('[5] 降级与移动端覆写')
 {
-  check('@supports 老内核：玻璃令牌退回实色', /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[\s\S]*?--dsc-glass-outer: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-inner: var\(--dsc-composer-fill\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);/.test(styles))
-  check('prefers-reduced-transparency：同样退回实色（模糊由 base.css 的 !important 撤掉）', /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?--dsc-glass-outer: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-inner: var\(--dsc-composer-fill\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);/.test(styles))
+  check('@supports 老内核：玻璃令牌退回实色（含座舱幕布）', /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[\s\S]*?--dsc-glass-outer: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-inner: var\(--dsc-composer-fill\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);[\s\S]*?--dsc-glass-dock: var\(--dsc-bg-page\);/.test(styles))
+  check('prefers-reduced-transparency：同样退回实色（含幕布，模糊由 base.css 的 !important 撤掉）', /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?--dsc-glass-outer: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-inner: var\(--dsc-composer-fill\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);[\s\S]*?--dsc-glass-dock: var\(--dsc-bg-page\);/.test(styles))
 
   const mobile560 = [...styles.matchAll(/@media \(max-width: 560px\) \{([\s\S]*?)\n\}/g)]
     .map((match) => match[1])
@@ -195,7 +205,7 @@ console.log('[6] 浮层菜单玻璃与文字渲染')
   })()
   check('六类浮层菜单共用玻璃底与边缘', popover.includes('background: var(--dsc-glass-popover);') && popover.includes('border-color: var(--dsc-glass-edge);'))
   check('浮层菜单阴影 = 玻璃阴影 + 顶部内高光', popover.includes('var(--dsc-glass-shadow),') && popover.includes('inset 0 1px 0 var(--dsc-glass-highlight);'))
-  check('浮层菜单模糊用独立的一档（20px）并提饱和', popover.includes('backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);') && popover.includes('-webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);'))
+  check('浮层菜单模糊用独立的一档（24px）并提饱和', popover.includes('backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);') && popover.includes('-webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);'))
   check('浮层玻璃规则没有硬编码色值', popover !== '' && !hasLiteralColor(popover))
 }
 

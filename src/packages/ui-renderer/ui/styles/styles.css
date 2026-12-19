@@ -2997,8 +2997,9 @@
   background: linear-gradient(
     150deg,
     var(--dsc-glass-edge-hi),
-    var(--dsc-glass-edge) 36%,
-    transparent 58%,
+    var(--dsc-glass-rim-strong) 18%,
+    var(--dsc-glass-edge) 44%,
+    transparent 60%,
     var(--dsc-glass-edge) 100%
   );
   border-radius: inherit;
@@ -7666,14 +7667,11 @@ a.user-file-card:hover {
   z-index: var(--dsc-z-composer, 30);
 }
 
-/* 底部渐隐：正文滚进输入区下缘时被页面底色渐次盖住，不是硬切一条边。 */
+/* 底部磨砂座舱：正文滚到输入区下缘时先被半透明页底糊开，再向上渐隐，
+   不是一块纯色硬盖（参考 dsh-codex-ui v2.4.25 的 dock 幕布）。
+   伪元素没有子节点，backdrop-filter 不会像挂在壳上那样困住 fixed 的 .pop-mask。 */
 .thread-main:not(.thread-main-empty) > .composer-zone::before {
-  background: linear-gradient(
-    to top,
-    var(--dsc-bg-page) 0%,
-    color-mix(in srgb, var(--dsc-bg-page) 82%, transparent) 58%,
-    transparent 100%
-  );
+  background: var(--dsc-glass-dock);
   bottom: 0;
   content: '';
   left: 0;
@@ -7682,6 +7680,10 @@ a.user-file-card:hover {
   right: 0;
   top: -36px;
   z-index: -1;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));
+  backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
 }
 
 /* 只有真正的控件吃指针：空白带（输入框左右两侧、渐隐带）继续让正文可点可选。 */
@@ -7731,6 +7733,7 @@ a.user-file-card:hover {
     --dsc-glass-outer: var(--dsc-bg-card);
     --dsc-glass-inner: var(--dsc-composer-fill);
     --dsc-glass-popover: var(--dsc-bg-raised);
+    --dsc-glass-dock: var(--dsc-bg-page);
   }
 }
 
@@ -7741,6 +7744,7 @@ a.user-file-card:hover {
     --dsc-glass-outer: var(--dsc-bg-card);
     --dsc-glass-inner: var(--dsc-composer-fill);
     --dsc-glass-popover: var(--dsc-bg-raised);
+    --dsc-glass-dock: var(--dsc-bg-page);
   }
 }
 
@@ -7748,8 +7752,8 @@ a.user-file-card:hover {
  *
  * 玻璃只加在「叠在正文上的浮层菜单」这一类上（模型 / 分支 / 行菜单 / 命令 / 提及 /
  * 下拉），正文、侧栏与全屏面板一律不铺。背景/边缘/阴影读玻璃令牌，模糊半径用
- * 独立一档（20px）比输入框外壳略轻，浮层里的小字不被过度糊掉。
- * 文字渲染：关闭字重合成（缺字重时不再假装粗体）并交还浏览器的自动渲染策略；
+ * 独立一档（24px，对照 dsh-codex-ui 的 trigger-menu）比输入框外壳略厚，
+ * 避免密集菜单文字穿透。文字渲染：关闭字重合成（缺字重时不再假装粗体）并交还浏览器的自动渲染策略；
  * 字体栈保持系统栈（见 tokens.css），不引入打包字体。 */
 /* ══════════ 对照 ZCode / Codex 的细节补强（2026-12） ══════════
  * - 顶栏标题与 Codex（16px）同一档；ZCode 约 15px，取标题令牌后长标题仍省略；
@@ -7780,6 +7784,6 @@ body {
   box-shadow:
     var(--dsc-glass-shadow),
     inset 0 1px 0 var(--dsc-glass-highlight);
-  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);
-  backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+  backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
 }
