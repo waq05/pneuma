@@ -4365,8 +4365,7 @@
   --dsc-fti-violet: #b39dfa;
 }
 
-:root[data-theme='light'],
-:root[data-theme='claude'] {
+:root[data-theme-kind='light'] {
   --dsc-fti-violet: #a78bfa;
 }
 
@@ -6185,4 +6184,413 @@ a.user-file-card:hover {
   display: flex;
   gap: var(--dsc-sp-2);
   justify-content: flex-end;
+}
+
+/* ══════════ 设置面板内部版式（参考 ZCode：分组导航 + 卡片 + 设置搜索）══════════
+ *
+ * 外层仍是原来的居中弹窗（.settings-mask / .settings），这里只调内部：
+ *   - 左栏：搜索按钮 + 分组标题 + 带选中胶囊的导航；
+ *   - 右栏：标题区 + 卡片化设置行（左侧标题/说明、右侧控件）；
+ *   - 搜索：覆盖在设置弹窗之上的命令弹窗，定位目标行时短暂高亮。
+ */
+.settings-nav {
+  width: 228px;
+  min-height: 0;
+  overflow-y: auto;
+  gap: 6px;
+  padding: 16px 10px 12px;
+}
+
+.settings-nav-head {
+  padding: 0 8px 4px;
+  font-size: var(--dsc-fs-caption);
+  letter-spacing: 0.04em;
+}
+
+.settings-search-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: var(--dsc-r-row);
+  background: var(--dsc-fill-quinary);
+  color: var(--dsc-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--dsc-fs-caption);
+  text-align: left;
+  transition:
+    background var(--dsc-dur) var(--dsc-ease),
+    color var(--dsc-dur) var(--dsc-ease);
+}
+
+.settings-search-trigger:hover {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.settings-search-trigger:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--dsc-accent) 30%, transparent);
+  outline-offset: 1px;
+}
+
+.settings-search-trigger svg {
+  flex: none;
+  color: var(--dsc-text-tertiary);
+}
+
+.settings-nav-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+}
+
+.settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-group-title {
+  padding: 4px 8px;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.settings-nav-item {
+  width: 100%;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--dsc-r-row);
+  font-size: var(--dsc-fs-caption);
+}
+
+.settings-nav-item svg {
+  flex: none;
+  color: var(--dsc-text-tertiary);
+}
+
+.settings-nav-item:hover svg,
+.settings-nav-item.on svg {
+  color: var(--dsc-text-primary);
+}
+
+.settings-nav-item.on {
+  background: var(--dsc-row-active-bg);
+}
+
+.settings-head {
+  padding: 20px 26px 14px;
+}
+
+.settings-head h2 {
+  font-size: calc(22px * var(--dsc-font-scale));
+  letter-spacing: -0.01em;
+}
+
+.settings-body {
+  padding: 18px 26px 26px;
+}
+
+.settings-page-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.settings-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-section-block > .settings-group-title,
+.settings-embedded > .settings-group-title {
+  padding: 0 2px;
+  color: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-body);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.settings-section-subtitle {
+  margin: 0 2px 2px;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+  line-height: 1.5;
+}
+
+.settings-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.settings-card,
+.settings-body:not(.settings-body-fill) > .settings-fields:not(.models) {
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: var(--dsc-r-card);
+  background: var(--dsc-bg-card);
+}
+
+.settings-fields > .settings-group-title {
+  padding: 12px 16px 4px;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.settings-card > .setting-row,
+.settings-fields > .setting-row {
+  padding: 12px 16px;
+}
+
+.settings-fields > .settings-empty {
+  padding: 18px 16px;
+}
+
+.settings-card > .settings-note {
+  margin: 8px 12px 12px;
+}
+
+.setting-row {
+  align-items: center;
+  gap: 20px;
+  padding: 12px 16px;
+}
+
+.setting-label {
+  font-weight: 500;
+}
+
+.setting-control {
+  max-width: 46%;
+}
+
+.setting-select,
+.setting-input {
+  min-width: 200px;
+}
+
+.setting-row.search-highlight {
+  background: color-mix(in srgb, var(--dsc-accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsc-accent) 45%, transparent);
+}
+
+/* 设置搜索弹窗：压在设置弹窗之上（DOM 上是 .settings-mask 的兄弟节点）。 */
+.settings-search-mask {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--dsc-z-backdrop) + 2);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+  background: var(--dsc-scrim);
+  backdrop-filter: blur(var(--dsc-scrim-blur));
+}
+
+.settings-search-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(60vh, 520px);
+  overflow: hidden;
+  border: 1px solid var(--dsc-stroke-2);
+  border-radius: var(--dsc-r-card);
+  background: var(--dsc-bg-popover);
+  box-shadow: var(--dsc-shadow-float);
+}
+
+.settings-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  border-bottom: 1px solid var(--dsc-stroke-4);
+}
+
+.settings-search-icon {
+  position: absolute;
+  left: 14px;
+  color: var(--dsc-text-tertiary);
+  pointer-events: none;
+}
+
+.settings-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  padding: 0 40px 0 38px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsc-text-primary);
+  font: inherit;
+  font-size: var(--dsc-fs-body);
+}
+
+.settings-search-input::placeholder {
+  color: var(--dsc-text-tertiary);
+}
+
+.settings-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.settings-search-clear {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsc-r-control);
+  background: transparent;
+  color: var(--dsc-text-tertiary);
+  cursor: pointer;
+}
+
+.settings-search-clear:hover {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.settings-search-results {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.settings-search-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--dsc-r-row);
+  background: transparent;
+  color: var(--dsc-text-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.settings-search-item:hover,
+.settings-search-item.on {
+  background: var(--dsc-row-active-bg);
+}
+
+.settings-search-item-label {
+  font-size: var(--dsc-fs-body);
+  line-height: 1.4;
+}
+
+.settings-search-item-meta {
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+}
+
+.settings-search-empty {
+  padding: 24px 12px;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+  text-align: center;
+}
+
+@media (max-width: 900px) and (min-width: 641px) {
+  .settings-nav {
+    width: 184px;
+  }
+
+  .settings-head {
+    padding: 16px 20px 12px;
+  }
+
+  .settings-body {
+    padding: 16px 20px 22px;
+  }
+}
+
+@media (max-width: 640px) {
+  .settings-nav {
+    align-items: center;
+    flex-direction: row;
+    width: auto;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 8px;
+  }
+
+  .settings-search-trigger {
+    flex: none;
+    width: auto;
+    padding: 0 10px;
+  }
+
+  .settings-search-trigger span {
+    display: none;
+  }
+
+  .settings-nav-groups {
+    flex-direction: row;
+    align-items: center;
+    flex: none;
+    gap: 4px;
+    padding-top: 0;
+  }
+
+  .settings-nav-group {
+    flex-direction: row;
+    align-items: center;
+    flex: none;
+    gap: 4px;
+  }
+
+  .settings-nav-group-title {
+    display: none;
+  }
+
+  .settings-nav-item {
+    flex: none;
+    width: auto;
+    white-space: nowrap;
+  }
+
+  .settings-head {
+    padding: 12px 52px 10px 14px;
+  }
+
+  .settings-body {
+    padding: 12px 14px 22px;
+  }
+
+  .settings-page-sections {
+    gap: 14px;
+  }
+
+  .setting-row {
+    padding: 12px;
+  }
+
+  .settings-card > .setting-row,
+  .settings-fields > .setting-row {
+    padding: 12px;
+  }
 }

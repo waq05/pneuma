@@ -13,6 +13,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell, utilityProcess, type UtilityProcess } from 'electron'
 import type { NativeImage } from 'electron'
 import { validateNativeCall, type NativeOp } from '@dsc/runtime/core/native-bridge.js'
+import { isThemeId, normalizeThemeMode, resolveThemeId, themeDefinitionOf, type ThemeId } from '@dsc/runtime/contract/theme.js'
 import {
   DOCK_AGENT_VIEW_PREFIX,
   DOCK_OPEN_TIMEOUT_MS,
@@ -50,45 +51,24 @@ let hostCwd = ''
 /** 原生窗口控件区的高度：renderer 的窗口控件条（caption-bar）是 36px，多给 2px 让按钮命中区不裁边。 */
 const CAPTION_HEIGHT = 38
 /**
- * 主题三档。`system` 在读档时按当前系统深浅解析成 dark / light——窗口与启动页
- * 只认一个确定值。
- */
-type UiTheme = 'dark' | 'light' | 'claude'
-
-/**
- * 三档主题的页面底色、控件区符号色与强调色。
- *
- * 数值取自 `ui-shell/src/legacy/tokens.css` 里 `--dsc-bg-page` / `--dsc-chrome-symbol` /
- * `--dsc-accent` 算出来的实际值：窗口在 renderer 报来真颜色之前先按它上色，开窗那一帧
- * 才不会和界面差一个色号。浅色与米白这两档以前没有（只有一份深色的 `DARK_CHROME`），
- * 所以选浅色主题的人每次开窗都先看见一块深色。
- */
-const THEME_PAINT: Readonly<Record<UiTheme, { page: string; symbol: string; accent: string }>> = {
-  dark: { page: '#151517', symbol: '#b7babf', accent: '#5686fe' },
-  light: { page: '#f8f9fe', symbol: '#515154', accent: '#0053fd' },
-  claude: { page: '#faf9f5', symbol: '#504d48', accent: '#d97757' },
-}
-
-/**
- * 当前窗口主题：读 `settings.json` 的 `ui.themeMode`，`system` 按系统深浅解析。
+ * 当前窗口主题（解析后的具体主题 id）：读 `settings.json` 的 `ui.themeMode`，
+ * `system` 按当前系统深浅解析成 dark / light。
  *
  * 为什么要主进程自己读一遍：窗口底色、控件区、启动页这三样必须在**第一帧之前**定下，
- * 而壳要到界面脚本跑起来才知道主题（`getUiPrefs` 还是异步的）。读不到就按系统深浅起步，
- * 界面随后会把真颜色推过来。
+ * 而壳要到界面脚本跑起来才知道主题（`getUiPrefs` 还是异步的）。主题表住在
+ * `src/contract/theme.ts`，配色与首帧颜色从那一份取，不再在这里另抄一份。
  */
-function readUiTheme(): UiTheme {
+function readUiTheme(): ThemeId {
+  let mode = normalizeThemeMode(undefined)
   try {
     const doc = JSON.parse(readFileSync(settingsPath(), 'utf8')) as {
       ui?: { themeMode?: unknown }
     }
-    const mode = doc.ui?.themeMode
-    if (mode === 'dark' || mode === 'light' || mode === 'claude') return mode
+    mode = normalizeThemeMode(doc.ui?.themeMode)
   } catch {
-    // 首次运行没有 settings.json，或文件坏了：按系统深浅起步即可
+    // 首次运行没有 settings.json，或文件坏了：走契约里的出厂默认主题。
   }
-  // 没配过 / 文件坏了：跟宿主的出厂默认走（claude 暖米白），不再按系统深浅起步——
-  // 出厂默认既然定了 claude，第一帧就该是 claude，否则未选过主题的用户每次开窗都先闪一下深色。
-  return 'claude'
+  return resolveThemeId(mode, !nativeTheme.shouldUseDarkColors)
 }
 
 /**
@@ -172,11 +152,12 @@ function uiProfile(): 'shell' {
  *
  * @param theme - 当前窗口主题（决定底色与强调色）
  */
-function splashHtml(theme: UiTheme): string {
-  const paint = THEME_PAINT[theme]
-  const ink = theme === 'dark' ? '255,255,255' : '0,0,0'
+function splashHtml(theme: ThemeId): string {
+  const definition = themeDefinitionOf(theme)
+  const paint = definition.boot
+  const ink = paint.ink
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Pneuma</title><style>
-:root{color-scheme:${theme === 'dark' ? 'dark' : 'light'}}
+:root{color-scheme:${definition.kind}}
 html,body{height:100%}
 body{margin:0;display:flex;align-items:center;justify-content:center;background:${paint.page};
   font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -1076,10 +1057,10 @@ function applyWindowChrome(bar: unknown, symbol: unknown): void {
 
 /** 原生弹层（下拉、右键菜单）的深浅。 */
 function applyThemeSource(mode: unknown): void {
-  // claude 是浅色的暖米白主题：系统画的那层（原生下拉、右键菜单）只有深浅两种，
-  // 报 light 才是对的——直接透传 'claude' 会被 nativeTheme 拒掉，弹层会留在上一档。
-  const resolved = mode === 'claude' ? 'light' : mode
-  if (resolved !== 'dark' && resolved !== 'light' && resolved !== 'system') return
+  // 原生弹层（下拉、右键菜单）只有深浅两种：具体主题报它的明暗类别（claude 等浅色主题
+  // 报 light，深色主题报 dark）；system 原样透传，让 OS 自己翻面。
+  const resolved = mode === 'system' ? 'system' : isThemeId(mode) ? themeDefinitionOf(mode).kind : null
+  if (resolved === null) return
   if (isSelfCheck()) selfcheckNote(`[selfcheck] 原生主题源 ${String(resolved)}\n`)
   nativeTheme.themeSource = resolved
 }
@@ -1356,7 +1337,7 @@ function rememberWindowBounds(win: BrowserWindow): void {
 function createWindow(): void {
   const memory = loadWindowMemory()
   const theme = readUiTheme()
-  const paint = THEME_PAINT[theme]
+  const paint = themeDefinitionOf(theme).boot
   mainWindow = new BrowserWindow({
     width: memory.width,
     height: memory.height,

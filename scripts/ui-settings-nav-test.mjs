@@ -52,7 +52,7 @@ console.log('[1] 滤掉的分区清单，三处都过')
   )
   check(
     '侧栏「开门并跳到某分区」的 target 也过（事件带 skills 时不跳进死分区）',
-    /section !== '' && !HIDDEN_SECTIONS\.has\(section\)\) setActive\(section\)/.test(shell),
+    /section !== '' && !HIDDEN_SECTIONS\.has\(section\)\) \{[\s\S]{0,160}?setActive\(section\)/.test(shell),
   )
   check('三处一共用到三次（少一处就会露出未列出的分区）', (shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length === 3, String((shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length))
   check(

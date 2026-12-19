@@ -12,6 +12,7 @@
  */
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { NATIVE_BRIDGE_VERSION, NATIVE_EVENT_SET } from '@dsc/runtime/core/native-bridge.js'
+import type { ThemeMode } from '@dsc/runtime/contract/theme.js'
 import type { SessionUsageView } from '../main/session-usage.js'
 
 const api = {
@@ -110,7 +111,7 @@ const api = {
   },
 
   /** 主题切换时把模式报给主进程设 nativeTheme.themeSource（原生弹出层的深浅跟它走）。 */
-  setThemeSource(mode: 'dark' | 'light' | 'claude' | 'system'): void {
+  setThemeSource(mode: ThemeMode): void {
     ipcRenderer.send('dsc:theme-source', mode)
   },
 

@@ -5322,24 +5322,15 @@ body.resizing iframe {
 }
 
 /* 双主题切换：shiki defaultColor:false 时文本色在 --shiki-light / --shiki-dark 两个变量里，
-   按会话流同款 data-theme 机制选一份 */
+   按根元素的明暗类别（data-theme-kind，由 appearance.ts / theme.js 写）选一份 */
 .file-code .shiki span,
 .file-code-body .shiki span {
   color: var(--shiki-dark);
 }
 
-:root[data-theme='light'] .file-code .shiki span,
-:root[data-theme='claude'] .file-code .shiki span,
-:root[data-theme='light'] .file-code-body .shiki span,
-:root[data-theme='claude'] .file-code-body .shiki span {
+:root[data-theme-kind='light'] .file-code .shiki span,
+:root[data-theme-kind='light'] .file-code-body .shiki span {
   color: var(--shiki-light);
-}
-
-@media (prefers-color-scheme: light) {
-  :root[data-theme='system'] .file-code .shiki span,
-  :root[data-theme='system'] .file-code-body .shiki span {
-    color: var(--shiki-light);
-  }
 }
 
 /* 装语法期间的纯文本兜底 */

@@ -56,6 +56,7 @@
 import { DOCK_TAB_CLOSE_EVENT, DOCK_TAB_OPEN_EVENT } from './dock-browser.js'
 import { DOCK_TERM_OPS } from './dock-ops.js'
 import { jsonText } from './json-text.js'
+import { THEME_MODES } from '../contract/theme.js'
 import type { ApprovalPolicy, ApprovalReviewer } from '../contract.js'
 
 /**
@@ -318,7 +319,6 @@ const MAX_PROVIDER_DRAFT = 65536
 /** API key 的长度上限（真实 key 几十字符，4KB 富余得多）。 */
 const MAX_PROVIDER_KEY = 4096
 
-const THEME_SOURCES = ['dark', 'light', 'claude', 'system'] as const
 const WORKSPACE_KINDS = ['terminal', 'explorer', 'vscode'] as const
 /**
  * 权限模式的三档（与 `contract.ts` 的 `ApprovalPolicy` 一字不差）。
@@ -348,8 +348,8 @@ const RECT_MAX = 100_000
 export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = {
   /** 原生窗口控件区的底色与图标色，两个都必须压平过的 `#rrggbb`（系统那侧不收 alpha）。 */
   setWindowChrome: [{ shape: { kind: 'hex' } }, { shape: { kind: 'hex' } }],
-  /** 原生弹层（下拉、右键菜单）的深浅；跟随系统时原样透传，让 OS 自己翻面。 */
-  setThemeSource: [{ shape: { kind: 'enum', values: THEME_SOURCES } }],
+  /** 原生弹层（下拉、右键菜单）的深浅；主题模式表来自 contract/theme.ts。 */
+  setThemeSource: [{ shape: { kind: 'enum', values: THEME_MODES } }],
   /** 弹系统目录选择框，选中就切工作目录并重启宿主；取消给 null。 */
   chooseDirectory: [],
   /**

@@ -19,7 +19,9 @@
  * - **结构化**（`custom: true`）：模型 / 模式 / 技能 / 归档 / 用量这五个由桌面端手画。这一版
  *   搬了**模式（预设）**与**模型**（模型只做只读端点 + 选默认模型，增删端点与写 key 被
  *   有意排除），其余给一条**诚实的说明**（说清去哪做、为什么壳里没有），不假装有界面；
- * - **外观**：宿主没有这个分区（那几项只有渲染层消费），照旧桌面端的做法**追加在「通用」分区末尾**。
+ * - **虚拟页**：外观、交互与通知由壳自己画（只有界面偏好，宿主没有对应分区），各自成页；
+ * - **分组与搜索**：导航按「基础设置 / Agent 能力 / 数据与统计 / 关于」分组，左栏搜索
+ *   支持中英文、全拼与拼音首字母，定位到设置行后聚焦并高亮约 2 秒。
  *
  * ## 不列的分区（{@link HIDDEN_SECTIONS}）
  *
@@ -48,42 +50,37 @@
  *
  * @module dsc-ui-shell/plugins/settings
  */
-import { Fragment, useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  FONT_LIST_MAX_CHARS,
-  FONT_SIZE_PX_DEFAULT,
-  FONT_SIZE_PX_MAX,
-  FONT_SIZE_PX_MIN,
+  IconActivity,
   IconArchive,
   IconChart,
   IconClose,
   IconGear,
   IconInfo,
   IconLayers,
+  IconMic,
+  IconPackage,
   IconPhone,
+  IconSearch,
   IconSpark,
+  IconTerminal,
   createT,
-  normalizeFontList,
-  normalizeTextSizePx,
-  textSizePxFromLegacy,
 } from '@dsc/ui'
 import {
   ACTIONS_SERVICE,
   createSignal,
   defineUiPlugin,
   getHostNative,
-  requestAppearance,
   useHostChannel,
   useService,
   type ActionsHandle,
-  type AppearancePatch,
   type PairShareData,
   type SettingsField,
   type SettingsMutation,
   type SettingsSectionView,
   type SettingsValue,
   type SettingsValues,
-  type UiPrefsView,
 } from '@dsc/ui'
 import { PresetsGroup } from './presets'
 import { ModelsGroup } from './models'
@@ -91,16 +88,24 @@ import { UsageGroup } from './usage'
 import { ArchiveGroup } from './archive'
 import { PairModal, type PairRegenerateResult } from './pair-modal'
 import { VoiceDeviceRow } from './voice-device'
+import { AppearancePage, InteractionPage } from './appearance'
+import { SearchDialog } from './search-dialog'
+import { SearchRow, SearchTargetContext, type SearchTarget } from './search-target'
+import {
+  fieldSearchDescription,
+  fieldSearchLabel,
+  searchRowId,
+  type SettingsSearchEntry,
+  type SettingsSearchResult,
+} from './search'
 // 基元从平台种子（`@dsc/ui-primitives`）取：与壳内部同一份实现，不再内联（E6）。
 import {
-  COMPLETION_SOUND_VARIANTS,
   Select,
   Skeleton,
   SkeletonText,
   UpdateDialog,
   errText as text,
   humanErrorText,
-  playCompletionSound,
   useDialogFocus,
 } from '@dsc/ui-primitives'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
@@ -110,12 +115,152 @@ import en from '../locale/ui.en.json'
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
 
-/** 面板导航里的一项（宿主分区 + 壳自己那项插件，统一成同一个形状）。 */
+/** 中英字典按普通对象读（虚拟页面的搜索索引同时收中英文名称）。 */
+const zhText = zh as Record<string, string>
+const enText = en as Record<string, string>
+
+/** 导航分组 id。 */
+type NavGroupId = 'basics' | 'agent' | 'data' | 'about'
+
+/** 导航分组（顺序即渲染顺序）。标题直接在这里取词，本地化闸才能看见每个键。 */
+const NAV_GROUPS: readonly { id: NavGroupId; title: string }[] = [
+  { id: 'basics', title: t('settings.ui.group.basics') },
+  { id: 'agent', title: t('settings.ui.group.agent') },
+  { id: 'data', title: t('settings.ui.group.data') },
+  { id: 'about', title: t('settings.ui.group.about') },
+]
+
+/** 分组顺序（排序用）。 */
+const NAV_GROUP_ORDER: readonly NavGroupId[] = NAV_GROUPS.map((group) => group.id)
+
+/** 前端虚拟页面 id：不在宿主分区表里，由设置页自己画。 */
+const VIRTUAL_PAGE_IDS: ReadonlySet<string> = new Set(['appearance', 'interaction'])
+
+/** 宿主分区的默认归组；不认识的插件分区落进「基础设置」避免从导航消失。 */
+const SECTION_GROUP: Readonly<Record<string, NavGroupId>> = {
+  general: 'basics',
+  tui: 'basics',
+  remote: 'basics',
+  models: 'agent',
+  presets: 'agent',
+  voice: 'agent',
+  'media-gen': 'agent',
+  ocr: 'agent',
+  usage: 'data',
+  archive: 'data',
+  about: 'about',
+}
+
+/** 已知页面的展示顺序（同一分组内小者在前；其它插件分区按宿主 order 排在后面）。 */
+const NAV_RANK: Readonly<Record<string, number>> = {
+  general: 0,
+  appearance: 1,
+  tui: 2,
+  remote: 3,
+  models: 10,
+  presets: 11,
+  voice: 12,
+  interaction: 13,
+  usage: 20,
+  archive: 21,
+  about: 30,
+}
+
+/** 面板导航里的一项（宿主分区 + 壳自己的虚拟页，统一成同一个形状）。 */
 interface NavItem {
   id: string
   title: string
   subtitle?: string
+  group: NavGroupId
 }
+
+/** 虚拟页面的搜索行声明（rowId 与页面里 SearchRow 的 id 一一对应）。 */
+interface VirtualSearchRowDef {
+  rowId: string
+  labelKey: string
+  helpKey: string
+}
+
+/** 两页虚拟页面：导航项 + 搜索索引里的固定行。 */
+const VIRTUAL_PAGES: readonly (NavItem & {
+  titleKey: string
+  subtitleKey: string
+  rows: readonly VirtualSearchRowDef[]
+})[] = [
+  {
+    id: 'appearance',
+    group: 'basics',
+    title: t('settings.section.appearance.title'),
+    subtitle: t('settings.section.appearance.subtitle'),
+    titleKey: 'settings.section.appearance.title',
+    subtitleKey: 'settings.section.appearance.subtitle',
+    rows: [
+      { rowId: 'appearance:theme', labelKey: 'settings.ui.theme', helpKey: 'settings.ui.themeHelp' },
+      {
+        rowId: 'appearance:textFontFamily',
+        labelKey: 'settings.ui.fontFamily.text.label',
+        helpKey: 'settings.ui.fontFamily.text.help',
+      },
+      {
+        rowId: 'appearance:codeFontFamily',
+        labelKey: 'settings.ui.fontFamily.code.label',
+        helpKey: 'settings.ui.fontFamily.code.help',
+      },
+      { rowId: 'appearance:fontSize', labelKey: 'settings.ui.fontSize', helpKey: 'settings.ui.fontSizeHelp' },
+      { rowId: 'appearance:density', labelKey: 'settings.ui.density', helpKey: 'settings.ui.densityHelp' },
+    ],
+  },
+  {
+    id: 'interaction',
+    group: 'agent',
+    title: t('settings.section.interaction.title'),
+    subtitle: t('settings.section.interaction.subtitle'),
+    titleKey: 'settings.section.interaction.title',
+    subtitleKey: 'settings.section.interaction.subtitle',
+    rows: [
+      { rowId: 'interaction:processFold', labelKey: 'settings.ui.fold.label', helpKey: 'settings.ui.fold.help' },
+      {
+        rowId: 'interaction:collapseTiming',
+        labelKey: 'settings.ui.collapseTiming.label',
+        helpKey: 'settings.ui.collapseTiming.help',
+      },
+      {
+        rowId: 'interaction:foldedReplies',
+        labelKey: 'settings.ui.foldedReplies.label',
+        helpKey: 'settings.ui.foldedReplies.help',
+      },
+      {
+        rowId: 'interaction:reasoning',
+        labelKey: 'settings.ui.reasoning.label',
+        helpKey: 'settings.ui.reasoning.help',
+      },
+      { rowId: 'interaction:tools', labelKey: 'settings.ui.tools.label', helpKey: 'settings.ui.tools.help' },
+      {
+        rowId: 'interaction:notifySound',
+        labelKey: 'settings.ui.notifySound.label',
+        helpKey: 'settings.ui.notifySound.help',
+      },
+      {
+        rowId: 'interaction:notifyVariant',
+        labelKey: 'settings.ui.notifyVariant.label',
+        helpKey: 'settings.ui.notifyVariant.help',
+      },
+      {
+        rowId: 'interaction:notifyBackground',
+        labelKey: 'settings.ui.notifyBackground.label',
+        helpKey: 'settings.ui.notifyBackground.help',
+      },
+    ],
+  },
+]
+
+/** 虚拟页面的导航项（标题与副标题走本地化）。 */
+const VIRTUAL_NAV_ITEMS: readonly NavItem[] = VIRTUAL_PAGES.map(({ id, title, subtitle, group }) => ({
+  id,
+  title,
+  subtitle,
+  group,
+}))
 
 /**
  * 壳不列的分区（宿主发着、这里按 id 滤掉）。
@@ -171,8 +316,12 @@ function pageOf(byId: ReadonlyMap<string, SettingsSectionView>, id: string): str
  */
 function sectionIcon(id: string): ReactNode {
   const size = 15
-  if (id === 'models') return <IconSpark size={size} />
+  if (id === 'appearance') return <IconSpark size={size} />
+  if (id === 'tui') return <IconTerminal size={size} />
+  if (id === 'models') return <IconPackage size={size} />
   if (id === 'presets') return <IconLayers size={size} />
+  if (id === 'voice') return <IconMic size={size} />
+  if (id === 'interaction') return <IconActivity size={size} />
   if (id === 'archive') return <IconArchive size={size} />
   if (id === 'usage') return <IconChart size={size} />
   if (id === 'remote') return <IconPhone size={size} />
@@ -247,6 +396,10 @@ function SettingsPanel(): ReactNode {
   const [sections, setSections] = useState<SettingsSectionView[] | null>(null)
   const [active, setActive] = useState('')
   const [loadError, setLoadError] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null)
+  const searchSeq = useRef(0)
+  const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
   // 弹层焦点：打开移进来、Tab 在面板内循环、Esc 关、关掉还回来源（原来只有 Esc）。
   const dialog = useDialogFocus(open, () => {
     setSettingsOpen(false)
@@ -256,12 +409,23 @@ function SettingsPanel(): ReactNode {
   useEffect(() => {
     const onOpen = (event: Event): void => {
       setSettingsOpen(true)
+      setSearchOpen(false)
       const section = (event as CustomEvent<{ section?: string }>).detail?.section
-      if (typeof section === 'string' && section !== '' && !HIDDEN_SECTIONS.has(section)) setActive(section)
+      if (typeof section === 'string' && section !== '' && !HIDDEN_SECTIONS.has(section)) {
+        setActive(section)
+        setSearchTarget(null)
+      }
     }
     window.addEventListener('shell.settings.open', onOpen)
     return () => window.removeEventListener('shell.settings.open', onOpen)
   }, [])
+
+  // 面板关闭时把弹层里的临时状态一起收掉，下次打开不会停在搜索框或旧高亮上。
+  useEffect(() => {
+    if (open) return
+    setSearchOpen(false)
+    setSearchTarget(null)
+  }, [open])
 
   /**
    * 取一次分区清单（含各分区的字段）。
@@ -276,7 +440,9 @@ function SettingsPanel(): ReactNode {
       .then((all) => {
         const list = all.filter((section) => section.builtin)
         setSections(list)
-        setActive((current) => (list.some((item) => item.id === current) ? current : (list[0]?.id ?? '')))
+        setActive((current) =>
+          VIRTUAL_PAGE_IDS.has(current) || list.some((item) => item.id === current) ? current : (list[0]?.id ?? ''),
+        )
       })
       .catch((error: unknown) => {
         setSections([])
@@ -301,18 +467,128 @@ function SettingsPanel(): ReactNode {
   const byId = useMemo(() => new Map((sections ?? []).map((section) => [section.id, section])), [sections])
   // 并进父页的分区不再单独占导航：它们的内容由父页那一段整块画出来。
   const pages = useMemo(() => embeddedByPage(sections ?? []), [sections])
-  // 导航 = 宿主内置分区（按 order 排好序，宿主已排）**减去 HIDDEN_SECTIONS**，
-  // 再减去「并进父页」的分区（parent 指的页不存在时它仍算独立分区，不会被藏掉）。
-  // 插件启停不在这里：它是主区的独立整页（侧栏「插件」入口），旧界面同款——设置里不再有合成的插件分区。
-  // 提到提前 return 之前：命令面板的动作登记也用这份清单，两处共用一个口径。
-  const nav = useMemo<NavItem[]>(
+  // 导航 = 宿主内置分区（减去 HIDDEN_SECTIONS 与并进父页的子分区）+ 两个虚拟页（外观 / 交互与通知）。
+  // 按参考分组排：基础设置 / Agent 能力 / 数据与统计 / 关于；同组内按稳定顺序排。
+  const nav = useMemo<NavItem[]>(() => {
+    const hostOrder = new Map((sections ?? []).map((section) => [section.id, section.order] as const))
+    const hostNav: NavItem[] = (sections ?? [])
+      .filter((section) => !HIDDEN_SECTIONS.has(section.id))
+      .filter((section) => pageOf(byId, section.id) === section.id)
+      .map((section) => ({
+        id: section.id,
+        title: section.title,
+        ...(section.subtitle === undefined ? {} : { subtitle: section.subtitle }),
+        group: SECTION_GROUP[section.id] ?? 'basics',
+      }))
+    const all = [...hostNav, ...VIRTUAL_NAV_ITEMS]
+    const rankOf = (id: string): number => NAV_RANK[id] ?? 100 + (hostOrder.get(id) ?? 0)
+    all.sort((left, right) => {
+      const groupDiff = NAV_GROUP_ORDER.indexOf(left.group) - NAV_GROUP_ORDER.indexOf(right.group)
+      if (groupDiff !== 0) return groupDiff
+      return rankOf(left.id) - rankOf(right.id)
+    })
+    return all
+  }, [byId, sections])
+  const navGroups = useMemo(
     () =>
-      (sections ?? [])
-        .filter((section) => !HIDDEN_SECTIONS.has(section.id))
-        .filter((section) => pageOf(byId, section.id) === section.id)
-        .map((section) => ({ id: section.id, title: section.title, subtitle: section.subtitle })),
-    [byId, sections],
+      NAV_GROUPS.map((group) => ({
+        id: group.id,
+        title: group.title,
+        items: nav.filter((item) => item.group === group.id),
+      })).filter((group) => group.items.length > 0),
+    [nav],
   )
+
+  // 搜索索引：页面 + 声明式字段 + 虚拟页面的固定行；不索引动态资源与配置值。
+  const searchEntries = useMemo<SettingsSearchEntry[]>(() => {
+    const entries: SettingsSearchEntry[] = []
+    const groupTitleOf = (group: NavGroupId): string =>
+      NAV_GROUPS.find((item) => item.id === group)?.title ?? t('settings.ui.group')
+    const addFieldEntries = (page: NavItem, section: SettingsSectionView, sectionLabel: string): void => {
+      section.fields.forEach((field, index) => {
+        const label = fieldSearchLabel(field)
+        if (label === '') return
+        const description = fieldSearchDescription(field)
+        const rowId = searchRowId(section.id, field, index)
+        entries.push({
+          key: `${page.id}::${rowId}`,
+          pageId: page.id,
+          rowId,
+          label,
+          ...(description === '' ? {} : { description }),
+          sectionLabel,
+          kind: 'setting',
+        })
+      })
+    }
+    for (const item of nav) {
+      const group = groupTitleOf(item.group)
+      const virtual = VIRTUAL_PAGES.find((page) => page.id === item.id)
+      if (virtual !== undefined) {
+        const zhLabel = zhText[virtual.titleKey] ?? item.title
+        const enLabel = enText[virtual.titleKey] ?? zhLabel
+        const zhDesc = zhText[virtual.subtitleKey] ?? item.subtitle ?? ''
+        const enDesc = enText[virtual.subtitleKey] ?? zhDesc
+        entries.push({
+          key: item.id,
+          pageId: item.id,
+          label: item.title,
+          ...(item.subtitle === undefined ? {} : { description: item.subtitle }),
+          sectionLabel: group,
+          kind: 'page',
+          altLabels: [zhLabel, enLabel],
+          altDescriptions: [zhDesc, enDesc].filter((text) => text !== ''),
+        })
+        for (const row of virtual.rows) {
+          const label = t(row.labelKey)
+          const help = t(row.helpKey)
+          entries.push({
+            key: `${item.id}::${row.rowId}`,
+            pageId: item.id,
+            rowId: row.rowId,
+            label,
+            ...(help === '' ? {} : { description: help }),
+            sectionLabel: item.title,
+            kind: 'setting',
+            altLabels: [zhText[row.labelKey] ?? label, enText[row.labelKey] ?? label],
+            altDescriptions: [zhText[row.helpKey] ?? help, enText[row.helpKey] ?? help].filter((text) => text !== ''),
+          })
+        }
+        continue
+      }
+      const section = byId.get(item.id)
+      if (section === undefined) continue
+      entries.push({
+        key: item.id,
+        pageId: item.id,
+        label: item.title,
+        ...(item.subtitle === undefined ? {} : { description: item.subtitle }),
+        sectionLabel: group,
+        kind: 'page',
+      })
+      if (section.custom) continue
+      addFieldEntries(item, section, item.title)
+      for (const child of pages.get(item.id) ?? []) {
+        addFieldEntries(item, child, `${item.title} · ${child.title}`)
+      }
+    }
+    return entries
+  }, [byId, nav, pages])
+
+  const closeSearch = useCallback((): void => {
+    setSearchOpen(false)
+    searchTriggerRef.current?.focus()
+  }, [])
+  const selectSearchResult = (result: SettingsSearchResult): void => {
+    setSearchOpen(false)
+    setActive(result.pageId)
+    if (result.rowId === undefined) {
+      setSearchTarget(null)
+      return
+    }
+    searchSeq.current += 1
+    setSearchTarget({ pageId: result.pageId, rowId: result.rowId, seq: searchSeq.current })
+  }
 
   // 每个分区登记一条动作（动作表见 @dsc/ui 的 UiAction）：设置页的跳转目标由设置自己
   // 声明，命令面板不再手抄一份分区表——宿主多一个分区，面板自动多一行。
@@ -329,6 +605,7 @@ function SettingsPanel(): ReactNode {
         keywords: [t('settings.app.title'), 'settings', item.id],
         run: () => {
           setActive(item.id)
+          setSearchTarget(null)
           setSettingsOpen(true)
         },
       })),
@@ -338,10 +615,13 @@ function SettingsPanel(): ReactNode {
   if (!open) return null
 
   // active 可能指到一个「并进父页」的分区（命令面板或侧栏事件带过来的历史 id）：
-  // 先按清单找到它，再沿 parent 链落到真正要画的那一页。
-  const picked = (sections ?? []).find((item) => item.id === active && !HIDDEN_SECTIONS.has(item.id))
-  const pageId = picked === undefined ? '' : pageOf(byId, picked.id)
-  const section = picked === undefined ? undefined : byId.get(pageId)
+  // 先按清单找到它，再沿 parent 链落到真正要画的那一页。虚拟页面（外观 / 交互与通知）
+  // 不在宿主分区表里，直接就是 pageId。
+  const picked = VIRTUAL_PAGE_IDS.has(active)
+    ? undefined
+    : (sections ?? []).find((item) => item.id === active && !HIDDEN_SECTIONS.has(item.id))
+  const pageId = VIRTUAL_PAGE_IDS.has(active) ? active : picked === undefined ? '' : pageOf(byId, picked.id)
+  const section = pageId === '' ? undefined : byId.get(pageId)
   const head = nav.find((item) => item.id === pageId)
 
   return (
@@ -352,23 +632,51 @@ function SettingsPanel(): ReactNode {
         if (event.target === event.currentTarget) setSettingsOpen(false)
       }}
     >
+      <SearchTargetContext.Provider value={{ target: searchTarget }}>
       <div className="settings" role="dialog" aria-modal="true" aria-label={t('settings.ui.dialogAria')} ref={dialog.ref}>
         <nav className="settings-nav">
           <div className="settings-nav-head">{t('settings.app.title')}</div>
-          {nav.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`settings-nav-item${item.id === pageId ? ' on' : ''}`}
-              data-tip={item.subtitle ?? item.title}
-              onClick={() => {
-                setActive(item.id)
-              }}
-            >
-              {sectionIcon(item.id)}
-              <span className="label">{item.title}</span>
-            </button>
-          ))}
+          <button
+            ref={searchTriggerRef}
+            type="button"
+            className="settings-search-trigger"
+            aria-label={t('settings.ui.search.trigger')}
+            onClick={() => {
+              setSearchOpen(true)
+            }}
+          >
+            <IconSearch size={15} />
+            <span>{t('settings.ui.search.trigger')}</span>
+          </button>
+          <div className="settings-nav-groups">
+            {navGroups.map((group) => (
+              <div
+                key={group.id}
+                className="settings-nav-group"
+                role="group"
+                aria-labelledby={`settings-nav-group-${group.id}`}
+              >
+                <div id={`settings-nav-group-${group.id}`} className="settings-nav-group-title">
+                  {group.title}
+                </div>
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`settings-nav-item${item.id === pageId ? ' on' : ''}`}
+                    data-tip={item.subtitle ?? item.title}
+                    onClick={() => {
+                      setActive(item.id)
+                      setSearchTarget(null)
+                    }}
+                  >
+                    {sectionIcon(item.id)}
+                    <span className="label">{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
           {sections !== null && sections.length === 0 ? (
             <div className="settings-nav-empty">{loadError === '' ? t('settings.ui.noSections') : t('settings.ui.sectionsFailed', { message: loadError })}</div>
           ) : null}
@@ -411,6 +719,12 @@ function SettingsPanel(): ReactNode {
               ) : (
                 <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError })}</div>
               )
+            ) : pageId === '' ? (
+              <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError === '' ? t('settings.ui.unknownSection') : loadError })}</div>
+            ) : pageId === 'appearance' ? (
+              <AppearancePage />
+            ) : pageId === 'interaction' ? (
+              <InteractionPage />
             ) : section === undefined ? (
               <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError === '' ? t('settings.ui.unknownSection') : loadError })}</div>
             ) : section.custom ? (
@@ -427,7 +741,7 @@ function SettingsPanel(): ReactNode {
               )
             ) : (
               // 权限那几项（permissionPreset / policy / reviewer）在宿主侧就是普通 select 字段
-              // （见 `src/plugins/settings.ts` 的 general 分区），走这套通用渲染即可，
+              // （见 `src/packages/settings/index.ts` 的 general 分区），走这套通用渲染即可，
               // 壳不为它们开特例——所以这一版设置页对新权限契约无改动。
               <GenericFields
                 key={section.id}
@@ -435,8 +749,6 @@ function SettingsPanel(): ReactNode {
                 onConfigFileChanged={loadSections}
                 extra={
                   <>
-                    {/* 外观只有渲染层消费，宿主没有这个分区——照旧桌面端追加在「通用」分区末尾。 */}
-                    {section.id === 'general' ? <AppearanceRows /> : null}
                     {/* 并进这一页的分区：壳只认宿主声明，不认得具体是哪个插件。
                         写回之后重取一次分区清单——检测结果这类由 fields() 现算的内容要跟着刷新。 */}
                     {(pages.get(section.id) ?? []).map((child) => (
@@ -449,6 +761,13 @@ function SettingsPanel(): ReactNode {
           </div>
         </div>
       </div>
+      <SearchDialog
+        open={searchOpen}
+        entries={searchEntries}
+        onSelect={selectSearchResult}
+        onClose={closeSearch}
+      />
+      </SearchTargetContext.Provider>
     </div>
   )
 }
@@ -644,9 +963,10 @@ function GenericFields({
   }
 
   const render = (field: SettingsField, index: number): ReactNode => {
+    const rowId = searchRowId(section.id, field, index)
     if (field.type === 'info') {
       return (
-        <div className="setting-row info" key={`info-${String(index)}`}>
+        <SearchRow id={rowId} className="setting-row info" key={`info-${String(index)}`}>
           <div className="setting-text">
             {field.label === undefined ? null : <div className="setting-label">{field.label}</div>}
             {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -717,7 +1037,7 @@ function GenericFields({
               </span>
             ) : null}
           </div>
-        </div>
+        </SearchRow>
       )
     }
     if (field.type === 'fact') {
@@ -726,7 +1046,7 @@ function GenericFields({
       // 只认 values：产值的分工在宿主，界面不猜。
       const shown = scalarTextOf(values[field.key])
       return (
-        <div className="setting-row info" key={field.key}>
+        <SearchRow id={rowId} className="setting-row info" key={field.key}>
           <div className="setting-text">
             <div className="setting-label">{field.label}</div>
             {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -734,7 +1054,7 @@ function GenericFields({
           <div className="setting-info">
             <span>{shown === '' ? t('settings.ui.fact.empty') : shown}</span>
           </div>
-        </div>
+        </SearchRow>
       )
     }
     if (field.type === 'rows') {
@@ -774,7 +1094,7 @@ function GenericFields({
           })
       }
       return (
-        <div className="setting-row" key={field.key} style={{ alignItems: 'flex-start' }}>
+        <SearchRow id={rowId} className="setting-row" key={field.key} style={{ alignItems: 'flex-start' }}>
           <div className="setting-text">
             <div className="setting-label">{field.label}</div>
             {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -885,7 +1205,7 @@ function GenericFields({
               {t('settings.ui.rows.add')}
             </button>
           </div>
-        </div>
+        </SearchRow>
       )
     }
     if (field.type === 'checks') {
@@ -915,7 +1235,8 @@ function GenericFields({
         commit(field.key, on ? [...selected, value] : selected.filter((item) => item !== value))
       }
       return (
-        <div
+        <SearchRow
+          id={rowId}
           className="setting-row"
           key={field.key}
           /* 这一行是「标题在上、清单在下」：模型名 + provider/model 路径需要整行宽度，
@@ -989,12 +1310,12 @@ function GenericFields({
               </div>
             ))}
           </div>
-        </div>
+        </SearchRow>
       )
     }
     if (field.type === 'button') {
       return (
-        <div className="setting-row action" key={`btn-${field.action}`}>
+        <SearchRow id={rowId} className="setting-row action" key={`btn-${field.action}`}>
           <div className="setting-text">
             {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
           </div>
@@ -1015,7 +1336,7 @@ function GenericFields({
           >
             {field.label}
           </button>
-        </div>
+        </SearchRow>
       )
     }
     if (field.type === 'select') {
@@ -1027,6 +1348,7 @@ function GenericFields({
         return (
           <VoiceDeviceRow
             key={field.key}
+            searchId={rowId}
             label={field.label}
             {...(field.help === undefined ? {} : { help: field.help })}
             value={String(values[field.key] ?? '')}
@@ -1044,7 +1366,7 @@ function GenericFields({
       const derivedLabel = field.derivedLabelKey === undefined ? '' : String(values[field.derivedLabelKey] ?? '')
       if (!listed && derivedLabel !== '') {
         return (
-          <div className="setting-row" key={field.key}>
+          <SearchRow id={rowId} className="setting-row" key={field.key}>
             <div className="setting-text">
               <div className="setting-label">{field.label}</div>
               {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -1060,13 +1382,13 @@ function GenericFields({
                 onPick={() => undefined}
               />
             </div>
-          </div>
+          </SearchRow>
         )
       }
       // 宿主返回了选项外的值也要看得见，不能悄悄显示成第一项。
       const options = listed ? field.options : [...field.options, { value: current, label: t('settings.ui.unknownOption', { value: current }) }]
       return (
-        <div className="setting-row" key={field.key}>
+        <SearchRow id={rowId} className="setting-row" key={field.key}>
           <div className="setting-text">
             <div className="setting-label">{field.label}</div>
             {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -1085,13 +1407,13 @@ function GenericFields({
               }}
             />
           </div>
-        </div>
+        </SearchRow>
       )
     }
     if (field.type === 'switch') {
       const on = values[field.key] === true
       return (
-        <div className="setting-row" key={field.key}>
+        <SearchRow id={rowId} className="setting-row" key={field.key}>
           <div className="setting-text">
             <div className="setting-label">{field.label}</div>
             {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -1108,14 +1430,14 @@ function GenericFields({
               }}
             />
           </div>
-        </div>
+        </SearchRow>
       )
     }
     // text / number：失焦或回车才提交，避免边打字边写盘。
     const stored = values[field.key]
     const shown = draft[field.key] ?? (stored === undefined ? '' : String(stored))
     return (
-      <div className="setting-row" key={field.key}>
+      <SearchRow id={rowId} className="setting-row" key={field.key}>
         <div className="setting-text">
           <div className="setting-label">{field.label}</div>
           {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
@@ -1144,53 +1466,56 @@ function GenericFields({
             }}
           />
         </div>
-      </div>
+      </SearchRow>
     )
   }
 
   return (
-    <div className="settings-fields">
-      {section.fields.length === 0 ? <div className="settings-empty">{t('settings.ui.emptySection')}</div> : null}
-      {section.fields.map((field, index) => {
-        const group = field.group
-        return (
-          <Fragment key={field.type === 'info' ? `info-${String(index)}` : field.type === 'button' ? `btn-${field.action}` : field.key}>
-            {/* 组头：字段声明了 group 且与上一个不同组时插一行（桌面端不做子页导航，组头收拢就够）。 */}
-            {group !== undefined && group !== section.fields[index - 1]?.group ? (
-              <div className="settings-group-title">
-                {section.groups?.find((entry) => entry.id === group)?.title ?? group}
-              </div>
-            ) : null}
-            {render(field, index)}
-          </Fragment>
-        )
-      })}
-      {note === null ? null : <div className={`settings-note${note.tone === 'error' ? ' error' : ''}`}>{note.text}</div>}
-      {/* 配对码弹窗：自己 createPortal 挂到 body（面板祖先有 overflow/backdrop-filter），
-          所以摆在这儿只借用状态，位置不受这层容器影响。 */}
-      {pair === null ? null : (
-        <PairModal
-          data={pair.data}
-          onRegenerate={() => regeneratePair(pair.action)}
-          onEnableLan={() => regeneratePair('pair-code-lan')}
-          onClose={() => {
-            setPair(null)
-          }}
-        />
-      )}
-      {/* 更新弹窗：自己 createPortal 挂到 body（理由同 PairModal），这里只借用状态。
-          打开即强制查一次（autoCheck），之后「立即更新 / 立即退出并安装 / 稍后安装 / 重试」
-          都在弹窗里走，主进程那段见 desktop/electron/main/update.ts。 */}
-      {updateOpen ? (
-        <UpdateDialog
-          autoCheck
-          onClose={() => {
-            setUpdateOpen(false)
-          }}
-        />
-      ) : null}
+    <>
+      <div className="settings-fields settings-card">
+        {section.fields.length === 0 ? <div className="settings-empty">{t('settings.ui.emptySection')}</div> : null}
+        {section.fields.map((field, index) => {
+          const group = field.group
+          return (
+            <Fragment key={field.type === 'info' ? `info-${String(index)}` : field.type === 'button' ? `btn-${field.action}` : field.key}>
+              {/* 组头：字段声明了 group 且与上一个不同组时插一行（桌面端不做子页导航，组头收拢就够）。 */}
+              {group !== undefined && group !== section.fields[index - 1]?.group ? (
+                <div className="settings-group-title">
+                  {section.groups?.find((entry) => entry.id === group)?.title ?? group}
+                </div>
+              ) : null}
+              {render(field, index)}
+            </Fragment>
+          )
+        })}
+        {note === null ? null : <div className={`settings-note${note.tone === 'error' ? ' error' : ''}`}>{note.text}</div>}
+        {/* 配对码弹窗：自己 createPortal 挂到 body（面板祖先有 overflow/backdrop-filter），
+            所以摆在这儿只借用状态，位置不受这层容器影响。 */}
+        {pair === null ? null : (
+          <PairModal
+            data={pair.data}
+            onRegenerate={() => regeneratePair(pair.action)}
+            onEnableLan={() => regeneratePair('pair-code-lan')}
+            onClose={() => {
+              setPair(null)
+            }}
+          />
+        )}
+        {/* 更新弹窗：自己 createPortal 挂到 body（理由同 PairModal），这里只借用状态。
+            打开即强制查一次（autoCheck），之后「立即更新 / 立即退出并安装 / 稍后安装 / 重试」
+            都在弹窗里走，主进程那段见 desktop/electron/main/update.ts。 */}
+        {updateOpen ? (
+          <UpdateDialog
+            autoCheck
+            onClose={() => {
+              setUpdateOpen(false)
+            }}
+          />
+        ) : null}
+      </div>
+      {/* 并进父页的分区各自成卡，放在父分区卡片外面（不套成卡中卡）。 */}
       {extra}
-    </div>
+    </>
   )
 }
 
@@ -1204,501 +1529,12 @@ function GenericFields({
  */
 function EmbeddedSection({ section, onChanged }: { section: SettingsSectionView; onChanged(): void }): ReactNode {
   return (
-    <div
-      className="settings-embedded"
-      data-section={section.id}
-      /* 一条发丝线把这一节与父页原本的内容分开。样式表归渲染层，这里就地用同一套主题变量。 */
-      style={{ borderTop: '1px solid var(--dsc-stroke-4)', marginTop: 12, paddingTop: 2 }}
-    >
+    <div className="settings-embedded" data-section={section.id}>
       <div className="settings-group-title">{section.title}</div>
-      {section.subtitle === undefined ? null : (
-        <p
-          style={{
-            color: 'var(--dsc-text-tertiary)',
-            fontSize: 'var(--dsc-fs-caption)',
-            margin: '0 2px 6px',
-          }}
-        >
-          {section.subtitle}
-        </p>
-      )}
+      {section.subtitle === undefined ? null : <p className="settings-section-subtitle">{section.subtitle}</p>}
       <GenericFields section={section} onChanged={onChanged} />
     </div>
   )
-}
-
-/**
- * 主题四档（顺序按「由浅到深再跟随」）：浅色、Claude（暖米白，见 tokens.css 那一块）、
- * 深色、跟随系统。
- */
-const THEME_TILES = [
-  { value: 'light', label: t('settings.ui.theme.light') },
-  { value: 'claude', label: 'Claude' },
-  { value: 'dark', label: t('settings.ui.theme.dark') },
-  { value: 'system', label: t('settings.ui.theme.system') },
-] as const
-
-/**
- * 提醒音的音色下拉：名字直接取发声参数表那一份（`COMPLETION_SOUND_VARIANTS` 的 `name`），
- * 不另抄一张表——加一个音色只改发声模块，设置页跟着多一项。
- */
-const SOUND_VARIANT_OPTIONS = COMPLETION_SOUND_VARIANTS.map((variant) => ({
-  value: String(variant.id),
-  label: variant.name,
-}))
-
-/**
- * 一行字体输入框：本地草稿 + 失焦 / 回车提交。
- *
- * 为什么不能把 `value` 直接绑到 appearance 上：外观是「改完即时落到 `<html>`」的，
- * 每敲一个字母都会走一次 `setUiPrefs` 落盘，输入一个字体名要写十几次档。所以这里
- * 打字只改草稿，失焦或回车才归一（`normalizeFontList`：去重、加引号、超长回空）并提交，
- * 归一结果同时回填草稿——用户看到的正是真正生效的那串。Escape 丢掉草稿，显示回当前值。
- *
- * 空串是合法值（= 用内置字体栈），不拦。
- */
-function FontRow(props: {
-  label: string
-  help: string
-  placeholder: string
-  value: string
-  onCommit: (next: string) => void
-}): ReactNode {
-  const [draft, setDraft] = useState<string | null>(null)
-  // 真值一变就把草稿丢掉，显示回 `value`：
-  //   - 提交成功时归一结果就是 value，清成 null 显示的是同一个串，界面不跳；
-  //   - 写盘失败回滚时 value 变回旧值，草稿跟着回落，输入框不会显示一串没生效的字。
-  useEffect(() => {
-    setDraft(null)
-  }, [props.value])
-  const commit = (typed: string): void => {
-    const next = normalizeFontList(typed)
-    setDraft(next)
-    if (next !== props.value) props.onCommit(next)
-  }
-  return (
-    <div className="setting-row">
-      <div className="setting-text">
-        <div className="setting-label">{props.label}</div>
-        <div className="setting-help">{props.help}</div>
-      </div>
-      <div className="setting-control">
-        <input
-          className="setting-input"
-          type="text"
-          aria-label={props.label}
-          placeholder={props.placeholder}
-          spellCheck={false}
-          autoComplete="off"
-          maxLength={FONT_LIST_MAX_CHARS}
-          value={draft ?? props.value}
-          onChange={(event) => {
-            setDraft(event.target.value)
-          }}
-          onBlur={(event) => {
-            // 读 DOM 值而不是读草稿 state：回车触发的 blur 与最后一次输入的 setState
-            // 可能在同一批里，读 state 会拿到上一帧的值。
-            commit(event.currentTarget.value)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.currentTarget.blur()
-            } else if (event.key === 'Escape') {
-              // 不 blur：清掉草稿后输入框显示回当前值，也不会触发一次多余的落盘。
-              setDraft(null)
-            }
-          }}
-        />
-      </div>
-    </div>
-  )
-}
-
-/**
- * 外观：主题 / 正文字体 / 代码字体 / 字号 / 密度（改完即时落到 `<html>` 上，与旧界面同一套）。
- *
- * 字号这一行调的是**正文字号多少 px**（10–22，默认 14），不是百分比：倍率是派生值
- * （`px ÷ 14`），用户说的是「16px」，界面上就该显示 16px。
- *
- * 「按钮大小」那条轴在阶段 5.5 取消了：按钮尺寸改成对齐参考实现的固定档位，
- * 所以这一版没有那一行（旧界面还有）。
- */
-function AppearanceRows(): ReactNode {
-  const channel = useHostChannel()
-  const [appearance, setAppearance] = useState<Appearance | null>(null)
-  const [note, setNote] = useState('')
-
-  useEffect(() => {
-    let alive = true
-    void channel
-      .invoke<UiPrefsView>('getUiPrefs')
-      .then((prefs) => {
-        if (alive) setAppearance(normalizePrefs(prefs))
-      })
-      .catch((error: unknown) => {
-        if (alive) setNote(t('settings.ui.appearanceFailed', { message: text(error) }))
-      })
-    return () => {
-      alive = false
-    }
-  }, [channel])
-
-  /**
-   * 改一项：**先落到界面上再写宿主**——外观是"跟手"的设置，等写入回来才变会有一顿。
-   * 写失败就回滚显示并说明原因（不能显示成一个没生效的值）。
-   * 写成功后广播 `shell.uiprefs`：消息流那边（折叠档、思考/工具默认态）自己读一次。
-   */
-  const change = (patch: Partial<Appearance> & Record<string, unknown>): void => {
-    if (appearance === null) return
-    const next = { ...appearance, ...patch }
-    setAppearance(next)
-    const appearanceKeys = [
-      'themeMode',
-      'textSizePx',
-      'textFontFamily',
-      'codeFontFamily',
-      'density',
-    ] as const
-    const appearanceOnly = Object.fromEntries(
-      Object.entries(patch).filter(([key]) => (appearanceKeys as readonly string[]).includes(key)),
-    )
-    if (Object.keys(appearanceOnly).length > 0) requestAppearance(appearanceOnly as AppearancePatch)
-    void channel
-      .invoke('setUiPrefs', [patch])
-      .then(() => {
-        window.dispatchEvent(new CustomEvent('shell.uiprefs'))
-      })
-      .catch((error: unknown) => {
-        setAppearance(appearance)
-        requestAppearance(appearance)
-        setNote(t('settings.ui.writeFailed', { message: text(error) }))
-      })
-  }
-
-  if (appearance === null) return <div className="settings-empty">{note === '' ? t('settings.ui.appearanceLoading') : note}</div>
-  return (
-    <div className="settings-appearance">
-      <div className="settings-group-title">{t('settings.ui.appearance')}</div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.theme')}</div>
-          <div className="setting-help">{t('settings.ui.themeHelp')}</div>
-        </div>
-        <div className="setting-control theme-tiles" role="radiogroup" aria-label={t('settings.ui.theme')}>
-          {THEME_TILES.map((tile) => (
-            <button
-              key={tile.value}
-              type="button"
-              role="radio"
-              aria-checked={appearance.themeMode === tile.value}
-              className="theme-tile"
-              onClick={() => {
-                change({ themeMode: tile.value })
-              }}
-            >
-              {tile.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <FontRow
-        label={t('settings.ui.fontFamily.text.label')}
-        help={t('settings.ui.fontFamily.text.help')}
-        placeholder={t('settings.ui.fontFamily.text.placeholder')}
-        value={appearance.textFontFamily}
-        onCommit={(next) => {
-          change({ textFontFamily: next })
-        }}
-      />
-      <FontRow
-        label={t('settings.ui.fontFamily.code.label')}
-        help={t('settings.ui.fontFamily.code.help')}
-        placeholder={t('settings.ui.fontFamily.code.placeholder')}
-        value={appearance.codeFontFamily}
-        onCommit={(next) => {
-          change({ codeFontFamily: next })
-        }}
-      />
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.fontSize')}</div>
-          <div className="setting-help">{t('settings.ui.fontSizeHelp')}</div>
-        </div>
-        <div className="setting-control">
-          <input
-            className="font-scale-range"
-            type="range"
-            aria-label={t('settings.ui.fontSize')}
-            min={FONT_SIZE_PX_MIN}
-            max={FONT_SIZE_PX_MAX}
-            step={1}
-            value={appearance.textSizePx}
-            onChange={(event) => {
-              change({ textSizePx: Number(event.target.value) })
-            }}
-          />
-          <span className="font-scale-value">{appearance.textSizePx} px</span>
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.density')}</div>
-          <div className="setting-help">{t('settings.ui.densityHelp')}</div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.density')}
-            value={appearance.density}
-            options={[
-              { value: 'compact', label: t('settings.ui.option.compact') },
-              { value: 'standard', label: t('settings.ui.option.standard') },
-              { value: 'roomy', label: t('settings.ui.option.roomy') },
-            ]}
-            onPick={(next) => {
-              change({ density: next })
-            }}
-          />
-        </div>
-      </div>
-      <div className="settings-group-title">{t('settings.ui.foldTitle')}</div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.fold.label')}</div>
-          <div className="setting-help">
-            {t('settings.ui.fold.help')}
-          </div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.fold.label')}
-            value={appearance.processFold}
-            options={[
-              { value: 'compact', label: t('settings.ui.option.compact') },
-              { value: 'standard', label: t('settings.ui.option.standard') },
-              { value: 'detailed', label: t('settings.ui.option.detailed') },
-              { value: 'verbose', label: t('settings.ui.option.verbose') },
-            ]}
-            onPick={(next) => {
-              change({ processFold: next })
-            }}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.collapseTiming.label')}</div>
-          <div className="setting-help">{t('settings.ui.collapseTiming.help')}</div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.collapseTiming.label')}
-            value={appearance.collapseTiming}
-            options={[
-              { value: 'completion', label: t('settings.ui.collapseTiming.option.completion') },
-              { value: 'next-input', label: t('settings.ui.collapseTiming.option.nextInput') },
-            ]}
-            onPick={(next) => {
-              change({ collapseTiming: next })
-            }}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.foldedReplies.label')}</div>
-          <div className="setting-help">{t('settings.ui.foldedReplies.help')}</div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.foldedReplies.label')}
-            value={appearance.foldedReplies}
-            options={[
-              { value: 'all', label: t('settings.ui.foldedReplies.option.all') },
-              { value: 'final', label: t('settings.ui.foldedReplies.option.final') },
-            ]}
-            onPick={(next) => {
-              change({ foldedReplies: next })
-            }}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.reasoning.label')}</div>
-          <div className="setting-help">{t('settings.ui.reasoning.help')}</div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.reasoning.aria')}
-            value={appearance.reasoningOpen ? 'open' : 'folded'}
-            options={[
-              { value: 'folded', label: t('settings.ui.option.folded') },
-              { value: 'open', label: t('settings.ui.option.open') },
-            ]}
-            onPick={(next) => {
-              change({ reasoningDefaultOpen: next === 'open' })
-            }}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.tools.label')}</div>
-          <div className="setting-help">{t('settings.ui.tools.help')}</div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.tools.aria')}
-            value={appearance.toolOpen ? 'open' : 'folded'}
-            options={[
-              { value: 'folded', label: t('settings.ui.option.folded') },
-              { value: 'open', label: t('settings.ui.option.open') },
-            ]}
-            onPick={(next) => {
-              change({ toolDefaultOpen: next === 'open' })
-            }}
-          />
-        </div>
-      </div>
-      <div className="settings-note">
-        {t('settings.ui.buttonSizeRetired')}
-      </div>
-      <div className="settings-group-title">{t('settings.ui.notifyTitle')}</div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.notifySound.label')}</div>
-          <div className="setting-help">{t('settings.ui.notifySound.help')}</div>
-        </div>
-        <div className="setting-control">
-          <button
-            type="button"
-            className={`switch${appearance.turnCompleteSound ? ' on' : ''}`}
-            role="switch"
-            aria-checked={appearance.turnCompleteSound}
-            aria-label={t('settings.ui.notifySound.label')}
-            onClick={() => {
-              change({ turnCompleteSound: !appearance.turnCompleteSound })
-            }}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.notifyVariant.label')}</div>
-          <div className="setting-help">{t('settings.ui.notifyVariant.help')}</div>
-        </div>
-        <div className="setting-control">
-          <Select
-            className="setting-select"
-            ariaLabel={t('settings.ui.notifyVariant.aria')}
-            value={String(appearance.turnCompleteSoundVariant)}
-            options={SOUND_VARIANT_OPTIONS}
-            onPick={(next) => {
-              const id = Number(next)
-              // 选中即试听：先响一声，再写偏好。不受上面那个开关管——关掉提醒音时也要能
-              // 挑音色（发声模块照响，开关判断在播放方，见 playCompletionSound 的注释）。
-              playCompletionSound(id)
-              change({ turnCompleteSoundVariant: id })
-            }}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-text">
-          <div className="setting-label">{t('settings.ui.notifyBackground.label')}</div>
-          <div className="setting-help">{t('settings.ui.notifyBackground.help')}</div>
-        </div>
-        <div className="setting-control">
-          <button
-            type="button"
-            className={`switch${appearance.turnCompleteNotify ? ' on' : ''}`}
-            role="switch"
-            aria-checked={appearance.turnCompleteNotify}
-            aria-label={t('settings.ui.notifyBackground.label')}
-            onClick={() => {
-              change({ turnCompleteNotify: !appearance.turnCompleteNotify })
-            }}
-          />
-        </div>
-      </div>
-      {note === '' ? null : <div className="settings-note error">{note}</div>}
-    </div>
-  )
-}
-
-/** 面板里那几项的本地形态（归一化的权威在壳的 appearance.ts，这里只为自己画控件）。 */
-interface Appearance {
-  themeMode: 'dark' | 'light' | 'claude' | 'system'
-  /** 正文字号（px，10–22）——字号的真源；`fontSize` 倍率由它派生，这里不再写。 */
-  textSizePx: number
-  /** 正文字体列表（已归一；空串 = 用内置栈）。 */
-  textFontFamily: string
-  /** 代码字体列表（已归一；空串 = 用内置栈）。 */
-  codeFontFamily: string
-  density: 'compact' | 'standard' | 'roomy'
-  /** 过程折叠程度（紧凑/标准/详细/完全展开）——消息流整轮折叠的能力表。 */
-  processFold: 'compact' | 'standard' | 'detailed' | 'verbose'
-  /** 折叠时机：跑完立刻收起，还是等下次发言、它不再是最后一轮时才收起。 */
-  collapseTiming: UiPrefsView['collapseTiming']
-  /** 收起后还显示哪些助手回复：全部，还是只留这一轮的最终回答。 */
-  foldedReplies: UiPrefsView['foldedReplies']
-  /** 定稿的思考行默认展开吗。 */
-  reasoningOpen: boolean
-  /** 工具卡默认展开吗。 */
-  toolOpen: boolean
-  /** 一轮结束（完成 / 失败 / 停下来等人）响一声提示音吗。 */
-  turnCompleteSound: boolean
-  /** 提示音的音色编号（下拉选项来自发声表的 `COMPLETION_SOUND_VARIANTS`）。 */
-  turnCompleteSoundVariant: number
-  /** 窗口不在前台时，一轮结束弹一条系统通知吗。 */
-  turnCompleteNotify: boolean
-}
-
-/**
- * 把宿主回读的偏好归一成这一份。
- *
- * 为什么在这里再归一一次、而不 import 壳的 `appearance.ts`：那个模块被插件 bundle 内联
- * 一份就会多出一组模块级状态（见 plugin-api 里 `requestAppearance` 的注释）。
- * 归一规则本身已经从契约层（`contract/fonts.ts`）取，这里只做「缺哪个字段、兜哪个默认」。
- */
-function normalizePrefs(prefs: Partial<UiPrefsView> | null | undefined): Appearance {
-  return {
-    themeMode:
-      prefs?.themeMode === 'light' || prefs?.themeMode === 'dark' || prefs?.themeMode === 'system'
-        ? prefs.themeMode
-        : 'claude',
-    // 新档存 px；旧档只有倍率（`fontSize`），按 14px 基准换算，认不出就用默认。
-    textSizePx:
-      typeof prefs?.textSizePx === 'number'
-        ? normalizeTextSizePx(prefs.textSizePx)
-        : (textSizePxFromLegacy(prefs?.fontSize) ?? FONT_SIZE_PX_DEFAULT),
-    textFontFamily: normalizeFontList(prefs?.textFontFamily),
-    codeFontFamily: normalizeFontList(prefs?.codeFontFamily),
-    density: prefs?.density === 'compact' || prefs?.density === 'roomy' ? prefs.density : 'standard',
-    processFold:
-      prefs?.processFold === 'compact' || prefs?.processFold === 'detailed' || prefs?.processFold === 'verbose'
-        ? prefs.processFold
-        : 'standard',
-    // 兜底口径与宿主一致：时机回落 completion，收起后回落 all（不是 final）。
-    collapseTiming: prefs?.collapseTiming === 'next-input' ? 'next-input' : 'completion',
-    foldedReplies: prefs?.foldedReplies === 'final' ? 'final' : 'all',
-    reasoningOpen: prefs?.reasoningDefaultOpen === true,
-    toolOpen: prefs?.toolDefaultOpen === true,
-    // 任务提醒三项：兜底口径与宿主（core/prefs.ts）一致——两个开关默认开、音色回落 1；
-    // 音色只认有限的数字，坏值（NaN / Infinity / 字符串）一律回落 1。
-    turnCompleteSound: prefs?.turnCompleteSound !== false,
-    turnCompleteSoundVariant:
-      typeof prefs?.turnCompleteSoundVariant === 'number' && Number.isFinite(prefs.turnCompleteSoundVariant)
-        ? prefs.turnCompleteSoundVariant
-        : 1,
-    turnCompleteNotify: prefs?.turnCompleteNotify !== false,
-  }
 }
 
 /** 插件启停不住设置里：主区有独立整页（`plugins` 插件复制旧界面 PluginsView）。 */

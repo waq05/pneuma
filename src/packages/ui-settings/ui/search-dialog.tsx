@@ -1,0 +1,199 @@
+/**
+ * 设置搜索弹窗：输入关键词，列出页面与固定设置项；选中后交给 SettingsPanel 跳转定位。
+ *
+ * 键盘：↑↓ 移动高亮，Enter 选中，Esc 先清空非空查询、再关闭弹窗；输入法组合态不处理
+ * Esc / Enter。Esc 在捕获阶段处理，避免事件先被 `useDialogFocus` 的关闭逻辑吃掉。
+ *
+ * @module dsc-ui-shell/plugins/settings/search-dialog
+ */
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createT } from '@dsc/ui'
+import { IconClose, IconSearch, useDialogFocus } from '@dsc/ui-primitives'
+import { searchSettingsEntries, type SettingsSearchEntry, type SettingsSearchResult } from './search'
+import zh from '../locale/ui.zh.json'
+import en from '../locale/ui.en.json'
+
+const t = createT({ zh, en })
+
+/** 搜索弹窗的属性。 */
+export function SearchDialog({
+  open,
+  entries,
+  onSelect,
+  onClose,
+}: {
+  open: boolean
+  entries: readonly SettingsSearchEntry[]
+  onSelect(result: SettingsSearchResult): void
+  onClose(): void
+}): ReactNode {
+  const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  // 不在 unmount 时抢回焦点：关闭后由外层决定——Esc 回搜索按钮，选中则交给目标设置行。
+  const dialog = useDialogFocus(open, onClose, false)
+  const results = useMemo(() => searchSettingsEntries(entries, query), [entries, query])
+
+  // 每次打开从空查询开始；查询变化时高亮回到第一条。
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+      setActiveIndex(0)
+    }
+  }, [open])
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [query])
+
+  // 键盘移动高亮时把当前项滚进可见区域（不抖动页面）。
+  useEffect(() => {
+    const item = dialog.ref.current?.querySelector<HTMLElement>(`[data-search-index="${String(activeIndex)}"]`)
+    if (item !== null && item !== undefined && typeof item.scrollIntoView === 'function') {
+      item.scrollIntoView({ block: 'nearest' })
+    }
+  }, [activeIndex, dialog.ref, results.length])
+
+  if (!open) return null
+
+  const title = t('settings.ui.search.title')
+  const pick = (result: SettingsSearchResult | undefined): void => {
+    if (result !== undefined) onSelect(result)
+  }
+
+  const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const composing = event.nativeEvent.isComposing || event.keyCode === 229
+    if (composing) {
+      // 输入法组合期间不处理 Esc / Enter；但要把 Esc 的默认行为拦下，
+      // 否则它冒泡到 useDialogFocus 的监听里，会把整个搜索弹窗关掉。
+      if (event.key === 'Escape') event.preventDefault()
+      return
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setActiveIndex((index) => (results.length === 0 ? 0 : Math.min(results.length - 1, index + 1)))
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setActiveIndex((index) => (results.length === 0 ? 0 : Math.max(0, index - 1)))
+      return
+    }
+    if (event.key === 'Home') {
+      event.preventDefault()
+      setActiveIndex(0)
+      return
+    }
+    if (event.key === 'End') {
+      event.preventDefault()
+      setActiveIndex(Math.max(0, results.length - 1))
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      pick(results[activeIndex])
+      return
+    }
+    if (event.key === 'Escape') {
+      if (query !== '') {
+        // 非空查询：只清查询，不关弹窗；阻止外层 useDialogFocus 的 Esc 关闭。
+        event.preventDefault()
+        event.stopPropagation()
+        setQuery('')
+        setActiveIndex(0)
+        inputRef.current?.focus()
+      }
+      // 空查询交给 useDialogFocus 关闭弹窗。
+    }
+  }
+
+  return (
+    <div
+      className="settings-search-mask"
+      onMouseDown={(event) => {
+        event.stopPropagation()
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <div
+        ref={dialog.ref}
+        className="settings-search-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onKeyDownCapture={onKeyDownCapture}
+      >
+        <div className="settings-search-field">
+          <IconSearch size={16} className="settings-search-icon" />
+          <input
+            ref={inputRef}
+            data-autofocus
+            className="settings-search-input"
+            type="search"
+            value={query}
+            aria-label={title}
+            aria-controls="settings-search-results"
+            aria-activedescendant={results.length === 0 ? undefined : `settings-search-opt-${String(activeIndex)}`}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={t('settings.ui.search.placeholder')}
+            onChange={(event) => {
+              setQuery(event.target.value)
+            }}
+          />
+          {query === '' ? null : (
+            <button
+              type="button"
+              className="settings-search-clear"
+              aria-label={t('settings.ui.search.clear')}
+              onClick={() => {
+                setQuery('')
+                setActiveIndex(0)
+                inputRef.current?.focus()
+              }}
+            >
+              <IconClose size={14} />
+            </button>
+          )}
+        </div>
+        <div
+          id="settings-search-results"
+          className="settings-search-results"
+          role="listbox"
+          aria-label={t('settings.ui.search.results')}
+        >
+          {results.length === 0 ? (
+            <div className="settings-search-empty" role="status">
+              {t('settings.ui.search.empty')}
+            </div>
+          ) : (
+            results.map((entry, index) => {
+              const active = index === activeIndex
+              return (
+                <button
+                  key={entry.key}
+                  id={`settings-search-opt-${String(index)}`}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-search-index={index}
+                  className={`settings-search-item${active ? ' on' : ''}`}
+                  onMouseEnter={() => {
+                    setActiveIndex(index)
+                  }}
+                  onClick={() => {
+                    pick(entry)
+                  }}
+                >
+                  <span className="settings-search-item-label">{entry.label}</span>
+                  <span className="settings-search-item-meta">
+                    {entry.kind === 'page' ? t('settings.ui.search.pageLabel') : entry.sectionLabel}
+                  </span>
+                </button>
+              )
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

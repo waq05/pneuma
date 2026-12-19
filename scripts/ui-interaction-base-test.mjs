@@ -95,7 +95,7 @@ console.log('[2] 弹层焦点管理')
   check('初始焦点按 [data-autofocus] → 第一个可聚焦 → 弹层本身', hook.includes("'[data-autofocus]'") && hook.includes('items()[0] ?? dialog'))
   check('Tab / Shift+Tab 在弹层内循环', hook.includes("event.key !== 'Tab'") && hook.includes('event.shiftKey') && hook.includes('tail.focus()'))
   check('Esc 交给调用方并掐断冒泡（嵌套弹层只关里层）', hook.includes("event.key === 'Escape'") && hook.includes('event.stopPropagation()'))
-  check('回调走 ref（内联箭头不会让 effect 每次重跑）', hook.includes('const close = useRef(onClose)') && hook.includes('}, [active])'))
+  check('回调走 ref（内联箭头不会让 effect 每次重跑）', hook.includes('const close = useRef(onClose)') && hook.includes('}, [active, restoreFocus])'))
 
   const wiring = [
     [resolveUiHalf('settings') + '/ui.tsx', 'settings', '设置面板'],
