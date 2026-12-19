@@ -296,8 +296,9 @@
   --dsc-para-gap: calc(11px * var(--dsc-density));
 
   /* ── 几何 ── */
-  /* 侧栏默认宽（可拖，拖完由 renderer 写成根元素上的行内值覆盖这里）。 */
-  --dsc-sidebar-w: 237px;
+  /* 侧栏默认宽（可拖，拖完由 renderer 写成根元素上的行内值覆盖这里）。
+     2026-12 布局 B 对齐 ZCode：默认 264px；拖拽下限仍为 200px（老存档兼容）。 */
+  --dsc-sidebar-w: 264px;
   /* 侧栏收起后的图标窄栏宽：36px 控件 + 左右各 10px。 */
   --dsc-sidebar-rail: 56px;
   --dsc-page-inset: clamp(20px, 4vw, 64px);
@@ -370,13 +371,21 @@
   --dsc-z-picker: 220;
   --dsc-z-crash: 1500;
 
-  /* ── 动效：控件一律 100ms。悬停不是点击，悬浮提示等 200ms 再开，
-     免得鼠标路过时一串气泡乱闪。── */
-  --dsc-dur: 100ms;
-  /* 注意：这 180ms 是旧默认值，`styles.css` 的 `:root` 后载、把同一令牌覆盖成 200ms，
-     实际运行时读到的就是 200（两份都保留是有意的：这里管回落，那边管现行设计）。 */
-  --dsc-dur-slow: 180ms;
-  --dsc-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  /* ── 动效：唯一真源（styles.css 不再重复覆盖）。──
+     fast   : 微交互（滑杆滑块、小图标）
+     dur    : 常规控件过渡
+     slow   : 面板/弹层开合与折叠
+     enter/exit : 底部停靠卡这类进出场不对称的节奏
+     缓动：--dsc-ease 前快后收（现网主曲线）；--dsc-ease-standard 读写类控件；
+     --dsc-ease-enter 进场（ZCode 同款 [0.23, 1, 0.32, 1]）。 */
+  --dsc-dur-fast: 120ms;
+  --dsc-dur: 140ms;
+  --dsc-dur-slow: 200ms;
+  --dsc-dur-enter: 260ms;
+  --dsc-dur-exit: 180ms;
+  --dsc-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dsc-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --dsc-ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
   --dsc-tip-delay: 200ms;
   --dsc-tip-warm: 300ms;
 

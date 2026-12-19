@@ -268,6 +268,7 @@ describe('外观：归一化、DOM 落地与 localStorage 镜像', () => {
       textFontFamily: '',
       codeFontFamily: '',
       density: 'roomy',
+      motion: { animations: true, starfield: true },
       collapseTiming: 'next-input',
       foldedReplies: 'final',
     })

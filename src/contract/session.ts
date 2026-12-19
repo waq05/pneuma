@@ -165,6 +165,34 @@ export interface StatusBarPrefsView {
   session: boolean
 }
 
+/**
+ * 界面动效偏好（`~/.dsc/settings.json` 的 `ui.motion`）。
+ *
+ * - `animations` 是总开关：桌面端与 TUI 的过渡、扫光、点火、品牌序列都受它管；
+ *   系统 `prefers-reduced-motion: reduce` 仍会强制降级（比这个开关更硬）。
+ * - `starfield` 只控空输入区的星光场；它与总开关是「且」关系，单独关掉不会影响
+ *   其他动效，关掉总开关则星光一起停。
+ */
+export interface MotionPrefsView {
+  animations: boolean
+  starfield: boolean
+}
+
+/** 动效偏好出厂默认：都开（系统要求少动时由消费方降级）。 */
+export const DEFAULT_MOTION_PREFS: MotionPrefsView = {
+  animations: true,
+  starfield: true,
+}
+
+/** 把老存档 / 老宿主 / 手改坏档里的 `ui.motion` 归一成全键视图。 */
+export function normalizeMotionPrefs(value: unknown): MotionPrefsView {
+  const source = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+  return {
+    animations: source.animations !== false,
+    starfield: source.starfield !== false,
+  }
+}
+
 /** 侧栏界面偏好，存在 `~/.dsc/settings.json`，桌面端与以后别的界面共用。 */
 export interface UiPrefsView {
   sessionSort: SessionSortKey
@@ -212,6 +240,8 @@ export interface UiPrefsView {
   buttonScale: number
   /** 密度档位。 */
   density: UiDensity
+  /** 动效总开关与特色特效开关；缺键由 {@link normalizeMotionPrefs} 回落默认。 */
+  motion: MotionPrefsView
   /** 过程折叠程度（紧凑 / 标准 / 详细 / 逐条摊开），默认 standard。 */
   processFold: UiProcessFold
   /**

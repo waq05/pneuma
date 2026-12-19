@@ -36,6 +36,7 @@ import type { JSX, ReactNode } from 'react'
 import type {
   ArchivedSessionView,
   DscRuntime,
+  MotionPrefsView,
   SessionSummary,
   SettingsField,
   SettingsSectionView,
@@ -44,7 +45,7 @@ import type {
   StatusBarPrefsView,
   TranscriptEntry,
 } from '@pneuma/runtime/contract.js'
-import { DEFAULT_STATUS_BAR_PREFS, normalizeStatusBarPrefs } from '@pneuma/runtime/contract.js'
+import { DEFAULT_MOTION_PREFS, DEFAULT_STATUS_BAR_PREFS, normalizeMotionPrefs, normalizeStatusBarPrefs } from '@pneuma/runtime/contract.js'
 // 命令派发口由宿主注入（依赖方向：终端界面在 tui 包内，不能反过来 import 命令功能包）。
 import type { CommandContext } from '@pneuma/runtime/services/types.js'
 import { AgentsOverlay, buildAgentRows } from './AgentsOverlay.js'
@@ -333,6 +334,20 @@ export function App({
   const [settingsSection, setSettingsSection] = useState<string | null>(null)
   /** 状态栏段显隐（0.6.62）：启动读一次 prefs，设置页改动后就地更新。 */
   const [statusBarPrefs, setStatusBarPrefs] = useState<StatusBarPrefsView>(DEFAULT_STATUS_BAR_PREFS)
+  const [motionPrefs, setMotionPrefs] = useState<MotionPrefsView>(DEFAULT_MOTION_PREFS)
+  const [effortIgnition, setEffortIgnition] = useState<{ seq: number; style: number; startedAt: number } | null>(null)
+  const lastEffortRef = useRef<string | undefined>(undefined)
+  // 档位切到 max 时播一次点火（与桌面 effort-ignition 同语义）；首帧不播，不打扰恢复的会话。
+  useEffect(() => {
+    const effort = snapshot.status.effort
+    const previous = lastEffortRef.current
+    lastEffortRef.current = effort
+    if (previous === undefined || effort !== 'max' || previous === 'max') return
+    setEffortIgnition((current) => {
+      const seq = (current?.seq ?? 0) + 1
+      return { seq, style: seq % 3, startedAt: Date.now() }
+    })
+  }, [snapshot.status.effort])
   const lastCtrlC = useRef(0)
   /** 可切换模型列表：进程内静态，取一次即可。 */
   const models = useMemo(() => runtime.listModels(), [runtime])
@@ -432,6 +447,8 @@ export function App({
     if (prefs.reasoningDefaultOpen === true) setExpandThinking(true)
     // 状态栏段显隐（0.6.62）：缺键归一（老 mock / 老宿主）后装填。
     setStatusBarPrefs(normalizeStatusBarPrefs(prefs.statusBar))
+    // 动效偏好与桌面共用 ui.motion：老宿主缺键时归一为全开。
+    setMotionPrefs(normalizeMotionPrefs(prefs.motion))
   }, [runtime])
 
   // 鼠标跟踪全时开启：1000 点击/滚轮、1002 按住拖动、1003 纯移动（悬停）。
@@ -774,6 +791,11 @@ export function App({
         // 状态栏段开关（0.6.62）：就地改 state，关页即见（静默保存，无回执）
         if (sectionId === 'tui' && key.startsWith('statusBar.')) {
           setStatusBarPrefs((current) => ({ ...current, [key.slice('statusBar.'.length)]: value === true }))
+        }
+        // 动效开关：就地生效（关掉后新动画立刻停，当前画面静态到位）。
+        if (sectionId === 'tui' && (key === 'motion.animations' || key === 'motion.starfield')) {
+          const field = key.slice('motion.'.length) as 'animations' | 'starfield'
+          setMotionPrefs((current) => ({ ...current, [field]: value === true }))
         }
       })
       .catch((cause: unknown) =>
@@ -1924,6 +1946,8 @@ export function App({
       onPreviewAttachment={previewAttachment}
       onOpenSessions={openSessionPicker}
       working={snapshot.status.turnState !== 'idle'}
+      animations={motionPrefs.animations}
+      ignition={effortIgnition}
       registerClick={registerClick}
       onSubmit={handleSubmit}
     />
@@ -2018,6 +2042,8 @@ export function App({
           surfaces={snapshot.surfaces}
           cwd={snapshot.status.cwd}
           tips={HOME_TIPS}
+          animations={motionPrefs.animations}
+          starfield={motionPrefs.starfield}
           // 输入框之外的高度都要算进版面：补全面板 8 行、多行草稿每行 1、附件芯片 1 行。
           // 漏算的后果不是显示不全，而是 ink 的 flex 把带边框的输入盒压扁（边框与文字挤一行）。
           reserveRows={(panelOpen ? PANEL_RESERVE_ROWS : 0) + (draftRows - 1) + (attachments.length > 0 ? 1 : 0)}
@@ -2033,6 +2059,7 @@ export function App({
               turnState={snapshot.status.turnState}
               compactingSince={snapshot.status.compactingSince}
               expandThinking={expandThinking}
+              animations={motionPrefs.animations}
               empty={snapshot.entries.length === 0}
               maxWidth={Math.max(20, columns - PAD.page * 2)}
               columns={columns}

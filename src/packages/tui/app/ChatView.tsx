@@ -22,6 +22,7 @@ import { ToolCard } from './ToolCard.js'
 import { displayWidth } from './display-width.js'
 import { measuredSpan, useClickRegion, type RegisterClick } from './click.js'
 import { HINT } from './keymap.js'
+import { ShimmerText } from './motion.js'
 import { useTick } from './ticker.js'
 import { TranscriptViewport, type TranscriptViewportApi } from './TranscriptViewport.js'
 import { ACCENT, DIFF_COLOR, GAP, INDENT, PAD, PALETTE, STATUS_COLOR, TEXT, mixHex } from './theme.js'
@@ -375,6 +376,7 @@ export const Entry = memo(function Entry({
   entry,
   streaming,
   expandThinking,
+  animations = true,
   expandedTools,
   onToggleTool,
   onPreviewImages,
@@ -384,6 +386,8 @@ export const Entry = memo(function Entry({
   entry: TranscriptEntry
   streaming: boolean
   expandThinking: boolean
+  /** 界面动效总开关：关掉后「思考中」不再扫光。 */
+  animations?: boolean
   /** 已经展开的工具卡（点一行工具卡切换；状态由 App 持有）。 */
   expandedTools?: ReadonlySet<number>
   /** 点工具卡的回调（省略 = 工具卡不可点）。 */
@@ -434,7 +438,11 @@ export const Entry = memo(function Entry({
         <Box flexDirection="column" gap={GAP.none}>
           <Text italic {...TEXT.secondary}>
             {streaming ? <BrailleSpinner pulse /> : <Text color={STATUS_COLOR.pending}>⚓</Text>}{' '}
-            {streaming ? '思考中' : '思考'}
+            {streaming ? (
+              <ShimmerText text="思考中" animations={animations} italic />
+            ) : (
+              '思考'
+            )}
             {seconds === '' ? '' : ` · ${seconds}`}
             {expandThinking ? '' : HINT.thinkingExpand}
           </Text>
@@ -544,6 +552,7 @@ export function ChatView({
   entries,
   turnState,
   expandThinking,
+  animations = true,
   empty,
   maxWidth,
   columns,
@@ -567,6 +576,8 @@ export function ChatView({
   /** 当前会话身份：视口拿它判断「是不是换会话了」，换会话要重新允许一次首屏补排。 */
   conversationKey?: string
   expandThinking: boolean
+  /** 界面动效总开关（TUI 设置 → 动效）；关掉后 live 标题不扫光。 */
+  animations?: boolean
   /** 全会话一条都没有（和「窗口恰好翻空」区分开，只有前者画开场提示）。 */
   empty: boolean
   /** 没画刻度栏时可用的内容宽度（列）。 */
@@ -594,6 +605,9 @@ export function ChatView({
   /** 「是不是贴着最新」变化时回调（回到底部的那颗胶囊用）。 */
   onAtTailChange?: (atTail: boolean) => void
 }): JSX.Element {
+  // 非 TTY（快照/管道）不启扫光，保证整屏 golden 稳定。
+  const { stdout } = useStdout()
+  const liveAnimations = animations && stdout?.isTTY === true
   // 直播尾（负 id）与最后定稿 text 条目才带光标闪烁位。
   const lastId = entries[entries.length - 1]?.id
   // 空会话在首页（Home）就把话说完了，这里只兜底一条开场提示（防御：正常路径进不来）。
@@ -635,6 +649,7 @@ export function ChatView({
           entry={entry}
           streaming={entry.id === lastId && entry.id < 0 && (turnState === 'thinking' || turnState === 'working')}
           expandThinking={expandThinking}
+          animations={liveAnimations}
           expandedTools={expandedTools}
           onToggleTool={onToggleTool}
           onPreviewImages={onPreviewImages}

@@ -261,6 +261,8 @@ export type AppearancePatch = {
   /** 代码字体列表；空串 = 用内置栈。 */
   codeFontFamily?: string
   density?: 'compact' | 'standard' | 'roomy'
+  /** 动效开关（与 `ui.motion` 同形）；改完即时落到 `data-motion` / `data-starfield`。 */
+  motion?: { animations: boolean; starfield: boolean }
 }
 
 const appearanceListeners = new Set<(patch: AppearancePatch) => void>()
@@ -435,6 +437,7 @@ export { defineStore } from '@dsc/ui-core'
 export type { ActionsDecl, BakedActions, PropsStoreOf, SeatInstance, SnapshotSelectorHook, StoreHandle } from '@dsc/ui-core'
 export type { ChannelStatus, HostHello } from '@dsc/ui-runtime'
 export type { SlotEntry, SlotKind, UiHostInfo, UiRuntimeApi, UiSlotApi, HostSnapshot }
+export type { MotionPrefsView } from '@dsc/ui-core'
 // 基元库整包转出（E2 拆包后原来是经 `./icons` 转发壳整包转出的，导出面与那时**逐名相同**）：
 // 插件 bundle 里 `import { IconPin } from '@dsc/ui'` 即可，不必各自内联一份 SVG。
 // E6 起插件也可以直接按包名 `@dsc/ui-primitives` 取（平台种子，同一份实例）。
@@ -462,6 +465,7 @@ export {
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '@dsc/ui-core'
+export { DEFAULT_MOTION_PREFS, normalizeMotionPrefs } from '@dsc/ui-core'
 /**
  * 主题注册表与纯函数（设置页列主题选项、壳归一化与首帧校验共用契约里那一份）。
  * 加一套主题只改 `contract/theme.ts` 与 `tokens.css`，这里不再列白名单。

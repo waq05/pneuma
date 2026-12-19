@@ -208,6 +208,16 @@ const VIRTUAL_PAGES: readonly (NavItem & {
       },
       { rowId: 'appearance:fontSize', labelKey: 'settings.ui.fontSize', helpKey: 'settings.ui.fontSizeHelp' },
       { rowId: 'appearance:density', labelKey: 'settings.ui.density', helpKey: 'settings.ui.densityHelp' },
+      {
+        rowId: 'appearance:motionAnimations',
+        labelKey: 'settings.ui.motion.animations',
+        helpKey: 'settings.ui.motion.animationsHelp',
+      },
+      {
+        rowId: 'appearance:motionStarfield',
+        labelKey: 'settings.ui.motion.starfield',
+        helpKey: 'settings.ui.motion.starfieldHelp',
+      },
     ],
   },
   {

@@ -136,6 +136,12 @@ export {
   classifyGetUserMediaError,
 } from '../../core/voice.js'
 
+/** 动效偏好的默认值与归一（桌面外观、设置页、TUI 共用同一份口径）。 */
+export {
+  DEFAULT_MOTION_PREFS,
+  normalizeMotionPrefs,
+} from '../../contract/session.js'
+
 /**
  * 宿主那些**界面要读的**视图类型的再导出。
  *
@@ -176,6 +182,7 @@ export type {
   ModelChoiceView,
   ModelConfigView,
   Modality,
+  MotionPrefsView,
   NoticeMessageView,
   PairShareData,
   PlanDecision,

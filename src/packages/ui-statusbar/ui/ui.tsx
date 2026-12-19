@@ -33,6 +33,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import {
+  FlipMetric,
   averageTtftMs,
   formatTokens,
   formatTokensPerSecond,
@@ -231,8 +232,12 @@ function TurnSegment(props: {
         <span className={`seg-icon state-${props.turnState}`}>
           <IconActivity size={12} />
         </span>
-        {t('statusbar.turn.counts', { rounds: props.rounds, steps: props.steps })}
-        {props.speed !== null && <span className="seg-dim"> · {formatTokensPerSecond(props.speed)} tok/s</span>}
+        <FlipMetric value={t('statusbar.turn.counts', { rounds: props.rounds, steps: props.steps })} />
+        {props.speed !== null && (
+          <span className="seg-dim">
+            {' '}· <FlipMetric value={formatTokensPerSecond(props.speed)} /> tok/s
+          </span>
+        )}
       </button>
       <div className="ctx-card" role="note">
         <div className="ctx-head">
@@ -287,8 +292,12 @@ function TokenSegment(props: {
         <span className="seg-icon">
           <IconDatabase size={12} />
         </span>
-        {formatTokens(props.total)} tok
-        {hitPercent !== null && <span className="seg-dim"> · {t('statusbar.tokens.cacheHit', { percent: hitPercent })}</span>}
+        <FlipMetric value={formatTokens(props.total)} /> tok
+        {hitPercent !== null && (
+          <span className="seg-dim">
+            {' '}· <FlipMetric value={t('statusbar.tokens.cacheHit', { percent: hitPercent })} />
+          </span>
+        )}
       </button>
       <div className="ctx-card" role="note">
         <div className="ctx-head">
@@ -348,7 +357,7 @@ function ContextSegment(props: {
     <span className="segment seg-context seg-hover">
       <button type="button" className="ctx-trigger" aria-label={t('statusbar.context.aria', { percent })}>
         <ContextRing percent={shown} />
-        {percent}%
+        <FlipMetric value={`${percent}%`} />
       </button>
       <div className="ctx-card" role="note">
         <div className="ctx-head">

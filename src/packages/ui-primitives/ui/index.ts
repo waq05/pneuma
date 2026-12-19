@@ -74,6 +74,8 @@ export * from './anchored'
 export * from './image-lightbox'
 export * from './lang-table'
 export * from './markdown'
+export * from './motion'
+export * from './brand-intro'
 // mermaid 围栏视图：懒加载 mermaid 画 SVG，失败退回源码（见文件头三条规矩）。
 export * from './mermaid-view'
 export * from './native'

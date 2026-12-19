@@ -13,7 +13,7 @@
  *
  * @module dsc-ui-shell/app
  */
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ServiceRegistry, UiBootGraph, UiPluginLoadReport } from '@dsc/ui-core'
 // 原生桥的两枚常量与下面那批运行时都从平台种子 `@dsc/ui-runtime` 取：`@dsc/ui-core` 是
 // **故意不下发给插件**的（构建期保成 external，bundle 里当值用会在运行期撞「白名单外的模块」）。
@@ -49,6 +49,7 @@ import {
   STORED_MAX,
   THREAD_MIN,
   ThreadResizer,
+  prefersReducedMotion,
   readStoredFlag,
   readStoredPx,
   readSidebarDefaultPx,
@@ -324,7 +325,8 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
    */
   useEffect(() => {
     const fit = (): void => {
-      const room = window.innerWidth - (sidebarWidth ?? 0) - 480
+      // 扣掉布局 B 的面板外沿（左右各 4px）与面板间 gap（4px）：正文保底 480px。
+      const room = window.innerWidth - (sidebarWidth ?? 0) - 480 - 12
       const max = Math.min(DOCK_MAX_WIDTH, Math.max(DOCK_MIN_WIDTH, room))
       setDockWidth((current) => (current > max ? max : current))
     }
@@ -350,8 +352,38 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     writeStoredPx(PANEL_KEYS.dockWidth, px)
   }
 
+  /** 面板开合期间锁住正文列的当前宽度：动画 200ms 里不让文字逐帧换行（ZCode 同款）。
+   *  用 max-width: min(锁宽, 100%) 落地：容器变窄时仍能收回，不会横向溢出。 */
+  const appRef = useRef<HTMLDivElement | null>(null)
+  const panelLockTimer = useRef<number | null>(null)
+  const lockPanelWidth = (): void => {
+    if (prefersReducedMotion()) return
+    const app = appRef.current
+    const inner = document.querySelector<HTMLElement>('.chat-inner')
+    if (app === null || inner === null) return
+    const width = Math.round(inner.getBoundingClientRect().width)
+    if (width <= 0) return
+    app.style.setProperty('--dsc-panel-lock-w', `${String(width)}px`)
+    app.classList.add('panel-animating')
+    if (panelLockTimer.current !== null) window.clearTimeout(panelLockTimer.current)
+    panelLockTimer.current = window.setTimeout(() => {
+      app.classList.remove('panel-animating')
+      app.style.removeProperty('--dsc-panel-lock-w')
+      panelLockTimer.current = null
+    }, 280)
+  }
+
+  // 右侧栏开合（插件/快捷键都在改 surface.expanded）：跳过首帧，变化时锁一次正文列宽。
+  const prevDockExpanded = useRef(surface.expanded)
+  useEffect(() => {
+    if (prevDockExpanded.current === surface.expanded) return
+    prevDockExpanded.current = surface.expanded
+    lockPanelWidth()
+  }, [surface.expanded])
+
   // 侧栏开合（Ctrl/Cmd+B）：完全收起，展开钮留在顶栏。
   const toggleSidebar = (): void => {
+    lockPanelWidth()
     setSidebarCollapsed((current) => {
       writeStoredFlag(PANEL_KEYS.sidebarCollapsed, !current)
       return !current
@@ -402,7 +434,7 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
 
   return (
     <>
-      <div className="app" data-rail={sidebarCollapsed ? '1' : '0'}>
+      <div className="app" ref={appRef} data-rail={sidebarCollapsed ? '1' : '0'}>
         <aside className={`sidebar${sidebarCollapsed ? ' rail' : ''}`}>
           {/* 品牌行（旧界面同款）：logo + 名字 + 更新钮 + 行尾的收起钮。整行是窗口拖拽区
               （legacy `.sidebar-header`），按钮靠各自的类自带 no-drag——没有
@@ -470,7 +502,10 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
           <div className="sidebar-scrim" onClick={toggleSidebar} aria-hidden="true" />
         ) : null}
 
-        <div className="main">
+        {/* 工作区面板排布（ZCode 式独立面板）：主区（对话）与右侧 dock 各自成框，
+            中间用 gap 分开；窄屏/移动档在 styles.css 里退回原来的无框通栏。 */}
+        <div className="workspace-panels">
+          <div className="main" data-workspace-frame="conversation">
           {/* 窗口控件条占位（旧界面同一行）：最小化/最大化/关闭画在窗口右上，
               顶栏的内容从这行**下面**开始，不会被原生控件盖住。整页模式也保留。 */}
           <div className="caption-bar" aria-hidden="true" />
@@ -635,6 +670,9 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
                     </div>
                   )}
                   <div className="composer-zone">
+                    {/* 状态胶囊的宿主（2026-12 布局 B）：从顶栏页签行下移到输入框上方，
+                        由 ui-status portal 进来；空着时不占高（见 styles.css）。 */}
+                    <div className="composer-status-host" data-composer-status-host="" />
                     <SlotOutlet slots={slots} slot={SLOT.composer} />
                     {/* 状态读数贴着输入框（对齐 dsh 的 composer dock）：空会话里输入框是被
                         居中推着的，挂在窗口最底下会隔出一大段空白，读数与输入框就不再是
@@ -699,11 +737,12 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
               <SlotOutlet slots={slots} slot={SLOT.statusbar} />
             </div>
           )}
-        </div>
+          </div>
 
-        {/* 右侧栏（dock）：**常驻挂载**（对齐旧桌面版「收起=滑出右缘不卸载」——终端进程、
-            文件树滚动位都活着），布局随会话走；新会话在首条消息落盘前没有 id，先不挂。 */}
-        {sessionId !== null ? <Dock width={dockWidth} onResize={commitDockWidth} /> : null}
+          {/* 右侧栏（dock）：**常驻挂载**（对齐旧桌面版「收起=滑出右缘不卸载」——终端进程、
+              文件树滚动位都活着），布局随会话走；新会话在首条消息落盘前没有 id，先不挂。 */}
+          {sessionId !== null ? <Dock width={dockWidth} onResize={commitDockWidth} /> : null}
+        </div>
 
         {/* 播报区用旧界面的浮层容器（`.dsc-toasts`），空着时它自己不可见。 */}
         <div className="dsc-toasts">

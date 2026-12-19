@@ -82,6 +82,7 @@ const DEFAULT_PREFS: DscPrefs = {
     codeFontFamily: '',
     buttonScale: 1,
     density: 'standard',
+    motion: { animations: true, starfield: true },
     processFold: 'standard',
     collapseTiming: 'completion',
     foldedReplies: 'final',
@@ -169,9 +170,11 @@ describe('② settings 插件投影', () => {
       closeToTray: true,
     })
 
-    // tui：一个顶层开关 + 十段状态栏显隐（点号键）。
+    // tui：一个顶层开关 + 两项动效 + 十段状态栏显隐（点号键）。
     expect(await service.values('tui')).toStrictEqual({
       reasoningDefaultOpen: false,
+      'motion.animations': true,
+      'motion.starfield': true,
       'statusBar.model': true,
       'statusBar.effort': false,
       'statusBar.cache': true,
@@ -231,11 +234,11 @@ describe('② settings 插件投影', () => {
 
     const tui = sections.find((section) => section.id === 'tui')
     expect(tui).toBeDefined()
-    expect(tui?.fields).toHaveLength(11)
+    expect(tui?.fields).toHaveLength(13)
     expect(Object.keys(tui!.fields[0]!).sort()).toEqual(['help', 'key', 'label', 'type'])
-    expect(tui?.groups).toHaveLength(1)
+    expect(tui?.groups).toHaveLength(2)
     expect(Object.keys(tui!.groups![0]!).sort()).toEqual(['description', 'id', 'title'])
-    expect(tui?.groups?.[0]?.id).toBe('status-bar')
+    expect(tui?.groups?.map((group) => group.id)).toEqual(['status-bar', 'motion'])
   })
 })
 
@@ -303,6 +306,7 @@ describe('③ 写读对称与磁盘格式', () => {
       'density',
       'foldedReplies',
       'fontSize',
+      'motion',
       'panelWidths',
       'processFold',
       'reasoningDefaultOpen',

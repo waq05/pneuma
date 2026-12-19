@@ -317,9 +317,9 @@ describe('拖拽与尺寸', () => {
 
     fireEvent.mouseDown(resizer, { clientX: 500 })
     expect(document.body.classList.contains('resizing')).toBe(true)
-    // 1024 宽、无侧栏、正文保底 480 → 上限 544。
+    // 1024 宽、无侧栏、正文保底 480、布局 B 外沿与 gap 12 → 上限 532。
     fireEvent.mouseMove(window, { clientX: 100 })
-    expect(onResize).toHaveBeenLastCalledWith(544)
+    expect(onResize).toHaveBeenLastCalledWith(532)
     // 拖过头：不小于 300。
     fireEvent.mouseMove(window, { clientX: 900 })
     expect(onResize).toHaveBeenLastCalledWith(300)

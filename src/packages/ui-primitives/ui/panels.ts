@@ -207,9 +207,9 @@ export function readRootPx(name: string, fallback: number): number {
   return Number.isFinite(px) && px > 0 ? px : fallback
 }
 
-/** 侧栏的样式表默认宽（`--dsc-sidebar-w`，tokens.css 里是 237px）。 */
+/** 侧栏的样式表默认宽（`--dsc-sidebar-w`，tokens.css 里是 264px）。 */
 export function readSidebarDefaultPx(): number {
-  return readRootPx('--dsc-sidebar-w', 237)
+  return readRootPx('--dsc-sidebar-w', 264)
 }
 
 /** 一次拖拽宽度所需的全部回调，见 `useWidthDrag`。 */

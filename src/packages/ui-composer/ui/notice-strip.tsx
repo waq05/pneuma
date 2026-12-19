@@ -6,7 +6,7 @@
  * @module dsc-ui-shell/plugins/composer/notice-strip
  */
 import type { ReactNode } from 'react'
-import { IconSpark } from '@dsc/ui'
+import { DockTransition, IconSpark } from '@dsc/ui'
 import { useHostSelector } from '@dsc/ui'
 import { summarizeNotice } from './notice-summary'
 import { readNotices, sameNotices } from './surfaces'
@@ -22,23 +22,26 @@ import { readNotices, sameNotices } from './surfaces'
  */
 export function NoticeStrip(): ReactNode {
   const notices = useHostSelector(readNotices, sameNotices)
-  if (notices.length === 0) return null
   return (
-    <div className="notice-strip" data-notice-strip="">
-      {notices.map((item) => {
-        const summary = summarizeNotice(item.text)
-        return (
-          <div className="notice-row" key={item.index}>
-            <span className="notice-lead" aria-hidden="true">
-              <IconSpark size={13} />
-            </span>
-            <span className="notice-label" data-tip={summary.detail === '' ? summary.label : summary.detail}>
-              {summary.label}
-            </span>
-            {summary.detail === '' ? null : <span className="notice-detail">{summary.detail}</span>}
-          </div>
-        )
-      })}
-    </div>
+    <DockTransition show={notices.length > 0}>
+      {notices.length === 0 ? null : (
+        <div className="notice-strip" data-notice-strip="">
+          {notices.map((item) => {
+            const summary = summarizeNotice(item.text)
+            return (
+              <div className="notice-row" key={item.index}>
+                <span className="notice-lead" aria-hidden="true">
+                  <IconSpark size={13} />
+                </span>
+                <span className="notice-label" data-tip={summary.detail === '' ? summary.label : summary.detail}>
+                  {summary.label}
+                </span>
+                {summary.detail === '' ? null : <span className="notice-detail">{summary.detail}</span>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </DockTransition>
   )
 }

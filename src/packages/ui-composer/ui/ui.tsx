@@ -90,6 +90,7 @@ import { BranchMenu } from './branch-menu'
 import { useModelControls } from './model-controls'
 import { NoticeStrip } from './notice-strip'
 import { QueueDock } from './queue-dock'
+import { Starfield } from './starfield'
 import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
 import { insertAtCaret, startVoiceCapture, uploadPcm, VoiceCaptureError, type VoiceCapture } from './voice'
 
@@ -1244,6 +1245,9 @@ function ComposerBox(): ReactNode {
         }}
         data-drag={dragOver ? '1' : undefined}
       >
+        {/* 空输入区的星光场（codex 星光特效）：只铺在输入框底色之上、内容之下；
+            有草稿/附件时淡出，15s 后自动淡出，受设置与 reduced-motion 管。 */}
+        <Starfield active={text === '' && attachments.length === 0 && !blocked && !sending} />
         {/* 待发附件：贴在 textarea 上方、`/` 与 `@` 浮层下方的一条横向滚动卡片。
             只写结构，尺寸 / 间距 / 圆角归壳的 `styles.css`（主控统一写）。 */}
         {attachments.length === 0 ? null : (

@@ -57,7 +57,9 @@ function sidebarWidth(): number {
  * 现算，再把配置上限取小——空间不够时先保正文，右栏停在那儿不再变宽。
  */
 function dockDragLimit(): number {
-  const room = window.innerWidth - sidebarWidth() - THREAD_FLOOR
+  // 布局 B 的外沿留白（左右各 4px）+ 面板间 gap（4px）= 12px 不再给正文；
+  // 不扣掉的话，拖到上限时正文会略低于 480px 保底。
+  const room = window.innerWidth - sidebarWidth() - THREAD_FLOOR - 12
   return Math.min(820, Math.max(300, room))
 }
 
@@ -199,32 +201,36 @@ export function Dock(props: {
           onDoubleClick={() => props.onResize(420)}
         />
       )}
-      {/* 非全屏时自带的窗口控件条：贴边模式的 dock 整高顶到窗口顶，没有这条的话
-          页签条会骑进原生最小化/最大化/关闭的高度里，条尾 chrome 两钮会被盖住。 */}
-      {!fullscreen && <div className="caption-bar" aria-hidden="true" />}
-      <div className="dock-panes" ref={panesRef}>
-        {surface.panes.map((item, index) => (
-          <Pane
-            key={item.id}
-            surface={surface}
-            pane={item}
-            active={item.id === surface.activePaneId}
-            actions={actions}
-            fraction={surface.fraction}
-            first={index === 0}
-            chrome={index === surface.panes.length - 1}
-            menuTab={menu}
-            setMenuTab={setMenuTab}
-          />
-        ))}
-        {surface.panes.length === 2 && (
-          <div
-            className="dock-split"
-            data-tip={t('dockkit.split.tip')}
-            onMouseDown={startSplit}
-            onDoubleClick={actions.unsplit}
-          />
-        )}
+      {/* 独立面板外框（布局 B）：圆角/边框/overflow 都收在这一层，拖动条留在框外
+          （框内 overflow:hidden 会把左侧热区裁掉）。收起动画仍挂在 `.dock` 上。 */}
+      <div className="dock-frame" data-workspace-frame="dock">
+        {/* 非全屏时自带的窗口控件条：贴边模式的 dock 整高顶到窗口顶，没有这条的话
+            页签条会骑进原生最小化/最大化/关闭的高度里，条尾 chrome 两钮会被盖住。 */}
+        {!fullscreen && <div className="caption-bar" aria-hidden="true" />}
+        <div className="dock-panes" ref={panesRef}>
+          {surface.panes.map((item, index) => (
+            <Pane
+              key={item.id}
+              surface={surface}
+              pane={item}
+              active={item.id === surface.activePaneId}
+              actions={actions}
+              fraction={surface.fraction}
+              first={index === 0}
+              chrome={index === surface.panes.length - 1}
+              menuTab={menu}
+              setMenuTab={setMenuTab}
+            />
+          ))}
+          {surface.panes.length === 2 && (
+            <div
+              className="dock-split"
+              data-tip={t('dockkit.split.tip')}
+              onMouseDown={startSplit}
+              onDoubleClick={actions.unsplit}
+            />
+          )}
+        </div>
       </div>
       {menu !== null && <div className="menu-backdrop" onClick={() => setMenu(null)} />}
       {menu !== null && (

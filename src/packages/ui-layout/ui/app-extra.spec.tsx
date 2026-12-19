@@ -594,7 +594,7 @@ describe('尺寸存档与拖拽', () => {
     expect(localStorage.getItem(PANEL_KEYS.sidebarWidth)).toBeNull()
     expect(document.documentElement.style.getPropertyValue('--dsc-sidebar-w')).toBe('')
 
-    // 拖拽：默认宽 237 + 60（RAF 即时执行，让每帧回调当场落地）。
+    // 拖拽：默认宽 264 + 60（RAF 即时执行，让每帧回调当场落地）。
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback): number => {
       callback(0)
       return 1
@@ -603,9 +603,9 @@ describe('尺寸存档与拖拽', () => {
     const resizer = container.querySelector('.sidebar-resizer') as HTMLElement
     fireEvent.pointerDown(resizer, { button: 0, clientX: 100, pointerId: 1 })
     fireEvent.pointerMove(resizer, { clientX: 160, pointerId: 1 })
-    expect(document.documentElement.style.getPropertyValue('--dsc-sidebar-w')).toBe('297px')
+    expect(document.documentElement.style.getPropertyValue('--dsc-sidebar-w')).toBe('324px')
     fireEvent.pointerUp(resizer, { clientX: 160, pointerId: 1 })
-    expect(localStorage.getItem(PANEL_KEYS.sidebarWidth)).toBe('297')
+    expect(localStorage.getItem(PANEL_KEYS.sidebarWidth)).toBe('324')
   })
 
   test('正文列宽：读档铺 --dsc-thread-user-max，双击把手复位', () => {
@@ -629,8 +629,8 @@ describe('尺寸存档与拖拽', () => {
     act(() => {
       window.dispatchEvent(new Event('resize'))
     })
-    // 900 - 0（jsdom 量不到侧栏）- 480 = 420。
-    expect(dock.style.width).toBe('420px')
+    // 900 - 0（jsdom 量不到侧栏）- 480 - 12（布局 B 外沿与 gap）= 408。
+    expect(dock.style.width).toBe('408px')
     expect(localStorage.getItem(PANEL_KEYS.dockWidth)).toBe('800')
   })
 })

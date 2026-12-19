@@ -28,10 +28,11 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const read = (rel) => readFileSync(`${root}${rel}`, 'utf8')
 
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
-/** `@dsc/ui-core` 的桩：把真契约（字体归一 + 主题注册表）原样转出去，逻辑仍是生产那一份。 */
+/** `@dsc/ui-core` 的桩：把真契约（字体归一 + 主题注册表 + 会话偏好）原样转出去，逻辑仍是生产那一份。 */
 const coreStub = stub(
   `export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/fonts.ts`).href)}\n` +
-    `export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/theme.ts`).href)}`,
+    `export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/theme.ts`).href)}\n` +
+    `export * from ${JSON.stringify(pathToFileURL(`${root}src/contract/session.ts`).href)}`,
 )
 /** `@dsc/ui-primitives` 的桩：原生桥缺席 + 读不到颜色（`applyAppearance` 里两段都成空操作）。 */
 const primitivesStub = stub(
