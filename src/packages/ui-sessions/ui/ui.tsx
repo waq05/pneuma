@@ -34,13 +34,13 @@ import {
   IconClose,
   IconCoins,
   IconCopy,
-  IconCopyColor,
   IconEdit,
   IconFolder,
   IconFolderColor,
+  IconFolderOpen,
   IconFolderOpenColor,
-  IconTerminalColor,
-  IconVSCodeColor,
+  IconCode,
+  IconTerminal,
   IconGear,
   IconFlatList,
   IconLayers,
@@ -1185,7 +1185,13 @@ function SessionList({
                   onDragEnd={endDrag}
                 >
                   <span className="folder-icon">
-                    {expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />}
+                    {group.cwd === activeCwd ? (
+                      expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />
+                    ) : expanded ? (
+                      <IconFolderOpen size={15} />
+                    ) : (
+                      <IconFolder size={15} />
+                    )}
                   </span>
                   <span className="folder-chevron">
                     <IconTriangleRightFill size={14} className={expanded ? 'arrow-open' : undefined} />
@@ -1492,7 +1498,7 @@ function SessionList({
                     onClick={(event) => event.stopPropagation()}
                   >
                     <MenuItem
-                      icon={<IconFolderOpenColor size={15} />}
+                      icon={<IconFolderOpen size={15} />}
                       text={t('menu.openExplorer')}
                       onClick={() => {
                         setMenu(null)
@@ -2336,7 +2342,7 @@ function WorkspaceOpenGroup(): ReactNode {
           open('explorer')
         }}
       >
-        <IconFolderOpenColor size={16} />
+        <IconFolderOpen size={16} />
       </button>
       <button
         type="button"
@@ -2359,7 +2365,7 @@ function WorkspaceOpenGroup(): ReactNode {
               open('terminal')
             }}
           >
-            <IconTerminalColor size={15} /> {t('ws.terminal')}
+            <IconTerminal size={15} /> {t('ws.terminal')}
           </button>
           <button
             type="button"
@@ -2368,7 +2374,7 @@ function WorkspaceOpenGroup(): ReactNode {
               open('explorer')
             }}
           >
-            <IconFolderOpenColor size={15} /> {t('ws.explorer')}
+            <IconFolderOpen size={15} /> {t('ws.explorer')}
           </button>
           <button
             type="button"
@@ -2377,11 +2383,11 @@ function WorkspaceOpenGroup(): ReactNode {
               open('vscode')
             }}
           >
-            <IconVSCodeColor size={15} /> {t('ws.vscode')}
+            <IconCode size={15} /> {t('ws.vscode')}
           </button>
           <div className="menu-sep" />
           <button type="button" className="menu-item" onClick={copyPath}>
-            <IconCopyColor size={15} /> {t('ws.copyPath')}
+            <IconCopy size={15} /> {t('ws.copyPath')}
           </button>
         </div>
       ) : null}

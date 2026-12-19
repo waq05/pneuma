@@ -7479,3 +7479,20 @@ a.user-file-card:hover {
 :root[data-motion='reduced'] .tool-card.status-preparing .tc-todo-active {
   color: var(--dsc-text-tertiary) !important;
 }
+
+/* ══════════ 视觉收敛：正文文件链接的单色图标 ══════════
+ * 旧样式用 emoji（📄）当前缀，正文里每一条本地文件链接都带一块彩色像素，
+ * 长回答里看着像撒了纸屑。这里覆盖成 12px 的 currentColor 线性文档，透明度
+ * 压到 62%，链接本身仍是正文里唯一的强调色。 */
+.md-file-link::before {
+  background-color: currentColor;
+  content: '';
+  display: inline-block;
+  height: 12px;
+  margin-right: 3px;
+  opacity: 0.62;
+  vertical-align: -1px;
+  width: 12px;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
