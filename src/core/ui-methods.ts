@@ -211,6 +211,12 @@ export const UI_METHODS = [
   'liveStatus',
   'liveStep',
   'liveConfirm',
+  'liveRealtimeStart',
+  'liveRealtimeAudio',
+  'liveRealtimeImage',
+  'liveRealtimeText',
+  'liveSetContext',
+  'liveRealtimeStop',
 ] as const satisfies readonly InvokableMethod[]
 
 /** 界面通道认得的方法名。 */
@@ -535,6 +541,15 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   liveStep: [{ shape: { kind: 'json', maxBytes: MAX_LIVE_STEP_JSON } }],
   // 确认 / 拒绝：`{ token, approve, reason? }`（短票据 + 可选一句话）。
   liveConfirm: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 实时链路：开会话（可省略）、送 PCM 音频块（base64，约 100ms/块）、送 JPEG 画面（base64，
+  // 单帧 ≤ 256KB，按 400KB JSON 上限收）、发文字（≤ 32KB JSON）、停止。
+  liveRealtimeStart: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true }],
+  liveRealtimeAudio: [{ shape: { kind: 'json', maxBytes: MAX_VOICE_AUDIO_JSON } }],
+  liveRealtimeImage: [{ shape: { kind: 'json', maxBytes: 400 * 1024 } }],
+  liveRealtimeText: [{ shape: { kind: 'json', maxBytes: 32 * 1024 } }],
+  // 会话上下文：`{ text }`（≤8k 字符，JSON 上限 16KB）。
+  liveSetContext: [{ shape: { kind: 'json', maxBytes: 16 * 1024 } }],
+  liveRealtimeStop: [],
 }
 
 /** 校验结果：过了一条新实参数组（尾部空值已去掉），没过给一句能读的错。 */

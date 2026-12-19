@@ -36,10 +36,17 @@ import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type {
   LiveAction,
   LiveActionType,
+  LiveAnnotation,
   LiveConfirmInput,
+  LiveContextInput,
   LiveModelPlan,
   LivePendingConfirm,
   LivePlanRequest,
+  LiveRealtimeAudioInput,
+  LiveRealtimeEvent,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
   LiveScreenRect,
   LiveStartInput,
   LiveStatusView,
@@ -53,6 +60,14 @@ import { CONFIG_KEY, resolveLiveConfig, resolvePlannerEndpoint, type LiveCompute
 import { tryLoadWinInput } from './koffi-input.js'
 import { deepSeekPlan, LiveProviderRegistry } from './planner.js'
 import {
+  listRealtimeProviders,
+  normalizeRealtimeProvider,
+  providerCredential,
+  resolveRealtimeModel,
+} from './providers.js'
+import { QwenRealtimeSession, type QwenToolCall } from './qwen-realtime.js'
+import {
+  ALLOWLIST_EXEMPT_TYPES,
   classifyAction,
   describeAction,
   disabledNameOf,
@@ -65,13 +80,10 @@ import {
 } from './safety.js'
 import { createLiveSection } from './settings.js'
 
-/** 挂起确认的有效期（毫秒）：过期后确认会被拒，避免确认一个早就过时的动作。 */
-const CONFIRM_TTL_MS = 120_000
-
 /** 一条独立审计记录（`~/.dsc/audit/live-computer.jsonl`）。 */
 interface LiveAuditRecord {
   ts: number
-  kind: 'session-start' | 'session-stop' | 'step' | 'action' | 'confirm' | 'error'
+  kind: 'session-start' | 'session-stop' | 'step' | 'action' | 'confirm' | 'error' | 'realtime' | 'tool'
   sessionId?: string
   instruction?: string
   say?: string
@@ -94,6 +106,12 @@ interface LiveSession {
   actionsExecuted: number
   lastMessage: string
   pending: PendingState | null
+  /** 最近一次用户活动（语音/文字/工具/确认），供空闲超时判定。 */
+  lastActivityAt: number
+  /** 当前会话上下文（设置里可改，胶囊也可改）。 */
+  context: string
+  /** 停止/超时时打断进行中的等待或拖拽。 */
+  abort: AbortController
 }
 
 interface PendingState {
@@ -103,6 +121,50 @@ interface PendingState {
   expiresAt: number
   screen: LiveScreenRect
   instruction: string
+  /** 实时模型 function call 挂起时，确认后要回填的结果。 */
+  realtime?: {
+    callId: string
+    name: string
+    say: string
+    annotations: LiveAnnotation[]
+    blocked: string[]
+  }
+}
+
+/** 实时模型的系统提示词：与回退规划器同一套坐标/动作/标注口径。 */
+function buildRealtimeInstructions(config: LiveComputerConfig, extra: string): string {
+  const allow = splitRules(config.allowedApps).join('、') || '（未限制）'
+  const disabled = splitRules(config.disabledActions).join('、') || '（无）'
+  const lines = [
+    '你是 Puma 的实时看屏操作助手，正在通过实时音视频看用户的 Windows 桌面，并与用户实时语音对话。',
+    '用户说话或打字时，按需调用 live_computer 工具来完成桌面操作或画面标注；纯聊天直接用语音回答，不要调用工具。',
+    '调用工具时参数是 { say, annotations, actions }：say 是给用户的一句简短中文，annotations 是画面标注，actions 是要执行的桌面动作。',
+    '',
+    '## 坐标规则（必须严格遵守）',
+    '- 所有坐标都是相对当前画面截图的归一化整数 0–1000：左上角 (0,0)，右下角 (1000,1000)，x 向右、y 向下。',
+    '- 不要把像素坐标当输出；不要输出 0–1 的小数。',
+    '',
+    '## 标注（annotations）',
+    '- type 可为：box / rect（x,y,width,height）、circle（圆心 x,y + 直径）、line / arrow（x,y 到 toX,toY）、text / label（x,y + text）、ink（points 折线点列）。',
+    '- 可选 color 为 #rrggbb；不填用默认橙色。标注要少而准。',
+    '',
+    '## 动作（actions）',
+    '- click / double_click / right_click / middle_click / move：x,y；click 可选 button=left|right|middle 与 count=2。',
+    '- drag：x,y 到 toX,toY（可选 durationMs）；scroll：x,y,amount（正数向上），axis=vertical|horizontal；type：text（支持中文）；',
+    '- key：单个键名；hotkey：组合键（如 ctrl+c / alt+tab）；wait：waitMs（毫秒，最长 30 秒，可被停止打断）。',
+    '- release：释放挂起键鼠；inspect：只读查看前台窗口信息；stop / hangup：结束本次会话。',
+    '- 一次工具调用最多 8 个动作；先看清画面再决定，不确定时只标注并说明。',
+    '',
+    '## 行为与安全',
+    '- 不要输入密码、API key、token 等凭据；不要执行删除、格式化、关机等危险操作。',
+    '- 不要操作与用户指令无关的窗口；不要读取或复述屏幕上的隐私内容。',
+    `- 允许操作的应用：${allow}；禁用动作：${disabled}。`,
+  ]
+  const context = config.context.trim()
+  if (context !== '') lines.push('', '## 会话上下文（用户提供，贯穿本次会话）', context)
+  const trimmed = extra.trim()
+  if (trimmed !== '') lines.push('', '## 用户附加指令', trimmed)
+  return lines.join('\n')
 }
 
 /** 插件配置读盘（每次现读，设置页保存后立即生效）。 */
@@ -113,9 +175,26 @@ export const liveComputerPlugin: Plugin.Object = {
   apply(ctx, passed) {
     const registry = new LiveProviderRegistry()
     let session: LiveSession | null = null
+    let realtimeSession: QwenRealtimeSession | null = null
+    let realtimeInfo: {
+      active: boolean
+      provider: string
+      model: string
+      state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+      problem?: string
+    } = { active: false, provider: 'qwen', model: '', state: 'idle' }
 
     const cfg = (): LiveComputerConfig => resolveLiveConfig(passed)
     const home = (): string => ctx.settings.about().home
+
+    /** 把统一内部实时事件推给界面（SSE `event: live`）；没有订阅者也不影响会话。 */
+    const emitLive = (event: Omit<LiveRealtimeEvent, 'at'> & { at?: number }): void => {
+      try {
+        ctx.emit('dsc/live-event', { at: Date.now(), ...event } as LiveRealtimeEvent)
+      } catch {
+        // 推送失败不影响会话
+      }
+    }
 
     /** 写一行独立审计（失败吞掉：审计不该卡住动作）。 */
     const audit = (record: Omit<LiveAuditRecord, 'ts'>): void => {
@@ -146,11 +225,29 @@ export const liveComputerPlugin: Plugin.Object = {
       configured: boolean
       problem?: string
     } => {
+      const config = cfg()
       const realtime = registry.pickAvailable()
       if (realtime !== null) {
         return { planner: 'realtime', provider: 'realtime', model: realtime.id, configured: true }
       }
-      const resolution = resolvePlannerEndpoint(cfg())
+      const choice = normalizeRealtimeProvider(config.realtimeProvider)
+      const model = resolveRealtimeModel(config)
+      if (choice !== 'fallback') {
+        const cred = providerCredential(config)
+        if (cred.problem === undefined) {
+          return { planner: 'realtime', provider: 'qwen', model, configured: true }
+        }
+        if (choice === 'qwen') {
+          return {
+            planner: 'none',
+            provider: 'qwen',
+            model,
+            configured: false,
+            problem: `实时模型未配置：${cred.problem}`,
+          }
+        }
+      }
+      const resolution = resolvePlannerEndpoint(config)
       if (resolution.ok) {
         return {
           planner: 'fallback',
@@ -168,18 +265,70 @@ export const liveComputerPlugin: Plugin.Object = {
       }
     }
 
-    /** 会话到点自动收摊；同时清掉过期的待确认动作。 */
+    /** 记一次用户活动（语音/文字/工具/确认），供空闲超时判定。 */
+    const touch = (current: LiveSession | null): void => {
+      if (current !== null) current.lastActivityAt = Date.now()
+    }
+
+    /** 释放可能挂起的键鼠（停止、超时、插件停用时兜底）。 */
+    const releaseHeldInputs = (): void => {
+      const inputLoad = tryLoadWinInput()
+      if (!inputLoad.ok) return
+      try {
+        inputLoad.api.releaseHeld()
+      } catch {
+        // 释放失败不影响收尾
+      }
+    }
+
+    /** 统一收尾：打断进行中的动作、释放键鼠、关实时连接、清会话、写审计/note。 */
+    const finishSession = (detail: string, message: string): LiveSession | null => {
+      const old = session
+      if (old === null) return null
+      old.abort.abort()
+      releaseHeldInputs()
+      if (realtimeSession !== null) {
+        const rt = realtimeSession
+        realtimeSession = null
+        rt.close(message)
+      }
+      realtimeInfo = { ...realtimeInfo, active: false, state: 'closed' }
+      session = null
+      audit({ kind: 'session-stop', sessionId: old.id, detail })
+      note(message)
+      return old
+    }
+
+    /** 会话到点/空闲自动收摊；同时清掉过期的待确认动作。 */
     const expireIfNeeded = (): void => {
       const now = Date.now()
+      const config = cfg()
       if (session !== null && now >= session.expiresAt) {
-        const old = session
-        session = null
-        audit({ kind: 'session-stop', sessionId: old.id, detail: 'timeout' })
-        note('实时看屏会话到点自动结束')
+        finishSession('timeout', '实时看屏会话到点自动结束')
+        emitLive({ type: 'closed', message: '会话到点自动结束' })
         return
       }
-      if (session?.pending !== null && session?.pending !== undefined && now > session.pending.expiresAt) {
-        session.pending = null
+      if (
+        session !== null &&
+        realtimeSession !== null &&
+        config.idleTimeoutSeconds > 0 &&
+        session.pending === null &&
+        now - session.lastActivityAt >= config.idleTimeoutSeconds * 1000
+      ) {
+        finishSession('idle-timeout', '实时看屏会话空闲超时自动结束')
+        emitLive({ type: 'closed', message: '空闲超时，会话已结束' })
+        return
+      }
+      const pending = session?.pending
+      if (pending !== null && pending !== undefined && now > pending.expiresAt) {
+        if (pending.realtime !== undefined) {
+          realtimeSession?.sendToolOutput(pending.realtime.callId, {
+            ok: false,
+            error: '用户确认超时，动作未执行',
+          })
+          emitLive({ type: 'pending-confirm', message: '确认超时' })
+        }
+        session!.pending = null
       }
     }
 
@@ -210,6 +359,24 @@ export const liveComputerPlugin: Plugin.Object = {
         pendingConfirm: session?.pending !== null && session?.pending !== undefined,
         koffi: koffiLoad.ok ? { available: true } : { available: false, problem: koffiLoad.problem },
         auditEnabled: config.auditEnabled,
+        providers: listRealtimeProviders(config),
+        preferences: {
+          micEnabled: config.micEnabled,
+          micDevice: config.micDevice,
+          systemAudio: config.systemAudio,
+          readback: config.readback,
+          idleTimeoutSeconds: config.idleTimeoutSeconds,
+          captureFps: config.videoFps,
+          captureDisplay: config.captureDisplay,
+          context: session?.context ?? config.context,
+        },
+        realtime: {
+          active: realtimeSession !== null,
+          provider: realtimeInfo.provider,
+          model: realtimeInfo.model || (plan.planner === 'realtime' ? plan.model : ''),
+          state: realtimeSession === null && realtimeInfo.state === 'ready' ? 'closed' : realtimeInfo.state,
+          ...(realtimeInfo.problem === undefined ? {} : { problem: realtimeInfo.problem }),
+        },
       }
     }
 
@@ -218,44 +385,88 @@ export const liveComputerPlugin: Plugin.Object = {
       actions: LiveAction[],
       screen: LiveScreenRect,
       current: LiveSession,
-    ): Promise<{ executed: LiveAction[]; blocked: string[] }> {
+    ): Promise<{ executed: LiveAction[]; blocked: string[]; inspect: string[]; stopRequested: boolean }> {
       const config = cfg()
       const executed: LiveAction[] = []
       const blocked: string[] = []
-      if (actions.length === 0) return { executed, blocked }
+      const inspectLines: string[] = []
+      let stopRequested = false
+      if (actions.length === 0) return { executed, blocked, inspect: inspectLines, stopRequested }
+      const controlOnly = actions.every((action) => action.type === 'stop' || action.type === 'hangup')
       const inputLoad = tryLoadWinInput()
-      if (!inputLoad.ok) {
-        blocked.push(`koffi 原生输入不可用：${inputLoad.problem}`)
-        return { executed, blocked }
-      }
-      if (current.allowlist.length > 0 && actions.some((action) => action.type !== 'wait')) {
-        let front = { process: '', title: '' }
-        try {
-          front = inputLoad.api.foreground()
-        } catch {
-          // 取不到前台窗口时按白名单不通过处理（fail-closed）
+      if (!controlOnly) {
+        if (!inputLoad.ok) {
+          blocked.push(`koffi 原生输入不可用：${inputLoad.problem}`)
+          return { executed, blocked, inspect: inspectLines, stopRequested }
         }
-        if (!foregroundAllowed(current.allowlist, front.process, front.title)) {
-          blocked.push(
-            `当前前台窗口（${front.process || '未知进程'} / ${front.title || '无标题'}）不在应用白名单（${current.allowlist.join('、')}）里，已拦下全部动作`,
-          )
-          return { executed, blocked }
+        if (
+          current.allowlist.length > 0 &&
+          actions.some((action) => !ALLOWLIST_EXEMPT_TYPES.has(action.type))
+        ) {
+          let front = { process: '', title: '' }
+          try {
+            front = inputLoad.api.foreground()
+          } catch {
+            // 取不到前台窗口时按白名单不通过处理（fail-closed）
+          }
+          if (!foregroundAllowed(current.allowlist, front.process, front.title)) {
+            blocked.push(
+              `当前前台窗口（${front.process || '未知进程'} / ${front.title || '无标题'}）不在应用白名单（${current.allowlist.join('、')}）里，已拦下全部动作`,
+            )
+            return { executed, blocked, inspect: inspectLines, stopRequested }
+          }
         }
       }
       for (const action of actions) {
+        if (action.type === 'stop' || action.type === 'hangup') {
+          executed.push(action)
+          current.actionsExecuted += 1
+          stopRequested = true
+          audit({ kind: 'action', sessionId: current.id, action: describeAction(action), result: 'ok' })
+          break
+        }
+        if (!inputLoad.ok) {
+          blocked.push(`koffi 原生输入不可用：${inputLoad.problem}`)
+          break
+        }
         try {
-          await inputLoad.api.execute(action, screen, { actionDelayMs: config.actionDelayMs })
+          if (action.type === 'inspect') {
+            const info = inputLoad.api.inspect(screen)
+            inspectLines.push(
+              `前台窗口：${info.foreground.process || '未知进程'} / ${info.foreground.title || '无标题'}；` +
+                `当前屏幕 ${String(info.screen.width)}x${String(info.screen.height)} @ (${String(info.screen.x)},${String(info.screen.y)})；` +
+                `虚拟桌面 ${String(info.virtualScreen.width)}x${String(info.virtualScreen.height)} @ (${String(info.virtualScreen.x)},${String(info.virtualScreen.y)})`,
+            )
+          } else if (action.type === 'release') {
+            inputLoad.api.releaseHeld()
+          } else {
+            await inputLoad.api.execute(action, screen, {
+              actionDelayMs: config.actionDelayMs,
+              signal: current.abort.signal,
+            })
+          }
           executed.push(action)
           current.actionsExecuted += 1
           audit({ kind: 'action', sessionId: current.id, action: describeAction(action), result: 'ok' })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          blocked.push(`执行 ${describeAction(action)} 失败：${message}`)
-          audit({ kind: 'action', sessionId: current.id, action: describeAction(action), result: 'error', detail: message })
+          const cancelled = message.includes('操作已取消')
+          blocked.push(
+            cancelled
+              ? `执行 ${describeAction(action)} 前会话已停止`
+              : `执行 ${describeAction(action)} 失败：${message}`,
+          )
+          audit({
+            kind: 'action',
+            sessionId: current.id,
+            action: describeAction(action),
+            result: cancelled ? 'cancelled' : 'error',
+            detail: message,
+          })
           break
         }
       }
-      return { executed, blocked }
+      return { executed, blocked, inspect: inspectLines, stopRequested }
     }
 
     /** 把模型计划里的动作过一遍禁用清单与风险分级。 */
@@ -287,11 +498,12 @@ export const liveComputerPlugin: Plugin.Object = {
     async function start(input?: LiveStartInput): Promise<LiveStatusView> {
       const config = cfg()
       expireIfNeeded()
-      if (session !== null) {
-        const old = session
-        session = null
-        audit({ kind: 'session-stop', sessionId: old.id, detail: 'replaced' })
-        note('实时看屏会话被新会话替换')
+      if (session !== null) finishSession('replaced', '实时看屏会话被新会话替换')
+      if (realtimeSession !== null) {
+        const rt = realtimeSession
+        realtimeSession = null
+        rt.close('会话被替换')
+        realtimeInfo = { ...realtimeInfo, state: 'closed' }
       }
       const allowRaw = typeof input?.allowlist === 'string' ? input.allowlist : config.allowedApps
       const disabledRaw = typeof input?.disabledActions === 'string' ? input.disabledActions : config.disabledActions
@@ -311,6 +523,9 @@ export const liveComputerPlugin: Plugin.Object = {
         actionsExecuted: 0,
         lastMessage: '',
         pending: null,
+        lastActivityAt: now,
+        context: config.context,
+        abort: new AbortController(),
       }
       const allowText = session.allowlist.length > 0 ? session.allowlist.join('、') : '不限应用'
       const disabledText = disabled.size > 0 ? `；禁用动作 ${[...disabled].join('、')}` : ''
@@ -326,12 +541,13 @@ export const liveComputerPlugin: Plugin.Object = {
     /** 急停并收掉会话。 */
     async function stop(): Promise<LiveStatusView> {
       expireIfNeeded()
-      if (session !== null) {
-        const old = session
-        session = null
-        audit({ kind: 'session-stop', sessionId: old.id, detail: 'user-stop' })
-        note('实时看屏已停止')
+      const stopped = finishSession('user-stop', '实时看屏已停止')
+      if (stopped === null && realtimeSession !== null) {
+        const rt = realtimeSession
+        realtimeSession = null
+        rt.close('用户停止')
       }
+      realtimeInfo = { ...realtimeInfo, active: false, state: 'closed' }
       return statusView()
     }
 
@@ -343,6 +559,7 @@ export const liveComputerPlugin: Plugin.Object = {
       const current = session
       if (current === null) throw new Error('实时看屏会话没有开始：先在实时看屏页点「开始实时看屏」')
       if (current.pending !== null) throw new Error('还有待确认的敏感动作：先确认或拒绝它，再发下一条指令')
+      touch(current)
       const screen = parseScreenRect(input?.screen)
       if (screen === null) throw new Error('当前帧的屏幕矩形不合法（screen 需要 x/y/width/height 有限且宽高大于 0）')
       const text = typeof input?.instruction === 'string' ? input.instruction.trim().slice(0, 20_000) : ''
@@ -440,7 +657,7 @@ export const liveComputerPlugin: Plugin.Object = {
         // 观察模式不执行任何动作
       } else if (evaluation.confirmReason !== null && evaluation.allowed.length > 0) {
         const token = randomUUID()
-        const expiresAt = Date.now() + CONFIRM_TTL_MS
+        const expiresAt = Date.now() + config.confirmTimeoutSeconds * 1000
         current.pending = {
           token,
           reason: evaluation.confirmReason,
@@ -467,6 +684,10 @@ export const liveComputerPlugin: Plugin.Object = {
         const outcome = await executeActions(evaluation.allowed, screen, current)
         executed = outcome.executed
         blockedReasons.push(...outcome.blocked)
+        if (outcome.stopRequested) {
+          finishSession('model-stop', '模型请求结束会话')
+          emitLive({ type: 'closed', message: '模型请求结束会话' })
+        }
       }
 
       if (pendingConfirm === null) {
@@ -501,7 +722,7 @@ export const liveComputerPlugin: Plugin.Object = {
       }
     }
 
-    /** 确认 / 拒绝挂起的敏感动作。 */
+    /** 确认 / 拒绝挂起的敏感动作（回退规划器与实时 function call 共用）。 */
     async function confirm(input: LiveConfirmInput): Promise<LiveStepResult> {
       const started = Date.now()
       expireIfNeeded()
@@ -513,6 +734,8 @@ export const liveComputerPlugin: Plugin.Object = {
         throw new Error('没有待确认的敏感动作，或确认凭据已经过期')
       }
       current.pending = null
+      touch(current)
+      const pendingRealtime = pending.realtime
       const planState = plannerState()
       const base = { provider: planState.provider, model: planState.model, planner: planState.planner }
       if (input.approve !== true) {
@@ -526,6 +749,13 @@ export const liveComputerPlugin: Plugin.Object = {
           ...(reason === '' ? {} : { detail: reason }),
         })
         note(`实时看屏拒绝动作：${pending.actions.map(describeAction).join('; ')}${reason === '' ? '' : `（${redact(reason)}）`}`)
+        if (pendingRealtime !== undefined) {
+          realtimeSession?.sendToolOutput(pendingRealtime.callId, {
+            ok: false,
+            error: `用户拒绝了这些动作：${reason || '未说明原因'}`,
+          })
+          emitLive({ type: 'annotations', annotations: [] })
+        }
         return {
           ok: true,
           message: `已拒绝 ${String(pending.actions.length)} 个敏感动作${reason === '' ? '' : `：${reason}`}`,
@@ -551,13 +781,28 @@ export const liveComputerPlugin: Plugin.Object = {
         `实时看屏确认执行：${outcome.executed.map(describeAction).join('; ') || '（无）'}` +
           (outcome.blocked.length > 0 ? `；拦截 ${outcome.blocked.join('；').slice(0, 300)}` : ''),
       )
+      const message =
+        outcome.blocked.length > 0
+          ? `已确认，但执行中断：${outcome.blocked.join('；')}`
+          : `已确认并执行 ${String(outcome.executed.length)} 个动作`
+      if (pendingRealtime !== undefined) {
+        realtimeSession?.sendToolOutput(pendingRealtime.callId, {
+          ok: outcome.blocked.length === 0,
+          say: pendingRealtime.say,
+          executed: outcome.executed.map(describeAction),
+          blocked: outcome.blocked,
+          ...(outcome.inspect.length > 0 ? { observed: outcome.inspect } : {}),
+        })
+        emitLive({ type: 'annotations', annotations: pendingRealtime.annotations, text: pendingRealtime.say })
+        if (outcome.stopRequested) {
+          finishSession('model-stop', '模型请求结束会话')
+          emitLive({ type: 'closed', message: '模型请求结束会话' })
+        }
+      }
       return {
         ok: true,
-        message:
-          outcome.blocked.length > 0
-            ? `已确认，但执行中断：${outcome.blocked.join('；')}`
-            : `已确认并执行 ${String(outcome.executed.length)} 个动作`,
-        annotations: [],
+        message,
+        annotations: pendingRealtime !== undefined ? pendingRealtime.annotations : [],
         actions: pending.actions,
         executed: outcome.executed,
         ...(outcome.blocked.length > 0 ? { blocked: outcome.blocked.join('；') } : {}),
@@ -567,6 +812,263 @@ export const liveComputerPlugin: Plugin.Object = {
       }
     }
 
+    /** 处理实时模型发起的 live_computer function call：净化 → 安全 → 确认/执行 → 回填工具结果。 */
+    async function handleRealtimeToolCall(call: QwenToolCall, current: LiveSession): Promise<void> {
+      touch(current)
+      const config = cfg()
+      const parsed = parsePlanArgs(call.arguments)
+      const parsedScreen = call.screen !== null ? parseScreenRect(call.screen) : null
+      const evaluation = evaluateActions(parsed.actions, current)
+      const blockedReasons = [...evaluation.blocked]
+      let allowed = evaluation.allowed
+      const screen: LiveScreenRect = parsedScreen ?? { x: 0, y: 0, width: 1920, height: 1080 }
+      if (parsedScreen === null && allowed.length > 0) {
+        const needsScreen = allowed.filter((action) => !ALLOWLIST_EXEMPT_TYPES.has(action.type))
+        if (needsScreen.length > 0) {
+          blockedReasons.push('还没有收到画面帧（screen 未知），动作未执行')
+          allowed = allowed.filter((action) => ALLOWLIST_EXEMPT_TYPES.has(action.type))
+        }
+      }
+      if (current.pending !== null) {
+        realtimeSession?.sendToolOutput(call.callId, {
+          ok: false,
+          error: '还有待确认的敏感动作，等用户先确认或拒绝',
+        })
+        return
+      }
+      if (evaluation.confirmReason !== null && allowed.length > 0) {
+        const token = randomUUID()
+        const expiresAt = Date.now() + config.confirmTimeoutSeconds * 1000
+        current.pending = {
+          token,
+          reason: evaluation.confirmReason,
+          actions: allowed,
+          expiresAt,
+          screen,
+          instruction: 'realtime',
+          realtime: {
+            callId: call.callId,
+            name: call.name,
+            say: parsed.say,
+            annotations: parsed.annotations,
+            blocked: blockedReasons,
+          },
+        }
+        const pendingConfirm: LivePendingConfirm = {
+          token,
+          reason: evaluation.confirmReason,
+          actions: allowed,
+          expiresAt,
+        }
+        audit({
+          kind: 'tool',
+          sessionId: current.id,
+          say: redact(parsed.say).slice(0, 500),
+          actions: allowed.map(describeAction),
+          annotations: parsed.annotations.length,
+          result: 'pending',
+          detail: evaluation.confirmReason,
+        })
+        note(
+          `实时看屏等待确认（实时）：${redact(parsed.say).slice(0, 300)}（${allowed.map(describeAction).join('; ')}）`,
+        )
+        emitLive({
+          type: 'pending-confirm',
+          pendingConfirm,
+          text: parsed.say,
+          message: evaluation.confirmReason,
+        })
+        return
+      }
+      let executed: LiveAction[] = []
+      let inspectLines: string[] = []
+      let stopRequested = false
+      if (allowed.length > 0) {
+        const outcome = await executeActions(allowed, screen, current)
+        executed = outcome.executed
+        inspectLines = outcome.inspect
+        stopRequested = outcome.stopRequested
+        blockedReasons.push(...outcome.blocked)
+      }
+      const failed = executed.length === 0 && blockedReasons.length > 0
+      audit({
+        kind: 'tool',
+        sessionId: current.id,
+        say: redact(parsed.say).slice(0, 500),
+        actions: parsed.actions.map(describeAction),
+        executed: executed.map(describeAction),
+        annotations: parsed.annotations.length,
+        result: failed ? 'blocked' : 'ok',
+        ...(blockedReasons.length > 0 || inspectLines.length > 0
+          ? { detail: [...blockedReasons, ...inspectLines].join('；').slice(0, 1000) }
+          : {}),
+      })
+      note(
+        `实时看屏（实时）：${redact(parsed.say).slice(0, 300)}` +
+          (executed.length > 0 ? `；已执行 ${executed.map(describeAction).join('; ')}` : '') +
+          (inspectLines.length > 0 ? `；检查 ${inspectLines.join('；').slice(0, 200)}` : '') +
+          (blockedReasons.length > 0 ? `；拦截 ${blockedReasons.join('；').slice(0, 300)}` : ''),
+      )
+      if (parsed.say !== '' || parsed.annotations.length > 0) {
+        emitLive({ type: 'annotations', annotations: parsed.annotations, text: parsed.say })
+      }
+      const output = {
+        ok: !failed,
+        say: parsed.say,
+        executed: executed.map(describeAction),
+        blocked: blockedReasons,
+        ...(inspectLines.length > 0 ? { observed: inspectLines } : {}),
+        ...(stopRequested ? { stopping: true } : {}),
+        ...(failed ? { error: blockedReasons.join('；') } : {}),
+      }
+      if (stopRequested) {
+        realtimeSession?.sendToolOutputOnly(call.callId, output)
+        finishSession('model-stop', '模型请求结束会话')
+        emitLive({ type: 'closed', message: '模型请求结束会话' })
+      } else {
+        realtimeSession?.sendToolOutput(call.callId, output)
+      }
+    }
+
+    /** 开实时链路（Qwen 百炼 WebSocket；token 不出宿主）。 */
+    async function realtimeStart(input?: LiveRealtimeStartInput): Promise<LiveStatusView> {
+      expireIfNeeded()
+      const current = session
+      if (current === null) throw new Error('实时看屏会话没有开始：先点侧栏开关开始会话')
+      touch(current)
+      const config = cfg()
+      const choice = normalizeRealtimeProvider(
+        typeof input?.provider === 'string' ? input.provider : config.realtimeProvider,
+      )
+      if (choice === 'fallback') {
+        throw new Error('当前设置是回退模式（fallback），不能开启实时链路；在设置里把实时模型切回 qwen 或 auto')
+      }
+      const cred = providerCredential(config)
+      if (cred.problem !== undefined) throw new Error(`实时模型未配置：${cred.problem}`)
+      const model = (
+        typeof input?.model === 'string' && input.model.trim() !== ''
+          ? input.model.trim()
+          : resolveRealtimeModel(config)
+      ).slice(0, 200)
+      const voice = (
+        typeof input?.voice === 'string' && input.voice.trim() !== ''
+          ? input.voice.trim()
+          : config.realtimeVoice
+      ).slice(0, 80)
+      const realtimeConfig: LiveComputerConfig = { ...config, realtimeModel: model, realtimeVoice: voice }
+      if (realtimeSession !== null) {
+        realtimeSession.close('重新连接')
+        realtimeSession = null
+      }
+      realtimeInfo = { active: true, provider: 'qwen', model, state: 'connecting' }
+      const instructions = buildRealtimeInstructions(
+        config,
+        typeof input?.instructions === 'string' ? input.instructions : config.realtimeInstructions,
+      )
+      let sessionRef: QwenRealtimeSession | null = null
+      sessionRef = new QwenRealtimeSession({
+        config: realtimeConfig,
+        apiKey: cred.value,
+        instructions,
+        onEvent: (event) => {
+          if (
+            event.type === 'ready' ||
+            event.type === 'speech-started' ||
+            event.type === 'user-transcript' ||
+            event.type === 'assistant-done' ||
+            event.type === 'pending-confirm' ||
+            event.type === 'annotations'
+          ) {
+            touch(session)
+          }
+          if (event.type === 'ready') {
+            realtimeInfo = { ...realtimeInfo, state: 'ready' }
+          } else if (event.type === 'error') {
+            realtimeInfo = { ...realtimeInfo, state: 'error', problem: event.error }
+          } else if (event.type === 'closed') {
+            realtimeInfo = { ...realtimeInfo, state: 'closed' }
+            if (realtimeSession === sessionRef) realtimeSession = null
+          }
+          emitLive(event)
+        },
+        onToolCall: (call) => handleRealtimeToolCall(call, current),
+      })
+      realtimeSession = sessionRef
+      audit({ kind: 'realtime', sessionId: current.id, detail: `provider=qwen model=${model} voice=${voice}` })
+      note(`实时看屏连接模型：${model}（qwen）`)
+      sessionRef.connect()
+      emitLive({ type: 'info', message: `正在连接实时模型 ${model}` })
+      return statusView()
+    }
+
+    /** 送一块实时音频（base64 PCM16 16k 单声道）。 */
+    async function realtimeAudio(input: LiveRealtimeAudioInput): Promise<void> {
+      const current = realtimeSession
+      if (current === null) throw new Error('实时会话没有开始')
+      const audio = typeof input?.audio === 'string' ? input.audio : ''
+      current.sendAudio(audio)
+    }
+
+    /** 送一帧实时画面（base64 JPEG + 主屏物理矩形）。 */
+    async function realtimeImage(input: LiveRealtimeImageInput): Promise<void> {
+      const current = realtimeSession
+      if (current === null) throw new Error('实时会话没有开始')
+      const screen = parseScreenRect(input?.screen)
+      if (screen === null) throw new Error('画面帧缺少合法的 screen 矩形')
+      const image = typeof input?.image === 'string' ? input.image : ''
+      current.sendImage(image, screen)
+    }
+
+    /** 发一条实时文字输入。 */
+    async function realtimeText(input: LiveRealtimeTextInput): Promise<void> {
+      const current = realtimeSession
+      if (current === null) throw new Error('实时会话没有开始')
+      const text = typeof input?.text === 'string' ? input.text.trim().slice(0, 20_000) : ''
+      if (text === '') throw new Error('文字输入不能为空')
+      current.sendText(text)
+      const live = session
+      if (live !== null) {
+        touch(live)
+        audit({ kind: 'realtime', sessionId: live.id, instruction: redact(text).slice(0, 1000) })
+        note(`实时看屏（用户文字）：${redact(text).slice(0, 500)}`)
+      }
+      emitLive({ type: 'user-transcript', text, final: true })
+    }
+
+    /** 更新会话上下文：写配置；活动会话里同步给模型并落日志。 */
+    async function setContext(input: LiveContextInput): Promise<LiveStatusView> {
+      const text = typeof input?.text === 'string' ? input.text.trim().slice(0, 8000) : ''
+      writePluginConfig(CONFIG_KEY, { context: text })
+      const current = session
+      if (current !== null) {
+        current.context = text
+        touch(current)
+        audit({
+          kind: 'realtime',
+          sessionId: current.id,
+          detail: `context-updated length=${String(text.length)}`,
+        })
+        note(`实时看屏上下文已更新：${redact(text).slice(0, 300) || '（清空）'}`)
+      }
+      if (realtimeSession !== null) {
+        realtimeSession.sendContext(
+          `[Updated session context — apply for the rest of this session]:\n${text}`,
+        )
+      }
+      emitLive({ type: 'info', message: text === '' ? '会话上下文已清空' : '会话上下文已更新' })
+      return statusView()
+    }
+
+    /** 关闭实时链路（管线由界面/会话收尾；幂等）。 */
+    async function realtimeStop(): Promise<LiveStatusView> {
+      if (realtimeSession !== null) {
+        realtimeSession.close('用户停止')
+        realtimeSession = null
+        realtimeInfo = { ...realtimeInfo, state: 'closed' }
+      }
+      return statusView()
+    }
+
     const service: LiveComputerService = {
       start,
       stop,
@@ -574,8 +1076,29 @@ export const liveComputerPlugin: Plugin.Object = {
       step,
       confirm,
       registerProvider: (provider: RealtimeModelProvider) => registry.register(provider),
+      realtimeStart,
+      realtimeAudio,
+      realtimeImage,
+      realtimeText,
+      setContext,
+      realtimeStop,
     }
     ctx.provide('liveComputer', service)
+
+    // 周期检查：会话时长上限、空闲超时与待确认过期（即使界面没轮询状态也能自动收尾）。
+    ctx.effect(() => {
+      const timer = setInterval(() => {
+        try {
+          expireIfNeeded()
+        } catch {
+          // 定时器里出错不影响下一轮
+        }
+      }, 1000)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+      return () => {
+        clearInterval(timer)
+      }
+    }, 'live-computer: expiry timer')
 
     // 快照面：界面侧栏 / 诊断读它；缺席时（插件关着）界面按「未启动」画。
     ctx.effect(
@@ -620,13 +1143,15 @@ export const liveComputerPlugin: Plugin.Object = {
     })
     ctx.effect(() => ctx.settings.registerSection(section, { inSettings: true }), 'live-computer: settings.registerSection')
 
-    // 插件被停用 / 卸载时收掉进行中的会话（界面侧由 live-stop-requested 或页内状态收尾）。
+    // 插件被停用 / 卸载时收掉进行中的会话（界面侧由 live-stop-requested 或状态收尾）。
     ctx.effect(
       () => () => {
-        if (session !== null) {
-          const old = session
-          session = null
-          audit({ kind: 'session-stop', sessionId: old.id, detail: 'plugin-dispose' })
+        finishSession('plugin-dispose', '实时看屏会话随插件停用结束')
+        if (realtimeSession !== null) {
+          const rt = realtimeSession
+          realtimeSession = null
+          rt.close('插件停用')
+          realtimeInfo = { ...realtimeInfo, state: 'closed' }
         }
       },
       'live-computer: dispose session',

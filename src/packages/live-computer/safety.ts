@@ -23,6 +23,7 @@ export const ACTION_TYPES: readonly LiveActionType[] = [
   'click',
   'double_click',
   'right_click',
+  'middle_click',
   'move',
   'drag',
   'scroll',
@@ -30,7 +31,28 @@ export const ACTION_TYPES: readonly LiveActionType[] = [
   'key',
   'hotkey',
   'wait',
+  'release',
+  'inspect',
+  'stop',
+  'hangup',
 ]
+
+/** 控制/只读动作：不需要应用白名单、不能被禁用清单关掉，也不会被设置成敏感确认。 */
+export const CONTROL_ACTION_TYPES: ReadonlySet<LiveActionType> = new Set<LiveActionType>([
+  'release',
+  'inspect',
+  'stop',
+  'hangup',
+])
+
+/** 不需要应用白名单的只读/控制动作（wait 也不动前台程序）。 */
+export const ALLOWLIST_EXEMPT_TYPES: ReadonlySet<LiveActionType> = new Set<LiveActionType>([
+  'wait',
+  'release',
+  'inspect',
+  'stop',
+  'hangup',
+])
 
 /** 模型可请求的全部标注类型。 */
 export const ANNOTATION_TYPES: readonly LiveAnnotationType[] = ['box', 'rect', 'line', 'circle', 'arrow', 'text', 'label', 'ink']
@@ -86,6 +108,35 @@ export function parseArguments(raw: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
+/** 动作类型别名：兼容 `computer.` 前缀、连字符与常见同义名（`text`/`sleep` 等）。 */
+const ACTION_ALIASES: Readonly<Record<string, string>> = {
+  text: 'type',
+  sleep: 'wait',
+  doubleclick: 'double_click',
+  rightclick: 'right_click',
+  middleclick: 'middle_click',
+  click: 'click',
+  move: 'move',
+  drag: 'drag',
+  scroll: 'scroll',
+  type: 'type',
+  key: 'key',
+  hotkey: 'hotkey',
+  wait: 'wait',
+  release: 'release',
+  inspect: 'inspect',
+  stop: 'stop',
+  hangup: 'hangup',
+}
+
+/** 归一化 wire 动作类型（去 `computer.` 前缀、转下划线、查别名）。 */
+export function normalizeActionType(raw: string): string {
+  let value = raw.trim().toLowerCase()
+  if (value.startsWith('computer.')) value = value.slice('computer.'.length)
+  value = value.replace(/-/g, '_')
+  return ACTION_ALIASES[value] ?? value
+}
+
 /** 解析一条动作（认不准就丢，并在 notes 里说明）。 */
 function parseAction(raw: unknown, index: number, notes: string[]): LiveAction | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -93,9 +144,21 @@ function parseAction(raw: unknown, index: number, notes: string[]): LiveAction |
     return null
   }
   const record = raw as Record<string, unknown>
-  const type = typeof record['type'] === 'string' ? record['type'].trim() : ''
+  const rawType = typeof record['type'] === 'string' ? record['type'] : ''
+  const normalizedType = normalizeActionType(rawType)
+  const explicitButton =
+    record['button'] === 'left' || record['button'] === 'right' || record['button'] === 'middle'
+      ? record['button']
+      : undefined
+  const count = clampNumber(record['count'], 1, 3)
+  let type = normalizedType
+  if (type === 'click') {
+    if (explicitButton === 'right') type = 'right_click'
+    else if (explicitButton === 'middle') type = 'middle_click'
+    else if (count !== undefined && count >= 2) type = 'double_click'
+  }
   if (!(ACTION_TYPES as readonly string[]).includes(type)) {
-    notes.push(`动作 #${String(index + 1)} 类型不认识（${type === '' ? '(空)' : type}），已丢弃`)
+    notes.push(`动作 #${String(index + 1)} 类型不认识（${rawType === '' ? '(空)' : rawType}），已丢弃`)
     return null
   }
   const actionType = type as LiveActionType
@@ -106,28 +169,42 @@ function parseAction(raw: unknown, index: number, notes: string[]): LiveAction |
   if (y !== undefined) action.y = y
   if (record['sensitive'] === true) action.sensitive = true
 
-  if (actionType === 'click' || actionType === 'double_click' || actionType === 'right_click' || actionType === 'move' || actionType === 'scroll') {
+  if (
+    actionType === 'click' ||
+    actionType === 'double_click' ||
+    actionType === 'right_click' ||
+    actionType === 'middle_click' ||
+    actionType === 'move' ||
+    actionType === 'scroll'
+  ) {
     if (x === undefined || y === undefined) {
       notes.push(`动作 #${String(index + 1)}（${actionType}）缺坐标，已丢弃`)
       return null
     }
   }
   if (actionType === 'drag') {
-    const toX = unit(record['toX'])
-    const toY = unit(record['toY'])
+    const rawToX = record['toX'] ?? record['x2']
+    const rawToY = record['toY'] ?? record['y2']
+    const toX = unit(rawToX)
+    const toY = unit(rawToY)
     if (x === undefined || y === undefined || toX === undefined || toY === undefined) {
       notes.push(`动作 #${String(index + 1)}（drag）缺起点或终点，已丢弃`)
       return null
     }
     action.toX = toX
     action.toY = toY
+    const durationMs = clampNumber(record['durationMs'], 0, 5000)
+    if (durationMs !== undefined) action.durationMs = Math.round(durationMs)
   }
   if (actionType === 'scroll') {
     const amount = clampNumber(record['amount'], -30, 30)
     action.amount = amount === undefined ? 3 : Math.round(amount) || 3
+    const axis = typeof record['axis'] === 'string' ? record['axis'].trim().toLowerCase() : ''
+    if (axis === 'horizontal' || axis === 'h' || axis === 'x') action.axis = 'horizontal'
   }
   if (actionType === 'type') {
-    const text = typeof record['text'] === 'string' ? record['text'].slice(0, MAX_TYPE_TEXT) : ''
+    const rawText = record['text'] ?? record['content']
+    const text = typeof rawText === 'string' ? rawText.slice(0, MAX_TYPE_TEXT) : ''
     if (text === '') {
       notes.push(`动作 #${String(index + 1)}（type）没有文本，已丢弃`)
       return null
@@ -135,20 +212,41 @@ function parseAction(raw: unknown, index: number, notes: string[]): LiveAction |
     action.text = text
   }
   if (actionType === 'key' || actionType === 'hotkey') {
-    const key = typeof record['key'] === 'string' ? record['key'].trim().slice(0, 100) : ''
+    const combo = typeof record['combo'] === 'string' ? record['combo'].trim() : ''
+    const single =
+      typeof record['key'] === 'string'
+        ? record['key'].trim()
+        : typeof record['name'] === 'string'
+          ? record['name'].trim()
+          : ''
+    const modifiers = Array.isArray(record['modifiers'])
+      ? record['modifiers']
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim().toLowerCase())
+          .filter((item) => item !== '')
+      : []
+    let key = combo
+    if (key === '' && single !== '') {
+      key = modifiers.length > 0 ? `${modifiers.join('+')}+${single}` : single
+    }
     if (key === '') {
       notes.push(`动作 #${String(index + 1)}（${actionType}）没有键名，已丢弃`)
       return null
     }
-    action.key = key
+    action.key = key.slice(0, 100)
   }
   if (actionType === 'wait') {
-    const waitMs = clampNumber(record['waitMs'], 0, 30_000)
+    const seconds = clampNumber(record['seconds'], 0, 30)
+    const rawMs = record['waitMs'] ?? record['ms'] ?? record['duration']
+    const waitMs =
+      rawMs !== undefined
+        ? clampNumber(rawMs, 0, 30_000)
+        : seconds !== undefined
+          ? seconds * 1000
+          : 300
     action.waitMs = waitMs === undefined ? 300 : Math.round(waitMs)
   }
-  if (record['button'] === 'left' || record['button'] === 'right' || record['button'] === 'middle') {
-    action.button = record['button']
-  }
+  if (explicitButton !== undefined) action.button = explicitButton
   return action
 }
 
@@ -255,15 +353,16 @@ export function splitRules(text: string): string[] {
   return splitList(text)
 }
 
-/** 动作归属的禁用名（`double_click` / `right_click` 归 `click`，`hotkey` 归 `key`）。 */
+/** 动作归属的禁用名（`middle_click` / `double_click` / `right_click` 归 `click`，`hotkey` 归 `key`）。 */
 export function disabledNameOf(type: LiveActionType): string {
-  if (type === 'double_click' || type === 'right_click') return 'click'
+  if (type === 'double_click' || type === 'right_click' || type === 'middle_click') return 'click'
   if (type === 'hotkey') return 'key'
   return type
 }
 
-/** 这个动作有没有被设置里的禁用清单关掉。 */
+/** 这个动作有没有被设置里的禁用清单关掉（控制/只读动作不可禁用）。 */
 export function isActionDisabled(type: LiveActionType, disabled: ReadonlySet<string>): boolean {
+  if (CONTROL_ACTION_TYPES.has(type)) return false
   return disabled.has(type) || disabled.has(disabledNameOf(type))
 }
 
@@ -290,9 +389,10 @@ export function describeAction(action: LiveAction): string {
     case 'click':
     case 'double_click':
     case 'right_click':
+    case 'middle_click':
     case 'move':
     case 'scroll':
-      return `${action.type}${point}${action.type === 'scroll' ? ` ×${String(action.amount ?? 3)}` : ''}`
+      return `${action.type}${point}${action.type === 'scroll' ? ` ×${String(action.amount ?? 3)}${action.axis === 'horizontal' ? ' H' : ''}` : ''}`
     case 'drag':
       return `drag${point}→(${String(action.toX ?? '?')},${String(action.toY ?? '?')})`
     case 'type':
@@ -302,6 +402,11 @@ export function describeAction(action: LiveAction): string {
       return `${action.type} ${action.key ?? ''}`
     case 'wait':
       return `wait ${String(action.waitMs ?? 0)}ms`
+    case 'release':
+    case 'inspect':
+    case 'stop':
+    case 'hangup':
+      return action.type
   }
 }
 
@@ -313,6 +418,10 @@ export function describeAction(action: LiveAction): string {
  * - 其余放行（allow）。
  */
 export function classifyAction(action: LiveAction, options: { confirmSensitive: boolean }): ActionVerdict {
+  if (CONTROL_ACTION_TYPES.has(action.type)) {
+    // 控制/只读动作（释放挂起输入、只读检查、结束会话）始终放行，不受敏感标记影响
+    return { verdict: 'allow' }
+  }
   if (action.type === 'type') {
     const text = action.text ?? ''
     if (text !== '') {

@@ -1,24 +1,28 @@
 # ui-live（实时看屏界面）
 
-一句话：实时看屏的界面单元——连续采集主屏并跑 WebCodecs 编码，把模型返回的标注画到桌面透明叠加层上，并提供开始 / 停止 / 指令 / 确认 / 日志的控制页。
+一句话：实时看屏的界面单元——侧栏用户条右侧只有开始/停止开关（没有独立页面）；运行期间由桌面主进程显示桌面胶囊与透明标注叠加层，控制器负责连续采集、音频、SSE 实时事件与胶囊状态同步。
 
 ## Model Experience（模型体验）
 
 - 纯界面单元：宿主半是空 `apply`，不注册工具、不改提示词（index.ts）。
-- 不直接调用模型：它把每轮最新一帧压成 JPEG 上传附件仓库，再把引用发给宿主方法 `liveStep`；模型规划、安全判定与 koffi 执行都在 `@pneuma/live-computer`（README.md、ui/controller.ts）。
-- 界面画到桌面上的标注来自宿主返回的归一化 0–1000 坐标，经 `toOverlayOps` 换算成叠加层窗口局部 DIP 坐标（ui/protocol.ts）。
-- 停用本单元后：模型侧能力不变（宿主插件仍可被其他界面调用），只是桌面端不再有控制页与叠加层绘制。
+- 不直接调用模型：实时模式下把麦克风 100ms PCM 块经 `liveRealtimeAudio`、1fps JPEG 画面经 `liveRealtimeImage` 交给宿主 `@pneuma/live-computer`（由它连 Qwen-Omni-Realtime）；回退模式下把帧上传附件仓库再调 `liveStep` 走 DeepSeek 视觉工具调用。
+- 宿主推来的统一实时事件（`dsc/live-event` → SSE `event: live` → `HostChannel.onLive`）驱动字幕、音频播放（24k PCM）、叠加层标注/横幅与确认卡；也处理 `annotations-clear`、`label-updated`、`safety`、`audio-clear`、`submit-text`、`mic-level`、`planner-setting`、`log` 等归一事件。
+- 运行偏好来自 `liveStatus.preferences`：采集帧率、主屏/全部显示器、是否开麦、麦克风设备名、系统音频 loopback、TTS 回读、空闲/确认超时与当前上下文。全部显示器模式把多屏合成为一张虚拟桌面画面并按虚拟桌面换算坐标；系统音频由屏幕采集的 loopback 轨与麦克风在 WebAudio 里混音；回读用 `speechSynthesis` 朗读最终回复，打断/清音频时立即取消。
+- 胶囊展开面板可编辑会话上下文（保存调 `liveSetContext` 并立即告知模型）、查看日志、清空标注、开关叠加层；控制台在待确认时在叠加层顶部显示横幅，标注/标签/安全提示复用同一横幅。
+- 界面画到桌面上的标注来自宿主返回的归一化 0–1000 坐标，经 `toOverlayOps` 换算成叠加层窗口局部 DIP 坐标（ui/protocol.ts）；主屏模式映射主屏矩形，全部显示器模式映射虚拟桌面。
+- 停用本单元后：模型侧能力不变（宿主插件仍可被其他界面调用），只是桌面端不再有开关、胶囊与叠加层绘制。
 
 ## Known Limitations（已知限制）
 
-- 只在桌面版可用：需要 `window.dscNative` 的原生桥（透明叠加层 `liveOverlay`、显示器信息 `liveDisplayInfo`）；浏览器 / 手机壳里打开这一页只显示一句说明（ui/controller.ts）。
-- 连续采集只拍主显示器：桌面主进程的 `setDisplayMediaRequestHandler` 自动选主屏；叠加层覆盖整个虚拟桌面但标注按主屏矩形映射。
-- 触发是用户驱动的：`requestVideoFrameCallback` + `VideoEncoder` 持续跑，但模型规划只在发指令 / 只看一眼 / 确认时发生。
-- `MediaStreamTrackProcessor` 没有用（改用 `<video>` + `requestVideoFrameCallback`，兼容面更宽）；WebCodecs 不可用时只保留连续采样并显示一条提示。
+- 只在桌面版可用：需要 `window.dscNative` 的原生桥（叠加层 `liveOverlay`、胶囊 `liveCapsule`、显示器信息 `liveDisplayInfo`）；浏览器 / 手机壳里点开关只得到一句说明（ui/controller.ts）。
+- 连续采集默认只拍主显示器；选「全部显示器」时按主屏优先顺序逐台 `getDisplayMedia` 并在离屏画布合成（最长边 2560，WebCodecs 统计在合成模式关闭）。单台采集失败/系统收回会触发统一收尾。
+- 实时模式的画面是 1fps JPEG 抽帧（≤190KB，失败逐级降分辨率）；连续 3 次抓帧/发送失败自动停止会话。麦克风采集用 WebAudio ScriptProcessor（不依赖 AudioWorklet），AudioContext 16k 采集 / 24k 播放；系统音频 loopback 仅 Windows，且与麦克风混音后作为单路 16k PCM 上行。
+- 输入是用户驱动的：实时模式说话或打字触发；回退模式在输入 /「看一眼」时触发一次 `liveStep`。
+- 胶囊窗口的按钮文案由 state.locale 选中文/英文；日志来自控制器最近 30 条。胶囊自身与叠加层都用 `SetWindowDisplayAffinity` 排除采集。
 - 每轮上传的帧在宿主读完即删；上传走现有 `/api/attachments`（请求体上限 20MB，JPEG 帧远小于它）。
 
 ## 行与开关
 
 - 行 id `ui-live`，包名 `@pneuma/ui-live`，order 370，默认装载（不写 disabled）。
-- 页面入口在 `shell.sidebar.user-actions`（用户条右侧图标键，order 10）与 `shell.page`（order 40）。
-- 宿主包 `@pneuma/live-computer` 默认关；宿主没开时页面显示「未启动」。
+- 唯一入口在 `shell.sidebar.user-actions`（用户条右侧图标键，order 10）；点击 = 开始 / 停止，不切页。
+- 宿主包 `@pneuma/live-computer` 默认关；宿主没开时开关报错并提示去插件中心打开。

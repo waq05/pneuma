@@ -17,7 +17,7 @@
  *
  * @module dsc-ui-shell/host-channel
  */
-import { applyHostFrame, createT, HostFrameGapError, type HostSnapshot, type UiBootGraph, type VoiceStreamEvent } from '@dsc/ui-core'
+import { applyHostFrame, createT, HostFrameGapError, type HostSnapshot, type UiBootGraph, type LiveRealtimeEvent, type VoiceStreamEvent } from '@dsc/ui-core'
 // 本包的中英对照：中文是语义真源（`locale/ui.zh.json`），英文是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -134,6 +134,11 @@ export interface HostChannel {
    * 可选：旧的假通道 / 老壳没有这一项，界面按「收不到事件」处理。
    */
   onVoice?(listener: (event: VoiceStreamEvent) => void): () => void
+  /**
+   * 订阅实时看屏事件（`event: live`）。同一条流换事件名，不为它另开 EventSource。
+   * 可选：旧的假通道 / 老壳没有这一项，界面按「收不到事件」处理。
+   */
+  onLive?(listener: (event: LiveRealtimeEvent) => void): () => void
   /** 订阅（快照或握手或连接状态变化时叫一次）。 */
   subscribe(listener: () => void): () => void
   /**
@@ -168,6 +173,7 @@ export function createHostChannel(): HostChannel {
   const pluginListeners = new Set<(frame: HostPluginsFrame) => void>()
   const askListeners = new Set<(chunk: AskChunk) => void>()
   const voiceListeners = new Set<(event: VoiceStreamEvent) => void>()
+  const liveListeners = new Set<(event: LiveRealtimeEvent) => void>()
 
   const notify = (): void => {
     for (const listener of [...listeners]) {
@@ -293,6 +299,26 @@ export function createHostChannel(): HostChannel {
       }
     })
 
+    // 实时看屏事件（`event: live`）：统一内部事件（文本/音频/标注/确认/状态）。
+    es.addEventListener('live', (event: Event) => {
+      if (es !== source) return
+      let payload: LiveRealtimeEvent
+      try {
+        payload = JSON.parse((event as MessageEvent<string>).data) as LiveRealtimeEvent
+      } catch {
+        return
+      }
+      if (typeof payload !== 'object' || payload === null) return
+      if (typeof payload.type !== 'string') return
+      for (const listener of [...liveListeners]) {
+        try {
+          listener(payload)
+        } catch {
+          // 一个订阅者炸了不该拖垮别的
+        }
+      }
+    })
+
     es.onopen = () => {
       if (es !== source) return
       setStatus('open')
@@ -354,6 +380,12 @@ export function createHostChannel(): HostChannel {
       voiceListeners.add(listener)
       return () => {
         voiceListeners.delete(listener)
+      }
+    },
+    onLive(listener) {
+      liveListeners.add(listener)
+      return () => {
+        liveListeners.delete(listener)
       }
     },
     subscribe(listener) {

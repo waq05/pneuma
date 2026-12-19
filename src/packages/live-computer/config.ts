@@ -30,6 +30,36 @@ export interface LiveComputerConfig {
   provider: string
   /** 视觉规划模型名。 */
   model: string
+  /** 实时 provider：auto（有 Qwen 凭据走实时，否则回退）/ qwen / fallback。 */
+  realtimeProvider: string
+  /** 实时模型名（同协议可自由更换，如 qwen3.8-omni-flash-realtime / qwen3.5-omni-flash-realtime）。 */
+  realtimeModel: string
+  /** 阿里云百炼业务空间 ID（Qwen WebSocket 域名前缀；留空走默认 dashscope 域名）。 */
+  qwenWorkspaceId: string
+  /** 可选：自定义 Qwen WebSocket 地址模板（支持 {workspaceId} / {model} 占位符）。 */
+  qwenWsTemplate: string
+  /** 实时模音色（Qwen 默认 Tina）。 */
+  realtimeVoice: string
+  /** 附加在实时系统提示词后面的自定义指令。 */
+  realtimeInstructions: string
+  /** 会话上下文（用户提供，模型每轮遵循；胶囊与设置里可改）。 */
+  context: string
+  /** 是否采集主屏或全部显示器（all 需要多屏合成）。 */
+  captureDisplay: 'primary' | 'all'
+  /** 采集帧率（5–30）。 */
+  videoFps: number
+  /** 启动时是否开麦克风。 */
+  micEnabled: boolean
+  /** 麦克风设备名（包含匹配；空 = 系统默认）。 */
+  micDevice: string
+  /** Windows loopback 系统音频是否作为附加输入混入。 */
+  systemAudio: boolean
+  /** 本地 TTS 回读模型回复（默认关）。 */
+  readback: boolean
+  /** 空闲超时秒数（0 = 关；只对实时链路生效）。 */
+  idleTimeoutSeconds: number
+  /** 敏感确认超时秒数（10–300）。 */
+  confirmTimeoutSeconds: number
   /** 应用白名单：逗号分隔的进程名或窗口标题片段；空 = 不限。 */
   allowedApps: string
   /** 禁用动作：逗号分隔（click / type / key / scroll / drag / move / wait）。 */
@@ -48,6 +78,21 @@ export interface LiveComputerConfig {
 export const DEFAULTS: LiveComputerConfig = {
   provider: '',
   model: DEFAULT_MODEL,
+  realtimeProvider: 'auto',
+  realtimeModel: 'qwen3.8-omni-flash-realtime',
+  qwenWorkspaceId: '',
+  qwenWsTemplate: '',
+  realtimeVoice: 'Tina',
+  realtimeInstructions: '',
+  context: '',
+  captureDisplay: 'primary',
+  videoFps: 15,
+  micEnabled: true,
+  micDevice: '',
+  systemAudio: false,
+  readback: false,
+  idleTimeoutSeconds: 120,
+  confirmTimeoutSeconds: 60,
   allowedApps: '',
   disabledActions: '',
   confirmSensitive: true,
@@ -66,6 +111,21 @@ export function resolveLiveConfig(passed: unknown): LiveComputerConfig {
   return {
     provider: text(raw.provider, DEFAULTS.provider, 200),
     model: text(raw.model, DEFAULTS.model, 200) || DEFAULTS.model,
+    realtimeProvider: text(raw.realtimeProvider, DEFAULTS.realtimeProvider, 40) || DEFAULTS.realtimeProvider,
+    realtimeModel: text(raw.realtimeModel, DEFAULTS.realtimeModel, 200) || DEFAULTS.realtimeModel,
+    qwenWorkspaceId: text(raw.qwenWorkspaceId, DEFAULTS.qwenWorkspaceId, 120),
+    qwenWsTemplate: text(raw.qwenWsTemplate, DEFAULTS.qwenWsTemplate, 500),
+    realtimeVoice: text(raw.realtimeVoice, DEFAULTS.realtimeVoice, 80) || DEFAULTS.realtimeVoice,
+    realtimeInstructions: text(raw.realtimeInstructions, DEFAULTS.realtimeInstructions, 4000),
+    context: text(raw.context, DEFAULTS.context, 8000),
+    captureDisplay: raw.captureDisplay === 'all' ? 'all' : 'primary',
+    videoFps: clampInt(raw.videoFps, 5, 30, DEFAULTS.videoFps),
+    micEnabled: bool(raw.micEnabled, DEFAULTS.micEnabled),
+    micDevice: text(raw.micDevice, DEFAULTS.micDevice, 200),
+    systemAudio: bool(raw.systemAudio, DEFAULTS.systemAudio),
+    readback: bool(raw.readback, DEFAULTS.readback),
+    idleTimeoutSeconds: clampInt(raw.idleTimeoutSeconds, 0, 3600, DEFAULTS.idleTimeoutSeconds),
+    confirmTimeoutSeconds: clampInt(raw.confirmTimeoutSeconds, 10, 300, DEFAULTS.confirmTimeoutSeconds),
     allowedApps: text(raw.allowedApps, DEFAULTS.allowedApps, 2000),
     disabledActions: text(raw.disabledActions, DEFAULTS.disabledActions, 500),
     confirmSensitive: bool(raw.confirmSensitive, DEFAULTS.confirmSensitive),

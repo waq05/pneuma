@@ -47,13 +47,23 @@ export interface WinInputBindings {
 
 /** 可执行的原生输入面。 */
 export interface WinInputApi {
-  execute(action: LiveAction, screen: LiveScreenRect, options?: { actionDelayMs?: number }): Promise<void>
+  execute(
+    action: LiveAction,
+    screen: LiveScreenRect,
+    options?: { actionDelayMs?: number; signal?: AbortSignal },
+  ): Promise<void>
   /** 当前前台窗口的进程名与标题（白名单判定用）。 */
   foreground(): { process: string; title: string }
   /** 直接发一串按键（测试 / 工具用）。 */
   pressKeys(keys: string): void
   /** 直接输入文本（Unicode SendInput）。 */
   typeText(text: string): Promise<void>
+  /** 释放所有挂起的修饰键 / 鼠标键（release 动作、停止清理共用）。 */
+  releaseHeld(): void
+  /** 当前仍按着的修饰键名（回执 / 调试用）。 */
+  heldModifiers(): string[]
+  /** 只读检查：前台窗口、屏幕矩形与虚拟桌面尺寸。 */
+  inspect(screen: LiveScreenRect): { foreground: { process: string; title: string }; screen: LiveScreenRect; virtualScreen: LiveScreenRect }
 }
 
 /** x64 / arm64 = 40 字节；ia32 = 28 字节。 */
@@ -73,6 +83,7 @@ const MOUSEEVENTF_RIGHTUP = 0x0010
 const MOUSEEVENTF_MIDDLEDOWN = 0x0020
 const MOUSEEVENTF_MIDDLEUP = 0x0040
 const MOUSEEVENTF_WHEEL = 0x0800
+const MOUSEEVENTF_HWHEEL = 0x01000
 const MOUSEEVENTF_VIRTUALDESK = 0x4000
 const MOUSEEVENTF_ABSOLUTE = 0x8000
 const KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -124,9 +135,26 @@ export function keyInput(vk: number, scan: number, flags: number): Buffer {
   return buffer
 }
 
-/** 同步睡眠。 */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+/** 同步睡眠（可被 AbortSignal 打断）。 */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  const wait = Math.max(0, ms)
+  if (signal === undefined) return new Promise((resolve) => setTimeout(resolve, wait))
+  if (signal.aborted) return Promise.reject(new Error('操作已取消'))
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new Error('操作已取消'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, wait)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted === true) throw new Error('操作已取消')
 }
 
 /** 常用键名 → 虚拟键码（Win 键故意不在表里）。 */
@@ -157,8 +185,33 @@ const KEY_CODES: Readonly<Record<string, number>> = {
   right: 0x27,
   arrowright: 0x27,
   capslock: 0x14,
+  numlock: 0x90,
+  scrolllock: 0x91,
   printscreen: 0x2c,
   pause: 0x13,
+  apps: 0x5d,
+  contextmenu: 0x5d,
+  multiply: 0x6a,
+  add: 0x6b,
+  subtract: 0x6d,
+  decimal: 0x6e,
+  divide: 0x6f,
+  numpad0: 0x60,
+  numpad1: 0x61,
+  numpad2: 0x62,
+  numpad3: 0x63,
+  numpad4: 0x64,
+  numpad5: 0x65,
+  numpad6: 0x66,
+  numpad7: 0x67,
+  numpad8: 0x68,
+  numpad9: 0x69,
+  lctrl: 0xa2,
+  rctrl: 0xa3,
+  lshift: 0xa0,
+  rshift: 0xa1,
+  lalt: 0xa4,
+  ralt: 0xa5,
   plus: 0xbb,
   minus: 0xbd,
   comma: 0xbc,
@@ -187,12 +240,18 @@ const KEY_CODES: Readonly<Record<string, number>> = {
 const MODIFIER_CODES: Readonly<Record<string, number>> = {
   ctrl: 0x11,
   control: 0x11,
+  lctrl: 0xa2,
+  rctrl: 0xa3,
   shift: 0x10,
+  lshift: 0xa0,
+  rshift: 0xa1,
   alt: 0x12,
+  lalt: 0xa4,
+  ralt: 0xa5,
 }
 
 /** 需要 EXTENDEDKEY 标志的键。 */
-const EXTENDED_KEYS = new Set([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2c, 0x2d, 0x2e])
+const EXTENDED_KEYS = new Set([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2c, 0x2d, 0x2e, 0x5d])
 
 /** 单个键名 → 虚拟键码（认不出返回 null）。 */
 export function keyNameToCode(name: string): number | null {
@@ -290,47 +349,110 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
     throw new Error(`不认识的键名：${name}`)
   }
 
-  /** 按一串组合键（`ctrl+shift+esc`）发一次按下 / 抬起。 */
+  /** 挂起输入追踪：已按下的键与鼠标键（release / 停止清理时统一放开）。 */
+  const heldKeys = new Map<string, { vk: number; extended: number }>()
+  const heldButtons = new Set<'left' | 'right' | 'middle'>()
+
+  /** 释放所有挂起键鼠（显式 release、停止收尾与执行失败共用）。 */
+  const releaseHeld = (): void => {
+    const events: Buffer[] = []
+    for (const entry of heldKeys.values()) {
+      events.push(keyInput(entry.vk, 0, entry.extended | KEYEVENTF_KEYUP))
+    }
+    heldKeys.clear()
+    // 兜底：常见修饰键与三颗鼠标键各补一个抬起，防止中断后系统里残留按下态
+    for (const vk of [0x11, 0x10, 0x12]) events.push(keyInput(vk, 0, KEYEVENTF_KEYUP))
+    for (const button of heldButtons) events.push(mouseInput(buttonFlags(button).up))
+    heldButtons.clear()
+    for (const button of ['left', 'right', 'middle'] as const) events.push(mouseInput(buttonFlags(button).up))
+    try {
+      if (events.length > 0) send(events)
+    } catch {
+      // 释放失败不抛，避免掩盖原始错误
+    }
+  }
+
+  /** 当前仍按着的修饰键名。 */
+  const heldModifiers = (): string[] => {
+    const names: string[] = []
+    for (const name of heldKeys.keys()) {
+      if (name in MODIFIER_CODES) names.push(name)
+    }
+    return names
+  }
+
+  /** 按一串组合键（`ctrl+shift+esc`）发一次按下 / 抬起；失败时释放挂起键。 */
   const pressKeys = (keys: string): void => {
     const parts = keys
       .split('+')
       .map((part) => part.trim().toLowerCase())
       .filter((part) => part !== '')
     if (parts.length === 0) throw new Error('按键组合是空的')
-    const modifiers: number[] = []
+    const modifierParts: { name: string; vk: number }[] = []
+    let mainName = ''
     let main: number | null = null
     for (const part of parts) {
       if (part in MODIFIER_CODES) {
-        modifiers.push(MODIFIER_CODES[part] ?? 0)
+        modifierParts.push({ name: part, vk: MODIFIER_CODES[part] ?? 0 })
       } else if (main === null) {
         main = resolveKeyCode(part)
+        mainName = part
       } else {
         throw new Error(`组合键里出现了多个主键：${keys}`)
       }
     }
     if (main === null) throw new Error(`组合键里缺主键：${keys}`)
-    const events: Buffer[] = []
-    for (const vk of modifiers) events.push(keyInput(vk, 0, 0))
     const extended = EXTENDED_KEYS.has(main) ? KEYEVENTF_EXTENDEDKEY : 0
+    const events: Buffer[] = []
+    const tracked: string[] = []
+    for (const item of modifierParts) {
+      events.push(keyInput(item.vk, 0, 0))
+      heldKeys.set(item.name, { vk: item.vk, extended: 0 })
+      tracked.push(item.name)
+    }
     events.push(keyInput(main, 0, extended))
+    heldKeys.set(mainName, { vk: main, extended })
+    tracked.push(mainName)
     events.push(keyInput(main, 0, extended | KEYEVENTF_KEYUP))
-    for (const vk of [...modifiers].reverse()) events.push(keyInput(vk, 0, KEYEVENTF_KEYUP))
-    send(events)
+    for (const item of [...modifierParts].reverse()) events.push(keyInput(item.vk, 0, KEYEVENTF_KEYUP))
+    try {
+      send(events)
+    } catch (error) {
+      try {
+        releaseHeld()
+      } catch {
+        // 忽略
+      }
+      throw error
+    } finally {
+      for (const name of tracked) heldKeys.delete(name)
+    }
   }
 
   /** 逐码元发 Unicode 文本（中文可直接输入；换行 / Tab 走对应键）。 */
-  const typeText = async (text: string): Promise<void> => {
+  const typeText = async (text: string, signal?: AbortSignal): Promise<void> => {
     if (text === '') return
     const units: number[] = []
     for (let index = 0; index < text.length; index += 1) units.push(text.charCodeAt(index))
     let batch: Buffer[] = []
     const flush = async (): Promise<void> => {
       if (batch.length === 0) return
-      send(batch)
+      throwIfAborted(signal)
+      try {
+        send(batch)
+      } catch (error) {
+        try {
+          releaseHeld()
+        } catch {
+          // 忽略
+        }
+        throw error
+      }
       batch = []
-      await sleep(8)
+      await sleep(8, signal)
     }
     for (let index = 0; index < units.length; index += 1) {
+      throwIfAborted(signal)
       const code = units[index] ?? 0
       if (code === 0x0d && units[index + 1] === 0x0a) continue // CRLF 只发一个回车
       if (code === 0x0a || code === 0x0d) {
@@ -380,79 +502,139 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
     return { process, title }
   }
 
-  const execute = async (action: LiveAction, screen: LiveScreenRect, options: { actionDelayMs?: number } = {}): Promise<void> => {
+  const virtualScreen = (): LiveScreenRect => ({
+    x: bindings.getSystemMetrics(SM_XVIRTUALSCREEN),
+    y: bindings.getSystemMetrics(SM_YVIRTUALSCREEN),
+    width: Math.max(1, bindings.getSystemMetrics(SM_CXVIRTUALSCREEN)),
+    height: Math.max(1, bindings.getSystemMetrics(SM_CYVIRTUALSCREEN)),
+  })
+
+  /** 只读检查（inspect 动作）：前台窗口 + 屏幕矩形 + 虚拟桌面，不点击不输入。 */
+  const inspect = (screen: LiveScreenRect): { foreground: { process: string; title: string }; screen: LiveScreenRect; virtualScreen: LiveScreenRect } => ({
+    foreground: foreground(),
+    screen,
+    virtualScreen: virtualScreen(),
+  })
+
+  const execute = async (
+    action: LiveAction,
+    screen: LiveScreenRect,
+    options: { actionDelayMs?: number; signal?: AbortSignal } = {},
+  ): Promise<void> => {
     const delay = options.actionDelayMs ?? 120
+    const signal = options.signal
     const point = (): { x: number; y: number } => {
       if (action.x === undefined || action.y === undefined) throw new Error(`${action.type} 缺坐标`)
       return physicalPoint(action.x, action.y, screen)
     }
-    switch (action.type) {
-      case 'click':
-      case 'double_click':
-      case 'right_click': {
-        const p = point()
-        const flags = buttonFlags(action.type === 'right_click' ? 'right' : action.button)
-        send([moveEvent(p.x, p.y)])
-        await sleep(25)
-        const clicks = action.type === 'double_click' ? 2 : 1
-        for (let index = 0; index < clicks; index += 1) {
-          send([mouseInput(flags.down), mouseInput(flags.up)])
-          if (index + 1 < clicks) await sleep(45)
-        }
-        break
-      }
-      case 'move': {
-        const p = point()
-        send([moveEvent(p.x, p.y)])
-        break
-      }
-      case 'drag': {
-        if (action.toX === undefined || action.toY === undefined) throw new Error('drag 缺终点')
-        const from = point()
-        const to = physicalPoint(action.toX, action.toY, screen)
-        send([moveEvent(from.x, from.y)])
-        await sleep(25)
-        send([mouseInput(MOUSEEVENTF_LEFTDOWN)])
-        try {
-          const steps = 14
-          for (let step = 1; step <= steps; step += 1) {
-            const x = from.x + ((to.x - from.x) * step) / steps
-            const y = from.y + ((to.y - from.y) * step) / steps
-            send([moveEvent(x, y)])
-            await sleep(12)
+    try {
+      throwIfAborted(signal)
+      switch (action.type) {
+        case 'click':
+        case 'double_click':
+        case 'right_click':
+        case 'middle_click': {
+          const p = point()
+          const button =
+            action.type === 'right_click' ? 'right' : action.type === 'middle_click' ? 'middle' : action.button ?? 'left'
+          const flags = buttonFlags(button)
+          send([moveEvent(p.x, p.y)])
+          await sleep(25, signal)
+          const clicks = action.type === 'double_click' ? 2 : 1
+          for (let index = 0; index < clicks; index += 1) {
+            heldButtons.add(button)
+            send([mouseInput(flags.down), mouseInput(flags.up)])
+            heldButtons.delete(button)
+            if (index + 1 < clicks) await sleep(45, signal)
           }
-        } finally {
-          send([mouseInput(MOUSEEVENTF_LEFTUP)])
+          break
         }
-        break
+        case 'move': {
+          const p = point()
+          send([moveEvent(p.x, p.y)])
+          break
+        }
+        case 'drag': {
+          if (action.toX === undefined || action.toY === undefined) throw new Error('drag 缺终点')
+          const button = action.button ?? 'left'
+          const flags = buttonFlags(button)
+          const from = point()
+          const to = physicalPoint(action.toX, action.toY, screen)
+          send([moveEvent(from.x, from.y)])
+          await sleep(25, signal)
+          const steps = 14
+          const duration = Math.min(5000, Math.max(60, action.durationMs ?? 180))
+          const stepDelay = duration / steps
+          heldButtons.add(button)
+          send([mouseInput(flags.down)])
+          try {
+            for (let step = 1; step <= steps; step += 1) {
+              throwIfAborted(signal)
+              const x = from.x + ((to.x - from.x) * step) / steps
+              const y = from.y + ((to.y - from.y) * step) / steps
+              send([moveEvent(x, y)])
+              await sleep(stepDelay, signal)
+            }
+          } finally {
+            heldButtons.delete(button)
+            try {
+              send([mouseInput(flags.up)])
+            } catch {
+              // 抬起失败交给外层 releaseHeld 兜底
+            }
+          }
+          break
+        }
+        case 'scroll': {
+          const p = point()
+          send([moveEvent(p.x, p.y)])
+          await sleep(15, signal)
+          const amount = action.amount ?? 3
+          const delta = Math.round(amount * 120)
+          const flags = action.axis === 'horizontal' ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL
+          send([mouseInput(flags, 0, 0, delta)])
+          break
+        }
+        case 'type': {
+          await typeText(action.text ?? '', signal)
+          break
+        }
+        case 'key':
+        case 'hotkey': {
+          pressKeys(action.key ?? '')
+          break
+        }
+        case 'wait': {
+          await sleep(Math.min(30_000, Math.max(0, action.waitMs ?? 300)), signal)
+          break
+        }
+        case 'release': {
+          releaseHeld()
+          break
+        }
+        case 'inspect':
+        case 'stop':
+        case 'hangup': {
+          // 只读检查 / 会话控制由宿主处理，这里不产生输入事件
+          break
+        }
+        default: {
+          const unknown: never = action.type
+          throw new Error(`不认识的桌面动作：${String(unknown)}`)
+        }
       }
-      case 'scroll': {
-        const p = point()
-        send([moveEvent(p.x, p.y)])
-        await sleep(15)
-        const amount = action.amount ?? 3
-        const delta = Math.round(amount * 120)
-        send([mouseInput(MOUSEEVENTF_WHEEL, 0, 0, delta)])
-        break
+      if (delay > 0) await sleep(delay, signal)
+    } catch (error) {
+      try {
+        releaseHeld()
+      } catch {
+        // 释放失败不掩盖原始错误
       }
-      case 'type': {
-        await typeText(action.text ?? '')
-        break
-      }
-      case 'key':
-      case 'hotkey': {
-        pressKeys(action.key ?? '')
-        break
-      }
-      case 'wait': {
-        await sleep(Math.min(30_000, Math.max(0, action.waitMs ?? 300)))
-        break
-      }
+      throw error
     }
-    if (delay > 0) await sleep(delay)
   }
 
-  return { execute, foreground, pressKeys, typeText }
+  return { execute, foreground, pressKeys, typeText, releaseHeld, heldModifiers, inspect }
 }
 
 /** 加载结果：失败时给一句可读原因（非 Windows / koffi 缺失）。 */

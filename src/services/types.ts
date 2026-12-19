@@ -32,10 +32,17 @@ import type {
 import type { VoiceAudioInput, VoiceStartInput, VoiceStreamEvent, VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
 import type {
   LiveConfirmInput,
+  LiveContextInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeEvent,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
   LiveStartInput,
   LiveStatusView,
   LiveStepInput,
   LiveStepResult,
+  LiveSurface,
   RealtimeModelProvider,
 } from '../contract/live.js'
 import type { CoreEvent } from '../core/events.js'
@@ -1447,6 +1454,13 @@ export interface LiveComputerService {
   step(input: LiveStepInput): Promise<LiveStepResult>
   confirm(input: LiveConfirmInput): Promise<LiveStepResult>
   registerProvider(provider: RealtimeModelProvider): () => void
+  /** 开实时链路（provider 适配器在宿主侧；事件经 `dsc/live-event` 推回界面）。 */
+  realtimeStart(input?: LiveRealtimeStartInput): Promise<LiveStatusView>
+  realtimeAudio(input: LiveRealtimeAudioInput): Promise<void>
+  realtimeImage(input: LiveRealtimeImageInput): Promise<void>
+  realtimeText(input: LiveRealtimeTextInput): Promise<void>
+  setContext(input: LiveContextInput): Promise<LiveStatusView>
+  realtimeStop(): Promise<LiveStatusView>
 }
 
 // ── worktree ─────────────────────────────────────────────────────────────────
@@ -2027,6 +2041,11 @@ declare module '@deepseek-ai/cordis' {
      * 按 `requestId` 对齐；`partial` 是完整文本快照、`final` 是最终文本。
      */
     'dsc/voice-event'(payload: VoiceStreamEvent): void
+    /**
+     * 实时看屏的统一内部事件（live-computer 插件发出，界面经 SSE `event: live` 收）：
+     * 文本字幕 / 音频块 / 标注 / 确认 / 连接状态。
+     */
+    'dsc/live-event'(payload: LiveRealtimeEvent): void
     'dsc/compacted'(): void
     /**
      * 压缩开始 / 结束（compact 插件发出，0.7.2）：界面据此在消息流尾部画活动行。

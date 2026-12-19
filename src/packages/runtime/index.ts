@@ -26,6 +26,11 @@ import type {
   CreateWorktreeSessionInput,
   DscRuntime,
   LiveConfirmInput,
+  LiveContextInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
   LiveStartInput,
   LiveStepInput,
   RemoveWorktreeInput,
@@ -277,6 +282,42 @@ export const runtimePlugin: Plugin.Object = {
         const live = ctx.get('liveComputer')
         if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
         return live.confirm(input)
+      },
+
+      async liveRealtimeStart(input?: LiveRealtimeStartInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.realtimeStart(input)
+      },
+
+      async liveRealtimeAudio(input: LiveRealtimeAudioInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        await live.realtimeAudio(input)
+      },
+
+      async liveRealtimeImage(input: LiveRealtimeImageInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        await live.realtimeImage(input)
+      },
+
+      async liveRealtimeText(input: LiveRealtimeTextInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        await live.realtimeText(input)
+      },
+
+      async liveSetContext(input: LiveContextInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.setContext(input)
+      },
+
+      async liveRealtimeStop() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.realtimeStop()
       },
 
       async compact() {

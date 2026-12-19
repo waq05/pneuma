@@ -1,22 +1,26 @@
 # live-computer（实时看屏操作）
 
-一句话：live-computer 让模型连续看桌面、在其它应用上方画标注，并用 koffi 直接点鼠标、敲键盘；实时模型接口首版留空，默认走 DeepSeek Flash 视觉 + 工具调用回退。
+一句话：live-computer 让模型连续看桌面、在其它应用上方画标注，并用 koffi 直接点鼠标、敲键盘；实时链路首选阿里云百炼 `qwen3.8-omni-flash-realtime`（可自由更换同系列模型），没有实时凭据时回退 DeepSeek Flash 视觉 + 工具调用。
 
 ## Model Experience（模型体验）
 
-- 模型每轮看到：当前屏幕的一帧 JPEG（由界面压成附件引用传入，宿主读完即删）、用户的一句话、应用白名单与禁用动作约束（planner.ts 的 `systemPrompt`）。
-- 模型必须调用 `live_computer` 工具返回 `say`（一句中文）、`annotations`（box/rect/circle/line/arrow/text/label/ink 标注，坐标归一化 0–1000）、`actions`（click/double_click/right_click/move/drag/scroll/type/key/hotkey/wait）。
-- 低风险动作直接经 koffi `SendInput` 执行；模型标了 `sensitive` 的动作与系统级热键先挂起等用户确认；Win 键、密钥形状文本与灾难命令文本永远拒绝。
-- 每步写一行独立审计到 `~/.dsc/audit/live-computer.jsonl`，并把「指令 → 回复 → 动作」摘要经 `appendNote` 落进当前会话日志（原始画面字节不落日志）。
-- 停用插件后：`liveStart` / `liveStep` 等方法报「插件没开」，快照面 `surfaces.liveComputer` 缺席。
+- **实时模式（Provider 适配器，默认 `auto` → `qwen`）**：宿主用 `DASHSCOPE_API_KEY` 连阿里云百炼 Qwen-Omni-Realtime WebSocket；界面每秒送一张主屏（或全部显示器合成）JPEG（≤190KB，720P/1fps），并持续送麦克风 PCM16 16k 音频（可选混入 Windows 系统音频 loopback）；模型输出文本/24k PCM 语音，并通过 `live_computer` Function Calling 下发 `say` / `annotations`（归一化 0–1000）/ `actions`。切换模型只改设置里的 `realtimeModel`（如 `qwen3.8-omni-flash-realtime` / `qwen3.5-omni-flash-realtime`），换厂商只需加适配器。
+- **完整动作集**：`click` / `double_click` / `right_click` / `middle_click` / `move` / `drag`（可选 `durationMs`）/ `scroll`（`axis=vertical|horizontal`）/ `type` / `key` / `hotkey` / `wait`（可被停止打断）/ `release`（释放挂起键鼠）/ `inspect`（只读前台窗口）/ `stop` / `hangup`（结束会话）。兼容 `computer.` 前缀、`text`→`type`、`sleep`→`wait`、`x2/y2`、`modifiers`+`key`、`seconds` 等别名写法。
+- **会话体验**：`realtimeInstructions` 与 `context`（会话上下文）进系统提示词；运行中修改上下文会经 `liveSetContext` 保存并追加 `[Updated session context …]` 消息；支持空闲超时（`idleTimeoutSeconds`，0=关）、会话时长上限、敏感确认超时（`confirmTimeoutSeconds`）、连接超时（15s）以及停止/超时时的挂起键鼠释放。
+- **回退模式（`fallback`）**：沿用 DeepSeek Flash 视觉 + 工具调用；模型每轮看到当前屏幕一帧 JPEG、用户一句话、应用白名单与禁用动作约束（planner.ts 的 `systemPrompt`），必须调用 `live_computer` 返回 `say` / `annotations` / `actions`。
+- 低风险动作直接经 koffi `SendInput` 执行；模型标了 `sensitive` 的动作、`computer.confirm` 与系统级热键先挂起等用户确认；Win 键、密钥形状文本与灾难命令文本永远拒绝；控制/只读动作（release/inspect/stop/hangup）不受白名单与禁用清单限制。
+- 每步写一行独立审计到 `~/.dsc/audit/live-computer.jsonl`，并把摘要经 `appendNote` 落进当前会话日志（原始画面字节与音频不落日志）。
+- 停用插件后：`liveStart` / `liveStep` 等方法报「插件没开」，快照面 `surfaces.liveComputer` 缺席；进行中的会话、实时连接与挂起键鼠一并收尾。
 
 ## Known Limitations（已知限制）
 
 - 默认关：官方插件，要在插件中心或设置里打开才会挂载（cordis.patch.yml 的 `disabled: true`）。
 - 只做 Windows：koffi 输入器只绑定 user32/kernel32；其它平台 `liveStatus` 会如实报 koffi 不可用（config.ts / koffi-input.ts）。
-- 实时模型接口是空的：`RealtimeModelProvider` 注册表首版没有任何内置实时音视频适配器；回退规划器是「一轮一帧」的视觉 + 工具调用，不是全双工语音/视频流。
-- 触发是用户驱动：连续采集与 WebCodecs 编码在界面里一直跑，但模型规划只在用户发指令、按「看一眼」或确认动作时发生；自动连续观察留给以后接入的真实时模型。
-- 坐标归一化到 0–1000：模型输出与分辨率解耦；采集默认只拍主显示器，多屏时叠加层覆盖虚拟桌面但动作按主屏矩形换算。
-- 原始帧附件读完即删；如果用户恰好同时上传了字节完全相同的截图附件，会被一并删掉（内容寻址的已知取舍）。
-- 物理键鼠打断（用户一碰键盘就暂停模型）这一版没做；急停走界面按钮或全局快捷键 `Ctrl+Shift+F12`。
-- 审计里的动作/指令/回复都过 `redact()`，不记录原始画面字节与密钥。
+- 实时模型需要 `DASHSCOPE_API_KEY`（env 或 `~/.dsc/credentials.yaml`）与百炼实时模型的访问权限；Qwen3.8 的端点域名带业务空间 ID（`wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=...`），设置里可填 `qwenWorkspaceId` 或自定义模板；未填时回落默认 dashscope 域名（实测可直接连）。
+- 实时链路走宿主 WebSocket（音频/PCM + 1fps JPEG），**不是** WebRTC 连续视频流；Codex Skydive 原生 WebRTC/SkydiveEvents 协议、Codex OAuth 设备码登录未接（Provider 抽象已留位）。
+- 画面是 1fps JPEG 抽帧，模型看不到两帧之间的变化；多屏模式把各屏合成为一张虚拟桌面画面（最长边 2560）。
+- 标注是一次性下发（`annotations` 整体替换），没有流式墨迹增量协议；叠加层顶部横幅（待确认 / 标签 / 安全提示 / Planner Hold）已支持。
+- 系统音频 loopback 仅 Windows；不可用时自动退回仅麦克风并在日志提示；本地 TTS 回读使用系统 `speechSynthesis`。
+- 原始帧附件读完即删；实时模式图片帧只经内存/base64 发送，不落盘。
+- 物理键鼠打断（用户一碰键盘就暂停模型）这一版没做；急停走侧栏开关、胶囊停止按钮或全局快捷键 `Ctrl+Shift+F12`。
+- 审计里的动作/指令/回复都过 `redact()`，不记录原始画面字节、音频与密钥。

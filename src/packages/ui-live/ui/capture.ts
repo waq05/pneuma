@@ -17,6 +17,15 @@
  * @module pneuma/ui-live/ui/capture
  */
 import { t } from './i18n'
+import type { LiveRect } from './protocol'
+
+/** 采集启动参数（帧率、系统音频、多屏合成布局）。 */
+export interface CaptureStartOptions {
+  fps?: number
+  systemAudio?: boolean
+  /** 多屏合成布局：displays 按主屏优先 + id 升序；virtualBounds 是虚拟桌面 DIP 并集。 */
+  layout?: { displays: { bounds: LiveRect }[]; virtualBounds: LiveRect } | null
+}
 
 /** 采集统计快照（controller 拿它更新状态）。 */
 export interface CaptureSnapshot {
@@ -61,7 +70,19 @@ const EMPTY_STATS: CaptureSnapshot = {
 
 export class ScreenCapture {
   private stream: MediaStream | null = null
+  private streams: MediaStream[] = []
   private video: HTMLVideoElement | null = null
+  private videos: HTMLVideoElement[] = []
+  private systemAudioStream: MediaStream | null = null
+  private composite: {
+    canvas: HTMLCanvasElement
+    ctx: CanvasRenderingContext2D
+    width: number
+    height: number
+    scale: number
+    virtual: LiveRect
+    displays: { bounds: LiveRect }[]
+  } | null = null
   private encoder: VideoEncoder | null = null
   private stopped = true
   private frameCallbackId: number | null = null
@@ -81,72 +102,150 @@ export class ScreenCapture {
     return { ...this.snapshot }
   }
 
-  /** 开始连续采集主显示器（桌面主进程的 display media handler 自动选主屏）。 */
-  async start(): Promise<void> {
+  /** 屏幕采集里带回的系统音频（loopback）流；没有则为 null。 */
+  get audioStream(): MediaStream | null {
+    return this.systemAudioStream
+  }
+
+  /** 是否采到了系统音频轨。 */
+  get hasSystemAudio(): boolean {
+    return this.systemAudioStream !== null && this.systemAudioStream.getAudioTracks().length > 0
+  }
+
+  /** 是否正在多屏合成模式。 */
+  get composited(): boolean {
+    return this.composite !== null
+  }
+
+  /**
+   * 开始连续采集：默认只采主显示器（桌面主进程的 display media handler 自动选主屏）；
+   * 传 `layout` 且多于一台显示器时按布局依次取每一台并合成为一张虚拟桌面画面。
+   */
+  async start(options: CaptureStartOptions = {}): Promise<void> {
     if (!this.stopped) return
     if (typeof navigator === 'undefined' || navigator.mediaDevices?.getDisplayMedia === undefined) {
       throw new Error(t('capture.error.unsupported'))
     }
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 15, max: 30 } },
-      audio: false,
-    })
-    const video = document.createElement('video')
-    video.muted = true
-    video.playsInline = true
-    video.autoplay = true
-    video.srcObject = stream
-    this.stream = stream
-    this.video = video
+    const fps = Math.min(30, Math.max(5, Math.round(options.fps ?? 15)))
+    const layout = options.layout !== undefined && options.layout !== null && options.layout.displays.length > 1 ? options.layout : null
+    const targets: ({ bounds: LiveRect } | null)[] = layout === null ? [null] : layout.displays
+    const streams: MediaStream[] = []
+    const videos: HTMLVideoElement[] = []
+    const videoConstraints: MediaTrackConstraints = { frameRate: { ideal: fps, max: Math.min(30, fps + 5) } }
+    try {
+      for (let index = 0; index < targets.length; index += 1) {
+        const wantsAudio = options.systemAudio === true && index === 0
+        let stream: MediaStream
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: wantsAudio,
+          })
+        } catch (error) {
+          // 系统音频 loopback 不可用时退回纯画面采集，不让整个会话失败
+          if (!wantsAudio) throw error
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: false })
+        }
+        streams.push(stream)
+        const video = document.createElement('video')
+        video.muted = true
+        video.playsInline = true
+        video.autoplay = true
+        video.srcObject = stream
+        videos.push(video)
+        try {
+          await video.play()
+        } catch {
+          // autoplay 在静音下通常不会被拒；真的失败时后续取帧会报错
+        }
+        await waitForVideoSize(video, 2000)
+      }
+    } catch (error) {
+      for (const stream of streams) {
+        for (const track of stream.getTracks()) track.stop()
+      }
+      for (const video of videos) {
+        video.pause()
+        video.srcObject = null
+      }
+      throw error
+    }
+    const primaryVideo = videos[0]
+    if (primaryVideo === undefined || streams[0] === undefined) {
+      for (const stream of streams) for (const track of stream.getTracks()) track.stop()
+      throw new Error(t('capture.error.noFrame'))
+    }
+    this.streams = streams
+    this.videos = videos
+    this.stream = streams[0]
+    this.video = primaryVideo
     this.stopped = false
+    const audioTracks = streams.flatMap((stream) => stream.getAudioTracks())
+    this.systemAudioStream = audioTracks.length > 0 ? new MediaStream(audioTracks) : null
 
-    const track = stream.getVideoTracks()[0]
-    track?.addEventListener('ended', () => {
-      if (this.stopped) return
-      void this.stop().then(() => {
-        this.hooks.onEnded?.()
+    streams.forEach((stream) => {
+      const track = stream.getVideoTracks()[0]
+      track?.addEventListener('ended', () => {
+        if (this.stopped) return
+        void this.stop().then(() => {
+          this.hooks.onEnded?.()
+        })
       })
     })
 
-    try {
-      await video.play()
-    } catch {
-      // autoplay 在静音下通常不会被拒；真的失败时后续取帧会报错
+    let width = primaryVideo.videoWidth || 1280
+    let height = primaryVideo.videoHeight || 720
+    this.composite = null
+    if (layout !== null) {
+      const virtual = layout.virtualBounds
+      const maxEdge = 2560
+      const scale = Math.min(1, maxEdge / Math.max(1, virtual.width), maxEdge / Math.max(1, virtual.height))
+      const cw = Math.max(1, Math.round(virtual.width * scale))
+      const ch = Math.max(1, Math.round(virtual.height * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = cw
+      canvas.height = ch
+      const ctx = canvas.getContext('2d')
+      if (ctx === null) {
+        await this.stop()
+        throw new Error(t('capture.error.canvas'))
+      }
+      this.composite = { canvas, ctx, width: cw, height: ch, scale, virtual, displays: layout.displays }
+      width = cw
+      height = ch
     }
-    await waitForVideoSize(video, 2000)
-
-    const width = video.videoWidth || 1280
-    const height = video.videoHeight || 720
     this.snapshot = {
       ...EMPTY_STATS,
       active: true,
-      width: video.videoWidth,
-      height: video.videoHeight,
+      width,
+      height,
+      ...(this.composite !== null ? { codec: 'canvas-composite' } : {}),
     }
     this.frameCounter = 0
     this.windowFrames = 0
     this.windowStartedAt = performance.now()
-    await this.setupEncoder(width, height)
+    if (this.composite === null) await this.setupEncoder(width, height)
     this.emit(true)
 
-    if (typeof video.requestVideoFrameCallback === 'function') {
+    if (typeof primaryVideo.requestVideoFrameCallback === 'function') {
       const step = (now: number): void => {
         if (this.stopped) return
-        this.onFrame(video, now)
-        this.frameCallbackId = video.requestVideoFrameCallback(step)
+        this.onFrame(primaryVideo, now)
+        this.frameCallbackId = primaryVideo.requestVideoFrameCallback(step)
       }
-      this.frameCallbackId = video.requestVideoFrameCallback(step)
+      this.frameCallbackId = primaryVideo.requestVideoFrameCallback(step)
     } else {
       this.fallbackTimer = window.setInterval(() => {
         if (this.stopped) return
-        this.onFrame(video, performance.now())
+        this.onFrame(primaryVideo, performance.now())
       }, 66)
     }
   }
 
   /** 停止采集并关闭编码器（可重复调用）。 */
   async stop(): Promise<void> {
-    const hadAnything = !this.stopped || this.stream !== null || this.video !== null
+    const hadAnything =
+      !this.stopped || this.streams.length > 0 || this.video !== null || this.videos.length > 0
     this.stopped = true
     if (this.video !== null) {
       if (this.frameCallbackId !== null && typeof this.video.cancelVideoFrameCallback === 'function') {
@@ -170,18 +269,49 @@ export class ScreenCapture {
       }
       this.encoder = null
     }
-    if (this.stream !== null) {
-      for (const track of this.stream.getTracks()) track.stop()
-      this.stream = null
+    for (const stream of this.streams) {
+      for (const track of stream.getTracks()) track.stop()
     }
+    this.streams = []
+    this.stream = null
+    this.systemAudioStream = null
+    for (const video of this.videos) {
+      video.pause()
+      video.srcObject = null
+    }
+    this.videos = []
     if (this.video !== null) {
       this.video.pause()
       this.video.srcObject = null
       this.video = null
     }
+    this.composite = null
     if (hadAnything) {
       this.snapshot = { ...this.snapshot, active: false, fps: 0 }
       this.emit(true)
+    }
+  }
+
+  /** 把多屏视频按虚拟桌面布局画进合成画布。 */
+  private drawComposite(): void {
+    const composite = this.composite
+    if (composite === null) return
+    const { canvas, ctx, scale, virtual, displays } = composite
+    ctx.fillStyle = '#000000'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    for (let index = 0; index < this.videos.length; index += 1) {
+      const video = this.videos[index]
+      const display = displays[index]
+      if (video === undefined || display === undefined || video.readyState < 2) continue
+      const x = (display.bounds.x - virtual.x) * scale
+      const y = (display.bounds.y - virtual.y) * scale
+      const w = display.bounds.width * scale
+      const h = display.bounds.height * scale
+      try {
+        ctx.drawImage(video, x, y, w, h)
+      } catch {
+        // 某一台还没解出第一帧时跳过
+      }
     }
   }
 
@@ -194,8 +324,14 @@ export class ScreenCapture {
     if (video === null || this.stopped || video.videoWidth === 0 || video.videoHeight === 0) {
       throw new Error(t('capture.error.noFrame'))
     }
-    const sourceWidth = video.videoWidth
-    const sourceHeight = video.videoHeight
+    let sourceWidth = video.videoWidth
+    let sourceHeight = video.videoHeight
+    const source: CanvasImageSource = video
+    if (this.composite !== null) {
+      this.drawComposite()
+      sourceWidth = this.composite.canvas.width
+      sourceHeight = this.composite.canvas.height
+    }
     const scale = Math.min(1, maxEdge / Math.max(sourceWidth, sourceHeight))
     const width = Math.max(1, Math.round(sourceWidth * scale))
     const height = Math.max(1, Math.round(sourceHeight * scale))
@@ -204,7 +340,7 @@ export class ScreenCapture {
     canvas.height = height
     const context = canvas.getContext('2d')
     if (context === null) throw new Error(t('capture.error.canvas'))
-    context.drawImage(video, 0, 0, width, height)
+    context.drawImage(this.composite !== null ? this.composite.canvas : source, 0, 0, width, height)
     const blob = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob((result) => resolve(result), 'image/jpeg', quality)
     })
@@ -262,7 +398,12 @@ export class ScreenCapture {
   private onFrame(video: HTMLVideoElement, now: number): void {
     const width = video.videoWidth
     const height = video.videoHeight
-    if (width > 0 && height > 0 && (this.snapshot.width !== width || this.snapshot.height !== height)) {
+    if (
+      this.composite === null &&
+      width > 0 &&
+      height > 0 &&
+      (this.snapshot.width !== width || this.snapshot.height !== height)
+    ) {
       this.snapshot.width = width
       this.snapshot.height = height
     }
@@ -276,6 +417,7 @@ export class ScreenCapture {
     }
     this.emit(false)
     if (
+      this.composite === null &&
       this.encoder !== null &&
       this.encoder.state === 'configured' &&
       width > 0 &&

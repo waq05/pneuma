@@ -50,6 +50,8 @@ export interface LiveAction {
   toY?: number
   button?: 'left' | 'right' | 'middle'
   amount?: number
+  axis?: 'vertical' | 'horizontal'
+  durationMs?: number
   text?: string
   key?: string
   waitMs?: number
@@ -93,6 +95,50 @@ export interface LiveStepResult {
   ms: number
 }
 
+/** 实时 Provider 的模型能力（与宿主契约同形）。 */
+export interface LiveRealtimeModelInfo {
+  id: string
+  label: string
+  input: string[]
+  output: string[]
+  toolCalling: boolean
+  serverVad: boolean
+  transport: string
+  note?: string
+}
+
+export interface LiveRealtimeProviderInfo {
+  id: string
+  label: string
+  credential: string
+  models: LiveRealtimeModelInfo[]
+  defaultModel: string
+  configured: boolean
+  problem?: string
+  help: string
+}
+
+/** 实时链路运行状态。 */
+export interface LiveRealtimeRuntimeView {
+  active: boolean
+  provider: string
+  model: string
+  state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+  problem?: string
+}
+
+/** 界面需要遵循的运行偏好（与宿主契约同形）。 */
+export interface LiveRuntimePreferences {
+  micEnabled: boolean
+  micDevice: string
+  systemAudio: boolean
+  readback: boolean
+  idleTimeoutSeconds: number
+  captureFps: number
+  captureDisplay: 'primary' | 'all'
+  context: string
+}
+
 /** 宿主 `liveStatus` / `liveStart` / `liveStop` 的返回。 */
 export interface LiveStatusView {
   active: boolean
@@ -111,6 +157,58 @@ export interface LiveStatusView {
   pendingConfirm: boolean
   koffi: { available: boolean; problem?: string }
   auditEnabled: boolean
+  providers?: LiveRealtimeProviderInfo[]
+  realtime?: LiveRealtimeRuntimeView
+  preferences?: LiveRuntimePreferences
+}
+
+/** 统一内部实时事件（宿主经 SSE `event: live` 推来）。 */
+export interface LiveRealtimeEvent {
+  type: string
+  text?: string
+  delta?: string
+  final?: boolean
+  audio?: string
+  sampleRate?: number
+  annotations?: LiveAnnotation[]
+  pendingConfirm?: LivePendingConfirm
+  message?: string
+  error?: string
+  usage?: unknown
+  level?: number
+  hold?: boolean
+  at?: number
+}
+
+/** 胶囊状态（界面推给桌面主进程）。 */
+export interface LiveCapsuleState {
+  phase: 'idle' | 'starting' | 'active' | 'stopping' | 'error'
+  mode: 'realtime' | 'fallback' | 'none'
+  provider: string
+  model: string
+  statusText: string
+  tone: 'gray' | 'green' | 'blue' | 'yellow' | 'red'
+  reply: string
+  log: { role: string; roleLabel: string; text: string; at: number }[]
+  inputPlaceholder: string
+  inputDisabled: boolean
+  inputBusy: boolean
+  micMuted: boolean
+  micAvailable: boolean
+  micLevel: number
+  speaking: boolean
+  overlayOn: boolean
+  pendingConfirm: LivePendingConfirm | null
+  pendingActions?: string[]
+  error: string
+  locale: 'zh' | 'en'
+  expanded: boolean
+  authNote: string
+  context?: string
+  readback?: boolean
+  systemAudio?: boolean
+  plannerHold?: boolean
+  inputValue?: string
 }
 
 /** 透明叠加层要画的指令（坐标是叠加层窗口局部 DIP 像素）。 */
@@ -140,19 +238,24 @@ function colorOf(value: string | undefined): string | undefined {
 }
 
 /**
- * 把宿主返回的标注（归一化 0–1000，相对主屏捕获帧）换算成叠加层窗口局部 DIP 像素。
+ * 把宿主返回的标注（归一化 0–1000，相对当前捕获画面）换算成叠加层窗口局部 DIP 像素。
  *
- * 叠加层窗口覆盖整个虚拟桌面，窗口左上角 = `virtualBounds` 左上角；因此：
- * `local = 主屏 DIP 原点 + 归一化比例 × 主屏 DIP 尺寸 - 虚拟桌面原点`。
+ * 叠加层窗口覆盖整个虚拟桌面，窗口左上角 = `virtualBounds` 左上角：
+ * - 主屏模式：`local = 主屏 DIP 原点 + 归一化比例 × 主屏 DIP 尺寸 - 虚拟桌面原点`；
+ * - 全部显示器合成模式：归一化比例直接映射到整个虚拟桌面（`virtualBounds`）。
  */
-export function toOverlayOps(annotations: readonly LiveAnnotation[], info: LiveDisplayInfo): LiveOverlayOp[] {
-  const primary = info.primary
-  const originX = primary.bounds.x - info.virtualBounds.x
-  const originY = primary.bounds.y - info.virtualBounds.y
-  const mapX = (value: number | undefined): number => originX + (unit(value) / 1000) * primary.bounds.width
-  const mapY = (value: number | undefined): number => originY + (unit(value) / 1000) * primary.bounds.height
-  const scaleX = (value: number | undefined): number => (unit(value) / 1000) * primary.bounds.width
-  const scaleY = (value: number | undefined): number => (unit(value) / 1000) * primary.bounds.height
+export function toOverlayOps(
+  annotations: readonly LiveAnnotation[],
+  info: LiveDisplayInfo,
+  options: { capture?: 'primary' | 'all' } = {},
+): LiveOverlayOp[] {
+  const source = options.capture === 'all' ? info.virtualBounds : info.primary.bounds
+  const originX = source.x - info.virtualBounds.x
+  const originY = source.y - info.virtualBounds.y
+  const mapX = (value: number | undefined): number => originX + (unit(value) / 1000) * source.width
+  const mapY = (value: number | undefined): number => originY + (unit(value) / 1000) * source.height
+  const scaleX = (value: number | undefined): number => (unit(value) / 1000) * source.width
+  const scaleY = (value: number | undefined): number => (unit(value) / 1000) * source.height
   const ops: LiveOverlayOp[] = []
   for (const annotation of annotations) {
     if (annotation === null || typeof annotation !== 'object') continue
@@ -231,6 +334,42 @@ export function toOverlayOps(annotations: readonly LiveAnnotation[], info: LiveD
   return ops
 }
 
+/**
+ * 采集画面在物理屏幕上的矩形（发给宿主做 SendInput 坐标换算）：
+ * 主屏模式 = 主屏 physicalBounds；全部显示器模式 = 所有屏 physicalBounds 的并集。
+ */
+export function captureScreenRect(
+  info: LiveDisplayInfo,
+  captureDisplay: 'primary' | 'all' = 'primary',
+): LiveRect {
+  if (captureDisplay !== 'all' || info.displays.length <= 1) return info.primary.physicalBounds
+  let left = Number.POSITIVE_INFINITY
+  let top = Number.POSITIVE_INFINITY
+  let right = Number.NEGATIVE_INFINITY
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const display of info.displays) {
+    left = Math.min(left, display.physicalBounds.x)
+    top = Math.min(top, display.physicalBounds.y)
+    right = Math.max(right, display.physicalBounds.x + display.physicalBounds.width)
+    bottom = Math.max(bottom, display.physicalBounds.y + display.physicalBounds.height)
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return info.primary.physicalBounds
+  return {
+    x: Math.round(left),
+    y: Math.round(top),
+    width: Math.max(1, Math.round(right - left)),
+    height: Math.max(1, Math.round(bottom - top)),
+  }
+}
+
+/** 把显示器按「主屏优先，其余按 id 升序」排序（与桌面主进程的采集轮转顺序一致）。 */
+export function orderedDisplays(info: LiveDisplayInfo): LiveDisplayView[] {
+  return [...info.displays].sort((a, b) => {
+    if (a.primary !== b.primary) return a.primary ? -1 : 1
+    return a.id - b.id
+  })
+}
+
 /** 把字节数说成人能读的一小段（KB / MB）。 */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
@@ -252,6 +391,8 @@ export function describeLiveAction(action: LiveAction, t: Translate): string {
       return t('action.double_click', point)
     case 'right_click':
       return t('action.right_click', point)
+    case 'middle_click':
+      return t('action.middle_click', point)
     case 'move':
       return t('action.move', point)
     case 'drag':
@@ -266,6 +407,14 @@ export function describeLiveAction(action: LiveAction, t: Translate): string {
       return t('action.hotkey', { key: action.key ?? '' })
     case 'wait':
       return t('action.wait', { ms: action.waitMs ?? 0 })
+    case 'release':
+      return t('action.release')
+    case 'inspect':
+      return t('action.inspect')
+    case 'stop':
+      return t('action.stop')
+    case 'hangup':
+      return t('action.hangup')
     default:
       return `${action.type} (${String(point.x)}, ${String(point.y)})`
   }

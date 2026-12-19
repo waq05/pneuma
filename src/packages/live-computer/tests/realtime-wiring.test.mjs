@@ -1,0 +1,326 @@
+/**
+ * 实时链路 wiring 测试：假宿主 + 本地假 Qwen WebSocket 服务，验证
+ * 实时开会话 → session.update → 音频/图片上行 → 工具调用 → 标注事件 → 工具栏回填 → 停止。
+ *
+ * 前置：`pnpm run build`（import 的是 lib/ 产物）。
+ * 单独跑：node src/packages/live-computer/tests/realtime-wiring.test.mjs
+ */
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { WebSocketServer } from 'ws'
+
+const HOME = mkdtempSync(join(tmpdir(), 'dsc-live-realtime-'))
+const OLD_HOME = process.env.DSC_HOME
+const OLD_KEY = process.env.DASHSCOPE_API_KEY
+process.env.DSC_HOME = HOME
+process.env.DASHSCOPE_API_KEY = 'sk-test-not-secret'
+
+const received = []
+let socketRef = null
+const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+await new Promise((resolve) => wss.on('listening', resolve))
+const port = wss.address().port
+wss.on('connection', (socket, request) => {
+  socketRef = socket
+  received.push({ kind: 'connection', auth: request.headers.authorization, url: request.url })
+  socket.on('message', (data) => {
+    let message = null
+    try {
+      message = JSON.parse(String(data))
+    } catch {
+      return
+    }
+    received.push({ kind: 'message', message })
+    if (message.type === 'session.update') {
+      socket.send(JSON.stringify({ type: 'session.updated' }))
+    }
+  })
+})
+
+const { liveComputerPlugin } = await import('../../../../lib/packages/live-computer/index.js')
+
+function fakeCtx() {
+  const events = []
+  const notes = []
+  const provided = {}
+  const ctx = {
+    settings: {
+      about: () => ({ version: '0', apiVersion: 0, home: HOME, skillsDir: '', pluginsDir: '' }),
+      registerSection: () => () => {},
+    },
+    surfaces: { register: () => () => {} },
+    session: {
+      current: () => ({
+        appendNote: (id, text) => notes.push({ id, text }),
+      }),
+    },
+    on: () => () => {},
+    emit: (name, payload) => events.push({ name, payload }),
+    provide: (name, value) => {
+      provided[name] = value
+    },
+    effect: (fn) => {
+      const off = fn()
+      return off
+    },
+    logger: { info() {}, warn() {} },
+  }
+  return { ctx, events, notes, provided }
+}
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return true
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  return predicate()
+}
+
+test('Qwen 实时链路：连接、音频/图片上行、工具调用、标注广播与停止', async () => {
+  const { ctx, events, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    realtimeModel: 'qwen3.8-omni-flash-realtime',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    disabledActions: 'click',
+  })
+  const live = provided.liveComputer
+  const status = live.status()
+  assert.equal(status.planner, 'realtime')
+  assert.equal(status.provider, 'qwen')
+  assert.equal(status.model, 'qwen3.8-omni-flash-realtime')
+  assert.ok(Array.isArray(status.providers))
+  assert.equal(status.providers[0].id, 'qwen')
+
+  await live.start()
+  const started = await live.realtimeStart({ provider: 'qwen', model: 'qwen3.8-omni-flash-realtime' })
+  assert.equal(started.realtime?.state, 'connecting')
+  assert.equal(await waitFor(() => received.some((item) => item.kind === 'connection')), true)
+  const conn = received.find((item) => item.kind === 'connection')
+  assert.equal(conn.auth, 'Bearer sk-test-not-secret')
+  assert.ok(conn.url.includes('qwen3.8-omni-flash-realtime'))
+
+  // 会话配置：收到 session.update 并回 session.updated → ready 事件
+  assert.equal(await waitFor(() => received.some((item) => item.kind === 'message' && item.message.type === 'session.update')), true)
+  assert.equal(await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'ready')), true)
+
+  // 音频与图片上行
+  await live.realtimeAudio({ audio: 'QUJD' })
+  await live.realtimeImage({ image: 'QUJD', screen: { x: 0, y: 0, width: 1920, height: 1080 } })
+  assert.equal(
+    await waitFor(() => received.some((item) => item.kind === 'message' && item.message.type === 'input_audio_buffer.append')),
+    true,
+  )
+  assert.equal(
+    await waitFor(() => received.some((item) => item.kind === 'message' && item.message.type === 'input_image_buffer.append')),
+    true,
+  )
+
+  // 文字输入
+  await live.realtimeText({ text: '帮我看一下屏幕' })
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'message',
+      ),
+    ),
+    true,
+  )
+
+  // 服务端下发工具调用 → 宿主执行（动作被禁用列表拦下，不会动真实键鼠）→ 回填 function_call_output
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_1',
+        type: 'function_call',
+        call_id: 'call_1',
+        name: 'live_computer',
+        arguments: JSON.stringify({
+          say: '点左上角菜单',
+          annotations: [{ type: 'box', x: 100, y: 120, width: 200, height: 60, text: '菜单' }],
+          actions: [{ type: 'click', x: 200, y: 150 }],
+        }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) => item.kind === 'message' && item.message.type === 'conversation.item.create' && item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const output = received.find(
+    (item) => item.kind === 'message' && item.message.type === 'conversation.item.create' && item.message.item?.type === 'function_call_output',
+  )
+  assert.equal(output.message.item.call_id, 'call_1')
+  const parsedOutput = JSON.parse(output.message.item.output)
+  assert.match(parsedOutput.blocked.join('；'), /禁用/)
+  const annotationsEvent = events.find((item) => item.name === 'dsc/live-event' && item.payload.type === 'annotations')
+  assert.ok(annotationsEvent)
+  assert.equal(annotationsEvent.payload.annotations[0].type, 'box')
+  assert.equal(annotationsEvent.payload.text, '点左上角菜单')
+
+  // 敏感热键走确认：挂起 → 拒绝 → 回填拒绝结果
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_2',
+        type: 'function_call',
+        call_id: 'call_2',
+        name: 'live_computer',
+        arguments: JSON.stringify({
+          say: '关闭窗口',
+          annotations: [],
+          actions: [{ type: 'hotkey', key: 'alt+f4' }],
+        }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'pending-confirm')),
+    true,
+  )
+  const pendingEvent = events.find((item) => item.name === 'dsc/live-event' && item.payload.type === 'pending-confirm')
+  const token = pendingEvent.payload.pendingConfirm.token
+  assert.equal(live.status().pendingConfirm, true)
+  const rejected = await live.confirm({ token, approve: false })
+  assert.equal(rejected.ok, true)
+  assert.match(rejected.message, /拒绝/)
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) => item.kind === 'message' && item.message.type === 'conversation.item.create' && item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const rejectedOutput = received.find(
+    (item) => item.kind === 'message' && item.message.type === 'conversation.item.create' && item.message.item?.type === 'function_call_output',
+  )
+  assert.match(rejectedOutput.message.item.output, /"ok":false/)
+
+  // 停止：连接关闭并广播 closed
+  await live.realtimeStop()
+  await live.stop()
+  assert.equal(await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'closed')), true)
+})
+
+test('实时会话未开 / 无凭据时报可读错误', async () => {
+  const { ctx, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, { realtimeProvider: 'qwen' })
+  const live = provided.liveComputer
+  await assert.rejects(() => live.realtimeStart(), /会话没有开始/)
+  await assert.rejects(() => live.realtimeAudio({ audio: 'QUJD' }), /实时会话没有开始/)
+  await live.start()
+  delete process.env.DASHSCOPE_API_KEY
+  await assert.rejects(() => live.realtimeStart(), /DASHSCOPE_API_KEY/)
+  process.env.DASHSCOPE_API_KEY = 'sk-test-not-secret'
+  await live.stop()
+})
+
+test('上下文更新（liveSetContext）与模型 stop 控制动作', async () => {
+  const { ctx, events, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    idleTimeoutSeconds: 0,
+  })
+  const live = provided.liveComputer
+  await live.start({ allowlist: 'chrome' })
+  await live.realtimeStart({ provider: 'qwen' })
+  assert.equal(await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'ready')), true)
+
+  received.length = 0
+  const status = await live.setContext({ text: '我在写周报' })
+  assert.equal(status.preferences?.context, '我在写周报')
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          String(item.message.item?.content?.[0]?.text ?? '').includes('我在写周报'),
+      ),
+    ),
+    true,
+  )
+  const contextMessage = received.find(
+    (item) => item.kind === 'message' && item.message.type === 'conversation.item.create',
+  )
+  assert.match(contextMessage.message.item.content[0].text, /^\[Updated session context/)
+  assert.equal(
+    received.some((item) => item.kind === 'message' && item.message.type === 'response.create'),
+    false,
+    '上下文更新不应主动触发一次回复',
+  )
+
+  // 模型下发 stop 控制动作：不受白名单限制，结束会话并广播 closed
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_stop',
+        type: 'function_call',
+        call_id: 'call_stop',
+        name: 'live_computer',
+        arguments: JSON.stringify({ say: '结束会话', annotations: [], actions: [{ type: 'stop' }] }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'closed')),
+    true,
+  )
+  assert.equal(live.status().active, false)
+  const stopOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  assert.ok(stopOutput)
+  assert.equal(JSON.parse(stopOutput.message.item.output).stopping, true)
+})
+
+test('空闲超时：实时会话无活动自动结束并广播 closed', async () => {
+  const { ctx, events, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    idleTimeoutSeconds: 1,
+  })
+  const live = provided.liveComputer
+  await live.start()
+  await live.realtimeStart({ provider: 'qwen' })
+  assert.equal(await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'ready')), true)
+  const started = Date.now()
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'closed'), 5000),
+    true,
+  )
+  assert.ok(Date.now() - started >= 800)
+  assert.equal(live.status().active, false)
+})
+
+test('清理假服务与临时目录', async () => {
+  for (const client of wss.clients) client.terminate()
+  await new Promise((resolve) => wss.close(resolve))
+  if (OLD_HOME === undefined) delete process.env.DSC_HOME
+  else process.env.DSC_HOME = OLD_HOME
+  if (OLD_KEY === undefined) delete process.env.DASHSCOPE_API_KEY
+  else process.env.DASHSCOPE_API_KEY = OLD_KEY
+  rmSync(HOME, { recursive: true, force: true })
+})

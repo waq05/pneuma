@@ -13,7 +13,19 @@ import type { ContextSegmentsView, TranscriptEntry } from './transcript.js'
 import type { TokenUsageView } from './usage.js'
 import type { WorktreeSurface } from './worktree.js'
 import type { VoiceSurface } from './voice.js'
-import type { LiveConfirmInput, LiveStartInput, LiveStatusView, LiveStepInput, LiveStepResult, LiveSurface } from './live.js'
+import type {
+  LiveConfirmInput,
+  LiveContextInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
+  LiveStartInput,
+  LiveStatusView,
+  LiveStepInput,
+  LiveStepResult,
+  LiveSurface,
+} from './live.js'
 
 /**
  * 底部状态行数据：只放对话引擎自己的事实（哪条会话、哪个模型、这一轮在干什么）。
@@ -557,6 +569,18 @@ declare module './snapshot.js' {
     liveStep(input: LiveStepInput): Promise<LiveStepResult>
     /** 确认或拒绝挂起的敏感动作。 */
     liveConfirm(input: LiveConfirmInput): Promise<LiveStepResult>
+    /** 开启实时链路（Qwen 等 provider 适配器；宿主带凭据连 WebSocket）。 */
+    liveRealtimeStart(input?: LiveRealtimeStartInput): Promise<LiveStatusView>
+    /** 上传一块 PCM16 16k 单声道音频（base64）到实时会话。 */
+    liveRealtimeAudio(input: LiveRealtimeAudioInput): Promise<void>
+    /** 上传一帧 JPEG 画面（base64）与主屏物理矩形到实时会话。 */
+    liveRealtimeImage(input: LiveRealtimeImageInput): Promise<void>
+    /** 发一条文字输入到实时会话。 */
+    liveRealtimeText(input: LiveRealtimeTextInput): Promise<void>
+    /** 更新会话上下文（写配置并在实时会话里告知模型）。 */
+    liveSetContext(input: LiveContextInput): Promise<LiveStatusView>
+    /** 停止实时链路并收尾。 */
+    liveRealtimeStop(): Promise<LiveStatusView>
   }
 }
 

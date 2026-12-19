@@ -92,6 +92,12 @@ export const INVOKABLE_METHODS = [
   'liveStatus',
   'liveStep',
   'liveConfirm',
+  'liveRealtimeStart',
+  'liveRealtimeAudio',
+  'liveRealtimeImage',
+  'liveRealtimeText',
+  'liveSetContext',
+  'liveRealtimeStop',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问
   'setMode',

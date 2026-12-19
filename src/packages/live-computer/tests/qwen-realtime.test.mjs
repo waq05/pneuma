@@ -1,0 +1,436 @@
+/**
+ * Qwen-Omni-Realtime 适配器与 Provider 注册表的单元测试（不连真实网络）。
+ *
+ * 前置：`pnpm run build`（import 的是 lib/ 产物）。
+ * 单独跑：node src/packages/live-computer/tests/qwen-realtime.test.mjs
+ */
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+// DSC_HOME 在 core/path-policy 模块加载时算死：必须先改环境再动态 import 被测模块
+const HOME = mkdtempSync(join(tmpdir(), 'dsc-qwen-realtime-'))
+const OLD_HOME = process.env.DSC_HOME
+process.env.DSC_HOME = HOME
+
+const {
+  normalizeQwenEvent,
+  qwenRealtimeUrl,
+  qwenSessionUpdate,
+  sanitizeAudioBase64,
+  sanitizeImageBase64,
+  QwenRealtimeSession,
+} = await import('../../../../lib/packages/live-computer/qwen-realtime.js')
+const {
+  listRealtimeProviders,
+  normalizeRealtimeProvider,
+  providerCredential,
+  resolveRealtimeModel,
+  DEFAULT_QWEN_MODEL,
+} = await import('../../../../lib/packages/live-computer/providers.js')
+const { DEFAULTS, resolveLiveConfig } = await import('../../../../lib/packages/live-computer/config.js')
+const { createLiveSection } = await import('../../../../lib/packages/live-computer/settings.js')
+
+/** 假 WebSocket：记录发出的 JSON 帧，可手动触发 open/message/close。 */
+function fakeSocket() {
+  const listeners = new Map()
+  const sent = []
+  const socket = {
+    readyState: 0,
+    sent,
+    send(data) {
+      sent.push(JSON.parse(data))
+    },
+    close() {
+      socket.readyState = 3
+      for (const fn of listeners.get('close') ?? []) fn(1000, 'closed')
+    },
+    on(event, fn) {
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(fn)
+      return socket
+    },
+    emit(event, ...args) {
+      if (event === 'open') socket.readyState = 1
+      for (const fn of listeners.get(event) ?? []) fn(...args)
+    },
+    message(payload) {
+      socket.emit('message', Buffer.from(JSON.stringify(payload)))
+    },
+  }
+  return socket
+}
+
+test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段可读写，非法 provider 被拒', () => {
+  const patches = []
+  const section = createLiveSection({
+    getConfig: () => resolveLiveConfig({}),
+    status: () => ({
+      planner: 'realtime',
+      provider: 'qwen',
+      model: DEFAULT_QWEN_MODEL,
+      configured: true,
+      koffi: { available: true },
+    }),
+    stop: async () => {},
+    saveConfig: (patch) => patches.push(patch),
+  })
+  const fields = section.fields().map((field) => field.key).filter(Boolean)
+  for (const key of [
+    'realtimeProvider',
+    'realtimeModel',
+    'qwenWorkspaceId',
+    'qwenWsTemplate',
+    'realtimeVoice',
+    'realtimeInstructions',
+    'context',
+    'captureDisplay',
+    'videoFps',
+    'micEnabled',
+    'micDevice',
+    'systemAudio',
+    'readback',
+    'idleTimeoutSeconds',
+    'confirmTimeoutSeconds',
+  ]) {
+    assert.ok(fields.includes(key), `缺少设置字段 ${key}`)
+  }
+  assert.ok(section.save('realtimeProvider', 'bogus'))
+  assert.equal(patches.length, 0)
+  assert.equal(section.save('realtimeProvider', 'qwen'), undefined)
+  assert.deepEqual(patches.at(-1), { realtimeProvider: 'qwen' })
+  assert.equal(section.save('realtimeModel', ''), '模型名不能为空。')
+  assert.equal(section.save('realtimeModel', 'qwen3.5-omni-flash-realtime'), undefined)
+  assert.deepEqual(patches.at(-1), { realtimeModel: 'qwen3.5-omni-flash-realtime' })
+  assert.equal(section.save('qwenWorkspaceId', ' ws-1 '), undefined)
+  assert.deepEqual(patches.at(-1), { qwenWorkspaceId: 'ws-1' })
+  assert.equal(section.save('realtimeVoice', 'Cherry'), undefined)
+  assert.deepEqual(patches.at(-1), { realtimeVoice: 'Cherry' })
+  assert.equal(section.save('realtimeInstructions', '简短回答'), undefined)
+  assert.deepEqual(patches.at(-1), { realtimeInstructions: '简短回答' })
+  assert.equal(section.save('context', '我在写周报'), undefined)
+  assert.deepEqual(patches.at(-1), { context: '我在写周报' })
+  assert.ok(section.save('captureDisplay', 'weird'))
+  assert.equal(section.save('captureDisplay', 'all'), undefined)
+  assert.deepEqual(patches.at(-1), { captureDisplay: 'all' })
+  assert.ok(section.save('videoFps', 100))
+  assert.equal(section.save('videoFps', 20), undefined)
+  assert.deepEqual(patches.at(-1), { videoFps: 20 })
+  assert.equal(section.save('micEnabled', false), undefined)
+  assert.deepEqual(patches.at(-1), { micEnabled: false })
+  assert.equal(section.save('micDevice', ' Microphone (Realtek) '), undefined)
+  assert.deepEqual(patches.at(-1), { micDevice: 'Microphone (Realtek)' })
+  assert.equal(section.save('systemAudio', true), undefined)
+  assert.deepEqual(patches.at(-1), { systemAudio: true })
+  assert.equal(section.save('readback', true), undefined)
+  assert.deepEqual(patches.at(-1), { readback: true })
+  assert.ok(section.save('idleTimeoutSeconds', -1))
+  assert.equal(section.save('idleTimeoutSeconds', 0), undefined)
+  assert.deepEqual(patches.at(-1), { idleTimeoutSeconds: 0 })
+  assert.ok(section.save('confirmTimeoutSeconds', 5))
+  assert.equal(section.save('confirmTimeoutSeconds', 90), undefined)
+  assert.deepEqual(patches.at(-1), { confirmTimeoutSeconds: 90 })
+  const values = section.values()
+  assert.equal(values.realtimeProvider, 'auto')
+  assert.equal(values.realtimeModel, DEFAULT_QWEN_MODEL)
+  assert.equal(values.context, '')
+  assert.equal(values.videoFps, 15)
+  assert.equal(values.idleTimeoutSeconds, 120)
+  assert.equal(values.confirmTimeoutSeconds, 60)
+})
+
+test('配置默认值与 provider 选择（可自由更换模型）', () => {
+  const config = resolveLiveConfig({})
+  assert.equal(config.realtimeProvider, DEFAULTS.realtimeProvider)
+  assert.equal(config.realtimeModel, DEFAULT_QWEN_MODEL)
+  assert.equal(resolveRealtimeModel({ ...config, realtimeModel: '' }), DEFAULT_QWEN_MODEL)
+  assert.equal(resolveRealtimeModel({ ...config, realtimeModel: 'qwen3.5-omni-flash-realtime' }), 'qwen3.5-omni-flash-realtime')
+  assert.equal(normalizeRealtimeProvider('auto'), 'auto')
+  assert.equal(normalizeRealtimeProvider('qwen'), 'qwen')
+  assert.equal(normalizeRealtimeProvider('bailian'), 'qwen')
+  assert.equal(normalizeRealtimeProvider('fallback'), 'fallback')
+  assert.equal(normalizeRealtimeProvider('deepseek'), 'fallback')
+  assert.equal(normalizeRealtimeProvider('weird'), 'auto')
+})
+
+test('Provider 清单按 DASHSCOPE_API_KEY 判定可用，不泄露密钥', () => {
+  const old = process.env.DASHSCOPE_API_KEY
+  try {
+    delete process.env.DASHSCOPE_API_KEY
+    const config = resolveLiveConfig({ realtimeProvider: 'qwen' })
+    const missing = providerCredential(config)
+    assert.ok(missing.problem && missing.problem.includes('DASHSCOPE_API_KEY'))
+    const listMissing = listRealtimeProviders(config)
+    assert.equal(listMissing[0].id, 'qwen')
+    assert.equal(listMissing[0].configured, false)
+    assert.ok(listMissing[0].models.some((m) => m.id === 'qwen3.8-omni-flash-realtime'))
+    process.env.DASHSCOPE_API_KEY = 'sk-test-not-secret'
+    const ready = providerCredential(config)
+    assert.equal(ready.problem, undefined)
+    assert.equal(ready.value, 'sk-test-not-secret')
+    const listReady = listRealtimeProviders(config)
+    assert.equal(listReady[0].configured, true)
+    assert.ok(!JSON.stringify(listReady).includes('sk-test-not-secret'))
+  } finally {
+    if (old === undefined) delete process.env.DASHSCOPE_API_KEY
+    else process.env.DASHSCOPE_API_KEY = old
+  }
+})
+
+test('WebSocket 地址：WorkspaceId 域名 / 默认 dashscope / 自定义模板', () => {
+  const base = resolveLiveConfig({})
+  const model = 'qwen3.8-omni-flash-realtime'
+  assert.equal(
+    qwenRealtimeUrl(base, model),
+    `wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=${model}`,
+  )
+  const withWorkspace = resolveLiveConfig({ qwenWorkspaceId: 'ws-abc123' })
+  assert.equal(
+    qwenRealtimeUrl(withWorkspace, model),
+    `wss://ws-abc123.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=${model}`,
+  )
+  const templated = resolveLiveConfig({ qwenWsTemplate: 'wss://example.test/{workspaceId}/{model}' })
+  assert.equal(qwenRealtimeUrl(templated, model), `wss://example.test//${model}`)
+})
+
+test('session.update：16k 输入 / 24k 输出 / server VAD / live_computer 工具', () => {
+  const config = resolveLiveConfig({ realtimeVoice: 'Cherry' })
+  const update = qwenSessionUpdate(config, '系统提示词', 'qwen3.8-omni-flash-realtime')
+  assert.equal(update.type, 'session.update')
+  const session = update.session
+  assert.equal(session.instructions, '系统提示词')
+  assert.equal(session.audio.input.format.sample_rate, 16000)
+  assert.equal(session.audio.input.format.channels, 1)
+  assert.equal(session.audio.output.format.sample_rate, 24000)
+  assert.equal(session.audio.output.voice, 'Cherry')
+  assert.equal(session.turn_detection.type, 'server_vad')
+  assert.equal(session.tools.length, 1)
+  assert.equal(session.tools[0].type, 'function')
+  assert.equal(session.tools[0].name, 'live_computer')
+  assert.equal(session.tools[0].parameters.type, 'object')
+})
+
+test('normalizeQwenEvent：服务端事件归一成统一内部事件', () => {
+  assert.deepEqual(normalizeQwenEvent({ type: 'input_audio_buffer.speech_started' }, 1), {
+    type: 'speech-started',
+    at: 1,
+  })
+  assert.deepEqual(normalizeQwenEvent({ type: 'input_audio_buffer.speech_stopped' }, 2), {
+    type: 'speech-stopped',
+    at: 2,
+  })
+  assert.deepEqual(
+    normalizeQwenEvent({ type: 'conversation.item.input_audio_transcription.delta', delta: '你好' }, 3),
+    { type: 'user-transcript', delta: '你好', at: 3 },
+  )
+  assert.deepEqual(
+    normalizeQwenEvent({ type: 'conversation.item.input_audio_transcription.completed', transcript: '你好吗' }, 4),
+    { type: 'user-transcript', text: '你好吗', final: true, at: 4 },
+  )
+  assert.deepEqual(normalizeQwenEvent({ type: 'response.audio_transcript.delta', delta: '好的' }, 5), {
+    type: 'assistant-delta',
+    delta: '好的',
+    at: 5,
+  })
+  assert.deepEqual(normalizeQwenEvent({ type: 'response.audio_transcript.done', transcript: '好的' }, 6), {
+    type: 'assistant-done',
+    text: '好的',
+    final: true,
+    at: 6,
+  })
+  assert.deepEqual(normalizeQwenEvent({ type: 'response.audio.delta', delta: 'AAAA' }, 7), {
+    type: 'audio-delta',
+    audio: 'AAAA',
+    sampleRate: 24000,
+    at: 7,
+  })
+  assert.deepEqual(normalizeQwenEvent({ type: 'response.audio.done' }, 8), { type: 'audio-done', at: 8 })
+  assert.deepEqual(normalizeQwenEvent({ type: 'error', error: { message: '坏了' } }, 9), {
+    type: 'error',
+    error: '坏了',
+    message: '坏了',
+    at: 9,
+  })
+  assert.equal(normalizeQwenEvent({ type: 'response.audio_transcript.delta', delta: '' }), null)
+  assert.equal(normalizeQwenEvent({ type: 'unknown.event' }), null)
+  assert.equal(normalizeQwenEvent({ type: 'response.done', response: { usage: { total_tokens: 5 } } }, 10).type, 'usage')
+})
+
+test('音频/图片 base64 校验：去 data URL 前缀、拒绝超限与非法字符', () => {
+  assert.equal(sanitizeImageBase64('data:image/jpeg;base64,QUJD'), 'QUJD')
+  assert.throws(() => sanitizeImageBase64('not base64!!'), /base64/)
+  assert.throws(() => sanitizeImageBase64('A'.repeat(260 * 1024)), /250KB/)
+  assert.equal(sanitizeAudioBase64('QUJD'), 'QUJD')
+  assert.throws(() => sanitizeAudioBase64(''), /音频块/)
+})
+
+test('会话流程：session.created → session.update → session.updated → ready；音频/图片排队', () => {
+  const socket = fakeSocket()
+  const events = []
+  const calls = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({ qwenWorkspaceId: 'ws-test' }),
+    apiKey: 'sk-test',
+    instructions: '你是助手',
+    onEvent: (event) => events.push(event),
+    onToolCall: (call) => calls.push(call),
+    socketFactory: (url, options) => {
+      assert.equal(url, 'wss://ws-test.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime')
+      assert.equal(options.headers.Authorization, 'Bearer sk-test')
+      return socket
+    },
+  })
+  session.connect()
+  assert.equal(socket.sent.length, 0)
+  socket.emit('open')
+  // 有些服务端不发 session.created 时也兜底发 update
+  assert.equal(socket.sent[0].type, 'session.update')
+  socket.message({ type: 'session.created', session: { id: 's1' } })
+  assert.ok(socket.sent.some((msg) => msg.type === 'session.update'))
+  socket.message({ type: 'session.updated' })
+  assert.equal(events.at(-1).type, 'ready')
+
+  // 音频之前先发图片：先补一块静音音频再发图（服务端要求先有音频）
+  session.sendImage('QUJD', { x: 0, y: 0, width: 1920, height: 1080 })
+  assert.ok(socket.sent.some((msg) => msg.type === 'input_audio_buffer.append'))
+  const imageIndex = socket.sent.findIndex((msg) => msg.type === 'input_image_buffer.append' && msg.image === 'QUJD')
+  const audioIndex = socket.sent.findIndex((msg) => msg.type === 'input_audio_buffer.append')
+  assert.ok(imageIndex > audioIndex && audioIndex >= 0)
+  assert.deepEqual(session.screen, { x: 0, y: 0, width: 1920, height: 1080 })
+  session.sendAudio('QUJD')
+  assert.ok(socket.sent.some((msg) => msg.type === 'input_audio_buffer.append' && msg.audio === 'QUJD'))
+  session.sendImage('REVG')
+  assert.ok(socket.sent.some((msg) => msg.type === 'input_image_buffer.append' && msg.image === 'REVG'))
+
+  // 用户打断：response.created 后 speech_started 触发 response.cancel
+  socket.message({ type: 'response.created', response: { id: 'r1' } })
+  socket.message({ type: 'input_audio_buffer.speech_started' })
+  assert.ok(socket.sent.some((msg) => msg.type === 'response.cancel'))
+  assert.ok(events.some((event) => event.type === 'speech-started'))
+  socket.close()
+  assert.equal(events.at(-1).type, 'closed')
+})
+
+test('文字输入、工具调用聚合与 function_call_output 回填', () => {
+  const socket = fakeSocket()
+  const events = []
+  const calls = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: '你是助手',
+    onEvent: (event) => events.push(event),
+    onToolCall: (call) => calls.push(call),
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  socket.message({ type: 'session.updated' })
+
+  session.sendText('把浏览器设置改成深色')
+  assert.ok(socket.sent.some((msg) => msg.type === 'conversation.item.create' && msg.item.role === 'user'))
+  assert.ok(socket.sent.some((msg) => msg.type === 'response.create'))
+
+  // 流式工具参数：output_item.added → function_call_arguments.delta/done
+  socket.message({
+    type: 'response.output_item.added',
+    item: { id: 'item_1', type: 'function_call', call_id: 'call_1', name: 'live_computer', arguments: '' },
+  })
+  socket.message({
+    type: 'response.function_call_arguments.delta',
+    item_id: 'item_1',
+    call_id: 'call_1',
+    name: 'live_computer',
+    delta: '{"say":"好的","annotations":[],',
+  })
+  socket.message({
+    type: 'response.function_call_arguments.done',
+    item_id: 'item_1',
+    call_id: 'call_1',
+    arguments: '"actions":[{"type":"click","x":100,"y":200}]}',
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].callId, 'call_1')
+  assert.equal(calls[0].name, 'live_computer')
+  assert.match(calls[0].arguments, /"x":100/)
+
+  session.sendToolOutput('call_1', { ok: true, executed: ['点击 (100, 200)'] })
+  const output = socket.sent.find((msg) => msg.type === 'conversation.item.create' && msg.item?.type === 'function_call_output')
+  assert.ok(output)
+  assert.equal(output.item.call_id, 'call_1')
+  assert.match(output.item.output, /"ok":true/)
+  const creates = socket.sent.filter((msg) => msg.type === 'response.create')
+  assert.ok(creates.length >= 2)
+})
+
+test('工具调用去重与 output_item.done 作为兜底路径', () => {
+  const socket = fakeSocket()
+  const calls = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: () => {},
+    onToolCall: (call) => calls.push(call),
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  socket.message({
+    type: 'response.output_item.done',
+    item: { id: 'item_2', type: 'function_call', call_id: 'call_2', name: 'live_computer', arguments: '{"say":"看一眼","annotations":[],"actions":[]}' },
+  })
+  assert.equal(calls.length, 1)
+  socket.message({
+    type: 'response.output_item.done',
+    item: { id: 'item_2', type: 'function_call', call_id: 'call_2', name: 'live_computer', arguments: '{"say":"看一眼","annotations":[],"actions":[]}' },
+  })
+  assert.equal(calls.length, 1)
+})
+
+test('连接超时：服务端迟迟不发 session.updated 时给出错误并关闭', async () => {
+  const socket = fakeSocket()
+  const events = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: (event) => events.push(event),
+    onToolCall: () => {},
+    socketFactory: () => socket,
+    connectTimeoutMs: 20,
+  })
+  session.connect()
+  socket.emit('open')
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.ok(events.some((event) => event.type === 'error' && /超时/.test(event.error)))
+  assert.equal(events.at(-1).type, 'closed')
+})
+
+test('sendContext：只追加会话上下文，不主动触发 response.create', () => {
+  const socket = fakeSocket()
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: () => {},
+    onToolCall: () => {},
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  socket.sent.length = 0
+  session.sendContext('[Updated session context — apply for the rest of this session]:\n我在写周报')
+  assert.equal(socket.sent.length, 1)
+  assert.equal(socket.sent[0].type, 'conversation.item.create')
+  assert.match(socket.sent[0].item.content[0].text, /我在写周报/)
+  assert.equal(socket.sent.some((msg) => msg.type === 'response.create'), false)
+})
+
+test('清理临时目录与环境', () => {
+  if (OLD_HOME === undefined) delete process.env.DSC_HOME
+  else process.env.DSC_HOME = OLD_HOME
+  rmSync(HOME, { recursive: true, force: true })
+})

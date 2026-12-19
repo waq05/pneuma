@@ -1,32 +1,39 @@
 /**
- * 实时看屏的界面控制器：把「连续采集 / 上传当前帧 / 调宿主方法 / 画叠加层 / 记活动日志」
- * 收成一个模块级单例。
+ * 实时看屏的界面控制器：把「连续采集 / 实时音频 / 胶囊状态 / 叠加层绘制 / 宿主调用 /
+ * 活动日志」收成一个模块级单例。没有独立工作台页——界面只有侧栏开关与桌面胶囊。
  *
- * ## 为什么控制器不放在 React 组件里
+ * ## 两种引擎（provider 可自由更换）
  *
- * 切到别的页面时 `shell.page` 的条目组件会卸载，但实时会话不该跟着停：采集要继续跑、
- * 叠加层要继续画、全局快捷键还要能急停。所以状态与生命周期都挂在这个模块级控制器上，
- * 页面只订阅它（`useLiveState`）。插件被停用时 `apply` 返回的清理函数会调 `dispose()`。
+ * - `realtime`：宿主侧 Qwen-Omni-Realtime WebSocket 适配器；界面持续采集屏幕（1fps JPEG）
+ *   与麦克风（PCM16 16k），把模型回复的 24k PCM 播出来；工具调用由宿主统一执行。
+ *   服务端事件经 SSE `event: live` 到达 `onLiveEvent`。
+ * - `fallback`：现有 DeepSeek Flash 视觉规划器（回合制）；输入/看一眼触发一次 `liveStep`。
+ *
+ * 两种模式共用：胶囊、叠加层、确认、安全、日志与停止收尾。
  *
  * ## 数据流
  *
- * - 开始：`liveStatus` 预检 → `liveDisplayInfo` → `liveOverlay show` → `liveStart` →
- *   `capture.start()`（`getDisplayMedia` + `requestVideoFrameCallback` + `VideoEncoder`）。
- * - 一轮：`capture.grabJpeg()` → 上传 `/api/attachments` → `liveStep({instruction, frameRef,
- *   observe, screen})` → 标注经 `toOverlayOps` 换算成叠加层局部坐标 → `liveOverlay draw`。
- * - 敏感确认：`liveConfirm({token, approve})`；拒绝也走它。
- * - 停止：停采集 → 收叠加层 → `liveStop` → 清待确认。
+ * 开始：`liveStatus` 预检 → `liveDisplayInfo` → `liveOverlay show` → `liveCapsule show` →
+ * `liveStart` → `capture.start()` →（实时）`mic.start()` + `liveRealtimeStart` + 1fps 图片。
+ * 停止：清定时器 → 停音频/播放 → 停采集 → 收叠加层/胶囊 → `liveRealtimeStop` + `liveStop`。
  *
  * @module pneuma/ui-live/ui/controller
  */
-import { getHostNative } from '@dsc/ui'
+import { getHostNative, uiLanguage } from '@dsc/ui'
+import { MicCapture, PcmPlayer, blobToBase64 } from './audio'
 import { ScreenCapture, type CaptureSnapshot } from './capture'
 import { t } from './i18n'
 import {
+  captureScreenRect,
   describeLiveAction,
+  orderedDisplays,
   toOverlayOps,
+  type LiveAnnotation,
+  type LiveCapsuleState,
   type LiveDisplayInfo,
   type LivePendingConfirm,
+  type LiveRealtimeEvent,
+  type LiveRuntimePreferences,
   type LiveStatusView,
   type LiveStepResult,
 } from './protocol'
@@ -37,6 +44,12 @@ export type LiveInvoke = <T = unknown>(
   args?: unknown[],
   options?: { timeoutMs?: number },
 ) => Promise<T>
+
+/** 壳的宿主通道（只取用到的两项；避免界面控制器依赖 @dsc/ui-runtime 类型）。 */
+export interface LiveHostChannelLike {
+  invoke: LiveInvoke
+  onLive?: (listener: (event: LiveRealtimeEvent) => void) => () => void
+}
 
 /** 活动日志的一种角色。 */
 export type LiveLogRole = 'user' | 'assistant' | 'system' | 'action' | 'blocked'
@@ -49,9 +62,9 @@ export interface LiveLogEntry {
   at: number
 }
 
-/** 页面渲染用的整份界面状态（每次变化换新对象，供 useSyncExternalStore 用）。 */
+/** 界面渲染用的整份状态（每次变化换新对象，供 useSyncExternalStore 用）。 */
 export interface LiveUiState {
-  phase: 'idle' | 'starting' | 'active' | 'stopping'
+  phase: 'idle' | 'starting' | 'active' | 'stopping' | 'error'
   busy: boolean
   error: string
   host: LiveStatusView | null
@@ -59,7 +72,23 @@ export interface LiveUiState {
   capture: CaptureSnapshot
   log: LiveLogEntry[]
   pending: LivePendingConfirm | null
+  pendingActions: string[]
   display: LiveDisplayInfo | null
+  mode: 'realtime' | 'fallback' | 'none'
+  provider: string
+  model: string
+  reply: string
+  capsuleExpanded: boolean
+  micMuted: boolean
+  micAvailable: boolean
+  micLevel: number
+  speaking: boolean
+  overlayOn: boolean
+  prefs: LiveRuntimePreferences | null
+  context: string
+  readback: boolean
+  plannerHold: boolean
+  inputValue: string
 }
 
 const EMPTY_CAPTURE: CaptureSnapshot = {
@@ -78,7 +107,26 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 上传一帧 JPEG 到现有附件口，返回 `/api/attachments/<sha>` 引用。 */
+/** 给异步启动步骤加超时（屏幕/麦克风权限被卡住时不能永远停在「正在开始」）。 */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message))
+    }, ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      },
+    )
+  })
+}
+
+/** 上传一帧 JPEG 到现有附件口，返回 `/api/attachments/<sha>` 引用（回退模式用）。 */
 async function uploadFrame(blob: Blob): Promise<string> {
   const name = `live-frame-${String(Date.now())}.jpg`
   const response = await fetch(`/api/attachments?name=${encodeURIComponent(name)}`, {
@@ -97,7 +145,7 @@ async function uploadFrame(blob: Blob): Promise<string> {
     payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>) : null
   if (!response.ok) {
     const detail = typeof record?.['error'] === 'string' ? `：${record['error']}` : ''
-    throw new Error(`上传当前帧失败（HTTP ${String(response.status)}${detail}）`)
+    throw new Error(t('error.upload', { status: response.status, detail }))
   }
   const attachment = record?.['attachment']
   const url =
@@ -105,9 +153,17 @@ async function uploadFrame(blob: Blob): Promise<string> {
       ? (attachment as Record<string, unknown>)['url']
       : undefined
   if (record?.['ok'] !== true || typeof url !== 'string' || url === '') {
-    throw new Error(typeof record?.['error'] === 'string' ? record['error'] : '上传当前帧失败')
+    throw new Error(typeof record?.['error'] === 'string' ? record['error'] : t('error.uploadShort'))
   }
   return url
+}
+
+function roleLabel(role: LiveLogRole): string {
+  if (role === 'user') return t('log.user')
+  if (role === 'assistant') return t('log.assistant')
+  if (role === 'action') return t('log.action')
+  if (role === 'blocked') return t('log.blocked')
+  return t('log.system')
 }
 
 class LiveController {
@@ -121,16 +177,48 @@ class LiveController {
     capture: { ...EMPTY_CAPTURE },
     log: [],
     pending: null,
+    pendingActions: [],
     display: null,
+    mode: 'none',
+    provider: '',
+    model: '',
+    reply: '',
+    capsuleExpanded: false,
+    micMuted: false,
+    micAvailable: false,
+    micLevel: 0,
+    speaking: false,
+    overlayOn: true,
+    prefs: null,
+    context: '',
+    readback: false,
+    plannerHold: false,
+    inputValue: '',
   }
   private capture: ScreenCapture
+  private mic: MicCapture
+  private player: PcmPlayer
   private fallbackInvoke: LiveInvoke | null = null
   private transport: LiveInvoke | null = null
+  private offLive: (() => void) | null = null
+  private liveChannel: LiveHostChannelLike | null = null
   private display: LiveDisplayInfo | null = null
-  private previewCanvas: HTMLCanvasElement | null = null
-  private lastPreviewAt = 0
+  private lastAnnotations: LiveAnnotation[] = []
   private logSeq = 0
   private disposed = false
+  private lifecycle = 0
+  private imageTimer: number | null = null
+  private imageInFlight = false
+  private imageErrorLogged = false
+  private audioChain: Promise<void> = Promise.resolve()
+  private audioErrorLogged = false
+  private partialUser = ''
+  private partialAssistant = ''
+  private lastUserEcho = ''
+  private capsuleTimer: number | null = null
+  private lastMicPublish = 0
+  private captureMode: 'primary' | 'all' = 'primary'
+  private captureFailures = 0
 
   constructor() {
     this.capture = new ScreenCapture({
@@ -141,21 +229,42 @@ class LiveController {
         this.pushLog('system', t('log.captureEnded'))
         void this.stop(true)
       },
-      onFrame: (video, now) => {
-        this.drawPreview(video, now)
+      onFrame: () => {},
+    })
+    this.mic = new MicCapture({
+      onChunk: (base64) => {
+        this.sendAudioChunk(base64)
+      },
+      onLevel: (level) => {
+        const now = Date.now()
+        if (now - this.lastMicPublish < 80) return
+        this.lastMicPublish = now
+        if (Math.abs(level - this.state.micLevel) < 0.02) return
+        this.update({ micLevel: level })
+      },
+      onEnded: () => {
+        this.pushLog('system', t('log.micEnded'))
+        this.update({ micAvailable: false, micMuted: false, micLevel: 0 })
       },
     })
+    this.player = new PcmPlayer()
   }
 
-  /** 插件 apply 时注入兜底通道（页面还没挂载时也能收急停）。 */
+  /** 插件 apply 时注入兜底通道（侧栏组件还没挂载时也能收急停/胶囊动作）。 */
   configure(invoke: LiveInvoke): void {
     this.fallbackInvoke = invoke
     this.disposed = false
   }
 
-  /** 页面挂载后绑定带超时的通道（useHostChannel）。 */
-  bindTransport(invoke: LiveInvoke): void {
-    this.transport = invoke
+  /** 侧栏按钮组件挂载后绑定带 SSE 事件的通道（`useHostChannel`）。 */
+  bindChannel(channel: LiveHostChannelLike): void {
+    if (this.liveChannel === channel) return
+    this.offLive?.()
+    this.liveChannel = channel
+    this.transport = channel.invoke
+    this.offLive = channel.onLive?.((event) => {
+      this.onLiveEvent(event)
+    }) ?? null
     void this.refreshStatus()
   }
 
@@ -168,10 +277,6 @@ class LiveController {
 
   getState = (): LiveUiState => this.state
 
-  setPreviewCanvas = (canvas: HTMLCanvasElement | null): void => {
-    this.previewCanvas = canvas
-  }
-
   private update(patch: Partial<LiveUiState>): void {
     this.state = { ...this.state, ...patch }
     for (const listener of [...this.listeners]) {
@@ -181,6 +286,7 @@ class LiveController {
         // 一个订阅者抛错不影响其它订阅者
       }
     }
+    this.scheduleCapsule()
   }
 
   private pushLog(role: LiveLogRole, text: string): void {
@@ -194,85 +300,579 @@ class LiveController {
     return timeoutMs === undefined ? invoke<T>(method, args) : invoke<T>(method, args, { timeoutMs })
   }
 
-  /** 读一次宿主状态（判断插件在不在、规划器配没配好）。 */
+  /** 读一次宿主状态（判断插件在不在、provider/模型与配置是否就绪）。 */
   async refreshStatus(): Promise<void> {
     try {
       const host = await this.call<LiveStatusView>('liveStatus', [])
-      this.update({ host, pluginMissing: host.pluginRunning !== true })
+      const mode: LiveUiState['mode'] =
+        host.planner === 'realtime' ? 'realtime' : host.planner === 'fallback' ? 'fallback' : 'none'
+      const prefs = host.preferences ?? null
+      const patch: Partial<LiveUiState> = {
+        host,
+        pluginMissing: host.pluginRunning !== true,
+      }
+      if (prefs !== null) {
+        patch.prefs = prefs
+        if (this.state.phase === 'idle' || this.state.phase === 'error') {
+          patch.context = prefs.context
+          patch.readback = prefs.readback
+        }
+      }
+      if (this.state.phase === 'idle' || this.state.phase === 'error') {
+        patch.mode = mode
+        patch.provider = host.provider
+        patch.model = host.model
+      }
+      this.update(patch)
     } catch (error) {
       this.update({ error: errorMessage(error) })
     }
   }
 
-  /** 开始一场实时会话：预检 → 显示叠加层 → 宿主开会话 → 启动连续采集。 */
+  /** 切换模式后重新读取一次宿主状态（设置保存后壳会刷新快照，这里按需调用）。 */
+  async reloadConfig(): Promise<void> {
+    await this.refreshStatus()
+  }
+
+  /** 开始一场实时/回退会话。 */
   async start(): Promise<void> {
-    if (this.state.phase !== 'idle') return
+    if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
+    const token = (this.lifecycle += 1)
     const native = getHostNative()
     if (!native.available) {
-      this.update({ error: t('page.nativeMissing') })
+      this.update({ error: t('error.nativeMissing') })
       return
     }
-    this.update({ phase: 'starting', error: '', pending: null, busy: false, log: [] })
+    this.lastAnnotations = []
+    this.captureFailures = 0
+    this.update({
+      phase: 'starting',
+      error: '',
+      pending: null,
+      pendingActions: [],
+      busy: false,
+      log: [],
+      reply: '',
+      micLevel: 0,
+      speaking: false,
+      micMuted: false,
+      micAvailable: false,
+      overlayOn: true,
+      plannerHold: false,
+      inputValue: '',
+    })
+    const alive = (): boolean => this.lifecycle === token && !this.disposed
     try {
       const status = await this.call<LiveStatusView>('liveStatus', [])
-      if (status.pluginRunning !== true) throw new Error(t('page.pluginMissing'))
-      if (!status.configured) {
-        throw new Error(t('status.unconfigured', { problem: status.problem ?? '?' }))
-      }
+      if (!alive()) return
+      if (status.pluginRunning !== true) throw new Error(t('error.pluginMissing'))
+      if (!status.configured) throw new Error(t('status.unconfigured', { problem: status.problem ?? '?' }))
+      const mode: LiveUiState['mode'] = status.planner === 'realtime' ? 'realtime' : status.planner === 'fallback' ? 'fallback' : 'none'
+      if (mode === 'none') throw new Error(t('status.unconfigured', { problem: status.problem ?? '?' }))
+      const prefs = status.preferences ?? null
       const display = await native.invoke<LiveDisplayInfo>('liveDisplayInfo', [])
       this.display = display
-      this.update({ display, host: status })
+      const captureAll = prefs?.captureDisplay === 'all' && display.displays.length > 1
+      this.captureMode = captureAll ? 'all' : 'primary'
+      this.update({
+        display,
+        host: status,
+        mode,
+        provider: status.provider,
+        model: status.model,
+        prefs,
+        context: prefs?.context ?? '',
+        readback: prefs?.readback ?? false,
+      })
       await native.invoke('liveOverlay', ['show'])
-      const started = await this.call<LiveStatusView>('liveStart', [])
+      await native.invoke('liveCapsule', ['show'])
+      if (!alive()) return
+      await this.call<LiveStatusView>('liveStart', [])
+      if (!alive()) return
+      const captureOptions = {
+        fps: prefs?.captureFps ?? 15,
+        systemAudio: mode === 'realtime' && prefs?.systemAudio === true,
+        layout: captureAll
+          ? {
+              displays: orderedDisplays(display).map((item) => ({ bounds: item.bounds })),
+              virtualBounds: display.virtualBounds,
+            }
+          : null,
+      }
       try {
-        await this.capture.start()
+        await withTimeout(this.capture.start(captureOptions), 12_000, t('error.captureTimeout'))
       } catch (error) {
-        await native.invoke('liveOverlay', ['hide']).catch(() => undefined)
-        await this.call<LiveStatusView>('liveStop', []).catch(() => undefined)
         throw new Error(t('error.capture', { message: errorMessage(error) }))
       }
-      this.update({ phase: 'active', host: started, capture: this.capture.stats })
-      this.pushLog('system', t('log.started'))
+      if (!alive()) return
+      if (mode === 'realtime') {
+        if (prefs !== null && prefs.micEnabled === false) {
+          this.pushLog('system', t('log.micDisabled'))
+          this.update({ micAvailable: false, micMuted: true })
+        } else {
+          try {
+            await withTimeout(
+              this.mic.start({
+                deviceLabel: prefs?.micDevice ?? '',
+                systemStream: captureOptions.systemAudio ? this.capture.audioStream : null,
+              }),
+              8_000,
+              t('error.micTimeout'),
+            )
+            this.update({ micAvailable: true, micMuted: false })
+            if (captureOptions.systemAudio) {
+              this.pushLog('system', this.mic.systemAudioActive ? t('log.systemAudioOn') : t('log.systemAudioUnavailable'))
+            }
+          } catch (error) {
+            this.pushLog('system', t('log.micUnavailable', { message: errorMessage(error) }))
+            this.update({ micAvailable: false, micMuted: true })
+          }
+        }
+        if (!alive()) return
+        this.update({ phase: 'active', capture: this.capture.stats })
+        this.pushLog('system', t('log.realtimeStarted', { model: status.model }))
+        void this.call<LiveStatusView>('liveRealtimeStart', [
+          { provider: status.provider, model: status.model },
+        ]).catch((error: unknown) => {
+          if (!alive()) return
+          const message = errorMessage(error)
+          this.pushLog('blocked', t('error.generic', { message }))
+          this.update({ error: message })
+          void this.stop(true)
+        })
+        // 图片帧按 1fps 持续送（哪怕麦克风不可用，文字会话也能看屏）
+        this.startImageLoop(token)
+      } else {
+        this.update({ phase: 'active', capture: this.capture.stats })
+        this.pushLog('system', t('log.started'))
+      }
+      this.scheduleCapsule()
     } catch (error) {
+      if (!alive()) return
       await this.capture.stop().catch(() => undefined)
+      await this.mic.stop().catch(() => undefined)
+      this.clearImageLoop()
       await native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+      await native.invoke('liveCapsule', ['hide']).catch(() => undefined)
+      await this.call<LiveStatusView>('liveRealtimeStop', []).catch(() => undefined)
       await this.call<LiveStatusView>('liveStop', []).catch(() => undefined)
       this.update({ phase: 'idle', error: errorMessage(error), capture: this.capture.stats })
     }
   }
 
-  /** 停止会话：停采集 → 收叠加层 → 宿主收会话 → 清待确认。 */
+  private startImageLoop(token: number): void {
+    this.clearImageLoop()
+    const tick = (): void => {
+      if (this.lifecycle !== token || this.disposed) return
+      void this.sendImageFrame()
+    }
+    tick()
+    this.imageTimer = window.setInterval(tick, 1000)
+  }
+
+  private clearImageLoop(): void {
+    if (this.imageTimer !== null) {
+      window.clearInterval(this.imageTimer)
+      this.imageTimer = null
+    }
+    this.imageInFlight = false
+  }
+
+  private async sendImageFrame(): Promise<void> {
+    if (this.imageInFlight || this.state.phase !== 'active' || this.state.mode !== 'realtime') return
+    const display = this.display
+    if (display === null) return
+    this.imageInFlight = true
+    try {
+      let frame = await this.capture.grabJpeg(960, 0.72)
+      if (frame.blob.size > 190_000) frame = await this.capture.grabJpeg(720, 0.62)
+      if (frame.blob.size > 190_000) frame = await this.capture.grabJpeg(560, 0.55)
+      if (frame.blob.size > 190_000) return
+      const image = await blobToBase64(frame.blob)
+      if (this.state.phase !== 'active' || this.state.mode !== 'realtime') return
+      await this.call('liveRealtimeImage', [
+        { image, screen: captureScreenRect(display, this.captureMode) },
+      ])
+      this.imageErrorLogged = false
+      this.captureFailures = 0
+    } catch (error) {
+      this.captureFailures += 1
+      if (!this.imageErrorLogged) {
+        this.imageErrorLogged = true
+        this.pushLog('system', t('log.imageError', { message: errorMessage(error) }))
+      }
+      // 连续 3 次抓帧/发送失败：按采集故障自动收尾，避免一直空转
+      if (this.captureFailures >= 3) {
+        this.pushLog('blocked', t('log.captureFailed'))
+        void this.stop(true)
+      }
+    } finally {
+      this.imageInFlight = false
+    }
+  }
+
+  private sendAudioChunk(base64: string): void {
+    if (this.state.phase !== 'active' || this.state.mode !== 'realtime') return
+    this.audioChain = this.audioChain.then(async () => {
+      if (this.state.phase !== 'active' || this.state.mode !== 'realtime') return
+      try {
+        await this.call('liveRealtimeAudio', [{ audio: base64 }])
+        this.audioErrorLogged = false
+      } catch (error) {
+        if (!this.audioErrorLogged) {
+          this.audioErrorLogged = true
+          this.pushLog('system', t('log.audioError', { message: errorMessage(error) }))
+        }
+      }
+    })
+  }
+
+  /** 宿主推来的统一实时事件（SSE `event: live`）。 */
+  onLiveEvent(event: LiveRealtimeEvent): void {
+    if (this.disposed) return
+    switch (event.type) {
+      case 'ready': {
+        if (this.state.phase === 'starting') this.update({ phase: 'active' })
+        const host = this.state.host
+        if (host !== null) {
+          this.update({
+            host: {
+              ...host,
+              realtime: {
+                active: true,
+                provider: host.realtime?.provider ?? host.provider,
+                model: host.realtime?.model || this.state.model,
+                state: 'ready',
+              },
+            },
+          })
+        }
+        this.pushLog('system', t('log.realtimeReady', { model: this.state.model || this.state.provider }))
+        break
+      }
+      case 'info': {
+        if (typeof event.message === 'string' && event.message !== '') this.pushLog('system', event.message)
+        break
+      }
+      case 'closed': {
+        const host = this.state.host
+        if (host !== null && host.realtime !== undefined) {
+          this.update({ host: { ...host, realtime: { ...host.realtime, state: 'closed', active: false } } })
+        }
+        if (this.state.phase === 'stopping' || this.state.phase === 'idle') break
+        const message = typeof event.message === 'string' && event.message !== '' ? event.message : t('log.closed')
+        this.pushLog('system', t('log.realtimeClosed', { message }))
+        void this.stop(true)
+        break
+      }
+      case 'error': {
+        const message = event.error ?? event.message ?? t('error.generic', { message: '?' })
+        const host = this.state.host
+        if (host !== null && host.realtime !== undefined) {
+          this.update({
+            host: { ...host, realtime: { ...host.realtime, state: 'error', problem: message } },
+          })
+        }
+        this.pushLog('blocked', message)
+        this.update({ error: message })
+        break
+      }
+      case 'speech-started': {
+        this.player.clear()
+        this.stopSpeaking()
+        if (this.state.speaking) this.update({ speaking: false })
+        break
+      }
+      case 'speech-stopped': {
+        break
+      }
+      case 'user-transcript': {
+        if (!event.final) {
+          this.partialUser += event.delta ?? ''
+          break
+        }
+        const finalText = (event.text ?? this.partialUser).trim()
+        this.partialUser = ''
+        if (finalText === '') break
+        if (finalText === this.lastUserEcho) {
+          this.lastUserEcho = ''
+          break
+        }
+        this.pushLog('user', finalText)
+        break
+      }
+      case 'assistant-delta': {
+        this.partialAssistant += event.delta ?? ''
+        this.update({ reply: this.partialAssistant.slice(0, 2000) })
+        break
+      }
+      case 'assistant-done': {
+        const finalText = (event.text ?? this.partialAssistant).trim()
+        this.partialAssistant = ''
+        if (finalText !== '') {
+          this.update({ reply: finalText.slice(0, 2000) })
+          this.pushLog('assistant', finalText)
+          this.speak(finalText)
+        }
+        break
+      }
+      case 'audio-delta': {
+        if (typeof event.audio === 'string' && event.audio !== '') {
+          this.player.play(event.audio, event.sampleRate ?? 24000)
+          if (!this.state.speaking) this.update({ speaking: true })
+        }
+        break
+      }
+      case 'audio-done': {
+        if (this.state.speaking) this.update({ speaking: false })
+        break
+      }
+      case 'audio-clear': {
+        this.player.clear()
+        this.stopSpeaking()
+        if (this.state.speaking) this.update({ speaking: false })
+        break
+      }
+      case 'annotations': {
+        this.lastAnnotations = event.annotations ?? []
+        void this.drawAnnotations(this.lastAnnotations)
+        if (typeof event.text === 'string' && event.text.trim() !== '') {
+          const text = event.text.trim()
+          this.update({ reply: text.slice(0, 2000) })
+          const last = this.state.log[this.state.log.length - 1]
+          if (last === undefined || last.role !== 'assistant' || last.text !== text) {
+            this.pushLog('assistant', text)
+          }
+        }
+        break
+      }
+      case 'annotations-clear': {
+        this.lastAnnotations = []
+        void this.drawAnnotations([])
+        this.pushLog('system', t('log.cleared'))
+        break
+      }
+      case 'label-updated': {
+        const text = (event.text ?? event.message ?? '').trim()
+        if (text !== '') {
+          this.pushLog('system', t('log.label', { text: text.slice(0, 200) }))
+          void this.showBanner(text, 'info', 5000)
+        }
+        break
+      }
+      case 'safety': {
+        const text = (event.message ?? event.text ?? '').trim()
+        if (text !== '') {
+          this.pushLog('system', t('log.safety', { text: text.slice(0, 200) }))
+          void this.showBanner(text, 'warn', 5000)
+        }
+        break
+      }
+      case 'submit-text': {
+        const text = (event.text ?? '').trim()
+        if (text !== '') this.update({ inputValue: text.slice(0, 2000) })
+        break
+      }
+      case 'mic-level': {
+        if (typeof event.level === 'number' && Number.isFinite(event.level)) {
+          const level = Math.min(1, Math.max(0, event.level))
+          if (Math.abs(level - this.state.micLevel) >= 0.02) this.update({ micLevel: level })
+        }
+        break
+      }
+      case 'planner-setting': {
+        const hold = event.hold === true
+        this.update({ plannerHold: hold })
+        if (hold) void this.showBanner(t('banner.hold'), 'warn', 0)
+        else void this.showBanner('', 'info', 0)
+        break
+      }
+      case 'log': {
+        if (typeof event.message === 'string' && event.message !== '') {
+          this.pushLog('system', event.message.slice(0, 1000))
+        }
+        break
+      }
+      case 'pending-confirm': {
+        if (event.pendingConfirm !== undefined && event.pendingConfirm !== null) {
+          this.setPending(event.pendingConfirm)
+          this.pushLog('system', t('log.pending', { reason: event.pendingConfirm.reason }))
+          this.update({ capsuleExpanded: true })
+        } else {
+          this.clearPending()
+        }
+        break
+      }
+      case 'usage':
+      case 'tool-call':
+      case 'voice-activity':
+      default:
+        break
+    }
+  }
+
+  private setPending(pending: LivePendingConfirm): void {
+    const actions = pending.actions.map((action) => describeLiveAction(action, t))
+    this.update({ pending, pendingActions: actions })
+    const ttlMs = Math.max(1000, Math.min(300_000, pending.expiresAt - Date.now()))
+    void this.showBanner(t('banner.confirm', { reason: pending.reason }), 'warn', ttlMs)
+  }
+
+  private clearPending(): void {
+    const had = this.state.pending !== null || this.state.pendingActions.length > 0
+    if (had) {
+      this.update({ pending: null, pendingActions: [] })
+      void this.showBanner('', 'info', 0)
+    }
+  }
+
+  /** 在叠加层顶部显示/清除横幅（文本为空即清除）。 */
+  private async showBanner(text: string, tone: 'info' | 'warn' | 'error', ttlMs: number): Promise<void> {
+    const native = getHostNative()
+    if (!native.available) return
+    try {
+      await native.invoke('liveOverlay', ['banner', { text: text.slice(0, 500), tone, ttlMs }])
+    } catch {
+      // 叠加层未显示时忽略
+    }
+  }
+
+  /** 停止本地 TTS 朗读（用户打断 / audio_clear / 停止）。 */
+  private stopSpeaking(): void {
+    try {
+      if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel()
+    } catch {
+      // 环境不支持语音合成时忽略
+    }
+  }
+
+  /** 本地 TTS 回读（设置 readback 打开时朗读模型最终回复）。 */
+  private speak(text: string): void {
+    if (this.state.readback !== true) return
+    const clean = text.trim().slice(0, 400)
+    if (clean === '') return
+    try {
+      if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return
+      speechSynthesis.cancel()
+      const utterance = new SpeechSynthesisUtterance(clean)
+      let english = false
+      try {
+        english = uiLanguage() === 'en'
+      } catch {
+        english = typeof navigator !== 'undefined' && /^en/i.test(navigator.language)
+      }
+      utterance.lang = english ? 'en-US' : 'zh-CN'
+      utterance.rate = 1.05
+      speechSynthesis.speak(utterance)
+    } catch {
+      // 朗读失败不影响会话
+    }
+  }
+
+  /** 保存/更新会话上下文（宿主写设置并同步实时模型）。 */
+  private async saveContext(text: string): Promise<void> {
+    this.update({ error: '' })
+    try {
+      const status = await this.call<LiveStatusView>('liveSetContext', [{ text }])
+      const prefs = status.preferences ?? this.state.prefs
+      this.update({
+        host: status,
+        prefs,
+        context: prefs?.context ?? text.trim().slice(0, 8000),
+        readback: prefs?.readback ?? this.state.readback,
+      })
+      this.pushLog('system', t('log.contextSaved'))
+    } catch (error) {
+      const message = errorMessage(error)
+      this.pushLog('blocked', t('error.generic', { message }))
+      this.update({ error: message })
+    }
+  }
+
+  /** 停止会话：停采集/音频/定时器 → 收叠加层/胶囊 → 宿主收尾。 */
   async stop(silent = false): Promise<void> {
     if (this.state.phase === 'stopping') return
-    const wasActive = this.state.phase === 'active' || this.state.phase === 'starting' || this.capture.stats.active
+    this.lifecycle += 1
+    const wasActive =
+      this.state.phase === 'active' ||
+      this.state.phase === 'starting' ||
+      this.capture.stats.active ||
+      this.mic.running
     if (!wasActive && this.state.phase === 'idle') {
       const native = getHostNative()
-      if (native.available) await native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+      if (native.available) {
+        await native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+        await native.invoke('liveCapsule', ['hide']).catch(() => undefined)
+      }
       return
     }
-    this.update({ phase: 'stopping', busy: false, pending: null })
+    this.update({ phase: 'stopping', busy: false, pending: null, pendingActions: [], speaking: false })
+    this.clearImageLoop()
+    this.stopSpeaking()
+    this.player.clear()
+    this.captureFailures = 0
+    await this.mic.stop().catch(() => undefined)
     await this.capture.stop().catch(() => undefined)
     const native = getHostNative()
-    if (native.available) await native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+    if (native.available) {
+      await native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+      await native.invoke('liveCapsule', ['hide']).catch(() => undefined)
+    }
     let host = this.state.host
+    try {
+      host = await this.call<LiveStatusView>('liveRealtimeStop', [])
+    } catch {
+      // 实时会话可能未开
+    }
     try {
       host = await this.call<LiveStatusView>('liveStop', [])
     } catch {
       // 插件可能已停用 / 通道已断开：状态照常回到 idle
     }
-    this.update({ phase: 'idle', host: host ?? null, pending: null, capture: this.capture.stats })
+    this.partialUser = ''
+    this.partialAssistant = ''
+    this.lastUserEcho = ''
+    this.captureMode = 'primary'
+    this.update({
+      phase: 'idle',
+      host: host ?? null,
+      pending: null,
+      pendingActions: [],
+      capture: this.capture.stats,
+      micAvailable: false,
+      micMuted: false,
+      micLevel: 0,
+      speaking: false,
+      capsuleExpanded: false,
+      plannerHold: false,
+      inputValue: '',
+    })
     if (!silent) this.pushLog('system', t('log.stopped'))
   }
 
-  /** 发一句指令（或 `observe=true` 只看一眼）：取当前帧 → 上传 → liveStep。 */
+  /** 胶囊输入 / 「看一眼」 / 文本指令。 */
   async send(text: string, observe = false): Promise<void> {
     if (this.state.phase !== 'active') {
       this.update({ error: t('error.notActive') })
       return
     }
-    if (this.state.busy) return
     const instruction = text.trim()
     if (!observe && instruction === '') return
+    if (this.state.mode === 'realtime') {
+      const message = observe ? t('observe.prompt') : instruction
+      this.pushLog('user', observe ? t('log.observe') : instruction)
+      this.lastUserEcho = message
+      this.update({ error: '' })
+      try {
+        await this.call('liveRealtimeText', [{ text: message }])
+      } catch (error) {
+        const msg = errorMessage(error)
+        this.pushLog('blocked', t('error.generic', { message: msg }))
+        this.update({ error: msg })
+      }
+      return
+    }
+    if (this.state.busy) return
     this.update({ busy: true, error: '' })
     this.pushLog('user', observe ? t('log.observe') : instruction)
     try {
@@ -288,7 +888,7 @@ class LiveController {
       if (display === null) throw new Error(t('error.noBridge'))
       const result = await this.call<LiveStepResult>(
         'liveStep',
-        [{ instruction, frameRef, observe, screen: display.primary.physicalBounds }],
+        [{ instruction, frameRef, observe, screen: captureScreenRect(display, this.captureMode) }],
         90_000,
       )
       await this.applyResult(result)
@@ -302,7 +902,7 @@ class LiveController {
     }
   }
 
-  /** 确认 / 拒绝挂起的敏感动作。 */
+  /** 确认 / 拒绝挂起的敏感动作（回退与实时共用）。 */
   async confirm(approve: boolean): Promise<void> {
     const pending = this.state.pending
     if (pending === null || this.state.busy) return
@@ -320,46 +920,128 @@ class LiveController {
         for (const action of result.executed ?? []) this.pushLog('action', describeLiveAction(action, t))
         if (result.blocked !== undefined && result.blocked !== '') this.pushLog('blocked', result.blocked)
       }
-      this.update({ pending: null })
-      await this.drawAnnotations(result.annotations ?? [])
+      this.update({ pending: null, pendingActions: [], reply: result.message || this.state.reply })
+      void this.showBanner('', 'info', 0)
+      this.lastAnnotations = result.annotations ?? []
+      await this.drawAnnotations(this.lastAnnotations)
     } catch (error) {
       const message = errorMessage(error)
       this.pushLog('system', t('error.generic', { message }))
-      this.update({ pending: null, error: message })
+      this.update({ pending: null, pendingActions: [], error: message })
+      void this.showBanner('', 'info', 0)
     } finally {
       this.update({ busy: false, capture: this.capture.stats })
       void this.refreshStatus()
     }
   }
 
-  /** 把一轮结果落到日志 / 待确认 / 叠加层。 */
   private async applyResult(result: LiveStepResult): Promise<void> {
     if (result.ok === false) {
       if (result.message !== '') this.pushLog('blocked', result.message)
-      this.update({ pending: null })
-      await this.drawAnnotations(result.annotations ?? [])
+      this.clearPending()
+      this.lastAnnotations = result.annotations ?? []
+      await this.drawAnnotations(this.lastAnnotations)
       return
     }
-    if (result.message !== '') this.pushLog('assistant', result.message)
+    if (result.message !== '') {
+      this.update({ reply: result.message.slice(0, 2000) })
+      this.pushLog('assistant', result.message)
+    }
     for (const action of result.executed ?? []) this.pushLog('action', describeLiveAction(action, t))
     if (result.blocked !== undefined && result.blocked !== '') this.pushLog('blocked', result.blocked)
     if (result.pendingConfirm !== null && result.pendingConfirm !== undefined) {
+      this.setPending(result.pendingConfirm)
       this.pushLog('system', t('log.pending', { reason: result.pendingConfirm.reason }))
+      this.update({ capsuleExpanded: true })
+    } else {
+      this.clearPending()
     }
-    this.update({ pending: result.pendingConfirm ?? null })
-    await this.drawAnnotations(result.annotations ?? [])
+    this.lastAnnotations = result.annotations ?? []
+    await this.drawAnnotations(this.lastAnnotations)
   }
 
-  /** 把标注换算成叠加层局部坐标并绘制（空标注就清空）。 */
-  private async drawAnnotations(annotations: LiveStepResult['annotations']): Promise<void> {
+  private async drawAnnotations(annotations: LiveAnnotation[]): Promise<void> {
     const native = getHostNative()
     if (!native.available || this.display === null) return
     try {
-      const ops = toOverlayOps(annotations, this.display)
-      if (ops.length === 0) await native.invoke('liveOverlay', ['clear'])
-      else await native.invoke('liveOverlay', ['draw', { ops }])
+      // 用 draw(ops) 而不是 clear：清空标注时不影响叠加层顶部横幅
+      if (!this.state.overlayOn || annotations.length === 0) {
+        await native.invoke('liveOverlay', ['draw', { ops: [] }])
+        return
+      }
+      const ops = toOverlayOps(annotations, this.display, { capture: this.captureMode })
+      await native.invoke('liveOverlay', ['draw', { ops }])
     } catch (error) {
       this.update({ error: errorMessage(error) })
+    }
+  }
+
+  /** 胶囊动作（桌面主进程转发的原生事件）。 */
+  onCapsuleAction(raw: unknown): void {
+    if (raw === null || typeof raw !== 'object') return
+    const record = raw as Record<string, unknown>
+    const action = typeof record['action'] === 'string' ? record['action'] : ''
+    const text = typeof record['text'] === 'string' ? record['text'] : ''
+    switch (action) {
+      case 'submit':
+        if (this.state.phase !== 'active') void this.start()
+        else void this.send(text, false)
+        break
+      case 'observe':
+        if (this.state.phase === 'active') void this.send('', true)
+        break
+      case 'stop':
+        void this.stop()
+        break
+      case 'confirm':
+        void this.confirm(true)
+        break
+      case 'reject':
+        void this.confirm(false)
+        break
+      case 'mic-toggle':
+        if (this.mic.available) {
+          const muted = !this.mic.isMuted
+          this.mic.setMuted(muted)
+          this.update({ micMuted: muted, micLevel: muted ? 0 : this.state.micLevel })
+        }
+        break
+      case 'overlay-toggle': {
+        const on = !this.state.overlayOn
+        this.update({ overlayOn: on })
+        if (on) {
+          void this.drawAnnotations(this.lastAnnotations)
+          if (this.state.pending !== null) this.setPending(this.state.pending)
+        } else {
+          const native = getHostNative()
+          if (native.available) void native.invoke('liveOverlay', ['clear']).catch(() => undefined)
+        }
+        break
+      }
+      case 'expand':
+        this.update({ capsuleExpanded: true })
+        break
+      case 'collapse':
+        this.update({ capsuleExpanded: false })
+        break
+      case 'clear':
+        this.lastAnnotations = []
+        void this.drawAnnotations([])
+        void this.showBanner('', 'info', 0)
+        this.pushLog('system', t('log.cleared'))
+        break
+      case 'context':
+        void this.saveContext(typeof record['text'] === 'string' ? record['text'] : '')
+        break
+      case 'settings':
+        try {
+          window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'live-computer' } }))
+        } catch {
+          // 非浏览器环境忽略
+        }
+        break
+      default:
+        break
     }
   }
 
@@ -382,43 +1064,153 @@ class LiveController {
     this.update({ capture: snapshot })
   }
 
-  /** 把最新视频帧画进页面预览 canvas（约 8fps）。 */
-  private drawPreview(video: HTMLVideoElement, now: number): void {
-    const canvas = this.previewCanvas
-    if (canvas === null) return
-    if (now - this.lastPreviewAt < 120) return
-    this.lastPreviewAt = now
-    const context = canvas.getContext('2d')
-    if (context === null) return
-    const width = canvas.width
-    const height = canvas.height
-    if (width <= 0 || height <= 0) return
-    const videoWidth = video.videoWidth || width
-    const videoHeight = video.videoHeight || height
-    const scale = Math.min(width / videoWidth, height / videoHeight)
-    const drawWidth = videoWidth * scale
-    const drawHeight = videoHeight * scale
-    context.fillStyle = '#000000'
-    context.fillRect(0, 0, width, height)
-    context.drawImage(video, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight)
+  private capsuleView(): LiveCapsuleState {
+    const state = this.state
+    const host = state.host
+    const realtimeReady = host?.realtime?.state === 'ready'
+    let statusText = t('status.idle')
+    let tone: LiveCapsuleState['tone'] = 'gray'
+    if (state.phase === 'starting') {
+      statusText = t('status.starting')
+      tone = 'yellow'
+    } else if (state.phase === 'stopping') {
+      statusText = t('status.stopping')
+      tone = 'yellow'
+    } else if (state.phase === 'active') {
+      if (state.mode === 'realtime') {
+        if (state.speaking) {
+          statusText = t('status.speaking')
+          tone = 'blue'
+        } else if (!realtimeReady) {
+          statusText = t('status.realtimeConnecting')
+          tone = 'yellow'
+        } else {
+          statusText = t('status.realtimeActive')
+          tone = 'green'
+        }
+      } else {
+        statusText = state.busy ? t('status.thinking') : t('status.fallbackActive')
+        tone = state.busy ? 'blue' : 'green'
+      }
+    } else if (state.phase === 'error') {
+      statusText = t('status.error')
+      tone = 'red'
+    }
+    if (state.pending !== null) {
+      statusText = t('status.confirm')
+      tone = 'yellow'
+    }
+    if (state.plannerHold && state.phase === 'active' && state.pending === null) {
+      statusText = t('status.plannerHold')
+      tone = 'yellow'
+    }
+    if (state.error !== '' && state.phase !== 'idle') tone = 'red'
+    let locale: 'zh' | 'en' = 'zh'
+    try {
+      locale = uiLanguage() === 'en' ? 'en' : 'zh'
+    } catch {
+      locale = typeof navigator !== 'undefined' && /^en/i.test(navigator.language) ? 'en' : 'zh'
+    }
+    const allowNote =
+      host === null || host.allowlist.length === 0 ? t('status.allowlistNone') : t('status.allowlist', { list: host.allowlist.join(', ') })
+    return {
+      phase: state.phase,
+      mode: state.mode,
+      provider: state.provider,
+      model: state.model,
+      statusText,
+      tone,
+      reply: state.reply,
+      log: state.log.slice(-30).map((entry) => ({
+        role: entry.role,
+        roleLabel: roleLabel(entry.role),
+        text: entry.text,
+        at: entry.at,
+      })),
+      inputPlaceholder:
+        state.mode === 'realtime' ? t('capsule.placeholder.realtime') : t('capsule.placeholder.fallback'),
+      inputDisabled: state.phase !== 'active',
+      inputBusy: state.busy,
+      micMuted: state.micMuted,
+      micAvailable: state.micAvailable,
+      micLevel: state.micLevel,
+      speaking: state.speaking,
+      overlayOn: state.overlayOn,
+      pendingConfirm: state.pending,
+      ...(state.pendingActions.length > 0 ? { pendingActions: state.pendingActions } : {}),
+      error: state.error,
+      locale,
+      expanded: state.capsuleExpanded,
+      authNote:
+        state.mode === 'realtime'
+          ? t('capsule.note.realtime', { note: allowNote })
+          : state.mode === 'fallback'
+            ? t('capsule.note.fallback')
+            : '',
+      context: state.context,
+      readback: state.readback,
+      systemAudio: state.prefs?.systemAudio === true,
+      plannerHold: state.plannerHold,
+      ...(state.inputValue !== '' ? { inputValue: state.inputValue } : {}),
+    }
   }
 
-  /** 插件被停用 / 卸载时收掉采集与叠加层（页面组件会跟着卸载）。 */
+  private scheduleCapsule(): void {
+    if (this.capsuleTimer !== null) return
+    this.capsuleTimer = window.setTimeout(() => {
+      this.capsuleTimer = null
+      void this.pushCapsule()
+    }, 100)
+  }
+
+  private async pushCapsule(): Promise<void> {
+    const native = getHostNative()
+    if (!native.available) return
+    try {
+      await native.invoke('liveCapsule', ['update', this.capsuleView()])
+    } catch {
+      // 胶囊未显示/已销毁时忽略
+    }
+  }
+
+  /** 插件停用 / 卸载时收掉采集、音频与窗口。 */
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    this.previewCanvas = null
+    this.lifecycle += 1
+    this.offLive?.()
+    this.offLive = null
+    this.liveChannel = null
+    if (this.capsuleTimer !== null) {
+      window.clearTimeout(this.capsuleTimer)
+      this.capsuleTimer = null
+    }
+    this.clearImageLoop()
+    this.stopSpeaking()
+    this.player.dispose()
+    void this.mic.stop().catch(() => undefined)
     void this.capture.stop().catch(() => undefined)
     const native = getHostNative()
-    if (native.available) void native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+    if (native.available) {
+      void native.invoke('liveOverlay', ['hide']).catch(() => undefined)
+      void native.invoke('liveCapsule', ['hide']).catch(() => undefined)
+    }
     const invoke = this.transport ?? this.fallbackInvoke
-    if (invoke !== null) void invoke('liveStop', []).catch(() => undefined)
+    if (invoke !== null) {
+      void invoke('liveRealtimeStop', []).catch(() => undefined)
+      void invoke('liveStop', []).catch(() => undefined)
+    }
     this.state = {
       ...this.state,
       phase: 'idle',
       busy: false,
       pending: null,
+      pendingActions: [],
       capture: { ...EMPTY_CAPTURE },
+      micAvailable: false,
+      micMuted: false,
+      micLevel: 0,
+      speaking: false,
     }
     for (const listener of [...this.listeners]) {
       try {
@@ -430,5 +1222,5 @@ class LiveController {
   }
 }
 
-/** 模块级单例：页面卸载后会话继续，重新进页面接着显示。 */
+/** 模块级单例：侧栏收起/切页后会话继续，重新展开接着显示。 */
 export const liveController = new LiveController()
