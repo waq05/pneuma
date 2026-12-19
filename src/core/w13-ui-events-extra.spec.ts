@@ -126,6 +126,7 @@ describe('真服务：帧、启动图、旁问三条事件通道', () => {
     const snap = makeSnapshot()
     const pluginsListeners: Array<(frame: unknown) => void> = []
     const askListeners: Array<(chunk: unknown) => void> = []
+    const voiceListeners: Array<(event: unknown) => void> = []
     const started = await startEvents({
       snapshot: snap.snapshot,
       invoke: async (method, args) => ({ method, args }),
@@ -151,6 +152,15 @@ describe('真服务：帧、启动图、旁问三条事件通道', () => {
           }
         },
       },
+      voice: {
+        subscribe: (listener) => {
+          voiceListeners.push(listener)
+          return () => {
+            const at = voiceListeners.indexOf(listener)
+            if (at >= 0) voiceListeners.splice(at, 1)
+          }
+        },
+      },
       throttleMs: 20,
       heartbeatMs: 60_000,
     })
@@ -172,6 +182,12 @@ describe('真服务：帧、启动图、旁问三条事件通道', () => {
     await sleep(30)
     expect(stream.state.text).toContain('event: ask')
     expect(stream.state.text).toContain('半个答案')
+
+    // 实时语音事件：同样走独立事件名、不进帧 hub。
+    voiceListeners[0]?.({ requestId: 'r1', type: 'partial', text: '正在说' })
+    await sleep(30)
+    expect(stream.state.text).toContain('event: voice')
+    expect(stream.state.text).toContain('正在说')
 
     // 启动图变更帧。
     pluginsListeners[0]?.({ entries: [{ id: 'demo2' }], changed: ['demo2'], removed: [] })

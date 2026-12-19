@@ -17,7 +17,7 @@
  *
  * @module dsc-ui-shell/host-channel
  */
-import { applyHostFrame, createT, HostFrameGapError, type HostSnapshot, type UiBootGraph } from '@dsc/ui-core'
+import { applyHostFrame, createT, HostFrameGapError, type HostSnapshot, type UiBootGraph, type VoiceStreamEvent } from '@dsc/ui-core'
 // 本包的中英对照：中文是语义真源（`locale/ui.zh.json`），英文是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -129,6 +129,11 @@ export interface HostChannel {
    * @returns 退订函数
    */
   onAsk(listener: (chunk: AskChunk) => void): () => void
+  /**
+   * 订阅实时语音识别事件（`event: voice`）。同一条流换事件名，不为它另开 EventSource。
+   * 可选：旧的假通道 / 老壳没有这一项，界面按「收不到事件」处理。
+   */
+  onVoice?(listener: (event: VoiceStreamEvent) => void): () => void
   /** 订阅（快照或握手或连接状态变化时叫一次）。 */
   subscribe(listener: () => void): () => void
   /**
@@ -162,6 +167,7 @@ export function createHostChannel(): HostChannel {
   const listeners = new Set<() => void>()
   const pluginListeners = new Set<(frame: HostPluginsFrame) => void>()
   const askListeners = new Set<(chunk: AskChunk) => void>()
+  const voiceListeners = new Set<(event: VoiceStreamEvent) => void>()
 
   const notify = (): void => {
     for (const listener of [...listeners]) {
@@ -267,6 +273,26 @@ export function createHostChannel(): HostChannel {
       }
     })
 
+    // 实时语音识别事件（`event: voice`）：与旁问同一套「瞬时」口径。
+    es.addEventListener('voice', (event: Event) => {
+      if (es !== source) return
+      let payload: VoiceStreamEvent
+      try {
+        payload = JSON.parse((event as MessageEvent<string>).data) as VoiceStreamEvent
+      } catch {
+        return
+      }
+      if (typeof payload !== 'object' || payload === null) return
+      if (typeof payload.requestId !== 'string' || typeof payload.type !== 'string') return
+      for (const listener of [...voiceListeners]) {
+        try {
+          listener(payload)
+        } catch {
+          // 一个订阅者炸了不该拖垮别的
+        }
+      }
+    })
+
     es.onopen = () => {
       if (es !== source) return
       setStatus('open')
@@ -322,6 +348,12 @@ export function createHostChannel(): HostChannel {
       askListeners.add(listener)
       return () => {
         askListeners.delete(listener)
+      }
+    },
+    onVoice(listener) {
+      voiceListeners.add(listener)
+      return () => {
+        voiceListeners.delete(listener)
       }
     },
     subscribe(listener) {
