@@ -50,18 +50,20 @@ export async function discoverModels(baseUrl: string, apiKey: string): Promise<s
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
     })
   } catch (error) {
-    throw new Error(`连不上 ${url}：${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(`无法连接 ${url}：${error instanceof Error ? error.message : String(error)}`)
   }
   if (!response.ok) {
-    throw new Error(`${url} 回了 HTTP ${String(response.status)}：${(await response.text()).slice(0, 200)}`)
+    throw new Error(`${url} 返回 HTTP ${String(response.status)}：${(await response.text()).slice(0, 200)}`)
   }
   let body: unknown
   try {
     body = await response.json()
   } catch {
-    throw new Error(`${url} 的应答不是 JSON`)
+    throw new Error(`${url} 的响应不是有效的 JSON`)
   }
   const models = parseModelsResponse(body)
-  if (models.length === 0) throw new Error(`${url} 的应答里没解析出模型清单（认 OpenAI data[] / ollama models[] 形状）`)
+  if (models.length === 0) {
+    throw new Error(`${url} 的响应中未找到模型列表（支持 OpenAI data[] 与 Ollama models[] 格式）。`)
+  }
   return models
 }

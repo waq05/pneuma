@@ -226,8 +226,8 @@ describe('读面', () => {
     )
     const page = mount(channel)
     await waitFor(() => expect(page.container.querySelector('.models-rail-empty')).not.toBeNull())
-    expect(page.container.querySelector('.models-rail-empty')?.textContent).toContain('还没有端点')
-    expect(page.container.querySelector('.models-detail-empty-title')?.textContent).toBe('还没有端点')
+    expect(page.container.querySelector('.models-rail-empty')?.textContent).toContain('暂无端点')
+    expect(page.container.querySelector('.models-detail-empty-title')?.textContent).toBe('暂无端点')
     expect(document.querySelector('[aria-label="默认端点"]')?.textContent).toContain('暂无端点')
     // 左栏的「添加端点」还在；点开之后左栏出现新增伪条目。
     fireEvent.click(page.container.querySelector('[data-models-add="1"]') as HTMLElement)
@@ -244,7 +244,7 @@ describe('读面', () => {
     const page = mount(channel)
     await waitRail(page)
 
-    expect(page.container.querySelector('[data-models-readonly="1"]')?.textContent).toContain('只能在桌面窗口里操作')
+    expect(page.container.querySelector('[data-models-readonly="1"]')?.textContent).toContain('仅桌面版可用')
     expect(page.container.querySelector('[data-models-add="1"]')).toBeNull()
     expect(page.container.querySelector('[data-provider-edit="1"]')).toBeNull()
     expect(page.container.querySelector('[data-provider-remove="1"]')).toBeNull()
@@ -263,7 +263,7 @@ describe('读面', () => {
     const { channel } = channelOf((method) => (method === 'getModelConfig' ? config : { ok: true }))
     const page = mount(channel)
     await waitRail(page)
-    expect(page.container.querySelector('.model-list-empty')?.textContent).toContain('这个端点还没有模型')
+    expect(page.container.querySelector('.model-list-empty')?.textContent).toContain('该端点暂无模型')
     expect(page.container.querySelector('.model-block-head .count')?.textContent).toBe('0')
   })
 })
@@ -325,7 +325,7 @@ describe('端点表单', () => {
     const form = page.container.querySelector('[data-provider-form="new"]') as HTMLElement
     fillNewProvider(form, { name: 'lab', baseUrl: 'https://x.example/v1', modelId: 'm' })
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('已经有一个叫 lab 的端点了'))
+    await waitFor(() => expect(lastToast()).toContain('已存在名为 lab 的端点'))
     expect(native.calls, '校验不过不得写桥').toHaveLength(0)
   })
 
@@ -339,7 +339,7 @@ describe('端点表单', () => {
     const form = page.container.querySelector('[data-provider-form="new"]') as HTMLElement
     fillNewProvider(form, { name: 'newp', baseUrl: 'api.example.com/v1', modelId: 'm' })
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('Base URL 要写成完整的 http(s) 地址'))
+    await waitFor(() => expect(lastToast()).toContain('Base URL 必须是完整的 http(s) 地址'))
     expect(native.calls).toHaveLength(0)
   })
 
@@ -358,13 +358,13 @@ describe('端点表单', () => {
     type(formField(form, 0), 'emptyprov')
     type(formField(form, 2), 'https://x.example/v1')
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('至少要有一个模型'))
+    await waitFor(() => expect(lastToast()).toContain('至少需要一个模型'))
     expect(native.calls, '校验不过不得写桥').toHaveLength(0)
 
     // 回到表格：空文本把模型行清空，表单给出「还没有模型」的下一步说明。
     fireEvent.click(form.querySelector('[data-form-bulk="1"]') as HTMLElement)
     expect(form.querySelectorAll('.model-row')).toHaveLength(0)
-    expect(form.querySelector('.model-rows-empty')?.textContent).toContain('这个端点还没有模型')
+    expect(form.querySelector('.model-rows-empty')?.textContent).toContain('该端点暂无模型')
   })
 
   test('模型行增删：只有一个模型时不给删钮，加一行后出现；批量文本进出同步两种录入口径', async () => {
@@ -570,7 +570,7 @@ describe('删除', () => {
 
     fireEvent.click(page.container.querySelector('[data-model-remove="only-one"]') as HTMLElement)
     await waitFor(() =>
-      expect(document.querySelector('.dsc-confirm__detail')?.textContent).toContain('这是这个端点最后一个模型'),
+      expect(document.querySelector('.dsc-confirm__detail')?.textContent).toContain('也是该端点的最后一个模型'),
     )
     await answerConfirm(true)
     await waitFor(() => expect(native.calls.length).toBe(1))
@@ -614,7 +614,7 @@ describe('连接行就地编辑', () => {
     await waitFor(() => expect(native.calls.length).toBe(1))
     expect(native.calls[0]).toEqual({ op: 'setProviderKey', args: ['deepseek', 'sk-new'] })
     await waitFor(() => expect(document.querySelector('input[aria-label="API key"]')).toBeNull())
-    await waitFor(() => expect(lastToast()).toContain('API key 已写进凭据库'))
+    await waitFor(() => expect(lastToast()).toContain('API key 已写入凭据库'))
   })
 
   test('清密钥：取消不动桥，确认后传 null；未配 key 的端点没有清除钮', async () => {
@@ -656,7 +656,7 @@ describe('连接行就地编辑', () => {
 
     type(page.container.querySelector('input[aria-label="Base URL"]'), 'nope')
     blur(page.container.querySelector('input[aria-label="Base URL"]'))
-    await waitFor(() => expect(lastToast()).toContain('Base URL 要写成完整的 http(s) 地址'))
+    await waitFor(() => expect(lastToast()).toContain('Base URL 必须是完整的 http(s) 地址'))
     expect(native.calls, '非法地址不得写桥').toHaveLength(1)
     // 重取次数：初始一次 + 合法保存成功后一次 + 非法地址失败后一次。
     await waitFor(() => expect(calls.filter((call) => call.method === 'getModelConfig')).toHaveLength(3))
@@ -679,18 +679,18 @@ describe('连接测试', () => {
     fireEvent.click(page.container.querySelector('[data-probe-model="deepseek-chat"]') as HTMLElement)
     await waitFor(() => expect(page.container.querySelector('[data-probe="ok"]')).not.toBeNull())
     expect(page.container.querySelector('[data-probe="ok"]')?.getAttribute('data-probe-model')).toBe('deepseek-chat')
-    expect(lastToast()).toContain('通了')
+    expect(lastToast()).toContain('已连通')
 
     reply = { ok: false, model: 'deepseek-chat', ms: 5, reply: '', error: 'HTTP 401' } satisfies ConnectionTestView
     fireEvent.click(page.container.querySelector('[data-probe-model="deepseek-chat"]') as HTMLElement)
     await waitFor(() => expect(page.container.querySelector('[data-probe="fail"]')).not.toBeNull())
-    await waitFor(() => expect(lastToast()).toContain('没通：HTTP 401'))
+    await waitFor(() => expect(lastToast()).toContain('测试失败：HTTP 401'))
     expect(page.container.querySelector('[data-probe="fail"]')?.getAttribute('title')).toContain('HTTP 401')
 
     reply = new Error('boom')
     fireEvent.click(page.container.querySelector('[data-probe-model="deepseek-chat"]') as HTMLElement)
     await waitFor(() => expect(lastToast()).toContain('测试失败：boom'))
-    expect(page.container.querySelector('[data-probe="fail"]')?.getAttribute('title')).toContain('没通：boom')
+    expect(page.container.querySelector('[data-probe="fail"]')?.getAttribute('title')).toContain('测试失败：boom')
   })
 
   test('没配密钥的端点：测试连接按钮不可点，悬浮说明讲清原因', async () => {
@@ -701,7 +701,7 @@ describe('连接测试', () => {
     await waitFor(() => expect(page.container.querySelector('[data-probe-model="lab-mini"]')).not.toBeNull())
     const probe = page.container.querySelector('[data-probe-model="lab-mini"]') as HTMLButtonElement
     expect(probe.disabled).toBe(true)
-    expect(probe.getAttribute('title')).toContain('该端点没配密钥')
+    expect(probe.getAttribute('title')).toContain('该端点未配置密钥')
     // 设为默认的圆点也不可点。
     expect((page.container.querySelector('[data-model-set-default="lab-mini"]') as HTMLButtonElement).disabled).toBe(true)
   })
@@ -725,7 +725,7 @@ describe('拉取清单', () => {
     await waitFor(() => expect(page.container.querySelector('[data-models-discover="1"]')).not.toBeNull())
 
     // existing 是「端点清单里已有几个模型」，不是「与拉取结果重合几个」。
-    expect(document.querySelector('.models-discover-count')?.textContent).toBe('3 个，已加 2 个')
+    expect(document.querySelector('.models-discover-count')?.textContent).toBe('共 3 个，已加入 2 个')
     const existing = page.container.querySelector('[data-discover-item="deepseek-chat"]') as HTMLButtonElement
     expect(existing.disabled).toBe(true)
     expect(existing.textContent).toContain('已有')
@@ -761,7 +761,7 @@ describe('拉取清单', () => {
     fireEvent.change(page.container.querySelector('input[aria-label="过滤线上模型"]') as HTMLInputElement, {
       target: { value: 'zzz' },
     })
-    expect(page.container.querySelector('.models-discover-none')?.textContent).toContain('没有匹配「zzz」的模型')
+    expect(page.container.querySelector('.models-discover-none')?.textContent).toContain('未找到匹配「zzz」的模型')
     expect(page.container.querySelectorAll('[data-discover-item]')).toHaveLength(0)
 
     fireEvent.click(page.container.querySelector('[data-models-discover-close="1"]') as HTMLElement)
@@ -905,7 +905,7 @@ describe('W13：端点表单与批量文本', () => {
     await waitFor(() => expect(native.calls.some((call) => call.op === 'setProviderKey')).toBe(true))
     const keyCall = native.calls.find((call) => call.op === 'setProviderKey')
     expect(keyCall?.args).toEqual(['fresh', 'sk-test-123'])
-    await waitFor(() => expect(lastToast()).toContain('API key 已写进凭据库'))
+    await waitFor(() => expect(lastToast()).toContain('API key 已写入凭据库'))
   })
 
   test('模型校验失败（id 重复）：不发桥，toast 说明原因', async () => {

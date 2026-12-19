@@ -517,8 +517,8 @@ test('装配：设置分区读写与校验，换索引目录会立刻生效', ()
   expect(String((section.fields()[0] as { text?: string }).text)).toBe(join(cacheDir, api.SESSION_INDEX_FILE))
 
   expect(section.save('indexDir', '   ')).toBe('索引目录不能空着')
-  expect(section.save('nope', 1)).toBe('这个分区没有这项：nope')
-  expect(section.action('nope')).toBe('这个分区没有这个按钮：nope')
+  expect(section.save('nope', 1)).toBe('未知的设置项：nope。')
+  expect(section.action('nope')).toBe('未知的操作：nope。')
 
   const nextDir = join(home, 'cache-next')
   expect(section.save('indexDir', nextDir)).toBeUndefined()

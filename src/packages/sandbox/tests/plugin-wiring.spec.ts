@@ -220,11 +220,11 @@ describe('对外服务', () => {
 
   test('setMode 非法值当场抛错；合法值写会话状态并 emit', () => {
     const booted = boot()
-    expect(() => booted.service.setMode('root')).toThrow(/只能/)
+    expect(() => booted.service.setMode('root')).toThrow(/必须/)
     booted.service.setMode('danger-full-access')
     expect(booted.service.mode).toBe('danger-full-access')
     expect(booted.events).toContain('dsc/changed')
-    expect(() => booted.service.setDefaultMode('root')).toThrow(/只能/)
+    expect(() => booted.service.setDefaultMode('root')).toThrow(/必须/)
   })
 })
 

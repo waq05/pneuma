@@ -487,7 +487,7 @@ describe('外部命令钩子的判断分支', () => {
     // 设置面保存：写 hooks 条目，非法值给出原因、合法值夹取后落盘。
     const harness = fakeCtx()
     expect(harness.section.save('externalTimeoutMs', 'abc')).toContain('数字')
-    expect(harness.section.save('externalConfigPath', '   ')).toContain('不能空着')
+    expect(harness.section.save('externalConfigPath', '   ')).toContain('不能为空')
     expect(harness.section.save('externalEnabled', false)).toBeUndefined()
     expect(harness.section.save('externalFailClosed', true)).toBeUndefined()
     expect(harness.section.save('externalTimeoutMs', 20)).toBeUndefined()
@@ -526,8 +526,8 @@ describe('设置与命令的边界', () => {
     const harness = fakeCtx()
     const section = harness.section
 
-    expect(String(section.save('ruleEnabled', true))).toContain('规则表是空的')
-    expect(String(section.save('scriptEnabled', true))).toContain('脚本表是空的')
+    expect(String(section.save('ruleEnabled', true))).toContain('规则列表为空')
+    expect(String(section.save('scriptEnabled', true))).toContain('脚本列表为空')
     expect(section.save('ruleField', 'weird')).toBeUndefined()
     expect(section.save('scriptEvent', 'weird')).toBeUndefined()
     expect(section.values()).toMatchObject({ ruleField: 'any', scriptEvent: 'pre-tool' })
@@ -554,10 +554,10 @@ describe('设置与命令的边界', () => {
 
   test('动作边界：空表删/批准、坏正则、空命令都给出可读原因', () => {
     const harness = fakeCtx()
-    expect(String(harness.section.action('ruleDelete'))).toContain('规则表是空的')
-    expect(String(harness.section.action('scriptDelete'))).toContain('脚本表是空的')
-    expect(String(harness.section.action('scriptTrust'))).toContain('脚本表是空的')
-    expect(String(harness.section.action('scriptUntrust'))).toContain('脚本表是空的')
+    expect(String(harness.section.action('ruleDelete'))).toContain('规则列表为空')
+    expect(String(harness.section.action('scriptDelete'))).toContain('脚本列表为空')
+    expect(String(harness.section.action('scriptTrust'))).toContain('脚本列表为空')
+    expect(String(harness.section.action('scriptUntrust'))).toContain('脚本列表为空')
 
     harness.section.save('rulePattern', '[')
     expect(String(harness.section.action('ruleAdd'))).toContain('正则')

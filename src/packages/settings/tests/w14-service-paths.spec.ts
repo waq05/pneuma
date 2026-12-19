@@ -179,7 +179,7 @@ describe('reloadLive：换配置后当前模型不可用时自动切默认端点
 
     expect(harness.service.setConfigFile(path)).toMatchObject({
       ok: true,
-      notice: `已换成 ${path}`,
+      notice: `已切换配置文件：${path}`,
     })
     expect(harness.llm.setModel).toHaveBeenCalledWith('demo', 'demo-1')
     expect(harness.systems).toEqual([])

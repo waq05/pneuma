@@ -232,7 +232,7 @@ describe('插件对象与内置分区', () => {
       'statusBar.model': true,
       'statusBar.effort': false,
     })
-    await expect(harness.service.values('nope')).rejects.toThrow('没有名为 nope 的设置分区')
+    await expect(harness.service.values('nope')).rejects.toThrow('设置分区不存在：nope')
   })
 })
 
@@ -251,7 +251,7 @@ describe('通用分区写入', () => {
 
     expect(await harness.service.save('general', 'policy', 'yolo')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('未知的权限模式'),
+      error: expect.stringContaining('不支持的权限模式'),
     })
     expect(await harness.service.save('general', 'policy', 'readonly')).toMatchObject({
       ok: true,
@@ -284,7 +284,7 @@ describe('通用分区写入', () => {
     const harness = runSettings()
     expect(await harness.service.save('general', 'permissionPreset', 'safe')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('permission-presets 插件没挂'),
+      error: expect.stringContaining('权限预设服务不可用'),
     })
   })
 
@@ -338,17 +338,17 @@ describe('终端分区与插件分区写入', () => {
     const harness = runSettings()
     expect(await harness.service.save('models', 'x', 1)).toMatchObject({
       ok: false,
-      error: 'models 分区不接受写入',
+      error: '该设置分区不支持保存：models',
     })
     expect(await harness.service.save('nope', 'x', 1)).toMatchObject({
       ok: false,
-      error: '没有名为 nope 的设置分区',
+      error: '设置分区不存在：nope',
     })
 
     harness.service.registerSection({ id: 'plain', title: '纯展示', fields: () => [], values: () => ({}) })
     expect(await harness.service.save('plain', 'x', 1)).toMatchObject({
       ok: false,
-      error: '纯展示 分区没有实现写入',
+      error: '该设置分区不支持保存：纯展示',
     })
 
     harness.service.registerSection({
@@ -377,11 +377,11 @@ describe('关于分区与检查更新', () => {
     const harness = runSettings()
     expect(await harness.service.save('about', 'updateCheck', 'hourly')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('未知的检查时机'),
+      error: expect.stringContaining('不支持的检查时机'),
     })
     expect(await harness.service.save('about', 'updateCheck', 'daily')).toMatchObject({
       ok: true,
-      notice: '已设为每天一次检查',
+      notice: '更新检查已设为：每天一次',
     })
     expect(savedPrefs()['updateCheck']).toBe('daily')
     expect(await harness.service.values('about')).toMatchObject({ updateCheck: 'daily' })
@@ -389,7 +389,7 @@ describe('关于分区与检查更新', () => {
 
     expect(await harness.service.action('about', 'nope')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('没有动作'),
+      error: expect.stringContaining('不支持操作'),
     })
     expect(await harness.service.action('nope', 'x')).toMatchObject({ ok: false })
     expect(await harness.service.action('models', 'x')).toMatchObject({ ok: false })
@@ -414,7 +414,7 @@ describe('关于分区与检查更新', () => {
     const update = await harness.service.action('about', 'check-update')
     expect(update).toMatchObject({
       ok: true,
-      notice: expect.stringContaining('发现新版 v999.0.0'),
+      notice: expect.stringContaining('发现新版本 v999.0.0'),
       data: { kind: 'update', version: 'v999.0.0' },
     })
 
@@ -431,8 +431,8 @@ describe('关于分区与检查更新', () => {
 describe('模型配置服务', () => {
   test('未知端点的三类方法各自抛清；保存/删除端点的错误回执', async () => {
     const harness = runSettings()
-    await expect(harness.service.discoverModels('nope')).rejects.toThrow('没有这个端点：nope')
-    await expect(harness.service.testConnection('nope')).rejects.toThrow('没有这个端点：nope')
+    await expect(harness.service.discoverModels('nope')).rejects.toThrow('端点不存在：nope')
+    await expect(harness.service.testConnection('nope')).rejects.toThrow('端点不存在：nope')
 
     const draft = {
       oldName: null,
@@ -448,11 +448,11 @@ describe('模型配置服务', () => {
     })
     expect(harness.service.removeProvider('nope')).toMatchObject({
       ok: false,
-      error: '没有名为 nope 的端点',
+      error: '端点不存在：nope',
     })
     expect(harness.service.setProviderKey('nope', 'key')).toMatchObject({
       ok: false,
-      error: '没有名为 nope 的端点',
+      error: '端点不存在：nope',
     })
     expect(harness.service.setDefaultModel('nope', 'm')).toMatchObject({ ok: false })
 
@@ -470,8 +470,8 @@ describe('模型配置服务', () => {
         },
       },
     })
-    await expect(harness.service.testConnection('empty')).rejects.toThrow('还没有可用的 API key')
-    await expect(harness.service.testConnection('noModels')).rejects.toThrow('还没有模型')
+    await expect(harness.service.testConnection('empty')).rejects.toThrow('未配置可用的 API key')
+    await expect(harness.service.testConnection('noModels')).rejects.toThrow('暂无模型')
   })
 
   test('setConfigFile：相对路径、不存在、空文件、没有 providers 都拒收', async () => {
@@ -482,27 +482,27 @@ describe('模型配置服务', () => {
     })
     expect(harness.service.setConfigFile(join(HOME, 'missing.yaml'))).toMatchObject({
       ok: false,
-      error: expect.stringContaining('读不了这个文件'),
+      error: expect.stringContaining('无法读取文件'),
     })
 
     const empty = join(HOME, 'empty.yaml')
     writeFileSync(empty, '', 'utf8')
     expect(harness.service.setConfigFile(empty)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('解析不出任何内容'),
+      error: expect.stringContaining('无法解析该文件'),
     })
 
     const noProviders = join(HOME, 'no-providers.yaml')
     writeFileSync(noProviders, 'foo: 1\n', 'utf8')
     expect(harness.service.setConfigFile(noProviders)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('没有 providers 段'),
+      error: expect.stringContaining('缺少 providers 配置'),
     })
 
     // 空串 = 回出厂那份。
     expect(harness.service.setConfigFile('')).toMatchObject({
       ok: true,
-      notice: expect.stringContaining('已改回出厂配置'),
+      notice: expect.stringContaining('已恢复默认配置'),
     })
     expect(savedPrefs()['configFile']).toBe('')
 
@@ -515,7 +515,7 @@ describe('模型配置服务', () => {
     )
     expect(harness.service.setConfigFile(good)).toMatchObject({
       ok: true,
-      notice: `已换成 ${good}`,
+      notice: `已切换配置文件：${good}`,
     })
     expect(savedPrefs()['configFile']).toBe(good)
   })

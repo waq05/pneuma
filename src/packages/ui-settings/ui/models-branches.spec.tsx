@@ -193,7 +193,7 @@ describe('新增表单：四条硬校验都在保存前拦下', () => {
     fillIdentity(form, 'Bad Name')
     fillRow(modelRow(form, 0), 'm1')
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('只能用小写字母'))
+    await waitFor(() => expect(lastToast()).toContain('只能包含小写字母'))
   })
 
   test('Base URL 不是 http(s)：给可照着改的提示', async () => {
@@ -215,7 +215,7 @@ describe('新增表单：四条硬校验都在保存前拦下', () => {
     fillIdentity(form, 'newp')
     fillRow(modelRow(form, 0), 'm1', '')
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('上下文窗口要填正整数'))
+    await waitFor(() => expect(lastToast()).toContain('上下文窗口必须为正整数'))
   })
 
   test('批量文本里的负最大输出：同样被拦下', async () => {
@@ -228,7 +228,7 @@ describe('新增表单：四条硬校验都在保存前拦下', () => {
     type(form.querySelector('textarea') as Element, 'm1, , 128000, -5')
     expect((form.querySelector('textarea') as HTMLTextAreaElement).value).toBe('m1, , 128000, -5')
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('最大输出要填正整数'))
+    await waitFor(() => expect(lastToast()).toContain('最大输出必须为正整数'))
   })
 })
 
@@ -300,7 +300,7 @@ describe('saveProvider 失败 / 抛错 / 密钥半成功', () => {
     fillRow(modelRow(form, 0), 'm1')
     type(formField(form, 3), 'sk-test')
     fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-    await waitFor(() => expect(lastToast()).toContain('密钥没写成功：凭据文件只读'))
+    await waitFor(() => expect(lastToast()).toContain('密钥写入失败：凭据文件只读'))
   })
 })
 

@@ -87,9 +87,9 @@ test('清理按钮：有文件没删掉时把路径与原因逐条列出来，�
 
   const text = mounted.captured.section.action('cleanup')
   expect(sweep.calls).toBe(before + 1)
-  expect(String(text)).toContain('清掉 1 个')
-  expect(String(text)).toContain('还剩 2 个')
-  expect(String(text)).toContain('1 个没删掉')
+  expect(String(text)).toContain('已删除 1 个')
+  expect(String(text)).toContain('剩余 2 个')
+  expect(String(text)).toContain('1 个未能删除')
   expect(String(text)).toContain('C:/spill/locked.txt（EBUSY: resource busy or locked）')
   // 成功的那一条不该被当成失败项列出来。
   expect(String(text)).not.toContain('C:/spill/old.txt')

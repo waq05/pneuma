@@ -298,7 +298,7 @@ describe('设置分区', () => {
     expect(readHooks().rules.find((rule) => rule.id === added!.id)?.enabled).toBe(false)
     expect(section.action('ruleDelete')).toContain('删')
     expect(readHooks().rules).toHaveLength(0)
-    expect(section.action('ruleDelete')).toContain('规则表是空的')
+    expect(section.action('ruleDelete')).toContain('规则列表为空')
 
     section.save('scriptEvent', 'turn-end')
     section.save('scriptMatcher', '')

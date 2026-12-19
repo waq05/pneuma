@@ -99,7 +99,7 @@ test('save(数字项)：四舍五入并夹回各自区间，三个键分别生�
 })
 
 test('save 的失败分支：未知键与非数字都返回人话，且一个字节都不写', () => {
-  expect(save('nope', 1)).toBe('这个分区没有这项：nope')
-  expect(save('toolImageBudget', 'abc')).toBe('这里要填一个数字')
+  expect(save('nope', 1)).toBe('未知的设置项：nope。')
+  expect(save('toolImageBudget', 'abc')).toBe('请输入数字')
   expect(diskConfig()).toEqual({})
 })

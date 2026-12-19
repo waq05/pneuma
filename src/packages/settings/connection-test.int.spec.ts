@@ -175,14 +175,14 @@ describe('真端到端：从设置服务走到线上请求', () => {
   })
 
   test('不存在的端点 → 抛错（页面因此拿它当不了「任意地址」）', async () => {
-    await expect(services.settings.testConnection('nope')).rejects.toThrow(/没有这个端点/)
+    await expect(services.settings.testConnection('nope')).rejects.toThrow(/端点不存在/)
   })
 
   test('端点没有 key → 先说清是「还没配 key」，不等 401', async () => {
-    await expect(services.settings.testConnection('nokey')).rejects.toThrow(/还没有可用的 API key/)
+    await expect(services.settings.testConnection('nokey')).rejects.toThrow(/未配置可用的 API key/)
   })
 
   test('端点没有模型 → 抛错并说清先拉清单 / 加模型', async () => {
-    await expect(services.settings.testConnection('empty')).rejects.toThrow(/还没有模型/)
+    await expect(services.settings.testConnection('empty')).rejects.toThrow(/暂无模型/)
   })
 })

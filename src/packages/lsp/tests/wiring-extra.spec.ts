@@ -268,8 +268,8 @@ describe('设置分区与服务状态', () => {
       action(name: string): string
     }
     const serversField = section.fields().find((field) => field['key'] === 'servers')!
-    expect(String(serversField['help'])).toContain('现在这份读不了')
-    expect(section.action('status')).toContain('服务器清单读不了')
+    expect(String(serversField['help'])).toContain('当前配置无法读取')
+    expect(section.action('status')).toContain('无法读取服务器清单')
 
     const service = harness.services.get('lsp') as { servers(): Array<{ id: string }> }
     expect(service.servers().some((server) => server.id === 'typescript')).toBe(true)
@@ -280,7 +280,7 @@ describe('设置分区与服务状态', () => {
     const harness = fakeCtx(dir)
     const section = harness.sections[0] as unknown as { action(name: string): string }
 
-    expect(section.action('status')).toContain('fake 可用，还没起进程')
+    expect(section.action('status')).toContain('fake 可用，尚未启动')
     await harness.tools[0]!.run({ operation: 'hover', file_path: file, line: 1, character: 1 }, toolContext(dir))
     expect(section.action('status')).toContain('fake 有 1 个实例')
 
@@ -291,7 +291,7 @@ describe('设置分区与服务状态', () => {
     })
     const noBinSection = noBin.sections[0] as unknown as { action(name: string): string }
     const text = noBinSection.action('status')
-    expect(text).toContain('pyright 没装')
+    expect(text).toContain('pyright 未安装')
     expect(text).toContain('npm i -g pyright')
   })
 

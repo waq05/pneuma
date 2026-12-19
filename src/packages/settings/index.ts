@@ -272,27 +272,27 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       async save(key, value) {
         if (key === 'permissionPreset') {
           const presets = ctx.get('permissionPresets')
-          if (presets === undefined) throw new Error('打包权限预设服务不在（permission-presets 插件没挂）')
+          if (presets === undefined) throw new Error('权限预设服务不可用，请检查插件是否已启用。')
           return { notice: presets.use(String(value)) }
         }
         // policy / reviewer 两个分支保留：设置页已没有这两个控件，但旧版界面或脚本
         // 仍可能按 key 调过来。入口收了，底层能力（approval.setPolicy / setReviewer）不动。
         if (key === 'policy') {
           const policy = String(value) as ApprovalPolicy
-          if (!policyOptions().some((option) => option.value === policy)) throw new Error(`未知的权限模式 ${value}`)
+          if (!policyOptions().some((option) => option.value === policy)) throw new Error(`不支持的权限模式：${value}`)
           // 只改当前会话（2026-10-28）：新会话默认值由「权限预设」的默认档决定。
           ctx.approval.setPolicy(policy)
           return { notice: t('save.policy', { label: policyOptions().find((option) => option.value === policy)?.label ?? policy }) }
         }
         if (key === 'reviewer') {
           const reviewer = String(value) as ApprovalReviewer
-          if (!reviewerOptions().some((option) => option.value === reviewer)) throw new Error(`未知的审阅者 ${value}`)
+          if (!reviewerOptions().some((option) => option.value === reviewer)) throw new Error(`不支持的审阅者：${value}`)
           ctx.approval.setReviewer(reviewer)
           return { notice: t('save.reviewer', { label: reviewerOptions().find((option) => option.value === reviewer)?.label ?? reviewer }) }
         }
         if (key === 'effort') {
           const effort = String(value) as EffortLevel
-          if (!effortOptions().some((option) => option.value === effort)) throw new Error(`未知的思考强度 ${value}`)
+          if (!effortOptions().some((option) => option.value === effort)) throw new Error(`不支持的思考强度：${value}`)
           // 只改当前会话；同时记成「新会话默认」（setPrefs 只写偏好，不动当前会话）。
           ctx.llm.setEffort(effort)
           savePrefs({ defaultEffort: effort })
@@ -311,7 +311,7 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
               : t('save.closeToTrayOff'),
           }
         }
-        throw new Error(`未知的设置项 ${key}`)
+        throw new Error(`未知的设置项：${key}`)
       },
     }
 
@@ -474,7 +474,7 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
             return
           }
         }
-        throw new Error(`未知的设置项 ${key}`)
+        throw new Error(`未知的设置项：${key}`)
       },
     }
 
@@ -518,16 +518,16 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       },
       values: () => ({ updateCheck: prefs.updateCheck }),
       async save(key, value) {
-        if (key !== 'updateCheck') throw new Error(`未知的设置项 ${key}`)
+        if (key !== 'updateCheck') throw new Error(`未知的设置项：${key}`)
         const mode = String(value) as UpdateCheckMode
-        if (!UPDATE_CHECK_MODES.includes(mode)) throw new Error(`未知的检查时机 ${value}`)
+        if (!UPDATE_CHECK_MODES.includes(mode)) throw new Error(`不支持的检查时机：${value}`)
         savePrefs({ updateCheck: mode })
         // 桌面主进程每次排期都现读这个文件，所以这里不用通知它——改完下一拍就生效。
         return { notice: mode === 'off' ? t('save.updateCheckOff') : t('save.updateCheckOn', { label: updateCheckOptions().find((option) => option.value === mode)?.label ?? mode }) }
       },
       async action(name) {
         // 口径照其它分区：失败抛错（mutate 接住变成 { ok:false, error }），成功返回文案 + 可选载荷。
-        if (name !== 'check-update') throw new Error(`关于分区没有动作 ${name}`)
+        if (name !== 'check-update') throw new Error(`关于分区不支持操作：${name}`)
         const result = await fetchLatestRelease()
         if (!result.ok) throw new Error(result.error)
         if (!result.update) return { notice: t('action.latest', { version: DSC_VERSION }) }
@@ -587,14 +587,14 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       },
       async values(id) {
         const section = sections.get(id)
-        if (section === undefined) throw new Error(`没有名为 ${id} 的设置分区`)
+        if (section === undefined) throw new Error(`设置分区不存在：${id}`)
         return section.values()
       },
       async save(id, key, value) {
         const section = sections.get(id)
-        if (section === undefined) return { ok: false, error: `没有名为 ${id} 的设置分区` }
-        if (builtinIds.has(id) && section.save === undefined) return { ok: false, error: `${id} 分区不接受写入` }
-        if (section.save === undefined) return { ok: false, error: `${section.title} 分区没有实现写入` }
+        if (section === undefined) return { ok: false, error: `设置分区不存在：${id}` }
+        if (builtinIds.has(id) && section.save === undefined) return { ok: false, error: `该设置分区不支持保存：${id}` }
+        if (section.save === undefined) return { ok: false, error: `该设置分区不支持保存：${section.title}` }
         return mutateSave(async () => {
           const result = await section.save?.(key, value)
           ctx.transcript.touch()
@@ -603,8 +603,8 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       },
       async action(id, name) {
         const section = sections.get(id)
-        if (section === undefined) return { ok: false, error: `没有名为 ${id} 的设置分区` }
-        if (section.action === undefined) return { ok: false, error: `${section.title} 分区没有实现动作 ${name}` }
+        if (section === undefined) return { ok: false, error: `设置分区不存在：${id}` }
+        if (section.action === undefined) return { ok: false, error: `该设置分区不支持操作：${section.title} / ${name}` }
         return mutate(async () => {
           const result = await section.action?.(name)
           ctx.transcript.touch()
@@ -616,20 +616,20 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       },
       async discoverModels(provider: string): Promise<string[]> {
         const entry = config.providers[provider]
-        if (entry === undefined) throw new Error(`没有这个端点：${provider}`)
+        if (entry === undefined) throw new Error(`端点不存在：${provider}`)
         return discoverModels(entry.baseUrl, entry.apiKey)
       },
       async testConnection(provider: string, model?: string): Promise<ConnectionTestView> {
         const entry = config.providers[provider]
-        if (entry === undefined) throw new Error(`没有这个端点：${provider}`)
+        if (entry === undefined) throw new Error(`端点不存在：${provider}`)
         if (entry.apiKey === '') {
-          throw new Error(`端点 ${provider} 还没有可用的 API key（config.yaml 里那个 apiKeyEnv 没取到值）：先填上再测`)
+          throw new Error(`端点 ${provider} 未配置可用的 API key，请先填写后再测试连接。`)
         }
         const pick = pickProbeModel(provider, entry.models, model, {
           provider: config.defaultProvider,
           model: config.defaultModel,
         })
-        if (pick === '') throw new Error(`端点 ${provider} 还没有模型：先用「拉取清单」或编辑表单加一个，再测`)
+        if (pick === '') throw new Error(`端点 ${provider} 暂无模型，请先添加模型后再测试连接。`)
         // 路由按这个端点平时那份组（档位取「默认」）：测试要回答的是「现在能不能通」，
         // 不是「某个思考档位能不能通」——档位另有一套失败理由，那属于另一个问题。
         const route = ctx.llm.routeTo(provider, pick, 'default')
@@ -658,7 +658,7 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       setProviderKey(name: string, apiKey: string | null): SettingsMutation {
         return mutateWith(() => {
           const doc = readModelConfig().providers.find((entry) => entry.name === name)
-          if (doc === undefined) throw new Error(`没有名为 ${name} 的端点`)
+          if (doc === undefined) throw new Error(`端点不存在：${name}`)
           const notice = writeProviderKey(doc.keyRef, apiKey)
           reloadLive()
           return notice
@@ -671,10 +671,10 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
             savePrefs({ configFile: '' })
             invalidateActiveConfigFile()
             reloadLive()
-            return `已改回出厂配置 ${DEFAULT_CONFIG_FILE}`
+            return `已恢复默认配置：${DEFAULT_CONFIG_FILE}`
           }
-          if (!isAbsolute(path)) throw new Error('要一条绝对路径（文件对话框给的就是绝对路径）')
-          if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`读不了这个文件：${path}`)
+          if (!isAbsolute(path)) throw new Error('请选择绝对路径的配置文件。')
+          if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`无法读取文件：${path}`)
           // 用与读配置同一支容错解析（`!!` 之类的标签它会剥掉再试）：能解析但没 providers 与
           // 压根解析不出内容，是两种毛病，分别给一句能对症的话。
           const doc = parseTolerantYaml(readFileSync(path, 'utf8'))
@@ -682,15 +682,15 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
           if (typeof providers !== 'object' || providers === null || Object.keys(providers).length === 0) {
             throw new Error(
               Object.keys(doc).length === 0
-                ? '这份文件解析不出任何内容：它不是 YAML，或者是个空文件'
-                : '这份文件里没有 providers 段：它看起来不是模型配置文件',
+                ? '无法解析该文件：它不是有效的 YAML，或文件为空。'
+                : '该文件缺少 providers 配置，不是有效的模型配置文件。',
             )
           }
           // 校验全过才落偏好：写失败/写坏的文件不许换上去（换了会让端点整份空掉）
           savePrefs({ configFile: path })
           invalidateActiveConfigFile()
           reloadLive()
-          return `已换成 ${path}`
+          return `已切换配置文件：${path}`
         })
       },
       setDefaultModel(provider: string, model: string): SettingsMutation {

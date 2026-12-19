@@ -303,7 +303,7 @@ describe('resolveSandboxConfig', () => {
     expect(result.config.networkAccess).toBe(false)
     expect(result.config.grantCacheRoots).toBe(true)
     expect(result.problems).toHaveLength(9)
-    expect(result.problems.join('\n')).toContain('档位只能是')
+    expect(result.problems.join('\n')).toContain('档位必须是')
     expect(result.problems.join('\n')).toContain('网络开关要 true/false')
     expect(result.problems.join('\n')).toContain('extraWritableRoots 要一个字符串数组')
     expect(result.problems.join('\n')).toContain('readOnlySubpaths 要一个字符串数组')

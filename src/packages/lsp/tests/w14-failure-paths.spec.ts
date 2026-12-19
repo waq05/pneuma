@@ -247,7 +247,7 @@ describe('服务器起不来：失败回执与破键状态', () => {
             ?.fields()
             .map((field) => String(field.text ?? ''))
             .join('\n') ?? ''
-        expect(text).toContain('最近起不来')
+        expect(text).toContain('最近启动失败')
       })
     } finally {
       harness.dispose()

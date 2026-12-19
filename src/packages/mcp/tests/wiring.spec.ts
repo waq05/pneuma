@@ -540,10 +540,10 @@ describe('设置分区与配置变更', () => {
     })
 
     expect(() => section.save('servers', '[{"name":"x"}]')).toThrow('stdio，必须写 command')
-    expect(() => section.save('defaultRisk', 'nope')).toThrow('defaultRisk 只能是')
-    expect(() => section.save('callTimeoutMs', 'abc')).toThrow('要填数字')
-    expect(() => section.save('nope', 1)).toThrow('这个分区没有这项')
-    expect(() => section.action('nope')).toThrow('这个分区没有这个按钮')
+    expect(() => section.save('defaultRisk', 'nope')).toThrow('defaultRisk 必须为')
+    expect(() => section.save('callTimeoutMs', 'abc')).toThrow('必须为数字')
+    expect(() => section.save('nope', 1)).toThrow('未知的设置项')
+    expect(() => section.action('nope')).toThrow('未知的操作')
 
     section.save('callTimeoutMs', 1_234.6)
     section.save('reconnect', 'true')

@@ -413,7 +413,7 @@ describe('提示词 / 快照 / 设置分区', () => {
 
     expect(section.save('enabled', false)).toBeUndefined()
     expect(section.values()['enabled']).toBe(false)
-    expect(section.save('timeZone', 'Bad/Zone')).toContain('不认识')
+    expect(section.save('timeZone', 'Bad/Zone')).toContain('无效的时区')
     expect(section.save('timeZone', 'Asia/Shanghai')).toBeUndefined()
     expect(section.save('maxRunSeconds', 'x')).toContain('整数')
     expect(section.save('maxRunSeconds', 10)).toContain('30')

@@ -78,15 +78,15 @@ describe('discoverModels：请求组装与四种失败', () => {
     vi.stubGlobal('fetch', async () => {
       throw new Error('ECONNREFUSED')
     })
-    await expect(discoverModels('https://api.example/v1', 'k')).rejects.toThrow(/连不上 https:\/\/api\.example\/v1\/models：ECONNREFUSED/)
+    await expect(discoverModels('https://api.example/v1', 'k')).rejects.toThrow(/无法连接 https:\/\/api\.example\/v1\/models：ECONNREFUSED/)
   })
 
   test('应答不是 JSON、或解析不出模型清单：各给一句能照做的错', async () => {
     vi.stubGlobal('fetch', async () => new Response('<html>not json</html>', { status: 200 }))
-    await expect(discoverModels('https://api.example/v1', 'k')).rejects.toThrow(/不是 JSON/)
+    await expect(discoverModels('https://api.example/v1', 'k')).rejects.toThrow(/不是有效的 JSON/)
 
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ nope: true }), { status: 200 }))
-    await expect(discoverModels('https://api.example/v1', 'k')).rejects.toThrow(/没解析出模型清单/)
+    await expect(discoverModels('https://api.example/v1', 'k')).rejects.toThrow(/未找到模型列表/)
   })
 
   test('成功时返回排序后的清单', async () => {
