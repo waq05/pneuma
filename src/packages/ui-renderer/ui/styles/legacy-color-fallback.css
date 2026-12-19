@@ -7,6 +7,7 @@
  * （Chromium < 111，手机上的老 WebView 常见）靠这一块拿到整套底色/文字色/描边；
  * 认得的内核**整块不生效**，主题永远以 tokens.css 为唯一真源。
  *
+ * 主题块从 tokens.css 的 :root[data-theme='…'] 自动发现，加主题不必改本脚本。
  * 改了 tokens.css 就重跑一次：node ui-shell/scripts/build-color-fallback.mjs
  * 漂移由 `scripts/ui-color-fallback-test.mjs` 逐字节比对把关。
  */

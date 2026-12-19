@@ -9,7 +9,7 @@
  * - 通用分区的声明式控件：选择提交与回执、开关、文本/数字的失焦与回车提交；
  * - 两种只读/脏值态：派生值置灰只读、选项外的值显式标「未识别」；
  * - 信息行的复制、打开路径、换/恢复配置文件（含原生桥缺席时的说明）；
- * - 外观：主题即时写盘、写失败回滚并说明；
+ * - 外观（虚拟页）：主题即时写盘、写失败回滚并说明；
  * - 空分区说明、未搬的结构化分区（远程）的诚实说明、三种关闭路径。
  *
  * @module dsc-ui-settings/ui/ui-extra.spec
@@ -271,7 +271,11 @@ describe('分区清单与字段取不回来时的坏配置提示', () => {
     const bodyEmpty = container.querySelector('.settings-main .settings-empty')?.textContent ?? ''
     expect(bodyEmpty).toContain('分区加载失败')
     expect(bodyEmpty).not.toContain('未知分区')
-    expect(container.querySelectorAll('.settings-nav-item')).toHaveLength(0)
+    // 宿主分区表取不回来时，设置页自己的两个虚拟页（外观 / 交互与通知）仍在。
+    expect([...container.querySelectorAll('.settings-nav-item .label')].map((node) => node.textContent)).toEqual([
+      '外观',
+      '交互与通知',
+    ])
   })
 
   test('字段值取不回来：本分区底部给「读取设置失败」的行内说明', async () => {
@@ -581,6 +585,33 @@ describe('信息行的动作', () => {
 })
 
 describe('外观', () => {
+  test('主题是一个统一选择器：跟随系统 / 浅色 / 深色 / Claude，暂不额外增加配色主题', async () => {
+    const { channel } = makeChannel({
+      getSettingsSections: () => [sectionOf('general', '通用')],
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    await flush()
+    await act(async () => {
+      fireEvent.click(navItem(container, '外观'))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const trigger = triggerOf(container, '主题')
+    await act(async () => {
+      fireEvent.click(trigger)
+      await Promise.resolve()
+    })
+    const options = [...document.querySelectorAll('.select-opt')].map((node) => node.textContent)
+    expect(options).toEqual(['跟随系统', '浅色', '深色', 'Claude'])
+    // 选当前项关掉浮层，别把 portal 留给下一个用例。
+    await act(async () => {
+      fireEvent.click(document.querySelector('.select-opt') as HTMLElement)
+      await Promise.resolve()
+    })
+  })
+
   test('主题即时写盘并广播；写失败回滚到原档并说明原因', async () => {
     let fail = false
     const prefsWrites: unknown[][] = []
@@ -599,9 +630,15 @@ describe('外观', () => {
     const { container } = await openPanel(channel)
     await flush()
 
-    const tile = (label: string): HTMLButtonElement =>
-      ([...container.querySelectorAll('.theme-tile')] as HTMLButtonElement[]).find((node) => node.textContent === label) as HTMLButtonElement
-    expect(tile('Claude').getAttribute('aria-checked')).toBe('true')
+    // 主题选择器在虚拟页「外观」里（不再追加在「通用」页尾）。
+    await act(async () => {
+      fireEvent.click(navItem(container, '外观'))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const themeSelect = (): HTMLButtonElement => triggerOf(container, '主题')
+    expect(themeSelect().textContent).toContain('Claude')
 
     let broadcasts = 0
     const onBroadcast = (): void => {
@@ -609,24 +646,17 @@ describe('外观', () => {
     }
     window.addEventListener('shell.uiprefs', onBroadcast)
     try {
-      await act(async () => {
-        fireEvent.click(tile('深色'))
-        await Promise.resolve()
-        await Promise.resolve()
-      })
+      await pickOption(themeSelect(), '深色')
+      await flush()
       expect(prefsWrites.at(-1)).toEqual([{ themeMode: 'dark' }])
-      expect(tile('深色').getAttribute('aria-checked')).toBe('true')
+      expect(themeSelect().textContent).toContain('深色')
       expect(broadcasts).toBe(1)
 
       fail = true
-      await act(async () => {
-        fireEvent.click(tile('浅色'))
-        await Promise.resolve()
-        await Promise.resolve()
-        await Promise.resolve()
-      })
+      await pickOption(themeSelect(), '浅色')
+      await flush()
       expect(container.querySelector('.settings-note.error')?.textContent).toBe('没写进去：配额满了')
-      expect(tile('深色').getAttribute('aria-checked')).toBe('true')
+      expect(themeSelect().textContent).toContain('深色')
     } finally {
       window.removeEventListener('shell.uiprefs', onBroadcast)
     }

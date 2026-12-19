@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { classifyGetUserMediaError, createT } from '@dsc/ui'
 import { Select } from '@dsc/ui-primitives'
+import { SearchRow } from './search-target'
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
 
@@ -164,6 +165,8 @@ export function micTestText(result: MicTestResult): { tone: 'ok' | 'error'; text
 
 /** 麦克风这一行的 props。 */
 export interface VoiceDeviceRowProps {
+  /** 搜索定位用的稳定行 id（与搜索索引一致；单独渲染时可省略）。 */
+  searchId?: string
   label: string
   help?: string
   /** 当前存着的设备名（空串 = 系统默认）。 */
@@ -252,7 +255,7 @@ export function VoiceDeviceRow(props: VoiceDeviceRowProps): ReactNode {
   const options = micOptions(devices, props.value)
   const askPermission = needsMicPermission(devices)
   return (
-    <div className="setting-row" key="voice-device">
+    <SearchRow id={props.searchId} className="setting-row">
       <div className="setting-text">
         <div className="setting-label">{props.label}</div>
         {props.help === undefined ? null : <div className="setting-help">{props.help}</div>}
@@ -278,7 +281,7 @@ export function VoiceDeviceRow(props: VoiceDeviceRowProps): ReactNode {
           {busy === 'test' ? t('voice.testing') : t('voice.test')}
         </button>
       </div>
-    </div>
+    </SearchRow>
   )
 }
 

@@ -12,14 +12,16 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   DEFAULT_STATUS_BAR_PREFS,
+  DEFAULT_THEME_MODE,
   FONT_SIZE_PX_DEFAULT,
   fontScaleFromTextSizePx,
+  isThemeMode,
   normalizeFontList,
   normalizeStatusBarPrefs,
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '../contract.js'
-import type { ApprovalPolicy, ApprovalReviewer, ArchivedFilter, EffortLevel, MarketSource, PanelWidthsView, SessionGroupKey, SessionSortKey, ThemeMode, UiCollapseTiming, UiDensity, UiFoldedReplies, UiPrefsView, UiProcessFold } from '../contract.js'
+import type { ApprovalPolicy, ApprovalReviewer, ArchivedFilter, EffortLevel, MarketSource, PanelWidthsView, SessionGroupKey, SessionSortKey, UiCollapseTiming, UiDensity, UiFoldedReplies, UiPrefsView, UiProcessFold } from '../contract.js'
 import { isHttpUrl } from './remote/notify.js'
 import { dscPath } from './path-policy.js'
 
@@ -155,7 +157,6 @@ const EFFORTS: readonly EffortLevel[] = ['default', 'off', 'low', 'high', 'max']
 const SESSION_SORTS: readonly SessionSortKey[] = ['manual', 'recent', 'created']
 const SESSION_GROUPS: readonly SessionGroupKey[] = ['workspace', 'tree', 'flat']
 const ARCHIVED_FILTERS: readonly ArchivedFilter[] = ['hide', 'show', 'only']
-const THEME_MODES: readonly ThemeMode[] = ['dark', 'light', 'claude', 'system']
 const DENSITIES: readonly UiDensity[] = ['compact', 'standard', 'roomy']
 /**
  * 过程折叠程度四档（桌面端「通用 → 过程折叠程度」）。
@@ -360,7 +361,8 @@ export function readPrefs(): DscPrefs {
       workspaceAliases: {},
       // 出厂主题是 claude（暖米白）。2026-10-30 从 dark 改过来：这是产品默认口径，
       // 不是个人偏好——已经存过 settings.json 的用户不受影响（读档优先）。
-      themeMode: 'claude',
+      // 合法主题集合住在 contract/theme.ts，这里不另抄白名单。
+      themeMode: DEFAULT_THEME_MODE,
       // 字号真源是 px（textSizePx）；fontSize 只是给还没升级的消费方读的派生值，
       // 出厂 14px → 1.0 倍（为什么不继续存倍率见 contract/fonts.ts 的说明）。
       textSizePx: FONT_SIZE_PX_DEFAULT,
@@ -429,8 +431,8 @@ export function readPrefs(): DscPrefs {
       }
       // 外观：主题、字号（px 真源 + 派生倍率）、两套字体、按钮倍率、密度。
       // 老 settings.json 里没有后加的这几项，读不到就保持上面的默认值。
-      if (typeof ui.themeMode === 'string' && THEME_MODES.includes(ui.themeMode as ThemeMode)) {
-        prefs.ui.themeMode = ui.themeMode as ThemeMode
+      if (isThemeMode(ui.themeMode)) {
+        prefs.ui.themeMode = ui.themeMode
       }
       // 字号：真源是 px（textSizePx），读档三条路，顺序就是优先级：
       //   1. 有新键 textSizePx → 归一（坏值回落 14，越界夹进 10–22，小数取整）；

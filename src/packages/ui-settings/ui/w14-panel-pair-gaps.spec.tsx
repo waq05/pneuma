@@ -251,6 +251,15 @@ describe('声明式字段的边角', () => {
 
   test('字体输入框 Escape：外层弹层已 preventDefault 时只清草稿，输入框回到当前值', async () => {
     const { container, calls } = await openFields([])
+    // 字体行已拆到虚拟页「外观」。
+    await act(async () => {
+      const entry = ([...container.querySelectorAll('.settings-nav-item')] as HTMLElement[]).find((node) =>
+        node.textContent?.includes('外观'),
+      )
+      fireEvent.click(entry as HTMLElement)
+      for (let index = 0; index < 4; index += 1) await Promise.resolve()
+    })
+    await flush()
     const font = container.querySelector('input[aria-label="正文字体"]') as HTMLInputElement
     expect(font).not.toBeNull()
     fireEvent.change(font, { target: { value: '临时值' } })

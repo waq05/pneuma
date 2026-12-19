@@ -18,6 +18,11 @@ export * from './services.js'
  */
 export * from './services-react.js'
 /**
+ * 主题注册表（id / 明暗类别 / 首帧颜色）与归一化纯函数：宿主、界面壳、设置页共用一份。
+ * 这里是运行期值（不是 type-only），但模块本身零依赖、浏览器安全。
+ */
+export * from '../../contract/theme.js'
+/**
  * 槽位注册表的 React 订阅面（useSlot / useSlotFaults）：浏览器壳与终端壳共用。
  * 为什么在共享层：两个壳的「组件」都是 React 组件，订阅语义只有一份；
  * 渲染出口（SlotOutlet）各壳自持——条目外层的包装是载体自己的事。
@@ -199,7 +204,6 @@ export type {
   SubagentCardView,
   TeammateView,
   TeamBoardView,
-  ThemeMode,
   ThinkingLevel,
   ThinkingParam,
   TierOption,

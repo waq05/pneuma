@@ -170,6 +170,19 @@ async function openFields(
   return { container, calls }
 }
 
+/** 点左导航切到一页（虚拟页「外观」「交互与通知」或宿主分区），等偏好回读完成。 */
+async function openNavPage(container: HTMLElement, label: string): Promise<void> {
+  const item = ([...container.querySelectorAll('.settings-nav-item')] as HTMLElement[]).find((node) =>
+    node.textContent?.includes(label),
+  )
+  if (item === undefined) throw new Error(`导航里没有 ${label}`)
+  await act(async () => {
+    fireEvent.click(item)
+    for (let index = 0; index < 4; index += 1) await Promise.resolve()
+  })
+  await flush()
+}
+
 /** 假原生桥：桌面窗口 preload 挂的 `window.dscNative` 就是这个形状。 */
 function fakeNative(handlers: Record<string, (args: unknown[]) => unknown> = {}): {
   calls: Array<{ op: string; args: unknown[] }>
@@ -831,11 +844,13 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
         throw new Error('prefs.json 坏了')
       },
     })
+    await openNavPage(container, '外观')
     expect(container.textContent).toContain('读外观失败：prefs.json 坏了')
   })
 
   test('字体输入框：失焦写回；回车触发失焦；Esc 只清草稿不写（顺带关掉面板，见产出里的问题清单）', async () => {
     const { container, calls } = await openFields([], { getUiPrefs: () => prefsOf() })
+    await openNavPage(container, '外观')
     expect(container.textContent).toContain('外观')
 
     const textFont = container.querySelector('input[aria-label="正文字体"]') as HTMLInputElement
@@ -863,6 +878,7 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
 
   test('字号滑块、六个下拉与两个提醒开关都写偏好', async () => {
     const { container, calls } = await openFields([], { getUiPrefs: () => prefsOf() })
+    await openNavPage(container, '外观')
 
     const range = container.querySelector('input[aria-label="字号"]') as HTMLInputElement
     fireEvent.change(range, { target: { value: '16' } })
@@ -872,6 +888,8 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
 
     await pickOption(triggerOf(container, '密度'), '紧凑')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ density: 'compact' }])
+
+    await openNavPage(container, '交互与通知')
 
     await pickOption(triggerOf(container, '过程折叠程度'), '完全展开')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ processFold: 'verbose' }])
@@ -913,6 +931,7 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
         throw new Error('磁盘满')
       },
     })
+    await openNavPage(container, '外观')
     const range = container.querySelector('input[aria-label="字号"]') as HTMLInputElement
     fireEvent.change(range, { target: { value: '18' } })
     await flush()
@@ -959,16 +978,32 @@ describe('命令面板：每个分区登记一条跳转动作', () => {
 
     expect(registered.map((item) => item.owner)).toEqual(['settings'])
     const list = registered[0]?.list ?? []
-    expect(list.map((item) => item.id)).toEqual(['settings.general', 'settings.about'])
+    // 虚拟页（外观 / 交互与通知）也各登记一条动作，顺序按分组导航。
+    expect(list.map((item) => item.id)).toEqual([
+      'settings.general',
+      'settings.appearance',
+      'settings.interaction',
+      'settings.about',
+    ])
     expect(list[0]?.hint).toBe('基础偏好')
     expect(list[0]?.keywords).toContain('general')
 
     // run：切到那一页（面板已经是开的，断言标题跟着换）
+    const aboutAction = list.find((item) => item.id === 'settings.about')
     await act(async () => {
-      list[1]?.run()
+      aboutAction?.run()
       await Promise.resolve()
     })
     expect(container.querySelector('.settings-main h2')?.textContent).toBe('关于')
+
+    // 虚拟页动作同样可跳转
+    const appearanceAction = list.find((item) => item.id === 'settings.appearance')
+    await act(async () => {
+      appearanceAction?.run()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.settings-main h2')?.textContent).toBe('外观')
 
 
   })
