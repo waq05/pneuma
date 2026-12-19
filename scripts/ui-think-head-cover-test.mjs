@@ -59,6 +59,25 @@ const headCovers = (source) => {
     && head.includes('var(--dsc-bg-raised)')
 }
 
+/** 去掉 `/* … *\/` 注释：注释里会提到 `position: absolute` 之类的字样，不剥掉会骗过下面的正则。 */
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '')
+
+/**
+ * `.think-block` 有没有建立定位上下文。
+ *
+ * 没有的话，行里那个 1px 的读屏标签（`.think-sr`，`position: absolute` 且不写 inset）
+ * 会一路往上找到滚动容器**外面**的 `.chat-wrap` 当定位祖先：它的坐标跟着 `scrollTop`
+ * 走、永远贴在视口底部，又被算进 `.chat` 的可滚动溢出，于是
+ * `.chat-inner.scrollHeight = 视口底 − .chat-inner.top`（2026-12-08 两次实测分别是
+ * 4230 与 8929，与这个式子逐像素吻合）。滚动高度被它抬住之后浏览器夹不回内容底部，
+ * 屏幕上就是「思考过程中整屏空白」，要等直播结束、标签被移除才松开。
+ */
+const blockIsPositioned = (source) => {
+  const block = ruleOf(stripComments(source), '.think-block')
+  if (block === null) return false
+  return /(^|[;{\s])position:\s*(relative|absolute|sticky|fixed)/.test(block)
+}
+
 console.log('\n[1] 展开态行头：吸顶且不透明')
 {
   const head = ruleOf(css, '.think-block.open .think-head')
@@ -96,6 +115,22 @@ console.log('\n[4] 弄脏的副本必须判红（防止探针空转）')
     headCovers(wrap(head.replace('position: sticky', 'position: static'))) === false)
   check('去掉 z-index，headCovers 必须为假',
     headCovers(wrap(head.replace('z-index: 1', 'z-index: auto'))) === false)
+}
+
+console.log('\n[5] 读屏标签不许逃出滚动容器（2026-12-08「思考中整屏空白」）')
+{
+  check('`.think-block` 建立了定位上下文', blockIsPositioned(css))
+  const sr = ruleOf(stripComments(css), '.think-sr')
+  check('有 `.think-sr` 规则', sr !== null)
+  check('它是 1px 的绝对定位元素（读屏用，不占版面）',
+    sr?.includes('position: absolute') === true && sr?.includes('height: 1px') === true)
+  const shellFile = read('../' + resolveUiHalf('transcript') + '/rows/think-row.tsx')
+  check('它挂在 `.think-block` 里面（定位祖先才落得回这一行）',
+    /className=\{`think-block[\s\S]{0,600}?think-sr/.test(shellFile))
+  // 反向自证：把定位拿掉，判据必须为假——不然这条钉子会永远绿
+  const block = ruleOf(stripComments(css), '.think-block') ?? ''
+  check('去掉 position，blockIsPositioned 必须为假',
+    blockIsPositioned(`.think-block {${block.replace(/position:\s*(relative|absolute|sticky|fixed)\s*;/g, '')}}`) === false)
 }
 
 if (failures > 0) {

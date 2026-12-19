@@ -17830,3 +17830,41 @@ scripts/settings-sections-check.mjs` 全部通过（含三条新断言）；`nod
 **诚实边界**：终端 `/settings` 不受影响——TUI 不认 `parent`，「媒体显示」与「工作区」在终端里
 仍是独立页（与「终端环境」当年一样）。打包产物没重打，`desktop/shots/_verify-*-packaged.mjs`
 的断言虽已同步，但这一批只跑到了 dev 界面的实拍，没在 `desktop/dist` 的 exe 上复跑。
+
+## 2026-12-08：思考过程中整屏空白（`.think-sr` 定位逃逸，滚动高度被棘轮锁死）
+
+**报障**：长思考直播期间，消息区整屏空白（连自己刚发的那句也看不见），底部状态栏、
+输入框、侧栏都正常，回合还在跑；有时不操作会自己恢复。
+
+**真因**：思考行里那个 1px 的读屏标签 `.think-sr` 是 `position: absolute` 且**没写 inset**，
+走「静态位置」；而它从 `.think-block` 一路到 `.chat` 的祖先全是 `position: static`，最近的
+定位祖先是**滚动容器外面**的 `.chat-wrap`（`position: relative`）。于是这个 1px 元素的坐标
+跟着 `scrollTop` 走、永远贴在滚动视口底部；它又是 `.chat` 的后代，被算进可滚动溢出，读数严格
+满足 `inner.scrollHeight = 视口底 − inner.top`：
+
+- 第一次抓取：701 − (−3529) = 4230，实测 4230；
+- 第二次抓取：701 − (−8228) = 8929，实测 8929。
+
+滚动高度被它抬住之后，浏览器夹不回内容底部（一夹就塌、一塌又被顶回去），屏幕下方那几千像素
+全是空的，只能等直播结束、标签从 DOM 移除才松开——这就是「不操作一会儿自己好了」。
+
+**证据**（`desktop/shots/_watch-blank.mjs`，CDP 每 400ms 采样，抓坏之前 40 拍 + 坏的那一拍 +
+恢复后第一拍 + 整块 HTML）：抓到一拍之内 `scrollHeight` 737 → 8941、`scrollTop` 145 → 8349，
+而消息只多了一行（+24px）；`bottom` 最深的元素是 `think-sr`（1px），其 bottom 恒等于
+`scrollHeight`。
+
+**修法**：`.think-block { position: relative }`——定位祖先落回这一行内部（通常还在内层
+`overflow: auto` 的 `.step-body` 里、被裁剪），标签再也不会成为外层滚动高度的下界。
+`.think-block` 内部没有别的绝对定位后代；扫光的 `::after` 锚在自身 `position: relative` 的
+`.think-summary-text` 上，不受影响。
+
+**防回归**：`scripts/ui-think-head-cover-test.mjs` 加第 [5] 组钉子——`.think-block` 必须建立
+定位上下文、`.think-sr` 必须是 1px 绝对定位元素、它必须挂在 `.think-block` 里面；另带反向
+自证（把 `position` 删掉，判据必须为假），免得正则写松之后永远绿。
+
+**验证**：`node scripts/ui-think-head-cover-test.mjs` 五组全过；`pnpm run check:style`；
+UI 重建后由看门狗在真实会话里复核（未重打的安装包不含这条修法）。
+
+**诚实边界**：只定位到「滚动高度被这个元素锁死」，没有逐帧复现最初的 `scrollTop` 越界那一跳
+（两次抓取的第一拍都已经是坏掉的稳态）；若后续还有空白且看门狗抓到的 `deepest` 不是
+`think-sr`，说明还有第二个逃逸的绝对定位元素，按同一口径处理。
