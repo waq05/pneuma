@@ -160,7 +160,7 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
         },
       )
     } else if (config.channel === 'local') {
-      const local = deps.localAsrStatus?.() ?? { ready: false, problem: '还没有下载本地语音识别模型' }
+      const local = deps.localAsrStatus?.() ?? { ready: false, problem: '尚未下载本地语音识别模型' }
       fields.push({
         type: 'info',
         label: t('field.localAsr.label'),

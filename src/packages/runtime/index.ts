@@ -78,7 +78,7 @@ function missingLocalAsrStatus(): LocalAsrStatusView {
     modelDir: '',
     languages: [...LOCAL_ASR_LANGUAGES],
     downloadSources: [],
-    problem: '本地语音识别插件（local-asr）没开：去插件中心把它打开',
+    problem: '未启用，请到插件中心启用',
   }
 }
 
@@ -262,7 +262,7 @@ export const runtimePlugin: Plugin.Object = {
 
       async localAsrPrepare(input?: LocalAsrPrepareInput) {
         const local = ctx.get('localAsr')
-        if (local === undefined) throw new Error('本地语音识别插件（local-asr）没开：去插件中心把它打开')
+        if (local === undefined) throw new Error('本地语音识别插件未启用，请到插件中心启用')
         return local.prepare(input)
       },
 
@@ -275,13 +275,13 @@ export const runtimePlugin: Plugin.Object = {
       // 实时看屏操作：插件默认关着，缺席时说清楚并让界面能画「未启动」。
       async liveStart(input?: LiveStartInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.start(input)
       },
 
       async liveStop() {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.stop()
       },
 
@@ -298,7 +298,7 @@ export const runtimePlugin: Plugin.Object = {
             model: '',
             planner: 'none' as const,
             configured: false,
-            problem: '实时看屏插件（live-computer）没开：去插件中心把它打开',
+            problem: '实时看屏插件未启用，请到插件中心启用',
             allowlist: [],
             disabledActions: [],
             actionsExecuted: 0,
@@ -312,85 +312,85 @@ export const runtimePlugin: Plugin.Object = {
 
       async liveStep(input: LiveStepInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.step(input)
       },
 
       async liveConfirm(input: LiveConfirmInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.confirm(input)
       },
 
       async liveRealtimeStart(input?: LiveRealtimeStartInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.realtimeStart(input)
       },
 
       async liveRealtimeAudio(input: LiveRealtimeAudioInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         await live.realtimeAudio(input)
       },
 
       async liveRealtimeImage(input: LiveRealtimeImageInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         await live.realtimeImage(input)
       },
 
       async liveRealtimeText(input: LiveRealtimeTextInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         await live.realtimeText(input)
       },
 
       async liveSetContext(input: LiveContextInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.setContext(input)
       },
 
       async liveSetPlannerHold(input: LivePlannerHoldInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.setPlannerHold(input)
       },
 
       async liveSetPreference(input: LivePreferenceInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.setPreference(input)
       },
 
       async liveRealtimeStop() {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.realtimeStop()
       },
 
       async liveWakeStart() {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.wakeStart()
       },
 
       async liveWakeAudio(input: LiveRealtimeAudioInput) {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         await live.wakeAudio(input)
       },
 
       async liveWakeCommit() {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         await live.wakeCommit()
       },
 
       async liveWakeStop() {
         const live = ctx.get('liveComputer')
-        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
         return live.wakeStop()
       },
 

@@ -86,7 +86,7 @@ export const voicePlugin: Plugin.Object = {
       if (apiKey === '') {
         throw voiceFailure(
           'unconfigured',
-          '还没有 DeepSeek 的 API key：请在 config.yaml 的 deepseek 端点里配一个 DEEPSEEK_API_KEY',
+          '尚未配置 DeepSeek API key：请在 config.yaml 的 deepseek 端点中配置 DEEPSEEK_API_KEY。',
         )
       }
       return { baseUrl: DEEPSEEK_BASE_URL, apiKey }
@@ -103,7 +103,7 @@ export const voicePlugin: Plugin.Object = {
       const name = configProvider === '' ? core.defaultProvider : configProvider
       const provider = core.providers[name]
       if (provider === undefined) {
-        throw voiceFailure('unconfigured', `config.yaml 里没有端点 ${name === '' ? '（默认端点也没配）' : name}`)
+        throw voiceFailure('unconfigured', `config.yaml 中没有端点 ${name === '' ? '（默认端点也未配置）' : name}`)
       }
       if (provider.apiKey.trim() === '') {
         throw voiceFailure('unauthorized', `端点 ${name} 还没有配 API key`)
@@ -120,7 +120,7 @@ export const voicePlugin: Plugin.Object = {
       if (!volcengineAuthReady(settings)) {
         throw voiceFailure(
           'unconfigured',
-          '还没有火山实时语音识别的凭据：请在 设置 → 语音输入 里填 App ID 与 Access Token（或 API Key）',
+          '尚未配置火山实时语音识别凭据：请在「设置 → 语音输入」中填写 App ID 与 Access Token（或 API Key）。',
         )
       }
       return {
@@ -172,7 +172,7 @@ export const voicePlugin: Plugin.Object = {
       async transcribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView> {
         const settings = resolveVoiceConfig(config)
         if (settings.channel === 'volcengine') {
-          throw voiceFailure('unconfigured', '当前选中的是实时识别通道，请用实时语音输入')
+          throw voiceFailure('unconfigured', '当前选中的是实时识别通道，请使用实时语音输入。')
         }
 
         // 音频引用 → 附件仓库里的字节。认不出引用形状就是调用方传错了，明确说。
@@ -196,12 +196,12 @@ export const voicePlugin: Plugin.Object = {
           if (settings.channel === 'local') {
             const local = ctx.get('localAsr')
             if (local === undefined) {
-              throw new VoiceEngineError('unconfigured', '本地语音识别插件（local-asr）没开：去插件中心把它打开')
+              throw new VoiceEngineError('unconfigured', '本地语音识别插件未启用，请到插件中心启用')
             }
             if (!local.ready()) {
               throw new VoiceEngineError(
                 'unconfigured',
-                '本地离线语音识别模型还没准备好：请先到 设置 → 语音输入 → 本地语音识别 下载模型',
+                '本地离线语音识别模型未就绪：请到「设置 → 语音输入 → 本地语音识别」下载模型',
               )
             }
             const language =
@@ -290,7 +290,7 @@ export const voicePlugin: Plugin.Object = {
       async startRealtime(input: VoiceStartInput): Promise<void> {
         const settings = resolveVoiceConfig(config)
         if (settings.channel !== 'volcengine') {
-          throw voiceFailure('unconfigured', '当前通道不是实时语音识别：请在 设置 → 语音输入 里选「火山引擎实时识别」')
+          throw voiceFailure('unconfigured', '当前通道不支持实时语音识别：请在「设置 → 语音输入」中选择「火山引擎实时识别」。')
         }
         const auth = resolveVolcengineAuth(settings)
         const previous = streams.get(input.requestId)
@@ -406,7 +406,7 @@ export const voicePlugin: Plugin.Object = {
             },
             localAsrStatus: () => {
               const local = ctx.get('localAsr')
-              if (local === undefined) return { ready: false, problem: '本地语音识别插件（local-asr）没开' }
+              if (local === undefined) return { ready: false, problem: '本地语音识别插件未启用' }
               const status = local.status()
               return {
                 ready: status.ready,

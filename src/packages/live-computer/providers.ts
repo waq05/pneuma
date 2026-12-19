@@ -71,7 +71,7 @@ export function providerCredential(config: LiveComputerConfig): { value: string;
   if (value.trim() === '') {
     return {
       value: '',
-      problem: `还没有 ${QWEN_CREDENTIAL} 凭据：在环境变量或 ~/.dsc/credentials.yaml 里配一份阿里云百炼 API Key`,
+      problem: `未配置 ${QWEN_CREDENTIAL}：请在环境变量或 ~/.dsc/credentials.yaml 中配置阿里云百炼 API Key。`,
     }
   }
   return { value }

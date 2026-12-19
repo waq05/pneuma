@@ -208,8 +208,8 @@ export class LocalAsrManager {
           step: 'check',
           problem:
             this.config.customModelDirectory || this.config.customVadModelPath
-              ? '配置的自定义模型文件不完整或不存在'
-              : '还没有下载本地语音识别模型',
+              ? '自定义模型文件缺失或不完整'
+              : '尚未下载本地语音识别模型',
         })
       }
     }).finally(() => {
@@ -382,7 +382,7 @@ export class LocalAsrManager {
   transcribe(input: LocalAsrTranscribeRequest, signal?: AbortSignal): Promise<LocalAsrTranscript> {
     if (this.runtime === null || this.disposed) {
       return Promise.reject(
-        new LocalAsrError('unavailable', '本地离线语音识别模型还没准备好：请先到 设置 → 语音输入 → 本地语音识别 下载模型'),
+        new LocalAsrError('unavailable', '本地离线语音识别模型未就绪：请到「设置 → 语音输入 → 本地语音识别」下载模型'),
       )
     }
     const language: LocalAsrLanguage = input.language ?? 'auto'
@@ -511,7 +511,7 @@ export class LocalAsrManager {
   private async startWorker(signal: AbortSignal): Promise<WorkerHandle> {
     if (this.worker !== null && !this.worker.closed) return this.worker
     const runtime = this.runtime
-    if (runtime === null) throw new LocalAsrError('unavailable', '本地离线语音识别模型还没准备好')
+    if (runtime === null) throw new LocalAsrError('unavailable', '本地离线语音识别模型未就绪')
     this.setState({ phase: 'loading', step: 'load' })
     const token = randomBytes(32).toString('hex')
     const payload = JSON.stringify({

@@ -1,7 +1,7 @@
 {
   "section.title": "本地语音识别",
-  "section.subtitle": "选装离线语音模型（SenseVoiceSmall int8 + Silero VAD）：下载并校验后，语音输入与唤醒词都可以完全在本地识别，不联网、不消耗云端额度",
+  "section.subtitle": "可选安装离线模型（约 230 MB）；下载并校验后，语音输入与唤醒词可完全离线识别，不联网、不消耗云端额度。",
   "save.badPath": "请填写绝对路径（例如 D:\\models\\sensevoice-onnx）；留空恢复默认路径。",
-  "save.busy": "模型正在准备中，请先取消下载或等待完成后再修改路径。",
+  "save.busy": "模型正在准备中，请先取消或等待完成后再修改路径。",
   "save.unknownKey": "未知的设置项：{key}。"
 }

@@ -1038,7 +1038,7 @@ describe('路径字段：选择文件 / 选择目录走原生资源管理器对�
       storeRoutes({ profileDir: '' }).routes,
     )
     await act(async () => {
-      fireEvent.click(buttonOf(second.container, '选择目录') as HTMLButtonElement)
+      fireEvent.click(buttonOf(second.container, '选择文件夹') as HTMLButtonElement)
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -1052,10 +1052,10 @@ describe('路径字段：选择文件 / 选择目录走原生资源管理器对�
       { type: 'text', key: 'profileDir', label: 'profile 目录', pick: 'directory' },
     ])
     await act(async () => {
-      fireEvent.click(buttonOf(container, '选择目录') as HTMLButtonElement)
+      fireEvent.click(buttonOf(container, '选择文件夹') as HTMLButtonElement)
       await Promise.resolve()
     })
-    expect(noteText(container)).toBe('仅桌面版支持选择文件或目录。')
+    expect(noteText(container)).toBe('仅桌面版支持选择文件或文件夹。')
     expect(callsOf(calls, 'setSettingValue')).toEqual([])
   })
 })

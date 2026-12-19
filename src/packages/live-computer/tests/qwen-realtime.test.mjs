@@ -160,7 +160,7 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.equal(section.save('wakeWordPhrase', '嘿 看屏幕'), undefined)
   assert.deepEqual(patches.at(-1), { wakeWordPhrase: '嘿 看屏幕' })
   assert.equal(section.save('wakeWordPhrase', '   '), '唤醒词不能为空。')
-  assert.equal(section.save('wakeWordPhrase', '  !!!  '), '唤醒词至少需要包含字母、数字或汉字（标点和空格不算）。')
+  assert.equal(section.save('wakeWordPhrase', '  !!!  '), '唤醒词至少包含一个字母、数字或汉字（标点与空格不计）。')
   assert.ok(section.save('wakeWordAsr', 'bogus'))
   assert.equal(section.save('wakeWordAsr', 'local'), undefined)
   assert.deepEqual(patches.at(-1), { wakeWordAsr: 'local' })
