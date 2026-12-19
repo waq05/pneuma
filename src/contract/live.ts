@@ -256,6 +256,14 @@ export interface LiveModelPlan {
   label?: string
   clearAnnotations?: boolean
   confirm?: { title: string; detail: string }
+  /** 模型给出的画面帧标识（epoch:revision / 帧号 / 时间戳）；用于新鲜度校验。 */
+  ingress?: string | number
+  /** `annotations.clear` 绑定的帧标识；过期时忽略清层。 */
+  clearIngress?: string | number
+  /** 请求开启/退出 Planner Hold。 */
+  hold?: boolean
+  /** 给用户的短提示（顶部横幅 + 日志）。 */
+  directive?: string
 }
 
 /**
@@ -338,10 +346,22 @@ export interface LiveRealtimeAudioInput {
   audio: string
 }
 
+/** 一帧的元数据（界面采集器维护，随图片帧发给宿主做新鲜度 / ingress 校验）。 */
+export interface LiveFrameMeta {
+  /** 采集流 / 分辨率 / 布局变化时 +1。 */
+  epoch: number
+  /** 每抓一帧 +1。 */
+  revision: number
+  /** 采集时刻（epoch 毫秒，与宿主 Date.now() 同源）。 */
+  capturedAt: number
+}
+
 /** 实时画面帧（base64 JPEG + 主屏物理矩形）。 */
 export interface LiveRealtimeImageInput {
   image: string
   screen: LiveScreenRect
+  /** 可选的帧元数据；省略时宿主按接收时刻建档。 */
+  frame?: LiveFrameMeta
 }
 
 /** 实时文字输入。 */
@@ -404,6 +424,10 @@ export interface LiveRealtimeEvent {
   level?: number
   /** Planner Hold 状态（planner-setting 事件）。 */
   hold?: boolean
+  /** 语音活动是否开始（voice-activity 事件：true=说话/朗读开始，false=结束）。 */
+  active?: boolean
+  /** 语音活动来源（voice-activity 事件：user / assistant）。 */
+  source?: 'user' | 'assistant'
   /** 时间戳（ms）。 */
   at: number
 }

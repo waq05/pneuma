@@ -54,6 +54,20 @@ export const ALLOWLIST_EXEMPT_TYPES: ReadonlySet<LiveActionType> = new Set<LiveA
   'hangup',
 ])
 
+/** 依赖当前画面的输入动作：画面帧超过新鲜度窗口时拒绝执行（控制/只读动作始终放行）。 */
+export const FRESHNESS_GUARDED_TYPES: ReadonlySet<LiveActionType> = new Set<LiveActionType>([
+  'click',
+  'double_click',
+  'right_click',
+  'middle_click',
+  'move',
+  'drag',
+  'scroll',
+  'type',
+  'key',
+  'hotkey',
+])
+
 /** 模型可请求的全部标注类型。 */
 export const ANNOTATION_TYPES: readonly LiveAnnotationType[] = ['box', 'rect', 'line', 'circle', 'arrow', 'text', 'label', 'ink']
 
@@ -83,6 +97,14 @@ export interface ParsedPlan {
   clearAnnotations?: boolean
   /** 显式请求用户确认（title / detail）；批准后才执行 actions。 */
   confirm?: { title: string; detail: string }
+  /** 模型提供的画面帧标识（epoch:revision / 帧号 / 时间戳毫秒）。 */
+  ingress?: string | number
+  /** `annotations.clear` 绑定的帧标识（过期则忽略清层）。 */
+  clearIngress?: string | number
+  /** 请求开启/退出 Planner Hold。 */
+  hold?: boolean
+  /** 给用户的短提示（顶部横幅 + 日志）。 */
+  directive?: string
 }
 
 /** 把数字收进 [min, max]；不是有限数给 undefined。 */
@@ -331,6 +353,38 @@ function parseAnnotation(raw: unknown, index: number, notes: string[]): LiveAnno
   return annotation
 }
 
+/** 解析帧标识 / ingress：非空字符串（≤120 字）或有限数字。 */
+function parseIngress(value: unknown): string | number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (text !== '') return text.slice(0, 120)
+  }
+  return undefined
+}
+
+/** 解析 Planner Hold 值（布尔、字符串或 `{ hold / change / mode }` 对象）。 */
+function parseHoldValue(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase()
+    if (text === 'hold' || text === 'pause' || text === 'paused' || text === 'on' || text === 'true') return true
+    if (text === 'resume' || text === 'release' || text === 'running' || text === 'off' || text === 'false') return false
+    return undefined
+  }
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>
+    for (const key of ['hold', 'plannerHold', 'planner_hold', 'paused']) {
+      if (typeof rec[key] === 'boolean') return rec[key] as boolean
+    }
+    for (const key of ['change', 'mode', 'state', 'action']) {
+      const nested = parseHoldValue(rec[key])
+      if (nested !== undefined) return nested
+    }
+  }
+  return undefined
+}
+
 /** 把工具调用实参净化成规划：超量的动作 / 标注截断，非法项丢弃并记 notes。 */
 export function parsePlanArgs(raw: unknown): ParsedPlan {
   const record = parseArguments(raw)
@@ -338,7 +392,55 @@ export function parsePlanArgs(raw: unknown): ParsedPlan {
   const sayRaw = typeof record['say'] === 'string' ? record['say'].trim().slice(0, MAX_SAY) : ''
   const notes: string[] = []
   const labelRaw = typeof record['label'] === 'string' ? record['label'].trim().slice(0, 200) : ''
-  const clearAnnotations = record['clearAnnotations'] === true || record['clear_annotations'] === true
+  const ingress = parseIngress(record['ingress'] ?? record['frameIngress'])
+  const rawClear = record['clearAnnotations'] ?? record['clear_annotations'] ?? record['annotationsClear']
+  let clearAnnotations = false
+  let clearIngress: string | number | undefined
+  if (rawClear === true || rawClear === 'clear' || rawClear === 'clear_overlay') {
+    clearAnnotations = true
+  } else if (rawClear !== null && typeof rawClear === 'object' && !Array.isArray(rawClear)) {
+    const clearRec = rawClear as Record<string, unknown>
+    if (clearRec['enabled'] !== false) {
+      clearAnnotations = true
+      clearIngress = parseIngress(clearRec['ingress'] ?? clearRec['frameIngress'])
+    }
+  }
+  clearIngress = parseIngress(record['clearIngress'] ?? record['clear_ingress']) ?? clearIngress
+  let hold: boolean | undefined
+  for (const key of ['hold', 'plannerHold', 'planner_hold']) {
+    const parsed = parseHoldValue(record[key])
+    if (parsed !== undefined) {
+      hold = parsed
+      break
+    }
+  }
+  const rawSetting = record['plannerSetting'] ?? record['planner_setting']
+  let nestedDirective = ''
+  if (rawSetting !== undefined) {
+    const parsedHold = parseHoldValue(rawSetting)
+    if (parsedHold !== undefined) hold = parsedHold
+    if (rawSetting !== null && typeof rawSetting === 'object' && !Array.isArray(rawSetting)) {
+      const settingRec = rawSetting as Record<string, unknown>
+      for (const candidate of [settingRec, settingRec['change'], settingRec['mode']]) {
+        if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          const rec = candidate as Record<string, unknown>
+          if (typeof rec['directive'] === 'string' && rec['directive'].trim() !== '') {
+            nestedDirective = rec['directive']
+            break
+          }
+        }
+      }
+    }
+  }
+  const directiveRaw =
+    typeof record['directive'] === 'string' && record['directive'].trim() !== ''
+      ? record['directive']
+      : nestedDirective !== ''
+        ? nestedDirective
+        : typeof record['hint'] === 'string'
+          ? record['hint']
+          : ''
+  const directive = directiveRaw.trim().slice(0, 200)
   const parseConfirmValue = (value: unknown): { title: string; detail: string } | null => {
     if (value === true) return { title: '需要你确认', detail: '' }
     if (typeof value === 'string' && value.trim() !== '') {
@@ -397,6 +499,10 @@ export function parsePlanArgs(raw: unknown): ParsedPlan {
     ...(labelRaw === '' ? {} : { label: labelRaw }),
     ...(clearAnnotations ? { clearAnnotations: true } : {}),
     ...(confirm === undefined ? {} : { confirm }),
+    ...(ingress === undefined ? {} : { ingress }),
+    ...(clearIngress === undefined ? {} : { clearIngress }),
+    ...(hold === undefined ? {} : { hold }),
+    ...(directive === '' ? {} : { directive }),
   }
 }
 

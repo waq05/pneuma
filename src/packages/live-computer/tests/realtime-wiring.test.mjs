@@ -440,6 +440,290 @@ test('显式确认、标签/清层事件与 Planner Hold 暂停动作', async ()
   await live.stop()
 })
 
+test('帧新鲜度与 ingress：过期画面的指针动作被拒，过期 annotations.clear 被忽略', async () => {
+  const { ctx, events, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    idleTimeoutSeconds: 0,
+    frameFreshnessMs: 1000,
+  })
+  const live = provided.liveComputer
+  await live.start()
+  await live.realtimeStart({ provider: 'qwen' })
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'ready')),
+    true,
+  )
+
+  // 过期帧：5 秒前抓的画面，模型据此点击应被新鲜度窗口拦下
+  await live.realtimeImage({
+    image: 'QUJD',
+    screen: { x: 0, y: 0, width: 1920, height: 1080 },
+    frame: { epoch: 1, revision: 1, capturedAt: Date.now() - 5000 },
+  })
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_stale_click',
+        type: 'function_call',
+        call_id: 'call_stale_click',
+        name: 'live_computer',
+        arguments: JSON.stringify({ say: '点一下', annotations: [], actions: [{ type: 'click', x: 10, y: 10 }] }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const staleOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  const stalePayload = JSON.parse(staleOutput.message.item.output)
+  assert.equal(stalePayload.ok, false)
+  assert.match(stalePayload.blocked.join('；'), /画面帧已过期/)
+  assert.equal(stalePayload.executed.length, 0)
+
+  // 绑定旧帧的 annotations.clear 应被忽略且不回 safety 之外的清层事件
+  const clearsBefore = events.filter(
+    (item) => item.name === 'dsc/live-event' && item.payload.type === 'annotations-clear',
+  ).length
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_stale_clear',
+        type: 'function_call',
+        call_id: 'call_stale_clear',
+        name: 'live_computer',
+        arguments: JSON.stringify({
+          say: '清理',
+          clearAnnotations: true,
+          ingress: '1:1',
+          annotations: [],
+          actions: [],
+        }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const staleClearOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  assert.match(JSON.parse(staleClearOutput.message.item.output).blocked.join('；'), /清空标注.*已过期/)
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  const clearsAfterStale = events.filter(
+    (item) => item.name === 'dsc/live-event' && item.payload.type === 'annotations-clear',
+  ).length
+  assert.equal(clearsAfterStale, clearsBefore, '过期 ingress 不应触发 annotations-clear')
+
+  // 新帧（epoch:revision = 1:2）在新鲜窗口内：清层生效
+  await live.realtimeImage({
+    image: 'QUJD',
+    screen: { x: 0, y: 0, width: 1920, height: 1080 },
+    frame: { epoch: 1, revision: 2, capturedAt: Date.now() },
+  })
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_fresh_clear',
+        type: 'function_call',
+        call_id: 'call_fresh_clear',
+        name: 'live_computer',
+        arguments: JSON.stringify({
+          say: '清理',
+          clearAnnotations: { ingress: '1:2' },
+          annotations: [],
+          actions: [],
+        }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'annotations-clear' &&
+          clearsBefore + 1 <=
+            events.filter((x) => x.name === 'dsc/live-event' && x.payload.type === 'annotations-clear').length,
+      ),
+    ),
+    true,
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const freshClearOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  assert.equal(JSON.parse(freshClearOutput.message.item.output).ok, true)
+  await live.realtimeStop()
+  await live.stop()
+})
+
+test('voice-activity 与模型 Planner Hold / Directive 事件源', async () => {
+  const { ctx, events, provided } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    idleTimeoutSeconds: 0,
+  })
+  const live = provided.liveComputer
+  await live.start()
+  await live.realtimeStart({ provider: 'qwen' })
+  assert.equal(
+    await waitFor(() => events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'ready')),
+    true,
+  )
+
+  socketRef.send(JSON.stringify({ type: 'input_audio_buffer.speech_started' }))
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'voice-activity' &&
+          item.payload.active === true &&
+          item.payload.source === 'user',
+      ),
+    ),
+    true,
+  )
+  socketRef.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped' }))
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'voice-activity' &&
+          item.payload.active === false &&
+          item.payload.source === 'user',
+      ),
+    ),
+    true,
+  )
+
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_hold_model',
+        type: 'function_call',
+        call_id: 'call_hold_model',
+        name: 'live_computer',
+        arguments: JSON.stringify({
+          say: '先暂停',
+          hold: true,
+          directive: '先别动，等我确认',
+          annotations: [],
+          actions: [{ type: 'wait', waitMs: 1 }],
+        }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'conversation.item.create' &&
+          item.message.item?.type === 'function_call_output',
+      ),
+    ),
+    true,
+  )
+  const holdOutput = received.find(
+    (item) =>
+      item.kind === 'message' &&
+      item.message.type === 'conversation.item.create' &&
+      item.message.item?.type === 'function_call_output',
+  )
+  const holdPayload = JSON.parse(holdOutput.message.item.output)
+  assert.equal(holdPayload.plannerHold, true)
+  assert.match(holdPayload.blocked.join('；'), /Planner Hold/)
+  assert.equal(live.status().plannerHold, true)
+  assert.ok(
+    events.some(
+      (item) =>
+        item.name === 'dsc/live-event' &&
+        item.payload.type === 'planner-setting' &&
+        item.payload.hold === true &&
+        item.payload.text === '先别动，等我确认',
+    ),
+  )
+
+  received.length = 0
+  socketRef.send(
+    JSON.stringify({
+      type: 'response.output_item.done',
+      item: {
+        id: 'item_resume_model',
+        type: 'function_call',
+        call_id: 'call_resume_model',
+        name: 'live_computer',
+        arguments: JSON.stringify({ say: '恢复', hold: false, directive: '继续', annotations: [], actions: [] }),
+      },
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'planner-setting' &&
+          item.payload.hold === false &&
+          item.payload.text === '继续',
+      ),
+    ),
+    true,
+  )
+  assert.equal(live.status().plannerHold, false)
+  await live.realtimeStop()
+  await live.stop()
+})
+
 test('清理假服务与临时目录', async () => {
   for (const client of wss.clients) client.terminate()
   await new Promise((resolve) => wss.close(resolve))

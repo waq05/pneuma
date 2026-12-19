@@ -176,6 +176,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
 .btn.on { color: #60a5fa; }
 .btn.stop { color: #f87171; }
 .btn:disabled { opacity: 0.4; cursor: default; }
+.btn:focus-visible, .footer button:focus-visible, #context-save:focus-visible, #confirm:focus-visible, #reject:focus-visible, #input:focus-visible, #context-input:focus-visible { outline: 2px solid rgba(96,165,250,0.9); outline-offset: 1px; }
 .btn svg { width: 16px; height: 16px; display: block; }
 .reply { padding: 0 12px 6px 28px; font-size: 12px; color: #d4d4d8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none; }
 #error { padding: 0 12px 6px 12px; font-size: 12px; color: #fca5a5; display: none; white-space: pre-wrap; }
@@ -210,27 +211,27 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
 .footer button { height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.16); background: transparent; color: #d4d4d8; font-size: 11px; cursor: pointer; }
 .footer button:hover { background: rgba(255,255,255,0.1); }
 </style></head><body>
-<div id="capsule">
+<div id="capsule" role="dialog" aria-label="Live screen capsule">
   <div class="top">
-    <span id="dot" class="dot gray"></span>
-    <span id="status" class="status"></span>
+    <span id="dot" class="dot gray" aria-hidden="true"></span>
+    <span id="status" class="status" role="status" aria-live="polite"></span>
     <div class="input-wrap">
-      <input id="input" type="text" maxlength="2000" autocomplete="off" spellcheck="false">
-      <span id="level"></span>
+      <input id="input" type="text" maxlength="2000" autocomplete="off" spellcheck="false" aria-label="Command input">
+      <span id="level" aria-hidden="true"></span>
     </div>
     <div class="btns">
-      <button id="mic" class="btn" type="button" title="Mute"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg></button>
-      <button id="observe" class="btn" type="button" title="Observe"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
-      <button id="stop" class="btn stop" type="button" title="Stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
-      <button id="expand" class="btn" type="button" title="Expand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></button>
+      <button id="mic" class="btn" type="button" title="Mute" aria-label="Mute"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg></button>
+      <button id="observe" class="btn" type="button" title="Observe" aria-label="Observe"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button id="stop" class="btn stop" type="button" title="Stop" aria-label="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
+      <button id="expand" class="btn" type="button" title="Expand" aria-label="Expand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
     </div>
   </div>
   <div id="reply" class="reply"></div>
-  <div id="error"></div>
+  <div id="error" role="alert"></div>
   <div class="panel">
     <div class="meta"><span id="model"></span><span class="spacer"></span><span id="auth-note"></span></div>
-    <div id="confirm-card" class="confirm">
-      <div id="confirm-reason" class="confirm-reason"><span id="confirm-reason-text"></span><span id="confirm-countdown" class="confirm-countdown"></span></div>
+    <div id="confirm-card" class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="confirm-reason-text">
+      <div id="confirm-reason" class="confirm-reason"><span id="confirm-reason-text"></span><span id="confirm-countdown" class="confirm-countdown" aria-live="polite"></span></div>
       <ul id="confirm-actions" class="confirm-actions"></ul>
       <div class="confirm-btns">
         <button id="confirm" type="button">Allow</button>
@@ -238,11 +239,11 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       </div>
     </div>
     <div class="context">
-      <textarea id="context-input" rows="2" maxlength="8000" spellcheck="false"></textarea>
+      <textarea id="context-input" rows="2" maxlength="8000" spellcheck="false" aria-label="Session context"></textarea>
       <button id="context-save" type="button">Save</button>
     </div>
     <div class="log-title" id="log-title">Activity</div>
-    <div id="log"></div>
+    <div id="log" role="log" aria-live="polite"></div>
     <div class="footer">
       <label><input id="overlay-toggle" type="checkbox"> <span id="overlay-label"></span></label>
       <label><input id="system-audio-toggle" type="checkbox"> <span id="system-audio-label"></span></label>
@@ -262,6 +263,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
   var lastInputValue = null;
   var countdownTimer = 0;
   var confirmExpiresAt = 0;
+  var lastEscapeAt = 0;
   function updateCountdown() {
     var node = el('confirm-countdown');
     if (!confirmExpiresAt) { text(node, ''); return; }
@@ -284,6 +286,9 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       plannerHold: 'Planner Hold',
       systemAudio: '系统音频',
       readback: '朗读',
+      inputLabel: '指令输入（回车发送，双击 Esc 急停）',
+      capsuleLabel: '实时看屏胶囊',
+      contextLabel: '会话上下文',
     },
     en: {
       placeholder: 'Say something or type a command…',
@@ -299,6 +304,9 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
       plannerHold: 'Planner Hold',
       systemAudio: 'System audio',
       readback: 'Read aloud',
+      inputLabel: 'Command input (Enter to send, double Esc to stop)',
+      capsuleLabel: 'Live screen capsule',
+      contextLabel: 'Session context',
     },
   };
   function el(id) { return document.getElementById(id); }
@@ -310,6 +318,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     var L = labels[lang];
     document.documentElement.lang = lang;
     var capsule = el('capsule');
+    capsule.setAttribute('aria-label', L.capsuleLabel);
     capsule.classList.toggle('expanded', !!next.expanded);
     el('dot').className = 'dot ' + (next.tone || 'gray');
     text(el('status'), next.statusText || '');
@@ -318,6 +327,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     reply.style.display = next.reply ? 'block' : 'none';
     var input = el('input');
     input.placeholder = next.inputPlaceholder || L.placeholder;
+    input.setAttribute('aria-label', L.inputLabel);
     input.disabled = !!next.inputDisabled;
     if (typeof next.inputValue === 'string' && next.inputValue !== lastInputValue) {
       lastInputValue = next.inputValue;
@@ -326,9 +336,14 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     el('mic').disabled = !next.micAvailable;
     el('mic').classList.toggle('on', !next.micMuted);
     el('mic').title = next.micMuted ? L.mute : L.unmute;
+    el('mic').setAttribute('aria-label', next.micMuted ? L.mute : L.unmute);
     el('observe').title = L.observe;
+    el('observe').setAttribute('aria-label', L.observe);
     el('stop').title = L.stop;
-    el('expand').title = next.expanded ? L.collapse : L.expand;
+    el('stop').setAttribute('aria-label', L.stop);
+    var expandLabel = next.expanded ? L.collapse : L.expand;
+    el('expand').title = expandLabel;
+    el('expand').setAttribute('aria-label', expandLabel);
     el('level').style.width = Math.max(0, Math.min(1, Number(next.micLevel) || 0)) * 100 + '%';
     var err = el('error');
     text(err, next.error || '');
@@ -362,11 +377,13 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     }
     var contextInput = el('context-input');
     contextInput.placeholder = L.contextPlaceholder;
+    contextInput.setAttribute('aria-label', L.contextLabel);
     if (document.activeElement !== contextInput && typeof next.context === 'string' && contextInput.value !== next.context) {
       contextInput.value = next.context;
     }
     text(el('context-save'), L.saveContext);
     text(el('log-title'), L.logTitle);
+    el('log').setAttribute('aria-label', L.logTitle);
     var log = el('log');
     log.innerHTML = '';
     var rows = Array.isArray(next.log) ? next.log.slice(-30) : [];
@@ -413,7 +430,18 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; f
     }
   });
   document.addEventListener('keydown', function (event) {
-    if (!state || !state.pendingConfirm) return;
+    var pending = !!(state && state.pendingConfirm);
+    if (event.key === 'Escape' && !pending) {
+      var now = Date.now();
+      if (now - lastEscapeAt <= 700) {
+        lastEscapeAt = 0;
+        send('stop');
+        return;
+      }
+      lastEscapeAt = now;
+      return;
+    }
+    if (!pending) return;
     var tag = (document.activeElement && document.activeElement.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (event.key === 'y' || event.key === 'Y') {

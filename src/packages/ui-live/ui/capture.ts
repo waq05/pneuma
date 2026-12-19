@@ -47,6 +47,8 @@ export interface GrabbedFrame {
   sourceHeight: number
   width: number
   height: number
+  /** 这一帧的元数据（宿主用来做新鲜度 / ingress 校验）。 */
+  frame: { epoch: number; revision: number; capturedAt: number }
 }
 
 /** 采集回调：统计节流更新；系统结束共享时通知 controller 收会话。 */
@@ -94,6 +96,9 @@ export class ScreenCapture {
   private encoderWidth = 0
   private encoderHeight = 0
   private snapshot: CaptureSnapshot = { ...EMPTY_STATS }
+  private epoch = 0
+  private revision = 0
+  private capturedAt = 0
 
   constructor(private readonly hooks: CaptureHooks = {}) {}
 
@@ -180,6 +185,9 @@ export class ScreenCapture {
     this.stream = streams[0]
     this.video = primaryVideo
     this.stopped = false
+    this.epoch += 1
+    this.revision = 0
+    this.capturedAt = Date.now()
     const audioTracks = streams.flatMap((stream) => stream.getAudioTracks())
     this.systemAudioStream = audioTracks.length > 0 ? new MediaStream(audioTracks) : null
 
@@ -345,7 +353,17 @@ export class ScreenCapture {
       canvas.toBlob((result) => resolve(result), 'image/jpeg', quality)
     })
     if (blob === null) throw new Error(t('capture.error.jpeg'))
-    return { blob, sourceWidth, sourceHeight, width, height }
+    const capturedAt = Date.now()
+    this.revision += 1
+    this.capturedAt = capturedAt
+    return {
+      blob,
+      sourceWidth,
+      sourceHeight,
+      width,
+      height,
+      frame: { epoch: Math.max(1, this.epoch), revision: this.revision, capturedAt },
+    }
   }
 
   /** 选一个能用的编码配置（优先 H.264 基线/主档，退 VP8）；都不可用记原因。 */
@@ -406,6 +424,7 @@ export class ScreenCapture {
     ) {
       this.snapshot.width = width
       this.snapshot.height = height
+      this.epoch += 1
     }
     this.hooks.onFrame?.(video, now)
     this.windowFrames += 1

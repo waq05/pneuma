@@ -502,7 +502,7 @@ class LiveController {
       const image = await blobToBase64(frame.blob)
       if (this.state.phase !== 'active' || this.state.mode !== 'realtime') return
       await this.call('liveRealtimeImage', [
-        { image, screen: captureScreenRect(display, this.captureMode) },
+        { image, screen: captureScreenRect(display, this.captureMode), frame: frame.frame },
       ])
       this.imageErrorLogged = false
       this.captureFailures = 0
@@ -719,9 +719,17 @@ class LiveController {
       }
       case 'planner-setting': {
         const hold = event.hold === true
+        const changed = hold !== this.state.plannerHold
+        const directive = (event.text ?? '').trim()
         this.update({ plannerHold: hold })
-        this.pushLog('system', hold ? t('log.plannerHold') : t('log.plannerResume'))
+        if (changed || directive === '') {
+          this.pushLog('system', hold ? t('log.plannerHold') : t('log.plannerResume'))
+        }
+        if (directive !== '') {
+          this.pushLog('system', t('log.directive', { text: directive }))
+        }
         if (hold) void this.showBanner(t('banner.hold'), 'warn', 0)
+        else if (directive !== '') void this.showBanner(t('banner.directive', { text: directive }), 'info', 5000)
         else void this.showBanner('', 'info', 0)
         break
       }
@@ -741,8 +749,18 @@ class LiveController {
         }
         break
       }
+      case 'voice-activity': {
+        const active = event.active === true
+        if (event.source === 'assistant') {
+          if (active && !this.state.speaking) this.update({ speaking: true })
+          else if (!active && this.state.speaking) this.update({ speaking: false })
+        } else if (event.source === 'user') {
+          if (active && !this.state.listening) this.update({ listening: true })
+          else if (!active && this.state.listening) this.update({ listening: false })
+        }
+        break
+      }
       case 'usage':
-      case 'voice-activity':
       default:
         break
     }

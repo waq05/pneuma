@@ -11,6 +11,7 @@ import {
   classifyAction,
   describeAction,
   disabledNameOf,
+  FRESHNESS_GUARDED_TYPES,
   foregroundAllowed,
   isActionDisabled,
   normalizeActionType,
@@ -165,6 +166,44 @@ test('parsePlanArgs：显式确认、顶部标签与清层字段', () => {
   assert.equal(boolConfirm.confirm?.title, '需要你确认')
 })
 
+test('parsePlanArgs：ingress / clearAnnotations 对象 / hold / directive 与新鲜度保护集合', () => {
+  const plan = parsePlanArgs({
+    say: '准备操作',
+    ingress: '2:5',
+    directive: '  先别乱点  ',
+    hold: true,
+    clearAnnotations: { ingress: '2:4' },
+    annotations: [],
+    actions: [{ type: 'click', x: 1, y: 2 }],
+  })
+  assert.equal(plan.ingress, '2:5')
+  assert.equal(plan.clearIngress, '2:4')
+  assert.equal(plan.clearAnnotations, true)
+  assert.equal(plan.hold, true)
+  assert.equal(plan.directive, '先别乱点')
+
+  const resumed = parsePlanArgs({
+    say: '继续',
+    planner_setting: { change: { hold: false, directive: '恢复' } },
+    annotations: [],
+    actions: [],
+  })
+  assert.equal(resumed.hold, false)
+  assert.equal(resumed.directive, '恢复')
+  const stringHold = parsePlanArgs({ hold: 'hold', actions: [] })
+  assert.equal(stringHold.hold, true)
+  const clearIngressOnly = parsePlanArgs({ clearAnnotations: true, clearIngress: 7, actions: [] })
+  assert.equal(clearIngressOnly.clearIngress, 7)
+  assert.equal(clearIngressOnly.clearAnnotations, true)
+
+  for (const type of ['click', 'move', 'drag', 'scroll', 'type', 'key', 'hotkey']) {
+    assert.equal(FRESHNESS_GUARDED_TYPES.has(type), true, `${type} 应受新鲜度保护`)
+  }
+  for (const type of ['wait', 'release', 'inspect', 'stop', 'hangup']) {
+    assert.equal(FRESHNESS_GUARDED_TYPES.has(type), false, `${type} 不应受新鲜度保护`)
+  }
+})
+
 test('describeAction 输出可读摘要', () => {
   assert.equal(describeAction({ type: 'click', x: 1, y: 2 }), 'click(1,2)')
   assert.equal(describeAction({ type: 'type', text: 'hello' }), 'type "hello"')
@@ -253,6 +292,7 @@ test('koffi 输入：中键、横向滚轮、按键组合、释放与 inspect / 
     queryFullProcessImageNameW: () => 0,
     closeHandle: () => 1,
     getSystemMetrics: (index) => (index === 76 || index === 77 ? 0 : index === 78 ? 1920 : 1080),
+    asyncKeyState: () => 0,
   }
   const api = createWinInput(bindings)
   const screen = { x: 0, y: 0, width: 1920, height: 1080 }
@@ -290,4 +330,39 @@ test('koffi 输入：中键、横向滚轮、按键组合、释放与 inspect / 
   const waiting = api.execute({ type: 'wait', waitMs: 10_000 }, screen, { actionDelayMs: 0, signal: controller.signal })
   setTimeout(() => controller.abort(), 20)
   await assert.rejects(() => waiting, /取消/)
+})
+
+test('koffi 物理键鼠监测：基线已按住的键忽略，释放后再按才算用户接管', () => {
+  const down = new Set()
+  const bindings = {
+    sendInput: () => 0,
+    vkKeyScanW: () => -1,
+    foregroundWindow: () => 0,
+    windowText: () => 0,
+    windowThreadProcessId: () => 0,
+    openProcess: () => 0,
+    queryFullProcessImageNameW: () => 0,
+    closeHandle: () => 1,
+    getSystemMetrics: (index) => (index === 76 || index === 77 ? 0 : index === 78 ? 1920 : 1080),
+    asyncKeyState: (vk) => (down.has(vk) ? -32768 : 0),
+  }
+  const api = createWinInput(bindings)
+  assert.equal(api.probePhysicalInput(), false, '未开始监测时恒为 false')
+  down.add(0x41)
+  api.beginPhysicalMonitor()
+  assert.equal(api.probePhysicalInput(), false, '基线里已经按住的键不算新输入')
+  down.clear()
+  assert.equal(api.probePhysicalInput(), false, '基线键释放后从基线移除')
+  assert.equal(api.probePhysicalInput(), false)
+  down.add(0x42)
+  assert.equal(api.probePhysicalInput(), true, '释放后再按的新键算用户接管')
+  api.endPhysicalMonitor()
+  assert.equal(api.probePhysicalInput(), false, '结束监测后不再报告')
+
+  // 鼠标键同样被监测：按下右键也算用户接管
+  down.clear()
+  api.beginPhysicalMonitor()
+  down.add(0x02)
+  assert.equal(api.probePhysicalInput(), true)
+  api.endPhysicalMonitor()
 })

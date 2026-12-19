@@ -43,6 +43,8 @@ export interface WinInputBindings {
   queryFullProcessImageNameW(handle: number, flags: number, buffer: Buffer, sizeBuffer: Buffer): number
   closeHandle(handle: number): number
   getSystemMetrics(index: number): number
+  /** `GetAsyncKeyState(vk)`：高字节表示当前是否按下。 */
+  asyncKeyState(vk: number): number
 }
 
 /** 可执行的原生输入面。 */
@@ -64,6 +66,12 @@ export interface WinInputApi {
   heldModifiers(): string[]
   /** 只读检查：前台窗口、屏幕矩形与虚拟桌面尺寸。 */
   inspect(screen: LiveScreenRect): { foreground: { process: string; title: string }; screen: LiveScreenRect; virtualScreen: LiveScreenRect }
+  /** 开始监测物理键鼠（记录当前按下的键作为基线，忽略模型自己注入的按键与拖拽中的鼠标键）。 */
+  beginPhysicalMonitor(): void
+  /** 结束物理键鼠监测。 */
+  endPhysicalMonitor(): void
+  /** 是否检测到用户新按下的物理键/鼠标键（基线期间已按住的键释放后再按也算）。 */
+  probePhysicalInput(): boolean
 }
 
 /** x64 / arm64 = 40 字节；ia32 = 28 字节。 */
@@ -283,6 +291,7 @@ export function bindWin32(koffi: KoffiLike): WinInputBindings {
   const openProcess = bind(kernel32, 'OpenProcess', 'uintptr_t', ['uint32', 'int', 'uint32'])
   const queryFullProcessImageNameW = bind(kernel32, 'QueryFullProcessImageNameW', 'int', ['uintptr_t', 'uint32', 'void *', 'void *'])
   const closeHandle = bind(kernel32, 'CloseHandle', 'int', ['uintptr_t'])
+  const getAsyncKeyState = bind(user32, 'GetAsyncKeyState', 'int16', ['int'])
   return {
     sendInput: (inputs, buffer, size) => Number(sendInputFn(inputs, buffer, size)),
     vkKeyScanW: (charCode) => Number(vkKeyScanW(charCode)),
@@ -294,6 +303,7 @@ export function bindWin32(koffi: KoffiLike): WinInputBindings {
       Number(queryFullProcessImageNameW(handle, flags, buffer, sizeBuffer)),
     closeHandle: (handle) => Number(closeHandle(handle)),
     getSystemMetrics: (index) => Number(getSystemMetrics(index)),
+    asyncKeyState: (vk) => Number(getAsyncKeyState(vk)),
   }
 }
 
@@ -379,6 +389,57 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
       if (name in MODIFIER_CODES) names.push(name)
     }
     return names
+  }
+
+  // 物理键鼠监测：模型执行动作时，用户碰键鼠就视为接管（宿主据此进入 Planner Hold）。
+  // 只认「高字节按下」；开始监测时已按住的键进基线，模型自己注入的键与拖拽中的鼠标键忽略。
+  let physicalMonitoring = false
+  const physicalBaseline = new Set<number>()
+  const buttonVk = (button: 'left' | 'right' | 'middle'): number =>
+    button === 'right' ? 0x02 : button === 'middle' ? 0x04 : 0x01
+  const currentDownKeys = (): Set<number> => {
+    const down = new Set<number>()
+    for (let vk = 1; vk <= 0xfe; vk += 1) {
+      try {
+        if ((bindings.asyncKeyState(vk) & 0x8000) !== 0) down.add(vk)
+      } catch {
+        // 探测单个键失败忽略
+      }
+    }
+    return down
+  }
+  const ownInjectedVk = (vk: number): boolean => {
+    if (vk === 0x01 || vk === 0x02 || vk === 0x04) {
+      for (const button of heldButtons) if (buttonVk(button) === vk) return true
+    }
+    for (const entry of heldKeys.values()) if (entry.vk === vk) return true
+    // 通用修饰键在 pressKeys / releaseHeld 中短暂使用，不作为外部输入
+    return false
+  }
+  const beginPhysicalMonitor = (): void => {
+    try {
+      physicalBaseline.clear()
+      for (const vk of currentDownKeys()) physicalBaseline.add(vk)
+      physicalMonitoring = true
+    } catch {
+      physicalMonitoring = false
+    }
+  }
+  const endPhysicalMonitor = (): void => {
+    physicalMonitoring = false
+    physicalBaseline.clear()
+  }
+  const probePhysicalInput = (): boolean => {
+    if (!physicalMonitoring) return false
+    const down = currentDownKeys()
+    for (const vk of [...physicalBaseline]) {
+      if (!down.has(vk)) physicalBaseline.delete(vk)
+    }
+    for (const vk of down) {
+      if (physicalBaseline.has(vk) || ownInjectedVk(vk)) continue
+      return true
+    }
+    return false
   }
 
   /** 按一串组合键（`ctrl+shift+esc`）发一次按下 / 抬起；失败时释放挂起键。 */
@@ -634,7 +695,18 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
     }
   }
 
-  return { execute, foreground, pressKeys, typeText, releaseHeld, heldModifiers, inspect }
+  return {
+    execute,
+    foreground,
+    pressKeys,
+    typeText,
+    releaseHeld,
+    heldModifiers,
+    inspect,
+    beginPhysicalMonitor,
+    endPhysicalMonitor,
+    probePhysicalInput,
+  }
 }
 
 /** 加载结果：失败时给一句可读原因（非 Windows / koffi 缺失）。 */

@@ -25,10 +25,17 @@
 >
 > - **M0 / F1–F2 形态**：侧栏开关 + 桌面胶囊 + 透明叠加层 + 全局急停已完成；胶囊展开面板新增会话上下文编辑（`liveSetContext`）、日志、清空标注、叠加层开关、设置入口。
 > - **M1 / F4–F6 实时链路**：Qwen-Omni-Realtime WebSocket（`qwen`）已接；PCM16 16k 上行 / 24k 播放、1fps JPEG（主屏或全部显示器合成）、文字输入、打断（`speech-started` 取消回复并清播放）、连接超时（15s）与断线收尾已实现。**按用户决定不做** Codex Skydive 原生链路（WebRTC/SkydiveEvents/Codex OAuth 登录），Skydive 的功能在 Qwen provider 上实现；不涉及 Codex 凭据/信令协议。
-> - **M2 / F7–F9 命令与安全**：动作全集 `click/double_click/right_click/middle_click/move/drag/scroll(axis)/type/key/hotkey/wait/release/inspect/stop/hangup` + 字段别名兼容（`computer.` 前缀、`text`/`sleep`/`x2,y2`/`modifiers`/`seconds`/`count`）已实现；挂起键鼠追踪与 `releaseHeld`、可中断等待（停止时 AbortSignal）、控制动作免白名单/不可禁用、确认超时可配（`confirmTimeoutSeconds`）、执行失败/停止/超时自动释放键鼠已实现；显式确认 `confirm:{title,detail}`/`{type:"confirm"}`、安全横幅 `safety`、Planner Hold 本地开关与动作暂停、胶囊确认倒计时、Y/N/Esc 快捷键已实现。
-> - **M3 / F10–F11 标注与多屏**：叠加层原语（box/rect/circle/line/arrow/text/label/ink）+ 顶部横幅 `banner`（待确认 / 标签 / 安全提示 / Planner Hold）+ 清空已实现；模型 `label` / `clearAnnotations` 字段已接入；Qwen 流式函数参数到达时通过 `annotations-preview` 提前预览已闭合标注与墨迹点列（最终仍以完整工具参数为准）；多屏采集合成（主屏优先轮转 `getDisplayMedia` + 离屏 canvas，最长边 2560）与虚拟桌面坐标映射（`captureScreenRect` / `toOverlayOps(capture:'all')`）已实现。**未做**：Skydive 原生 `annotations.clear { ingress }` 新鲜度语义（当前用 `clearAnnotations` / 空标注清层）。
-> - **M4 / F12–F15 体验与设置**：会话上下文（设置 + 胶囊编辑 + `liveSetContext`）、空闲超时（`idleTimeoutSeconds`）、麦克风开关/按设备名选择、系统音频 Windows loopback 混音（胶囊可运行中开关，不可用自动退回仅麦克风）、本地 TTS 回读（`speechSynthesis`，胶囊可开关，打断/`audio-clear` 取消）、采集帧率（`videoFps`）、采集连续 3 次失败自动停止、设置分区新增字段、胶囊状态补齐（听/说/操作/Planner Hold）均已实现。**未做**：Skydive 服务端 `planner_setting`/`voice_activity` 真实事件源（界面已能处理归一后的 `planner-setting`/`voice-activity`/`label-updated`/`safety`/`annotations-clear` 等事件，当前 Planner Hold 由本地开关触发）、唤醒词（设计列为可选非核心）。
-> - **M5 / F16 回退与验证**：DeepSeek 回退规划器保持可用；单测覆盖别名/新动作/显式确认/流式预览/koffi 假绑定/连接超时/上下文/stop 控制/空闲超时/偏好切换/多屏坐标换算；全量门禁见交付记录。**未做**：用户真实桌面上的 WGC 采集、系统音频 loopback 与多屏实拍验收（自动化环境 `E_ACCESSDENIED` 限制），需交互式桌面手工确认。
+> - **M2 / F7–F9 命令与安全**：动作全集 `click/double_click/right_click/middle_click/move/drag/scroll(axis)/type/key/hotkey/wait/release/inspect/stop/hangup` + 字段别名兼容（`computer.` 前缀、`text`/`sleep`/`x2,y2`/`modifiers`/`seconds`/`count`）已实现；挂起键鼠追踪与 `releaseHeld`、可中断等待（停止时 AbortSignal）、控制动作免白名单/不可禁用、确认超时可配（`confirmTimeoutSeconds`）、执行失败/停止/超时自动释放键鼠已实现；显式确认 `confirm:{title,detail}`/`{type:"confirm"}`、安全横幅 `safety`、Planner Hold 本地开关与模型 `hold`/`directive`、动作暂停、胶囊确认倒计时、Y/N/Esc 与双击 Esc 急停、物理键鼠打断（自动释放输入并进入 Planner Hold）已实现。
+> - **M3 / F10–F11 标注与多屏**：叠加层原语（box/rect/circle/line/arrow/text/label/ink）+ 顶部横幅 `banner`（待确认 / 标签 / 安全提示 / Planner Hold / Directive）+ 清空已实现；模型 `label` / `clearAnnotations` 字段已接入；Qwen 流式函数参数到达时通过 `annotations-preview` 提前预览已闭合标注与墨迹点列（最终仍以完整工具参数为准）；多屏采集合成（主屏优先轮转 `getDisplayMedia` + 离屏 canvas，最长边 2560）与虚拟桌面坐标映射（`captureScreenRect` / `toOverlayOps(capture:'all')`）已实现。`annotations.clear { ingress }` 已按本地帧标识（`epoch:revision` / 帧号 / 时间戳毫秒）与 `frameFreshnessMs` 实现新鲜度校验（过期忽略并记安全提示）；原生服务端时钟语义不做。
+> - **M4 / F12–F15 体验与设置**：会话上下文（设置 + 胶囊编辑 + `liveSetContext`）、空闲超时（`idleTimeoutSeconds`）、帧新鲜度窗口（`frameFreshnessMs`）、麦克风开关/按设备名选择、系统音频 Windows loopback 混音（胶囊可运行中开关，不可用自动退回仅麦克风）、本地 TTS 回读（`speechSynthesis`，胶囊可开关，打断/`audio-clear` 取消）、采集帧率（`videoFps`）、采集连续 3 次失败自动停止、设置分区新增字段、胶囊状态补齐（听/说/操作/Planner Hold）均已实现。Qwen 侧 `speech_started/stopped` 与助手音频起止已归一为 `voice-activity`（`active/source`）；模型工具参数 `hold` / `directive` 与 `planner_setting` 别名映射为 `planner-setting` 事件；原生服务端事件不做；唤醒词（设计列为可选非核心）未实现。
+> - **M5 / F16 回退与验证**：DeepSeek 回退规划器保持可用；单测覆盖别名/新动作/显式确认/流式预览/koffi 假绑定/连接超时/上下文/stop 控制/空闲超时/偏好切换/多屏坐标换算/帧新鲜度/ingress/voice-activity/模型 Planner Hold/物理键鼠监测；全量门禁见交付记录。**未做**：用户真实桌面上的 WGC 采集、系统音频 loopback 与多屏实拍验收（自动化环境 `E_ACCESSDENIED` 限制），需交互式桌面手工确认。
+>
+> **2026-12-19 第三轮实现进度（收尾）**：
+>
+> - **帧新鲜度与 ingress**：界面 `capture.ts` 维护 `epoch/revision/capturedAt` 并随 `liveRealtimeImage` 发送；宿主 `index.ts` 保存最近帧索引，指针/键盘动作（click/move/drag/scroll/type/key/hotkey）超过 `frameFreshnessMs`（默认 1500ms，可配 200–10000ms）或 `ingress` 无法匹配时拒绝，`release/inspect/stop/hangup` 始终放行；`annotations.clear` 支持 `{ingress}` 或顶层 `ingress` 校验。
+> - **事件源**：Qwen 适配器新增 `voice-activity`（用户说话/助手音频起止）；工具参数支持 `hold` / `plannerSetting` 与 `directive`，经 `planner-setting` 驱动胶囊状态、日志与横幅。
+> - **物理键鼠打断**：koffi 新增 `GetAsyncKeyState` 绑定与 `begin/end/probePhysicalInput` 基线监测；模型执行动作期间每 60ms 探测，检测到用户接管即中止当前动作、释放挂起输入并自动进入 Planner Hold；胶囊内双层 Esc 700ms 内触发急停。
+> - **M5 收尾**：胶囊补齐 `role=status`/`aria-live`、本地化 `aria-label`、键盘焦点样式；主窗口 `render-process-gone` 与 `app.will-quit` 兜底销毁叠加层/胶囊并注销急停快捷键。
 
 本文档是「把实时看屏（live-computer）改造成完整复刻 OpenAI Codex Skydive」的落地设计。
 读者是接手写代码的人（尤其是下一次坐在这儿的 AI 助手）。读之前先读
@@ -994,6 +1001,7 @@ wire 类型归一化后映射到内部命令联合类型；括号内为字段（
 | `readback` | `false` | bool | 本地 TTS 朗读回复/标签（M4） |
 | `idleTimeoutSeconds` | `120` | 0–3600（0=关） | 无活动自动断开 |
 | `confirmTimeoutSeconds` | `60` | 10–300 | 敏感确认超时 |
+| `frameFreshnessMs` | `1500` | 200–10000 | 画面帧新鲜度窗口；过期帧上的指针/键盘动作与 `annotations.clear` 被拒 |
 | `allowedApps` | `''` | 逗号分隔进程/标题 | 空=不限；沿用现有 |
 | `disabledActions` | `''` | 逗号分隔动作 | 沿用现有 |
 | `confirmSensitive` | `true` | bool | 敏感动作/显式敏感需确认 |

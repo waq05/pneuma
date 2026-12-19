@@ -80,7 +80,8 @@ export function systemPrompt(request: Pick<LivePlanRequest, 'allowlist' | 'disab
     '- key：key（单个键名，如 enter / tab / esc / f5）；hotkey：key（组合键如 ctrl+c / alt+tab），也支持 modifiers 数组。',
     '- wait：waitMs（等待毫秒）；release：释放挂起键鼠；inspect：只读查看前台窗口；stop / hangup：结束会话。',
     '- confirm：可选动作 {type:"confirm", title, detail} 或顶层字段 confirm:{title,detail}；先让用户确认再执行 actions。',
-    '- 顶层可选字段：label（顶部标签，3–5 秒）、clearAnnotations（先清空叠加层）。',
+    '- 顶层可选字段：label（顶部标签，3–5 秒）、clearAnnotations（先清空叠加层）、ingress（你依据的画面帧标识 epoch:revision / 帧号 / 时间戳，过期时宿主会拒绝动作与清层）、hold（true 暂停新动作 / false 恢复 Planner Hold）、directive（给用户的短提示，显示在顶部横幅）。',
+    '- clearAnnotations 也接受 {ingress} 对象：只有该帧仍新鲜时才清空叠加层。',
     '- 坐标动作的 x,y 一律是上述归一化坐标；一次计划最多 8 个动作，能一步做完就别拆成十步。',
     '',
     '## 行为规则',
@@ -108,7 +109,10 @@ export function liveToolDefinition(): Record<string, unknown> {
         properties: {
           say: { type: 'string', description: '对用户说的一句简短中文' },
           label: { type: 'string', description: '可选：叠加层顶部短标签（显示 3–5 秒）' },
-          clearAnnotations: { type: 'boolean', description: '可选：执行前先清空叠加层已有标注' },
+          clearAnnotations: { type: 'boolean', description: '可选：执行前先清空叠加层已有标注（可配合 ingress 校验新鲜度）' },
+          ingress: { type: 'string', description: '可选：画面帧标识（epoch:revision / 帧号 / 时间戳）；过期时宿主会拒绝指针/键盘动作与清层' },
+          hold: { type: 'boolean', description: '可选：请求开启/退出 Planner Hold（true 暂停新动作，false 恢复）' },
+          directive: { type: 'string', description: '可选：给用户的短提示，显示在顶部横幅与日志' },
           confirm: {
             type: 'object',
             description: '可选：显式请求用户确认（批准后才执行 actions）',
@@ -232,6 +236,10 @@ export function parsePlannerResponse(payload: unknown): LiveModelPlan {
       ...(parsed.label === undefined ? {} : { label: parsed.label }),
       ...(parsed.clearAnnotations === true ? { clearAnnotations: true } : {}),
       ...(parsed.confirm === undefined ? {} : { confirm: parsed.confirm }),
+      ...(parsed.ingress === undefined ? {} : { ingress: parsed.ingress }),
+      ...(parsed.clearIngress === undefined ? {} : { clearIngress: parsed.clearIngress }),
+      ...(parsed.hold === undefined ? {} : { hold: parsed.hold }),
+      ...(parsed.directive === undefined ? {} : { directive: parsed.directive }),
     }
   }
   const content = message['content']
@@ -246,6 +254,10 @@ export function parsePlannerResponse(payload: unknown): LiveModelPlan {
         ...(plan.label === undefined ? {} : { label: plan.label }),
         ...(plan.clearAnnotations === true ? { clearAnnotations: true } : {}),
         ...(plan.confirm === undefined ? {} : { confirm: plan.confirm }),
+        ...(plan.ingress === undefined ? {} : { ingress: plan.ingress }),
+        ...(plan.clearIngress === undefined ? {} : { clearIngress: plan.clearIngress }),
+        ...(plan.hold === undefined ? {} : { hold: plan.hold }),
+        ...(plan.directive === undefined ? {} : { directive: plan.directive }),
       }
     }
     return { say: content.trim().slice(0, 2000), annotations: [], actions: [] }

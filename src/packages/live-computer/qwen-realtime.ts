@@ -375,6 +375,7 @@ export class QwenRealtimeSession {
   private ready = false
   private audioSeen = false
   private responseActive = false
+  private assistantSpeaking = false
   private lastScreen: LiveScreenRect | null = null
   private readonly callArgs = new Map<string, { callId: string; name: string; args: string }>()
   private readonly handledCalls = new Set<string>()
@@ -501,7 +502,16 @@ export class QwenRealtimeSession {
     if (type === 'input_audio_buffer.speech_started') {
       // 用户开始说话：打断当前回复，清掉本地播放（界面侧也监听 speech-started）
       if (this.responseActive) this.sendRaw({ type: 'response.cancel' })
-      this.emit({ type: 'speech-started', at: Date.now() })
+      const now = Date.now()
+      this.setAssistantSpeaking(false, now)
+      this.emit({ type: 'speech-started', at: now })
+      this.emit({ type: 'voice-activity', active: true, source: 'user', at: now })
+      return
+    }
+    if (type === 'input_audio_buffer.speech_stopped') {
+      const now = Date.now()
+      this.emit({ type: 'speech-stopped', at: now })
+      this.emit({ type: 'voice-activity', active: false, source: 'user', at: now })
       return
     }
     if (type === 'response.output_item.added' || type === 'response.output_item.done') {
@@ -512,11 +522,24 @@ export class QwenRealtimeSession {
       this.onFunctionArgs(raw, type.endsWith('.done'))
       return
     }
+    if (type === 'response.audio.delta') {
+      this.setAssistantSpeaking(true)
+    } else if (type === 'response.audio.done') {
+      this.setAssistantSpeaking(false)
+    }
     if (type === 'response.done') {
       this.responseActive = false
+      this.setAssistantSpeaking(false)
     }
     const normalized = normalizeQwenEvent(raw)
     if (normalized !== null) this.emit(normalized)
+  }
+
+  /** 助手音频开/停的统一语音活动事件（只在状态变化时推送）。 */
+  private setAssistantSpeaking(active: boolean, at = Date.now()): void {
+    if (this.assistantSpeaking === active) return
+    this.assistantSpeaking = active
+    this.emit({ type: 'voice-activity', active, source: 'assistant', at })
   }
 
   private onOutputItem(raw: Record<string, unknown>, done: boolean): void {
@@ -667,6 +690,7 @@ export class QwenRealtimeSession {
     if (this.closed) return
     if (!this.responseActive) return
     this.responseActive = false
+    this.setAssistantSpeaking(false)
     this.sendRaw({ type: 'response.cancel' })
   }
 
@@ -724,6 +748,7 @@ export class QwenRealtimeSession {
     this.closed = true
     this.ready = false
     this.responseActive = false
+    this.assistantSpeaking = false
     this.callArgs.clear()
     this.previewJson = ''
     this.previewAt = 0

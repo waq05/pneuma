@@ -39,6 +39,7 @@ import type {
   LiveAnnotation,
   LiveConfirmInput,
   LiveContextInput,
+  LiveFrameMeta,
   LiveModelPlan,
   LivePendingConfirm,
   LivePlanRequest,
@@ -71,6 +72,7 @@ import { QwenRealtimeSession, type QwenToolCall } from './qwen-realtime.js'
 import {
   ALLOWLIST_EXEMPT_TYPES,
   CONTROL_ACTION_TYPES,
+  FRESHNESS_GUARDED_TYPES,
   classifyAction,
   describeAction,
   disabledNameOf,
@@ -99,6 +101,22 @@ interface LiveAuditRecord {
   approved?: boolean
 }
 
+/** 一帧画面的宿主侧记录（新鲜度 / ingress 校验用）。 */
+interface FrameRecord {
+  epoch: number
+  revision: number
+  capturedAt: number
+  receivedAt: number
+}
+
+/** 会话内的帧状态：最新帧 + 最近若干帧按 token / revision 的索引。 */
+interface FrameState {
+  latest: FrameRecord | null
+  byToken: Map<string, FrameRecord>
+  byRevision: Map<string, FrameRecord>
+  revisionSeq: number
+}
+
 /** 一个进行中的实时会话。 */
 interface LiveSession {
   id: string
@@ -117,6 +135,8 @@ interface LiveSession {
   plannerHold: boolean
   /** 停止/超时时打断进行中的等待或拖拽。 */
   abort: AbortController
+  /** 最近收到的画面帧（实时模式每次 liveRealtimeImage 更新）。 */
+  frames: FrameState
 }
 
 interface PendingState {
@@ -161,6 +181,7 @@ function buildRealtimeInstructions(config: LiveComputerConfig, extra: string): s
     '- key：单个键名；hotkey：组合键（如 ctrl+c / alt+tab）；wait：waitMs（毫秒，最长 30 秒，可被停止打断）。',
     '- release：释放挂起键鼠；inspect：只读查看前台窗口信息；stop / hangup：结束本次会话。',
     '- 可选顶层字段：label（顶部短标签，3–5 秒）、clearAnnotations（先清空叠加层）、confirm:{title,detail}（先让用户确认再执行 actions）。',
+    '- 可选顶层字段 ingress（你依据的画面帧标识 epoch:revision / 帧号 / 时间戳）、hold（true 暂停新动作 / false 恢复 Planner Hold）、directive（顶部短提示）；画面帧过期时指针/键盘动作与清层请求会被拒绝，release/inspect/stop/hangup 始终放行。',
     '- 一次工具调用最多 8 个动作；先看清画面再决定，不确定时只标注并说明。',
     '',
     '## 行为与安全',
@@ -276,6 +297,115 @@ export const liveComputerPlugin: Plugin.Object = {
     /** 记一次用户活动（语音/文字/工具/确认），供空闲超时判定。 */
     const touch = (current: LiveSession | null): void => {
       if (current !== null) current.lastActivityAt = Date.now()
+    }
+
+    /**
+     * 切换 Planner Hold（本地开关 / 模型请求 / 物理键鼠打断共用）：
+     * 写审计与日志；状态变化或有 directive 时广播 `planner-setting`。
+     */
+    const applyPlannerHold = (current: LiveSession, hold: boolean, source: string, directive?: string): void => {
+      const changed = current.plannerHold !== hold
+      current.plannerHold = hold
+      touch(current)
+      if (changed) {
+        audit({ kind: 'realtime', sessionId: current.id, detail: `planner-hold=${String(hold)} source=${source}` })
+        note(hold ? '实时看屏进入 Planner Hold：模型的新动作暂停执行' : '实时看屏已退出 Planner Hold')
+      }
+      const text = typeof directive === 'string' ? directive.trim().slice(0, 200) : ''
+      if (changed || text !== '') {
+        emitLive({ type: 'planner-setting', hold, ...(text === '' ? {} : { text }) })
+      }
+    }
+
+    /** 记一帧画面元数据（实时图片帧 / 回退一步）；供新鲜度与 ingress 查询。 */
+    const rememberFrame = (current: LiveSession | null, meta?: LiveFrameMeta): FrameRecord | null => {
+      if (current === null) return null
+      const now = Date.now()
+      const previous = current.frames.latest
+      const epoch =
+        typeof meta?.epoch === 'number' && Number.isFinite(meta.epoch)
+          ? Math.max(0, Math.trunc(meta.epoch))
+          : (previous?.epoch ?? 1)
+      const revision =
+        typeof meta?.revision === 'number' && Number.isFinite(meta.revision)
+          ? Math.max(0, Math.trunc(meta.revision))
+          : current.frames.revisionSeq + 1
+      current.frames.revisionSeq = Math.max(current.frames.revisionSeq, revision)
+      let capturedAt =
+        typeof meta?.capturedAt === 'number' && Number.isFinite(meta.capturedAt) ? meta.capturedAt : now
+      // 界面与宿主在同一台机器上：时钟偏差过大时按接收时刻兜底
+      if (Math.abs(now - capturedAt) > 60_000) capturedAt = now
+      const record: FrameRecord = { epoch, revision, capturedAt, receivedAt: now }
+      if (previous !== null && previous.epoch !== epoch) {
+        current.frames.byToken.clear()
+        current.frames.byRevision.clear()
+      }
+      current.frames.latest = record
+      current.frames.byToken.set(`${String(epoch)}:${String(revision)}`, record)
+      current.frames.byRevision.set(String(revision), record)
+      while (current.frames.byToken.size > 120) {
+        const oldest = current.frames.byToken.keys().next().value
+        if (oldest === undefined) break
+        current.frames.byToken.delete(oldest)
+      }
+      while (current.frames.byRevision.size > 120) {
+        const oldest = current.frames.byRevision.keys().next().value
+        if (oldest === undefined) break
+        current.frames.byRevision.delete(oldest)
+      }
+      return record
+    }
+
+    /**
+     * 画面新鲜度校验：`ingress` 支持 `epoch:revision`、帧号（revision）、时间戳毫秒或省略
+     * （按最新一帧）。超过 `windowMs` 或找不到对应帧时返回过期原因。
+     */
+    const resolveFreshness = (
+      current: LiveSession,
+      ingress: string | number | undefined,
+      now: number,
+      windowMs: number,
+    ): { ok: true; ageMs: number } | { ok: false; reason: string } => {
+      let record: FrameRecord | null = null
+      if (ingress === undefined) {
+        record = current.frames.latest
+        if (record === null) return { ok: false, reason: '还没有收到画面帧（screen 未知）' }
+      } else {
+        const text = String(ingress).trim()
+        const numeric = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN
+        if (Number.isFinite(numeric) && numeric > 1e12) {
+          record = { epoch: 0, revision: 0, capturedAt: numeric, receivedAt: numeric }
+        } else if (current.frames.byToken.has(text)) {
+          record = current.frames.byToken.get(text) ?? null
+        } else if (Number.isFinite(numeric)) {
+          record = current.frames.byRevision.get(String(Math.trunc(numeric))) ?? null
+        }
+        if (record === null) {
+          return { ok: false, reason: `画面帧 ingress=${text.slice(0, 60)} 已过期或无法识别` }
+        }
+      }
+      const ageMs = Math.max(0, now - record.capturedAt)
+      if (ageMs > windowMs) {
+        return { ok: false, reason: `画面帧已过期（${String(Math.round(ageMs))}ms > ${String(windowMs)}ms）` }
+      }
+      return { ok: true, ageMs }
+    }
+
+    /** `annotations.clear { ingress }`：未绑 ingress 直接允许；绑了则要求对应帧仍新鲜。 */
+    const checkClearFreshness = (
+      current: LiveSession,
+      clearAnnotations: boolean | undefined,
+      clearIngress: string | number | undefined,
+      ingress: string | number | undefined,
+      now: number,
+      windowMs: number,
+    ): { ok: true } | { ok: false; reason: string } => {
+      if (clearAnnotations !== true) return { ok: true }
+      const bound = clearIngress ?? ingress
+      if (bound === undefined) return { ok: true }
+      const fresh = resolveFreshness(current, bound, now, windowMs)
+      if (fresh.ok) return { ok: true }
+      return { ok: false, reason: `清空标注（annotations.clear）已过期：${fresh.reason}` }
     }
 
     /** 释放可能挂起的键鼠（停止、超时、插件停用时兜底）。 */
@@ -394,19 +524,28 @@ export const liveComputerPlugin: Plugin.Object = {
       actions: LiveAction[],
       screen: LiveScreenRect,
       current: LiveSession,
-    ): Promise<{ executed: LiveAction[]; blocked: string[]; inspect: string[]; stopRequested: boolean }> {
+    ): Promise<{
+      executed: LiveAction[]
+      blocked: string[]
+      inspect: string[]
+      stopRequested: boolean
+      pausedByUser: boolean
+    }> {
       const config = cfg()
       const executed: LiveAction[] = []
       const blocked: string[] = []
       const inspectLines: string[] = []
       let stopRequested = false
-      if (actions.length === 0) return { executed, blocked, inspect: inspectLines, stopRequested }
+      let pausedByUser = false
+      if (actions.length === 0) {
+        return { executed, blocked, inspect: inspectLines, stopRequested, pausedByUser }
+      }
       const controlOnly = actions.every((action) => action.type === 'stop' || action.type === 'hangup')
       const inputLoad = tryLoadWinInput()
       if (!controlOnly) {
         if (!inputLoad.ok) {
           blocked.push(`koffi 原生输入不可用：${inputLoad.problem}`)
-          return { executed, blocked, inspect: inspectLines, stopRequested }
+          return { executed, blocked, inspect: inspectLines, stopRequested, pausedByUser }
         }
         if (
           current.allowlist.length > 0 &&
@@ -422,7 +561,7 @@ export const liveComputerPlugin: Plugin.Object = {
             blocked.push(
               `当前前台窗口（${front.process || '未知进程'} / ${front.title || '无标题'}）不在应用白名单（${current.allowlist.join('、')}）里，已拦下全部动作`,
             )
-            return { executed, blocked, inspect: inspectLines, stopRequested }
+            return { executed, blocked, inspect: inspectLines, stopRequested, pausedByUser }
           }
         }
       }
@@ -449,10 +588,54 @@ export const liveComputerPlugin: Plugin.Object = {
           } else if (action.type === 'release') {
             inputLoad.api.releaseHeld()
           } else {
-            await inputLoad.api.execute(action, screen, {
-              actionDelayMs: config.actionDelayMs,
-              signal: current.abort.signal,
-            })
+            // 执行期间监测物理键鼠：用户一碰键盘/鼠标就中止当前动作、释放挂起输入并进入 Planner Hold。
+            const controller = new AbortController()
+            let userInterrupted = false
+            let executeError: unknown = null
+            const monitorTimer = setInterval(() => {
+              try {
+                if (inputLoad.api.probePhysicalInput()) {
+                  userInterrupted = true
+                  controller.abort()
+                }
+              } catch {
+                // 探测失败不影响执行
+              }
+            }, 60)
+            ;(monitorTimer as unknown as { unref?: () => void }).unref?.()
+            const onSessionAbort = (): void => {
+              controller.abort()
+            }
+            if (current.abort.signal.aborted) controller.abort()
+            else current.abort.signal.addEventListener('abort', onSessionAbort, { once: true })
+            try {
+              inputLoad.api.beginPhysicalMonitor()
+              await inputLoad.api.execute(action, screen, {
+                actionDelayMs: config.actionDelayMs,
+                signal: controller.signal,
+              })
+            } catch (error) {
+              executeError = error
+            } finally {
+              clearInterval(monitorTimer)
+              inputLoad.api.endPhysicalMonitor()
+              current.abort.signal.removeEventListener('abort', onSessionAbort)
+            }
+            if (userInterrupted && !current.abort.signal.aborted) {
+              pausedByUser = true
+              applyPlannerHold(current, true, 'physical-input')
+              releaseHeldInputs()
+              blocked.push('检测到用户键鼠操作，已暂停模型（Planner Hold）并释放挂起输入')
+              audit({
+                kind: 'action',
+                sessionId: current.id,
+                action: describeAction(action),
+                result: 'cancelled',
+                detail: 'physical-input-pause',
+              })
+              break
+            }
+            if (executeError !== null) throw executeError
           }
           executed.push(action)
           current.actionsExecuted += 1
@@ -475,7 +658,7 @@ export const liveComputerPlugin: Plugin.Object = {
           break
         }
       }
-      return { executed, blocked, inspect: inspectLines, stopRequested }
+      return { executed, blocked, inspect: inspectLines, stopRequested, pausedByUser }
     }
 
     /** 把模型计划里的动作过一遍禁用清单与风险分级。 */
@@ -536,6 +719,7 @@ export const liveComputerPlugin: Plugin.Object = {
         context: config.context,
         plannerHold: false,
         abort: new AbortController(),
+        frames: { latest: null, byToken: new Map(), byRevision: new Map(), revisionSeq: 0 },
       }
       const allowText = session.allowlist.length > 0 ? session.allowlist.join('、') : '不限应用'
       const disabledText = disabled.size > 0 ? `；禁用动作 ${[...disabled].join('、')}` : ''
@@ -593,6 +777,8 @@ export const liveComputerPlugin: Plugin.Object = {
         }
       }
 
+      // 回退模式的一步就是基于刚抓到的这一帧；记进帧状态供 ingress / 清层新鲜度校验。
+      rememberFrame(current)
       const planState = plannerState()
       const base = {
         provider: planState.provider,
@@ -637,6 +823,10 @@ export const liveComputerPlugin: Plugin.Object = {
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
             ...(parsed.clearAnnotations === true ? { clearAnnotations: true } : {}),
             ...(parsed.confirm === undefined ? {} : { confirm: parsed.confirm }),
+            ...(parsed.ingress === undefined ? {} : { ingress: parsed.ingress }),
+            ...(parsed.clearIngress === undefined ? {} : { clearIngress: parsed.clearIngress }),
+            ...(parsed.hold === undefined ? {} : { hold: parsed.hold }),
+            ...(parsed.directive === undefined ? {} : { directive: parsed.directive }),
           }
         } else {
           const resolution = resolvePlannerEndpoint(config)
@@ -660,9 +850,22 @@ export const liveComputerPlugin: Plugin.Object = {
         }
       }
       current.lastMessage = plan.say.slice(0, 1000)
+      if (plan.hold !== undefined || plan.directive !== undefined) {
+        applyPlannerHold(current, plan.hold ?? current.plannerHold, 'model', plan.directive)
+      }
       const plannedActions = observe ? [] : plan.actions
       const evaluation = evaluateActions(plannedActions, current)
       const blockedReasons = [...evaluation.blocked]
+      const clearCheck = checkClearFreshness(
+        current,
+        plan.clearAnnotations,
+        plan.clearIngress,
+        plan.ingress,
+        Date.now(),
+        config.frameFreshnessMs,
+      )
+      if (!clearCheck.ok) blockedReasons.push(clearCheck.reason)
+      const clearAllowed = plan.clearAnnotations === true && clearCheck.ok
       if (current.plannerHold && evaluation.allowed.length > 0) {
         blockedReasons.push('Planner Hold 开启中，动作未执行')
         evaluation.allowed = []
@@ -734,7 +937,7 @@ export const liveComputerPlugin: Plugin.Object = {
         )
       }
 
-      if (plan.clearAnnotations === true) emitLive({ type: 'annotations-clear' })
+      if (clearAllowed) emitLive({ type: 'annotations-clear' })
       if (plan.label !== undefined && plan.label !== '') emitLive({ type: 'label-updated', text: plan.label })
       if (blockedReasons.length > 0) {
         emitLive({ type: 'safety', message: blockedReasons.join('；').slice(0, 200) })
@@ -850,9 +1053,13 @@ export const liveComputerPlugin: Plugin.Object = {
     /** 处理实时模型发起的 live_computer function call：净化 → 安全 → 确认/执行 → 回填工具结果。 */
     async function handleRealtimeToolCall(call: QwenToolCall, current: LiveSession): Promise<void> {
       touch(current)
+      const now = Date.now()
       const config = cfg()
       const parsed = parsePlanArgs(call.arguments)
       const parsedScreen = call.screen !== null ? parseScreenRect(call.screen) : null
+      if (parsed.hold !== undefined || parsed.directive !== undefined) {
+        applyPlannerHold(current, parsed.hold ?? current.plannerHold, 'model', parsed.directive)
+      }
       const evaluation = evaluateActions(parsed.actions, current)
       const blockedReasons = [...evaluation.blocked]
       let allowed = evaluation.allowed
@@ -867,7 +1074,23 @@ export const liveComputerPlugin: Plugin.Object = {
           blockedReasons.push('还没有收到画面帧（screen 未知），动作未执行')
           allowed = allowed.filter((action) => ALLOWLIST_EXEMPT_TYPES.has(action.type))
         }
+      } else if (allowed.some((action) => FRESHNESS_GUARDED_TYPES.has(action.type))) {
+        const fresh = resolveFreshness(current, parsed.ingress, now, config.frameFreshnessMs)
+        if (!fresh.ok) {
+          blockedReasons.push(`${fresh.reason}，动作未执行`)
+          allowed = allowed.filter((action) => !FRESHNESS_GUARDED_TYPES.has(action.type))
+        }
       }
+      const clearCheck = checkClearFreshness(
+        current,
+        parsed.clearAnnotations,
+        parsed.clearIngress,
+        parsed.ingress,
+        now,
+        config.frameFreshnessMs,
+      )
+      if (!clearCheck.ok) blockedReasons.push(clearCheck.reason)
+      const clearAllowed = parsed.clearAnnotations === true && clearCheck.ok
       if (current.pending !== null) {
         realtimeSession?.sendToolOutput(call.callId, {
           ok: false,
@@ -900,7 +1123,7 @@ export const liveComputerPlugin: Plugin.Object = {
             annotations: parsed.annotations,
             blocked: blockedReasons,
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
-            ...(parsed.clearAnnotations === true ? { clearAnnotations: true } : {}),
+            ...(clearAllowed ? { clearAnnotations: true } : {}),
           },
         }
         const pendingConfirm: LivePendingConfirm = {
@@ -935,11 +1158,13 @@ export const liveComputerPlugin: Plugin.Object = {
       let executed: LiveAction[] = []
       let inspectLines: string[] = []
       let stopRequested = false
+      let pausedByUser = false
       if (allowed.length > 0) {
         const outcome = await executeActions(allowed, screen, current)
         executed = outcome.executed
         inspectLines = outcome.inspect
         stopRequested = outcome.stopRequested
+        pausedByUser = outcome.pausedByUser
         blockedReasons.push(...outcome.blocked)
       }
       const failed = executed.length === 0 && blockedReasons.length > 0
@@ -961,7 +1186,7 @@ export const liveComputerPlugin: Plugin.Object = {
           (inspectLines.length > 0 ? `；检查 ${inspectLines.join('；').slice(0, 200)}` : '') +
           (blockedReasons.length > 0 ? `；拦截 ${blockedReasons.join('；').slice(0, 300)}` : ''),
       )
-      if (parsed.clearAnnotations === true) emitLive({ type: 'annotations-clear' })
+      if (clearAllowed) emitLive({ type: 'annotations-clear' })
       if (parsed.say !== '' || parsed.annotations.length > 0) {
         emitLive({ type: 'annotations', annotations: parsed.annotations, text: parsed.say })
       }
@@ -978,6 +1203,10 @@ export const liveComputerPlugin: Plugin.Object = {
         blocked: blockedReasons,
         ...(inspectLines.length > 0 ? { observed: inspectLines } : {}),
         ...(stopRequested ? { stopping: true } : {}),
+        ...(pausedByUser ? { paused: true, plannerHold: current.plannerHold } : {}),
+        ...(parsed.hold !== undefined || parsed.directive !== undefined
+          ? { plannerHold: current.plannerHold }
+          : {}),
         ...(failed ? { error: blockedReasons.join('；') } : {}),
       }
       if (stopRequested) {
@@ -1033,6 +1262,7 @@ export const liveComputerPlugin: Plugin.Object = {
           if (
             event.type === 'ready' ||
             event.type === 'speech-started' ||
+            event.type === 'voice-activity' ||
             event.type === 'user-transcript' ||
             event.type === 'assistant-done' ||
             event.type === 'pending-confirm' ||
@@ -1075,6 +1305,11 @@ export const liveComputerPlugin: Plugin.Object = {
       const screen = parseScreenRect(input?.screen)
       if (screen === null) throw new Error('画面帧缺少合法的 screen 矩形')
       const image = typeof input?.image === 'string' ? input.image : ''
+      const frame =
+        input?.frame !== null && typeof input?.frame === 'object' && !Array.isArray(input.frame)
+          ? input.frame
+          : undefined
+      rememberFrame(session, frame)
       current.sendImage(image, screen)
     }
 

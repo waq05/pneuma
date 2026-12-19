@@ -178,6 +178,15 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         help: t('field.confirmTimeoutSeconds.help'),
       },
       {
+        type: 'number',
+        key: 'frameFreshnessMs',
+        label: t('field.frameFreshnessMs.label'),
+        min: 200,
+        max: 10000,
+        step: 100,
+        help: t('field.frameFreshnessMs.help'),
+      },
+      {
         type: 'text',
         key: 'provider',
         label: t('field.provider.label'),
@@ -270,6 +279,7 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
       readback: config.readback,
       idleTimeoutSeconds: config.idleTimeoutSeconds,
       confirmTimeoutSeconds: config.confirmTimeoutSeconds,
+      frameFreshnessMs: config.frameFreshnessMs,
       provider: config.provider,
       model: config.model,
       allowedApps: config.allowedApps,
@@ -352,6 +362,14 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
           return t('save.badConfirmTimeout')
         }
         saveConfig({ confirmTimeoutSeconds: seconds })
+        return
+      }
+      case 'frameFreshnessMs': {
+        const ms = Number(value)
+        if (!Number.isFinite(ms) || !Number.isInteger(ms) || ms < 200 || ms > 10_000) {
+          return t('save.badFrameFreshness')
+        }
+        saveConfig({ frameFreshnessMs: ms })
         return
       }
       case 'provider':

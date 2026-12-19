@@ -178,6 +178,8 @@ export interface LiveRealtimeEvent {
   usage?: unknown
   level?: number
   hold?: boolean
+  active?: boolean
+  source?: 'user' | 'assistant'
   at?: number
 }
 

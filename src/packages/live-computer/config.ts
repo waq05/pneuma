@@ -60,6 +60,8 @@ export interface LiveComputerConfig {
   idleTimeoutSeconds: number
   /** 敏感确认超时秒数（10–300）。 */
   confirmTimeoutSeconds: number
+  /** 画面新鲜度窗口（毫秒）：超过窗口的指针/键盘动作不执行。 */
+  frameFreshnessMs: number
   /** 应用白名单：逗号分隔的进程名或窗口标题片段；空 = 不限。 */
   allowedApps: string
   /** 禁用动作：逗号分隔（click / type / key / scroll / drag / move / wait）。 */
@@ -93,6 +95,7 @@ export const DEFAULTS: LiveComputerConfig = {
   readback: false,
   idleTimeoutSeconds: 120,
   confirmTimeoutSeconds: 60,
+  frameFreshnessMs: 1500,
   allowedApps: '',
   disabledActions: '',
   confirmSensitive: true,
@@ -126,6 +129,7 @@ export function resolveLiveConfig(passed: unknown): LiveComputerConfig {
     readback: bool(raw.readback, DEFAULTS.readback),
     idleTimeoutSeconds: clampInt(raw.idleTimeoutSeconds, 0, 3600, DEFAULTS.idleTimeoutSeconds),
     confirmTimeoutSeconds: clampInt(raw.confirmTimeoutSeconds, 10, 300, DEFAULTS.confirmTimeoutSeconds),
+    frameFreshnessMs: clampInt(raw.frameFreshnessMs, 200, 10_000, DEFAULTS.frameFreshnessMs),
     allowedApps: text(raw.allowedApps, DEFAULTS.allowedApps, 2000),
     disabledActions: text(raw.disabledActions, DEFAULTS.disabledActions, 500),
     confirmSensitive: bool(raw.confirmSensitive, DEFAULTS.confirmSensitive),

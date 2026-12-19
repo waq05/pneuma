@@ -1815,6 +1815,12 @@ function createWindow(): void {
     }
   })
 
+  // 渲染进程崩溃时不能把透明叠加层 / 胶囊 / 全局快捷键留在桌面上：一起收干净。
+  mainWindow.webContents.on('render-process-gone', () => {
+    disposeLiveOverlay()
+    disposeLiveCapsule()
+  })
+
   mainWindow.on('closed', () => {
     // 窗口没了，内嵌浏览器的原生视图跟着收掉：它们挂在窗口的 contentView 上，
     // 不显式销毁会一直吊到进程退出（每台都带一个渲染进程）。
@@ -1934,5 +1940,11 @@ if (!gotLock) {
 
   app.on('window-all-closed', () => {
     quitApp()
+  })
+
+  // 退出兜底：即使主窗口没有走 closed / 渲染进程先没了，也要销毁叠加层、胶囊并注销急停快捷键。
+  app.on('will-quit', () => {
+    disposeLiveOverlay()
+    disposeLiveCapsule()
   })
 }

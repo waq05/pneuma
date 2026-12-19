@@ -95,6 +95,7 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
     'readback',
     'idleTimeoutSeconds',
     'confirmTimeoutSeconds',
+    'frameFreshnessMs',
   ]) {
     assert.ok(fields.includes(key), `缺少设置字段 ${key}`)
   }
@@ -133,6 +134,9 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.ok(section.save('confirmTimeoutSeconds', 5))
   assert.equal(section.save('confirmTimeoutSeconds', 90), undefined)
   assert.deepEqual(patches.at(-1), { confirmTimeoutSeconds: 90 })
+  assert.ok(section.save('frameFreshnessMs', 100))
+  assert.equal(section.save('frameFreshnessMs', 2500), undefined)
+  assert.deepEqual(patches.at(-1), { frameFreshnessMs: 2500 })
   const values = section.values()
   assert.equal(values.realtimeProvider, 'auto')
   assert.equal(values.realtimeModel, DEFAULT_QWEN_MODEL)
@@ -140,12 +144,16 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.equal(values.videoFps, 15)
   assert.equal(values.idleTimeoutSeconds, 120)
   assert.equal(values.confirmTimeoutSeconds, 60)
+  assert.equal(values.frameFreshnessMs, 1500)
 })
 
 test('配置默认值与 provider 选择（可自由更换模型）', () => {
   const config = resolveLiveConfig({})
   assert.equal(config.realtimeProvider, DEFAULTS.realtimeProvider)
   assert.equal(config.realtimeModel, DEFAULT_QWEN_MODEL)
+  assert.equal(config.frameFreshnessMs, 1500)
+  assert.equal(resolveLiveConfig({ frameFreshnessMs: 50 }).frameFreshnessMs, 200)
+  assert.equal(resolveLiveConfig({ frameFreshnessMs: 99999 }).frameFreshnessMs, 10000)
   assert.equal(resolveRealtimeModel({ ...config, realtimeModel: '' }), DEFAULT_QWEN_MODEL)
   assert.equal(resolveRealtimeModel({ ...config, realtimeModel: 'qwen3.5-omni-flash-realtime' }), 'qwen3.5-omni-flash-realtime')
   assert.equal(normalizeRealtimeProvider('auto'), 'auto')
@@ -211,6 +219,10 @@ test('session.update：16k 输入 / 24k 输出 / server VAD / live_computer 工�
   assert.equal(session.tools[0].type, 'function')
   assert.equal(session.tools[0].name, 'live_computer')
   assert.equal(session.tools[0].parameters.type, 'object')
+  const props = session.tools[0].parameters.properties
+  for (const key of ['say', 'label', 'clearAnnotations', 'ingress', 'hold', 'directive', 'confirm', 'annotations', 'actions']) {
+    assert.ok(props[key], `工具参数缺少 ${key}`)
+  }
 })
 
 test('normalizeQwenEvent：服务端事件归一成统一内部事件', () => {
@@ -312,6 +324,47 @@ test('会话流程：session.created → session.update → session.updated → 
   assert.ok(events.some((event) => event.type === 'speech-started'))
   socket.close()
   assert.equal(events.at(-1).type, 'closed')
+})
+
+test('voice-activity：用户说话起止与助手音频起止都推送归一事件', () => {
+  const socket = fakeSocket()
+  const events = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: (event) => events.push(event),
+    onToolCall: () => {},
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  socket.message({ type: 'session.updated' })
+  events.length = 0
+
+  socket.message({ type: 'input_audio_buffer.speech_started' })
+  assert.deepEqual(
+    events.filter((event) => event.type === 'voice-activity'),
+    [{ type: 'voice-activity', active: true, source: 'user', at: events.find((event) => event.type === 'voice-activity').at }],
+  )
+  socket.message({ type: 'input_audio_buffer.speech_stopped' })
+  const afterUser = events.filter((event) => event.type === 'voice-activity')
+  assert.equal(afterUser.length, 2)
+  assert.equal(afterUser[1].active, false)
+  assert.equal(afterUser[1].source, 'user')
+  assert.ok(events.some((event) => event.type === 'speech-stopped'))
+
+  socket.message({ type: 'response.created', response: { id: 'r1' } })
+  socket.message({ type: 'response.audio.delta', delta: 'AAAA' })
+  socket.message({ type: 'response.audio.delta', delta: 'BBBB' })
+  socket.message({ type: 'response.audio.done' })
+  const assistantEvents = events.filter((event) => event.type === 'voice-activity' && event.source === 'assistant')
+  assert.deepEqual(
+    assistantEvents.map((event) => event.active),
+    [true, false],
+    '重复 audio.delta 不重复推送 active=true',
+  )
+  socket.close()
 })
 
 test('文字输入、工具调用聚合与 function_call_output 回填', () => {
