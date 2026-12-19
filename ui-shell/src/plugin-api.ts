@@ -260,6 +260,8 @@ export type AppearancePatch = {
   /** 代码字体列表；空串 = 用内置栈。 */
   codeFontFamily?: string
   density?: 'compact' | 'standard' | 'roomy'
+  /** 动效开关（与 `ui.motion` 同形）；改完即时落到 `data-motion` / `data-starfield`。 */
+  motion?: { animations: boolean; starfield: boolean }
 }
 
 const appearanceListeners = new Set<(patch: AppearancePatch) => void>()
@@ -434,6 +436,7 @@ export { defineStore } from '@dsc/ui-core'
 export type { ActionsDecl, BakedActions, PropsStoreOf, SeatInstance, SnapshotSelectorHook, StoreHandle } from '@dsc/ui-core'
 export type { ChannelStatus, HostHello } from '@dsc/ui-runtime'
 export type { SlotEntry, SlotKind, UiHostInfo, UiRuntimeApi, UiSlotApi, HostSnapshot }
+export type { MotionPrefsView } from '@dsc/ui-core'
 // 基元库整包转出（E2 拆包后原来是经 `./icons` 转发壳整包转出的，导出面与那时**逐名相同**）：
 // 插件 bundle 里 `import { IconPin } from '@dsc/ui'` 即可，不必各自内联一份 SVG。
 // E6 起插件也可以直接按包名 `@dsc/ui-primitives` 取（平台种子，同一份实例）。
@@ -461,6 +464,7 @@ export {
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '@dsc/ui-core'
+export { DEFAULT_MOTION_PREFS, normalizeMotionPrefs } from '@dsc/ui-core'
 /**
  * 模型能力枚举与中文标签（设置 → 模型页的思考档位 / 档位字段 / 输入模态三组勾选读它）：
  * 与宿主发请求时用的 `core/model-caps.ts` 是**同一份文件**（见 src/packages/ui-core/index.ts 的说明），

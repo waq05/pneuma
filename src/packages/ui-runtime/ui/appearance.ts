@@ -30,11 +30,13 @@
 // 少一条通往聚合面的类型依赖。原生桥与读色同理——它们在 `@dsc/ui-primitives`
 // （`native.ts` / `css.ts`）里实现，`@dsc/ui` 只转出；本包对 `@dsc/ui` 的边因此清零
 // （探针 [5b] 已把这条边改成硬禁止，见 ui-layout/index.ts 的说明）。
-import type { ThemeMode, UiDensity, UiFontSize, UiPrefsView } from '@dsc/ui-core'
+import type { MotionPrefsView, ThemeMode, UiDensity, UiFontSize, UiPrefsView } from '@dsc/ui-core'
 import {
+  DEFAULT_MOTION_PREFS,
   FONT_SIZE_PX_DEFAULT,
   fontScaleFromTextSizePx,
   normalizeFontList,
+  normalizeMotionPrefs,
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '@dsc/ui-core'
@@ -63,6 +65,8 @@ export interface Appearance {
   /** 代码字体列表（已归一）；空串 = 用内置栈。 */
   codeFontFamily: string
   density: UiDensity
+  /** 动效总开关与星光场开关；`applyAppearance` 写成 `data-motion` / `data-starfield`。 */
+  motion: MotionPrefsView
   collapseTiming: CollapseTiming
   foldedReplies: FoldedReplies
 }
@@ -80,6 +84,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   textFontFamily: '',
   codeFontFamily: '',
   density: 'standard',
+  motion: { ...DEFAULT_MOTION_PREFS },
   // 与 core/prefs.ts 同口径：时机默认跑完立刻收起，收起后默认保留全部回复。
   collapseTiming: 'completion',
   foldedReplies: 'final',
@@ -137,6 +142,7 @@ export function appearanceFromPrefs(prefs: Partial<UiPrefsView> | null | undefin
     textFontFamily: normalizeFontList(prefs?.textFontFamily),
     codeFontFamily: normalizeFontList(prefs?.codeFontFamily),
     density: normalizeDensity(prefs?.density),
+    motion: normalizeMotionPrefs(prefs?.motion),
     // 这两项只做取值收窄、不参与上色：带出去是为了不让它们在中途被丢掉。
     collapseTiming: normalizeCollapseTiming(prefs?.collapseTiming),
     foldedReplies: normalizeFoldedReplies(prefs?.foldedReplies),
@@ -170,6 +176,10 @@ export function applyAppearance(appearance: Appearance): void {
   // 免得样式表去猜系统偏好、和 JS 的判断各说一套。
   root.dataset.theme = mode
   root.dataset.density = appearance.density
+  // 动效开关落到根节点：CSS 用 :root[data-motion='reduced'] 关过渡，JS 特效读它；
+  // 系统 prefers-reduced-motion 由样式表和消费方再叠一层硬降级。
+  root.dataset.motion = appearance.motion.animations ? 'full' : 'reduced'
+  root.dataset.starfield = appearance.motion.starfield ? 'on' : 'off'
   // 倍率是派生值：界面里那批 `calc(Npx * var(--dsc-font-scale))` 都读它。
   root.style.setProperty('--dsc-font-scale', String(fontScaleFromTextSizePx(appearance.textSizePx)))
   // 两个字体变量：空串删掉（不能写空串，见文件头与 applyFontVariable 的说明）。

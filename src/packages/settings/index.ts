@@ -396,6 +396,11 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
           title: t('group.statusBar.title'),
           description: t('group.statusBar.description'),
         },
+        {
+          id: 'motion',
+          title: t('group.motion.title'),
+          description: t('group.motion.description'),
+        },
       ],
       fields(): SettingsField[] {
         return [
@@ -404,6 +409,21 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
             key: 'reasoningDefaultOpen',
             label: t('field.reasoningDefaultOpen.label'),
             help: t('field.reasoningDefaultOpen.help'),
+          },
+          // 动效总开关与星光场：与桌面端共用 ui.motion，TUI 在会话内即时生效。
+          {
+            type: 'switch',
+            key: 'motion.animations',
+            label: t('field.motion.animations.label'),
+            help: t('field.motion.animations.help'),
+            group: 'motion',
+          },
+          {
+            type: 'switch',
+            key: 'motion.starfield',
+            label: t('field.motion.starfield.label'),
+            help: t('field.motion.starfield.help'),
+            group: 'motion',
           },
           // 状态栏段开关用 statusBar.<段> 点号键：SettingsValues 本就是 Record，
           // 组只是展示层收拢（TUI 子页 / 桌面组头），保存链路与顶层字段零差别。
@@ -419,6 +439,8 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       values(): Values {
         return {
           reasoningDefaultOpen: prefs.ui.reasoningDefaultOpen,
+          'motion.animations': prefs.ui.motion.animations,
+          'motion.starfield': prefs.ui.motion.starfield,
           ...Object.fromEntries(
             STATUS_BAR_TOGGLE_META.map((meta) => [`statusBar.${meta.key}`, prefs.ui.statusBar[meta.key]]),
           ),
@@ -433,6 +455,13 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
           return {
             notice: value === true ? t('save.reasoningOpen') : t('save.reasoningClosed'),
           }
+        }
+        if (key === 'motion.animations' || key === 'motion.starfield') {
+          const field = key.slice('motion.'.length) as 'animations' | 'starfield'
+          savePrefs({
+            ui: { ...prefs.ui, motion: { ...prefs.ui.motion, [field]: value === true } },
+          })
+          return
         }
         if (key.startsWith('statusBar.')) {
           const segment = key.slice('statusBar.'.length)

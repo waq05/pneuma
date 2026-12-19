@@ -1358,6 +1358,7 @@ function AppearanceRows(): ReactNode {
       'textFontFamily',
       'codeFontFamily',
       'density',
+      'motion',
     ] as const
     const appearanceOnly = Object.fromEntries(
       Object.entries(patch).filter(([key]) => (appearanceKeys as readonly string[]).includes(key)),
@@ -1457,6 +1458,43 @@ function AppearanceRows(): ReactNode {
             ]}
             onPick={(next) => {
               change({ density: next })
+            }}
+          />
+        </div>
+      </div>
+      <div className="settings-group-title">{t('settings.ui.motionTitle')}</div>
+      <div className="setting-row">
+        <div className="setting-text">
+          <div className="setting-label">{t('settings.ui.motion.animations')}</div>
+          <div className="setting-help">{t('settings.ui.motion.animationsHelp')}</div>
+        </div>
+        <div className="setting-control">
+          <button
+            type="button"
+            className={`switch${appearance.motion.animations ? ' on' : ''}`}
+            role="switch"
+            aria-checked={appearance.motion.animations}
+            aria-label={t('settings.ui.motion.animations')}
+            onClick={() => {
+              change({ motion: { ...appearance.motion, animations: !appearance.motion.animations } })
+            }}
+          />
+        </div>
+      </div>
+      <div className="setting-row">
+        <div className="setting-text">
+          <div className="setting-label">{t('settings.ui.motion.starfield')}</div>
+          <div className="setting-help">{t('settings.ui.motion.starfieldHelp')}</div>
+        </div>
+        <div className="setting-control">
+          <button
+            type="button"
+            className={`switch${appearance.motion.starfield ? ' on' : ''}`}
+            role="switch"
+            aria-checked={appearance.motion.starfield}
+            aria-label={t('settings.ui.motion.starfield')}
+            onClick={() => {
+              change({ motion: { ...appearance.motion, starfield: !appearance.motion.starfield } })
             }}
           />
         </div>
@@ -1642,6 +1680,8 @@ interface Appearance {
   /** 代码字体列表（已归一；空串 = 用内置栈）。 */
   codeFontFamily: string
   density: 'compact' | 'standard' | 'roomy'
+  /** 动效总开关与星光场开关（与宿主 ui.motion 同形）。 */
+  motion: UiPrefsView['motion']
   /** 过程折叠程度（紧凑/标准/详细/完全展开）——消息流整轮折叠的能力表。 */
   processFold: 'compact' | 'standard' | 'detailed' | 'verbose'
   /** 折叠时机：跑完立刻收起，还是等下次发言、它不再是最后一轮时才收起。 */
@@ -1681,6 +1721,10 @@ function normalizePrefs(prefs: Partial<UiPrefsView> | null | undefined): Appeara
     textFontFamily: normalizeFontList(prefs?.textFontFamily),
     codeFontFamily: normalizeFontList(prefs?.codeFontFamily),
     density: prefs?.density === 'compact' || prefs?.density === 'roomy' ? prefs.density : 'standard',
+    motion: {
+      animations: prefs?.motion?.animations !== false,
+      starfield: prefs?.motion?.starfield !== false,
+    },
     processFold:
       prefs?.processFold === 'compact' || prefs?.processFold === 'detailed' || prefs?.processFold === 'verbose'
         ? prefs.processFold

@@ -11,10 +11,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
+  DEFAULT_MOTION_PREFS,
   DEFAULT_STATUS_BAR_PREFS,
   FONT_SIZE_PX_DEFAULT,
   fontScaleFromTextSizePx,
   normalizeFontList,
+  normalizeMotionPrefs,
   normalizeStatusBarPrefs,
   normalizeTextSizePx,
   textSizePxFromLegacy,
@@ -370,6 +372,8 @@ export function readPrefs(): DscPrefs {
       codeFontFamily: '',
       buttonScale: BUTTON_SCALE_DEFAULT,
       density: 'standard',
+      // 动效默认全开；系统减少动态效果时由桌面/CSS 强制降级，见 contract 的 MotionPrefsView。
+      motion: { ...DEFAULT_MOTION_PREFS },
       processFold: PROCESS_FOLD_DEFAULT,
       // 折叠时机与收起后显示的回复：出厂口径对齐参考实现（completion / all）。
       // 注意 all 是**有意**的默认值：折叠后屏幕上会多出阶段性回复，不要为了「保持现状」改成 final。
@@ -511,6 +515,8 @@ export function readPrefs(): DscPrefs {
       if (typeof ui.turnCompleteNotify === 'boolean') {
         prefs.ui.turnCompleteNotify = ui.turnCompleteNotify
       }
+      // 动效偏好：缺键/坏档回落默认（都开），读档只认布尔。
+      prefs.ui.motion = normalizeMotionPrefs(ui.motion)
       // 状态栏段显隐（0.6.62）：逐键白名单归一，缺键/坏键回落出厂默认。
       prefs.ui.statusBar = normalizeStatusBarPrefs(ui.statusBar)
       // 面板几何：桌面壳拖出来的宽度与侧栏收起。写方是世界限内的值（见 ui-shell 的

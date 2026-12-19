@@ -757,6 +757,8 @@ export const runtimePlugin: Plugin.Object = {
                       patch.density !== undefined ||
                       patch.buttonScale !== undefined
                     ? '已保存外观设置'
+                    : patch.motion !== undefined
+                      ? '已保存动效设置'
                     : patch.processFold !== undefined
                       ? patch.processFold === 'compact'
                         ? '过程折叠程度改为紧凑：整轮收起、阶段分组，思考行不显示摘要，组头不报实时详情'
