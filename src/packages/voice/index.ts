@@ -201,7 +201,7 @@ export const voicePlugin: Plugin.Object = {
             if (!local.ready()) {
               throw new VoiceEngineError(
                 'unconfigured',
-                '本地离线语音识别模型还没准备好：请先到 设置 → 本地语音识别 下载模型',
+                '本地离线语音识别模型还没准备好：请先到 设置 → 语音输入 → 本地语音识别 下载模型',
               )
             }
             const language =

@@ -1,5 +1,5 @@
 /**
- * 设置分区与插件装配：custom 分区占导航位，localAsr 服务提供状态 / 准备 / 取消 / 转写接口。
+ * 设置分区与插件装配：custom 分区声明 parent=voice 并进语音输入页，localAsr 服务提供状态 / 准备 / 取消 / 转写接口。
  *
  * @module @pneuma/local-asr/tests/settings.spec
  */
@@ -22,15 +22,37 @@ afterEach(() => {
 })
 
 describe('local-asr 设置分区', () => {
-  test('id / order / custom / 空字段', () => {
+  test('id / order / custom / 并进语音输入页 / 空字段', () => {
     const section = createLocalAsrSection()
     expect(section.id).toBe('local-asr')
     expect(section.order).toBe(16)
     expect(section.custom).toBe(true)
+    expect(section.parent).toBe('voice')
     expect(section.fields()).toEqual([])
     expect(section.values()).toEqual({})
     expect(section.title.length).toBeGreaterThan(0)
     expect(section.subtitle?.length ?? 0).toBeGreaterThan(0)
+  })
+
+  test('保存模型路径：绝对路径写盘、空串恢复默认、相对路径与准备中拒绝', async () => {
+    const patches: Array<Record<string, string | null>> = []
+    let preparing = false
+    const section = createLocalAsrSection({
+      isPreparing: () => preparing,
+      update: (patch) => {
+        patches.push(patch)
+      },
+    })
+    const tag = ['D:', 'models', 'sensevoice'].join('\\')
+    expect(await section.save?.('modelDirectory', tag)).toBeUndefined()
+    expect(patches).toEqual([{ modelDirectory: tag }])
+    expect(await section.save?.('vadModelPath', '')).toBeUndefined()
+    expect(patches[1]).toEqual({ vadModelPath: null })
+    expect(await section.save?.('modelDirectory', 'relative/path')).toContain('绝对路径')
+    expect(await section.save?.('other', 'x')).toContain('未知')
+    preparing = true
+    expect(await section.save?.('modelDirectory', tag)).toContain('准备中')
+    expect(patches).toHaveLength(2)
   })
 })
 

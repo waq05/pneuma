@@ -5,7 +5,7 @@
   "option.channel.deepseek": "DeepSeek official (recommended)",
   "option.channel.openai": "OpenAI-compatible endpoint",
   "option.channel.volcengine": "Volcengine realtime (live captions)",
-  "field.channel.help": "DeepSeek official bills by audio duration and needs no model choice; OpenAI-compatible fits other endpoints; Volcengine streams text into the composer while you speak; local offline runs SenseVoiceSmall on CPU with no network or cloud quota after downloading the model from Settings → Local speech recognition.",
+  "field.channel.help": "DeepSeek official bills by audio duration and needs no model choice; OpenAI-compatible fits other endpoints; Volcengine streams text into the composer while you speak; local offline runs SenseVoiceSmall on CPU with no network or cloud quota after downloading the model in Local speech recognition below.",
   "field.appId.label": "Volcengine App ID",
   "field.appId.placeholder": "APP ID from the console",
   "field.appId.help": "The legacy console's X-Api-App-Key; leave empty when using the newer console with only the API Key below.",
@@ -41,6 +41,6 @@
   "option.channel.local": "Local offline (SenseVoice, model download required)",
   "field.localAsr.label": "Local offline recognition status",
   "field.localAsr.ready": "Model is ready: record and transcribe fully offline without cloud quota.",
-  "field.localAsr.missing": "Model not ready ({problem}): download it in Settings → Local speech recognition first.",
+  "field.localAsr.missing": "Model not ready ({problem}): download the model in Local speech recognition below.",
   "field.localAsr.noProblem": "local speech model not downloaded yet"
 }

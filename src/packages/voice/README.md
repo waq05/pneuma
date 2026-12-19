@@ -7,7 +7,7 @@
 - **`deepseek`（缺省）**：`POST https://api.deepseek.com/v1/tools/asr`，multipart 单字段 `file`，回 `{ text, duration_ms }`。端点与密钥借 `config.yaml` 里 `deepseek` 端点那一份——**有聊天用的 key 就能听写，不需要为语音再配一遍**。按音频时长计费，单次 ≤ 120 秒 / 8 MiB，不重试（没有幂等键，重发就是重复扣费）。批量：说完再识别。
 - **`openai`**：任意 OpenAI 兼容端点的 `POST <baseUrl>/audio/transcriptions`（whisper-1、gpt-4o-transcribe、国内多数兼容网关）。需要显式写 `voice:` 段（端点 + 模型名）。批量：说完再识别。
 - **`volcengine`**：火山引擎大模型流式语音识别（`wss://openspeech.bytedance.com/api/v3/sauc/bigmodel`，WebSocket 二进制帧 + gzip JSON）。**实时**：说话时每个 100ms 的音频块直接送给服务端，服务端回全量文本快照（`result`），界面把它实时替换进输入框，停止后用最终文本收尾（照 ZCode 的 `composer-voice-input` 交互）。凭据填火山旧版控制台的 App ID + Access Token，或新版控制台的单个 API Key。
-- **`local`**：本地离线 SenseVoice（由 `@pneuma/local-asr` 插件的 `localAsr` 服务提供，基于 `sherpa-onnx-node` 的 CPU 子进程）。**批量**：说完再识别，不联网、不需要凭据、不消耗云端额度；模型（约 230 MiB）要在「设置 → 本地语音识别」里下载并校验，未就绪时 `surfaces.voice.configured` 为 false（界面不画麦克风钮），设置页的语音分区会显示状态并指引去下载。结果 `provider: 'local'`、`model: 'sensevoice-small-int8'`。
+- **`local`**：本地离线 SenseVoice（由 `@pneuma/local-asr` 插件的 `localAsr` 服务提供，基于 `sherpa-onnx-node` 的 CPU 子进程）。**批量**：说完再识别，不联网、不需要凭据、不消耗云端额度；模型（约 230 MiB）要在「设置 → 语音输入 → 本地语音识别」里下载并校验，未就绪时 `surfaces.voice.configured` 为 false（界面不画麦克风钮），设置页的语音分区会显示状态并指引去下载。结果 `provider: 'local'`、`model: 'sensevoice-small-int8'`。
 
 四条通道的失败分类是同一张表（`src/core/voice.ts` 的 `classifyHttpStatus`）：404 是「这个端点没有语音识别接口」而不是「重试一下」，402 是额度用完，400/413 是录音本身有问题。火山错误码（45000001 参数 / 45000002 空音频 / 45000151 格式 / 55000031 服务繁忙）在 `volcengine.ts` 里归到同一套 `VoiceErrorCode`。
 
@@ -64,8 +64,8 @@ voice:
 
 ### 本地离线通道
 
-1. 打开「设置 → 本地语音识别」，点「下载并安装模型」（默认从 hf-mirror.com 下载，失败回退 huggingface.co；校验大小与 SHA-256）。
-2. 在「设置 → 语音输入」里把识别通道选成「本地离线识别（SenseVoice，需先下载模型）」。
+1. 打开「设置 → 语音输入」，在本页末尾的「本地语音识别」点「下载并安装模型」（默认从 hf-mirror.com 下载，失败回退 huggingface.co；校验大小与 SHA-256）。
+2. 在同一页把识别通道选成「本地离线识别（SenseVoice，需先下载模型）」。
 3. 回到输入框，麦克风钮出现；录音、停止后由 local-asr 子进程识别并插入文字。
 
 模型缓存在 `~/.dsc/models/sensevoice-onnx/`（`model.int8.onnx` + `tokens.txt`）与 `~/.dsc/models/silero/silero_vad.onnx`；也可以离线部署：
@@ -106,7 +106,7 @@ voice:
 - 行 id `voice`，包名 `@pneuma/voice`，order 3789（3790 归 flywheel：合并 `feat/data-flywheel` 时两边都写了 3790，插件门禁当场报了「order 被 2 个包共用」）。
 - resolution 是 overridable，默认开：它不注册工具、不改仓库，没配好时也只回一句指路。
 - provide 一个 `voice`（`transcribe` / `startRealtime` / `sendRealtime` / `finishRealtime` / `cancel`）与一片快照面 `surfaces.voice`（`configured` / `maxSeconds` / `device` / `realtime`）。`configured` 的意思是**此刻能不能发请求**（deepseek 有 key、volcengine 有凭据、local 要 `localAsr.ready()`、openai 要端点能解析），不是「配置文件写过没」；`realtime: true` 只在 volcengine 通道为真。
-- 一个设置分区 `voice`（order 15，`inSettings: true`）：识别通道、麦克风、识别语言、单次上限；`openai` 通道多一栏转写模型，`volcengine` 通道多出那四栏凭据，`deepseek` 通道换成一行密钥状态，`local` 通道换成一行「本地离线识别状态」（就绪 / 模型未下载并指引去 设置 → 本地语音识别）。
+- 一个设置分区 `voice`（order 15，`inSettings: true`）：识别通道、麦克风、识别语言、单次上限；`openai` 通道多一栏转写模型，`volcengine` 通道多出那四栏凭据，`deepseek` 通道换成一行密钥状态，`local` 通道换成一行「本地离线识别状态」（就绪 / 模型未下载并指引去本页下方的本地语音识别）。
 - 宿主方法：批量 `voiceTranscribe` / `voiceCancel`，实时 `voiceStart` / `voiceAudio` / `voiceFinish`（都可经 `voiceCancel` 撤掉）；全部进 `core/host-methods.ts` 与 `core/ui-methods.ts`（含实参规格；`voiceAudio` 的 JSON 上限 16KB）。
 - 实时事件：voice 插件发 cordis 事件 `dsc/voice-event` → webserver 扇出为 SSE `event: voice` → `ui-runtime` 的 `HostChannel.onVoice` 交给输入区。与 `event: ask` 一样是瞬时事件，不进快照帧、不补帧。
 - 音频走宿主的裸字节口 `POST /api/attachments` 落盘（内容寻址），批量转写只收一个 `/api/attachments/<sha>` 引用；实时通道每块音频直接走 `voiceAudio`。

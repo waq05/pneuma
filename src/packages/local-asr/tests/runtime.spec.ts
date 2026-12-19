@@ -187,7 +187,7 @@ describe('orderModelSources', () => {
 })
 
 describe('自定义模型目录（离线部署）', () => {
-  function customConfig(root: string): LocalAsrConfig {
+  function customConfig(root: string, origin?: string): LocalAsrConfig {
     const config = resolveLocalAsrConfig({}, root)
     return {
       ...config,
@@ -195,6 +195,7 @@ describe('自定义模型目录（离线部署）', () => {
       customModelDirectory: true,
       vadModelPath: join(root, 'custom-vad', 'silero_vad.onnx'),
       customVadModelPath: true,
+      ...(origin === undefined ? {} : { downloadOrigins: [origin] }),
     }
   }
 
@@ -215,11 +216,19 @@ describe('自定义模型目录（离线部署）', () => {
     expect(progress.some((item) => item.phase === 'verifying')).toBe(true)
   })
 
-  test('自定义模型目录缺文件：inspect 返回 undefined，prepare 给出可读错误', async () => {
+  test('自定义模型目录缺文件：inspect 返回 undefined，prepare 会尝试下载到该路径', async () => {
     const root = makeTemp()
-    const config = customConfig(root)
-    const paths = resolveRuntimePaths(config)
-    expect(await inspectRuntime(config, paths, new AbortController().signal)).toBeUndefined()
-    await expect(prepareRuntime(config, paths, new AbortController().signal)).rejects.toThrow(/自定义模型目录缺少/)
+    await withServer(
+      () => ({ status: 404, body: Buffer.from('missing') }),
+      async (origin) => {
+        const config = customConfig(root, origin)
+        const paths = resolveRuntimePaths(config)
+        expect(await inspectRuntime(config, paths, new AbortController().signal)).toBeUndefined()
+        const error = await prepareRuntime(config, paths, new AbortController().signal).catch((caught: unknown) => caught)
+        expect(error).toBeInstanceOf(LocalAsrDownloadError)
+        expect((error as LocalAsrDownloadError).download).toMatchObject({ reason: 'http', status: 404 })
+        expect((error as LocalAsrDownloadError).message).toContain('HTTP 404')
+      },
+    )
   })
 })

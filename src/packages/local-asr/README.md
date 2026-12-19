@@ -6,7 +6,7 @@
 
 - 提供共享服务 `localAsr`（`status` / `prepare` / `cancel` / `ready` / `transcribe` / `dispose`）。
 - 激活时只检查 `~/.dsc/models/` 的缓存（不下载、不加载原生模型）；模型缺失时状态是 `unprepared`。
-- 设置 → 本地语音识别（分区 `local-asr`，`custom: true`，order 16）：显示模型状态、下载进度、磁盘位置，提供「下载并安装 / 取消 / 重新检查」；界面由 `ui-settings` 的 `LocalAsrPanel` 手画，数据走宿主方法 `localAsrStatus` / `localAsrPrepare` / `localAsrCancel`。
+- 设置 → 语音输入 → 本地语音识别（分区 `local-asr`，`custom: true`，order 16，声明 `parent: 'voice'` 并进语音输入页末尾，不单占左导航）：显示模型状态、下载进度，提供「下载并安装 / 取消 / 刷新状态」；模型缓存目录与 VAD 文件路径可直接编辑保存（留空恢复默认，保存后管理器和子进程按新路径重新检查）；界面由 `ui-settings` 的 `LocalAsrPanel` 手画，数据走宿主方法 `localAsrStatus` / `localAsrPrepare` / `localAsrCancel` 与 `setSettingValue`。
 - 首次转写时在独立子进程里加载 `sherpa-onnx-node` 的 `OfflineRecognizer` 与 Silero `Vad`；空闲 300 秒回收子进程，下次自动拉起；取消 / 超时 / 崩溃都会终止并回收子进程。
 - 模型下载：`hf-mirror.com` 优先、`huggingface.co` 回退（并发 HEAD 探测排序，按大小 + SHA-256 校验，写唯一 `.part` 临时文件后原子改名）。
 - 资源（与 DSH 的 `speech-to-text-sensevoice` 同一组固定 revision）：
@@ -36,7 +36,7 @@
 }
 ```
 
-- `modelDirectory` / `vadModelPath`：可选，填已有的绝对路径（目录里要有 `model.int8.onnx` 与 `tokens.txt`；VAD 是单个文件），设置后跳过下载与哈希校验，适合离线部署。
+- `modelDirectory` / `vadModelPath`：可选的绝对路径；目录里已有 `model.int8.onnx` 与 `tokens.txt`（VAD 是单个文件）时直接使用、跳过哈希校验，缺文件时由「下载并安装」下载到该位置并校验。留空 / 删除键回默认 `~/.dsc/models/`。
 - `modelOrigin` / `modelOrigins`：可选的下载源 origin；只认 http/https，其他值回落默认顺序。
 - `threads`：CPU 推理线程数（默认 2）；`idleTimeoutMs`：空闲回收子进程的时间（默认 300000，0 = 常驻）。
 

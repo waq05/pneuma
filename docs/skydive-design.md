@@ -44,7 +44,7 @@
 > - 侧栏开关在空闲监听时显示强调色圆点与「说口令开始」提示；会话开始/停止与唤醒监听互斥，监听失败 15 秒重试。开启后麦克风持续占用且人声片段会上传到百炼转写（默认关闭，设置页有说明）；不使用本地离线 ASR，也不依赖系统语言包。
 
 > **2026-12-19 第五轮实现进度（选装本地离线 ASR 与本地唤醒）**：
-> - 新增 `@pneuma/local-asr` 插件（order 3788，默认启用、模型按需下载）：基于 `sherpa-onnx-node@1.13.8` 在独立 CPU 子进程里跑 SenseVoiceSmall int8 + Silero VAD，模型（`model.int8.onnx` 239MB / `tokens.txt` / `silero_vad.onnx`，共约 230 MiB）按固定 revision 下载到 `~/.dsc/models/`，默认 `hf-mirror.com` 优先、`huggingface.co` 回退，并发 HEAD 探测、流式 SHA-256 + 大小校验、唯一 `.part` 临时文件校验后原子改名；设置 → 本地语音识别（custom 分区，`LocalAsrPanel`）显示状态与下载进度，提供下载 / 取消 / 刷新；宿主方法 `localAsrStatus/localAsrPrepare/localAsrCancel`，空闲 300 秒回收子进程，取消/超时/崩溃立即终止，日志不记识别文本。
+> - 新增 `@pneuma/local-asr` 插件（order 3788，默认启用、模型按需下载）：基于 `sherpa-onnx-node@1.13.8` 在独立 CPU 子进程里跑 SenseVoiceSmall int8 + Silero VAD，模型（`model.int8.onnx` 239MB / `tokens.txt` / `silero_vad.onnx`，共约 230 MiB）按固定 revision 下载到 `~/.dsc/models/`，默认 `hf-mirror.com` 优先、`huggingface.co` 回退，并发 HEAD 探测、流式 SHA-256 + 大小校验、唯一 `.part` 临时文件校验后原子改名；设置 → 语音输入 → 本地语音识别（custom 分区，`parent: 'voice'` 并进语音输入页末尾，`LocalAsrPanel`）显示状态与下载进度，提供下载 / 取消 / 刷新；宿主方法 `localAsrStatus/localAsrPrepare/localAsrCancel`，空闲 300 秒回收子进程，取消/超时/崩溃立即终止，日志不记识别文本。
 > - voice 插件新增 `local` 批量通道（`provider: 'local'`、`model: 'sensevoice-small-int8'`）：不依赖凭据与网络，`surfaces.voice.configured` 取决于 `localAsr.ready()`，模型未下载时不显示麦克风钮，设置页语音分区显示「本地离线识别状态」并指引去下载；保留 deepseek / openai / volcengine 三条原通道。
 > - live-computer 新增 `wakeWordAsr: 'auto' | 'local' | 'qwen'`（默认 `auto`）：`auto` 在本地模型就绪时优先本地、否则回退 Qwen；`local` 只用本地模型识别 VAD 片段（宿主把缓存 PCM 拼成 16kHz WAV 交给 `localAsr.transcribe`，命中口令后广播 `wake-detected`），不联网、不消耗百炼额度；`qwen` 保持原来实时转写链路。设置保存仍经 `preferences` 广播即时生效，界面 VAD 分段与自动开会话无需改动。
 
@@ -843,7 +843,7 @@ wire 类型归一化后映射到内部命令联合类型；括号内为字段（
   `reasoningEffort`、`context`、`captureDisplay`（primary/all）、`videoFps`、`videoBitrateKbps`、
   `idleTimeoutSeconds`。
 - 音频：`micEnabled`、`micDevice`、`systemAudio`、`readback`（开关）、`wakeWordEnabled` / `wakeWordPhrase` / `wakeWordAsr`（唤醒词，默认关闭；识别引擎 auto/local/qwen）。
-- 本地离线 ASR（`@pneuma/local-asr`）：默认启用但不自动下载，设置 → 本地语音识别里按需下载并校验模型（约 230 MiB 到 `~/.dsc/models/`）；voice 的 `local` 通道与 live-computer 的本地唤醒共用 `localAsr` 服务。
+- 本地离线 ASR（`@pneuma/local-asr`）：默认启用但不自动下载，设置 → 语音输入 → 本地语音识别里按需下载并校验模型（约 230 MiB 到 `~/.dsc/models/`）；voice 的 `local` 通道与 live-computer 的本地唤醒共用 `localAsr` 服务。
 - 回退规划器：`provider`、`model`（现有）。
 - 安全：`allowedApps`、`disabledActions`、`confirmSensitive`、`confirmTimeoutSeconds`、
   `actionDelayMs`、`maxSessionMinutes`、`auditEnabled`。
@@ -1018,7 +1018,7 @@ wire 类型归一化后映射到内部命令联合类型；括号内为字段（
 | `wakeWordEnabled` | `false` | bool | 唤醒词监听（默认关）：空闲时本地 VAD 分段 + 按 `wakeWordAsr` 选本地/Qwen 识别口令 |
 | `wakeWordPhrase` | `hey skydive` | ≤80 字符 | 唤醒词口令；忽略大小写/空格/标点，默认兼容常见中文前导词；可自定义（如「小屏小屏」），保存后正在监听的会话自动重启并使用新口令 |
 | `wakeWordAsr` | `auto` | `auto`/`local`/`qwen` | 唤醒识别引擎：auto=本地模型就绪优先本地否则 Qwen；local=仅离线 SenseVoice；qwen=仅实时转写 |
-| `local-asr.modelDirectory` / `vadModelPath` | 空 | 绝对路径 | 可选：使用已有模型目录 / VAD 文件（跳过下载与哈希校验）；默认 `~/.dsc/models/` |
+| `local-asr.modelDirectory` / `vadModelPath` | 空 | 绝对路径 | 可在语音输入页的本地语音识别面板编辑（留空恢复默认）；已有文件直接使用并跳过哈希校验，缺文件时下载到该位置；默认 `~/.dsc/models/` |
 | `allowedApps` | `''` | 逗号分隔进程/标题 | 空=不限；沿用现有 |
 | `disabledActions` | `''` | 逗号分隔动作 | 沿用现有 |
 | `confirmSensitive` | `true` | bool | 敏感动作/显式敏感需确认 |

@@ -214,6 +214,30 @@ describe('LocalAsrManager', () => {
     await manager.dispose()
   })
 
+  test('reconfigure 切换模型目录：停掉旧 worker 并按新路径重新检查', async () => {
+    const { manager, root } = prepareFixture()
+    manager.inspect()
+    await waitFor(() => manager.status().ready)
+    await manager.transcribe({ audio: wavOf() })
+    expect(manager.workerRunning()).toBe(true)
+    const nextModelDir = join(root, 'model-2')
+    const nextVad = join(root, 'vad-2', 'silero_vad.onnx')
+    mkdirSync(nextModelDir, { recursive: true })
+    mkdirSync(join(root, 'vad-2'), { recursive: true })
+    writeFileSync(join(nextModelDir, 'model.int8.onnx'), 'dummy-model-2')
+    writeFileSync(join(nextModelDir, 'tokens.txt'), 'dummy-tokens-2')
+    writeFileSync(nextVad, 'dummy-vad-2')
+    const nextConfig = resolveLocalAsrConfig({ modelDirectory: nextModelDir, vadModelPath: nextVad }, root)
+    const nextPaths = resolveRuntimePaths(nextConfig)
+    await manager.reconfigure(nextConfig, nextPaths)
+    expect(manager.workerRunning()).toBe(false)
+    await waitFor(() => manager.status().modelDir === nextModelDir && manager.status().ready && manager.status().phase === 'standby')
+    expect(manager.status().vadPath).toBe(nextVad)
+    const again = await manager.transcribe({ audio: wavOf() })
+    expect(again.text).toContain('local hello:')
+    await manager.dispose()
+  })
+
   test('配置自定义路径与下载源归一', () => {
     const root = makeTemp()
     const config = resolveLocalAsrConfig(

@@ -540,12 +540,10 @@
   "localAsr.progress.label": "下载进度 {percent}%",
   "localAsr.progress.detail": "已下载 {completed} / 共 {total}",
   "localAsr.progress.aria": "模型下载进度",
-  "localAsr.what.label": "本地模型是什么",
-  "localAsr.what.help": "SenseVoiceSmall int8（中文 / 英文 / 粤语 / 日语 / 韩语）+ Silero VAD，首次下载约 230 MB；下载到本机后完全离线运行，不消耗云端额度，转写在独立 CPU 子进程里完成。",
+  "localAsr.pathSaved": "已保存，正在按新路径检查模型。",
   "localAsr.modelDir.label": "模型缓存目录",
+  "localAsr.modelDir.help": "填写绝对路径；留空恢复默认目录。已有 model.int8.onnx 与 tokens.txt 时直接使用，缺失时下载到该目录。",
   "localAsr.vadPath.label": "VAD 模型文件",
-  "localAsr.sources.label": "下载源（按回退顺序）",
-  "localAsr.sources.none": "没有可用的下载源",
-  "localAsr.sources.help": "默认优先使用国内镜像 hf-mirror.com，失败时自动回退 huggingface.co；下载完成后按固定大小与 SHA-256 校验，损坏的临时文件会自动删除。",
+  "localAsr.vadPath.help": "填写绝对路径；留空恢复默认文件。已有文件时直接使用，缺失时下载到该路径。",
   "localAsr.languages.label": "支持语言提示"
 }

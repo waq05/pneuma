@@ -5,7 +5,7 @@
   "option.channel.deepseek": "DeepSeek 官方（推荐）",
   "option.channel.openai": "OpenAI 兼容端点",
   "option.channel.volcengine": "火山引擎实时识别（边说边出字）",
-  "field.channel.help": "DeepSeek 官方按录音时长计费，中文识别效果较好，无需选择模型；OpenAI 兼容适用于已切换至其他服务端点的情况；火山引擎实时识别会在说话过程中将文字写入输入框；本地离线识别用 SenseVoiceSmall 在 CPU 上识别，不联网、不消耗云端额度，需先在「设置 → 本地语音识别」下载模型。",
+  "field.channel.help": "DeepSeek 官方按录音时长计费，中文识别效果较好，无需选择模型；OpenAI 兼容适用于已切换至其他服务端点的情况；火山引擎实时识别会在说话过程中将文字写入输入框；本地离线识别用 SenseVoiceSmall 在 CPU 上识别，不联网、不消耗云端额度，需先在下方「本地语音识别」下载模型。",
   "field.appId.label": "火山 App ID",
   "field.appId.placeholder": "控制台中的 APP ID",
   "field.appId.help": "旧版控制台的 X-Api-App-Key；使用新版控制台且仅填写下方 API Key 时可留空。",
@@ -41,6 +41,6 @@
   "option.channel.local": "本地离线识别（SenseVoice，需先下载模型）",
   "field.localAsr.label": "本地离线识别状态",
   "field.localAsr.ready": "模型已就绪，可以直接录音识别（不联网、不消耗云端额度）。",
-  "field.localAsr.missing": "模型未就绪（{problem}）：请先到「设置 → 本地语音识别」下载模型。",
+  "field.localAsr.missing": "模型未就绪（{problem}）：请在下方「本地语音识别」下载模型。",
   "field.localAsr.noProblem": "还没有下载本地语音识别模型"
 }

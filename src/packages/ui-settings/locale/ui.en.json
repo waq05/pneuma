@@ -540,12 +540,10 @@
   "localAsr.progress.label": "Download progress {percent}%",
   "localAsr.progress.detail": "{completed} downloaded / {total} total",
   "localAsr.progress.aria": "Model download progress",
-  "localAsr.what.label": "What is the local model",
-  "localAsr.what.help": "SenseVoiceSmall int8 (Chinese / English / Cantonese / Japanese / Korean) + Silero VAD; about 230 MB on first download. Runs fully offline on CPU in a separate process without cloud quota after installation.",
+  "localAsr.pathSaved": "Saved; checking model files in the new location.",
   "localAsr.modelDir.label": "Model cache directory",
+  "localAsr.modelDir.help": "Enter an absolute path; leave empty to restore the default directory. Existing model.int8.onnx and tokens.txt are used as-is; missing files are downloaded there.",
   "localAsr.vadPath.label": "VAD model file",
-  "localAsr.sources.label": "Download sources (fallback order)",
-  "localAsr.sources.none": "No download source available",
-  "localAsr.sources.help": "Uses hf-mirror.com first and falls back to huggingface.co; downloaded files are checked by pinned size and SHA-256, and corrupt partial files are removed automatically.",
+  "localAsr.vadPath.help": "Enter an absolute path; leave empty to restore the default file. An existing file is used as-is; a missing file is downloaded there.",
   "localAsr.languages.label": "Supported language hints"
 }

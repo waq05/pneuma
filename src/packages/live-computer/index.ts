@@ -1490,7 +1490,7 @@ export const liveComputerPlugin: Plugin.Object = {
           const status = localService.status()
           const detail = status.problem === undefined ? '' : `（${status.problem}）`
           throw new Error(
-            `唤醒词识别设成了本地离线，但本地语音识别模型还没准备好${detail}：请先到 设置 → 本地语音识别 下载模型`,
+            `唤醒词识别设成了本地离线，但本地语音识别模型还没准备好${detail}：请先到 设置 → 语音输入 → 本地语音识别 下载模型`,
           )
         }
         engine = 'local'

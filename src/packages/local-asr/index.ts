@@ -11,8 +11,9 @@
  * @module @pneuma/local-asr
  */
 import type { Plugin } from '@deepseek-ai/cordis'
+import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type { LocalAsrService } from '@pneuma/runtime/services/types.js'
-import { resolveLocalAsrConfig, resolveRuntimePaths } from './config.js'
+import { CONFIG_KEY, resolveLocalAsrConfig, resolveRuntimePaths } from './config.js'
 import { LocalAsrManager } from './manager.js'
 import { createLocalAsrSection } from './settings.js'
 
@@ -55,6 +56,20 @@ export const localAsrPlugin: Plugin.Object = {
       },
       'local-asr: dispose manager',
     )
-    ctx.effect(() => ctx.settings.registerSection(createLocalAsrSection(), { inSettings: true }), 'local-asr: settings.registerSection')
+    ctx.effect(
+      () =>
+        ctx.settings.registerSection(
+          createLocalAsrSection({
+            isPreparing: () => manager.status().preparing,
+            update: async (patch) => {
+              writePluginConfig(CONFIG_KEY, patch)
+              const nextConfig = resolveLocalAsrConfig(passed, home)
+              await manager.reconfigure(nextConfig, resolveRuntimePaths(nextConfig))
+            },
+          }),
+          { inSettings: true },
+        ),
+      'local-asr: settings.registerSection',
+    )
   },
 }
