@@ -176,18 +176,18 @@ function visionEntry(provider: ProviderConfig, model: string): { ok: true } | { 
   if (provider.api !== undefined && provider.api !== 'openai-completions') {
     return {
       ok: false,
-      problem: `端点 ${provider.name} 配的是 ${provider.api} 协议；live-computer 的视觉回退只支持 OpenAI 兼容端点（api: openai-completions）`,
+      problem: `端点 ${provider.name} 使用 ${provider.api} 协议；视觉回退仅支持 OpenAI 兼容端点（api: openai-completions）。`,
     }
   }
   const entry = provider.models.find((item) => item.id === model)
   if (entry === undefined) {
-    return { ok: false, problem: `config.yaml 的端点 ${provider.name} 里没有模型 ${model}；先把它加进 models 清单` }
+    return { ok: false, problem: `config.yaml 的端点 ${provider.name} 中没有模型 ${model}，请先添加该模型。` }
   }
   const modalities = entry.modalities ?? ['text']
   if (!modalities.includes('image')) {
     return {
       ok: false,
-      problem: `端点 ${provider.name} 的模型 ${model} 没有声明 image 模态；在 config.yaml 给它加 modalities: [text, image]`,
+      problem: `端点 ${provider.name} 的模型 ${model} 未声明 image 输入；请在 config.yaml 中添加 modalities: [text, image]。`,
     }
   }
   return { ok: true }
@@ -217,7 +217,7 @@ export function resolvePlannerEndpoint(config: LiveComputerConfig): PlannerResol
   if (named !== '') {
     const provider = core.providers[named]
     if (provider === undefined) {
-      return { ok: false, provider: named, model, problem: `config.yaml 里没有名为 ${named} 的端点（或它的 API key 没配好）` }
+      return { ok: false, provider: named, model, problem: `config.yaml 中没有名为 ${named} 的端点，或其 API key 未配置。` }
     }
     const check = visionEntry(provider, model)
     if (!check.ok) return { ok: false, provider: named, model, problem: check.problem }
@@ -253,6 +253,6 @@ export function resolvePlannerEndpoint(config: LiveComputerConfig): PlannerResol
     ok: false,
     provider: '',
     model,
-    problem: `还没有可用的视觉模型：配一个 ${DEEPSEEK_CREDENTIAL} 凭据，或在 config.yaml 的 deepseek 端点里加模型 ${model}（modalities: [text, image]）`,
+    problem: `没有可用的视觉模型：请配置 ${DEEPSEEK_CREDENTIAL}，或在 config.yaml 的 deepseek 端点中添加模型 ${model}（modalities: [text, image]）。`,
   }
 }

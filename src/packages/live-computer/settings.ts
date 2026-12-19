@@ -40,6 +40,13 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
       writePluginConfig(CONFIG_KEY, patch)
     })
 
+  const plannerText = (planner: 'realtime' | 'fallback' | 'none'): string =>
+    planner === 'realtime'
+      ? t('status.planner.realtime')
+      : planner === 'fallback'
+        ? t('status.planner.fallback')
+        : t('status.planner.none')
+
   const fields = (): SettingsField[] => {
     const state = deps.status()
     const config = deps.getConfig()
@@ -48,7 +55,7 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         type: 'info',
         label: t('field.status.label'),
         text: state.configured
-          ? t('status.ready', { planner: state.planner, provider: state.provider, model: state.model })
+          ? t('status.ready', { planner: plannerText(state.planner), provider: state.provider, model: state.model })
           : t('status.problem', { problem: state.problem ?? '未知原因' }),
         alert: !state.configured,
       },
@@ -401,10 +408,15 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
           ? t('action.koffi.ready')
           : t('action.koffi.problem', { problem: state.koffi.problem ?? '未知原因' })
         return state.configured
-          ? t('action.check.ready', { planner: state.planner, provider: state.provider, model: state.model, koffi })
+          ? t('action.check.ready', {
+              planner: plannerText(state.planner),
+              provider: state.provider,
+              model: state.model,
+              koffi,
+            })
           : t('action.check.problem', { problem: state.problem ?? '未知原因', koffi })
       }
-      throw new Error(`这个分区没有这个按钮：${name}`)
+      throw new Error(`未知的操作：${name}。`)
     },
   }
 }
