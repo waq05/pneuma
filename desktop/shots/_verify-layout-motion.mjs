@@ -134,6 +134,7 @@ try {
       mainBorder: mStyle.borderTopWidth,
       mainOverflow: mStyle.overflow,
       dockExists: dock !== null,
+      dockCollapsed: document.querySelector('.dock')?.classList.contains('collapsed') === true,
       dockRadius: dStyle === null ? null : dStyle.borderTopLeftRadius,
       dockBorder: dStyle === null ? null : dStyle.borderTopWidth,
       statusHost: statusHost !== null,
@@ -143,7 +144,12 @@ try {
   `)
   assert('整体动效开关默认 full / 星光默认 on', geometry.motion === 'full' && geometry.starfield === 'on', JSON.stringify(geometry))
   assert('侧栏默认宽 264px（--dsc-sidebar-w 与实测一致）', geometry.sidebarWidth === 264 && geometry.sidebarVar === '264px', `measured=${geometry.sidebarWidth} var=${geometry.sidebarVar}`)
-  assert('工作区面板外沿/gap 为 4px', geometry.panelPadding === '4px' && geometry.panelGap === '4px', `padding=${geometry.panelPadding} gap=${geometry.panelGap}`)
+  // dock 收起时 CSS 故意把列间距收为 0（正文面板铺到右沿）；展开时才露出 4px 面板间 gap。
+  assert(
+    '工作区面板外沿 4px，面板间 gap 按 dock 开合（展开 4px / 收起 0px）',
+    geometry.panelPadding === '4px' && geometry.panelGap === (geometry.dockCollapsed ? '0px' : '4px'),
+    `padding=${geometry.panelPadding} gap=${geometry.panelGap} collapsed=${geometry.dockCollapsed}`,
+  )
   assert('对话面板独立成框：12px 圆角 + 细边框 + 裁切', geometry.mainRadius === '12px' && geometry.mainBorder !== '0px' && geometry.mainOverflow === 'hidden', JSON.stringify(geometry))
   assert('dock 独立成框：12px 圆角 + 细边框', geometry.dockExists && geometry.dockRadius === '12px' && geometry.dockBorder !== '0px', JSON.stringify({ dock: geometry.dockExists, radius: geometry.dockRadius, border: geometry.dockBorder }))
   assert('面板与侧栏有底色层次差（gap 露出侧栏底色）', geometry.panelBg !== geometry.mainBg, `${geometry.panelBg} vs ${geometry.mainBg}`)
