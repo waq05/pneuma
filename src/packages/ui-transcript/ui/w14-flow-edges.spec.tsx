@@ -302,6 +302,81 @@ describe('设置读取失败与通知出口', () => {
     expect(call.mock.calls[0]?.[0]).toBe('notify')
   })
 
+  test('完成通知的标题用会话标题（对齐 Codex 卡片），正文仍是这一轮回复摘要', async () => {
+    const call = backgroundWithNative(() => Promise.resolve(true))
+    const sessions = [
+      {
+        id: 'D:/demo/demo-session.jsonl',
+        cwd: 'D:/demo',
+        createdAt: 1,
+        updatedAt: 2,
+        title: 'chatgpt work和codex这两个模式有什么区别',
+      },
+    ]
+    const channel = makeChannel(
+      snapshotOf(roundOf('问题', '这是最后一句回答。'), { turnState: 'running', sessions }),
+    )
+    render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    act(() =>
+      channel.set(
+        snapshotOf(roundOf('问题', '这是最后一句回答。'), { turnState: 'idle', sessions }),
+      ),
+    )
+    await flush()
+    const payload = (call.mock.calls[0] as unknown as [string, Array<{ title: string; body: string }>])[1][0]
+    expect(payload.title).toBe('chatgpt work和codex这两个模式有什么区别')
+    expect(payload.body).toContain('这是最后一句回答。')
+  })
+
+  test('完成通知找不到会话标题时回落状态词；失败通知仍用状态标题', async () => {
+    const call = backgroundWithNative(() => Promise.resolve(true))
+    const channel = makeChannel(
+      snapshotOf(roundOf('问题', '回答'), {
+        turnState: 'running',
+        // 会话清单里没有当前这条（或标题还没生成）：标题回落「任务完成」。
+        sessions: [{ id: 'D:/demo/other.jsonl', cwd: 'D:/demo', createdAt: 1, updatedAt: 2, title: '别的会话' }],
+      }),
+    )
+    render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    act(() =>
+      channel.set(
+        snapshotOf(roundOf('问题', '回答'), {
+          turnState: 'idle',
+          sessions: [{ id: 'D:/demo/other.jsonl', cwd: 'D:/demo', createdAt: 1, updatedAt: 2, title: '别的会话' }],
+        }),
+      ),
+    )
+    await flush()
+    const donePayload = (call.mock.calls[0] as unknown as [string, Array<{ title: string; body: string }>])[1][0]
+    expect(donePayload.title).toBe(zh['transcript.notify.done'])
+
+    const failedEntries: TranscriptEntry[] = [
+      { kind: 'user', id: (seq += 1), text: '问题', ts: seq } as TranscriptEntry,
+      { kind: 'turn-end', id: (seq += 1), reason: 'error', ts: seq } as TranscriptEntry,
+      { kind: 'system', id: (seq += 1), level: 'error', text: '错误：网关 400', ts: seq } as TranscriptEntry,
+    ]
+    const sessions = [{ id: 'D:/demo/demo-session.jsonl', cwd: 'D:/demo', createdAt: 1, updatedAt: 2, title: '会话标题' }]
+    act(() =>
+      channel.set(snapshotOf(failedEntries, { turnState: 'running', sessions })),
+    )
+    await flush()
+    act(() => channel.set(snapshotOf(failedEntries, { turnState: 'idle', sessions })))
+    await flush()
+    const failedPayload = (call.mock.calls[1] as unknown as [string, Array<{ title: string; body: string }>])[1][0]
+    expect(failedPayload.title).toBe(zh['transcript.notify.failed'])
+    expect(failedPayload.body).toBe('网关 400')
+  })
+
   test('等人卡通知发不出去：同样咽掉，界面继续可用', async () => {
     const call = backgroundWithNative(() => Promise.reject(new Error('通知被系统拒绝')))
     const channel = makeChannel(snapshotOf(roundOf('问题', '回答')))

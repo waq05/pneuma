@@ -1365,10 +1365,25 @@ const t = hostT(import.meta.dirname)   // 语言读 config.yaml，字典读本�
 `turn-end` 条目只在非 `completed` 时落（`src/adapter/transcript.ts:842-864`），所以「找不到它」
 就是正常完成；失败正文取这一轮最后一条 `level: 'error'` 的 system 条目。
 
+桌面通知的形态对齐 Codex 的 Windows 系统通知：
+
+- 完成类通知（`done`）的粗体标题取**当前会话标题**（`ui.tsx` 的 `titleOfSession` 按
+  `sessionPath` 在 `sessions` 里找，找不到回落「任务完成」）；失败 / 输出超长 / 等人卡仍用
+  状态标题，别把「任务失败」「等你确认」这类结局词藏进正文；
+- 卡片带内联回复框（`hasReply: true` + `replyPlaceholder: 'Reply to Pneuma'`，Windows 由系统画
+  输入框与 `Reply` 按钮）；
+- 点击 / 回复统一经主进程 `Notification.handleActivation` 回调
+  （`desktop/electron/main/index.ts`）：点通知先 `showMainWindow()`，能解析出 tag 就切到对应会话；
+  回复则 `openSession(sessionPath)` 后 `submit(text)` 投回**产生通知的那条会话**。通知实例在
+  `liveNotifications` 里保留最近 20 条强引用（对象被 GC 会丢事件，也可能被通知中心撤下）；
+  `id`（Windows toast 的 tag）→ `sessionPath` 的映射取自主进程跟踪的最近一帧快照
+  （`status.sessionPath`），不改原生桥契约。
+
 接线位置：
 
-- 桌面通知：`src/packages/ui-transcript/ui/ui.tsx:195-215`（回合结束）与 `:224-251`（等人卡），
-  标题经 `NOTICE_TITLES` 字面量表取译文（`ui-locale-test.mjs` 只认字面量键）；
+- 桌面通知：`src/packages/ui-transcript/ui/ui.tsx:271-305`（回合结束）与 `:307-341`（等人卡），
+  标题经 `NOTICE_TITLES` 字面量表取译文（`ui-locale-test.mjs` 只认字面量键）；主进程弹出与
+  激活在 `desktop/electron/main/index.ts:1111-1258`；
 - 手机推送：`src/packages/remote/index.ts:782-805`，失败不受 15 秒门槛限制，中断不推；
 - 设置三行：`src/packages/ui-settings/ui/ui.tsx:1126-1180`，字段仍是
   `turnCompleteSound / turnCompleteSoundVariant / turnCompleteNotify`（设置 → 通用 → 任务提醒）。
