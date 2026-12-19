@@ -175,8 +175,32 @@ console.log('[5] 降级与移动端覆写')
   check('≤560px 壳内输入卡外边距收到 4px', mobile560 !== undefined && /\.composer-shell > \.composer \{\s*\n\s*margin: 0 4px 4px;/.test(mobile560))
 }
 
-// ── [6] 负向自证 ──────────────────────────────────────────────────────────────
-console.log('[6] 负向自证（判据不空转）')
+// ── [6] 浮层菜单玻璃与文字渲染 ───────────────────────────────────────────────
+console.log('[6] 浮层菜单玻璃与文字渲染')
+{
+  check('小字号一档调整（tool 12 / label 11 / micro 10.5 / code 12）', tokens.includes('--dsc-fs-tool: calc(12px * var(--dsc-font-scale));') && tokens.includes('--dsc-fs-label: calc(11px * var(--dsc-font-scale));') && tokens.includes('--dsc-fs-micro: calc(10.5px * var(--dsc-font-scale));') && tokens.includes('--dsc-fs-code: calc(12px * var(--dsc-font-scale));'))
+  check('正文 14px 保持，行高放到 23px', tokens.includes('--dsc-fs-prose: calc(14px * var(--dsc-font-scale));') && tokens.includes('--dsc-lh-prose: calc(23px * var(--dsc-font-scale));'))
+  check('字体栈保持系统栈（不新增打包字体令牌）', tokens.includes("'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei'") && !tokens.includes('@font-face'))
+
+  const body = ruleBody(styles, 'body')
+  check('body 关闭字重合成、交还 text-rendering', body.includes('font-synthesis-weight: none;') && body.includes('text-rendering: auto;'))
+
+  const popover = ruleBody(styles, '.model-pop,\n.row-menu,\n.ws-open-menu,\n.slash-pop,\n.mention-pop,\n.select-pop') || (() => {
+    const marker = '.select-pop {\n  background: var(--dsc-glass-popover);'
+    const start = styles.indexOf(marker)
+    if (start < 0) return ''
+    const open = styles.indexOf('{', start)
+    const end = styles.indexOf('}', open)
+    return end < 0 ? '' : styles.slice(open + 1, end)
+  })()
+  check('六类浮层菜单共用玻璃底与边缘', popover.includes('background: var(--dsc-glass-popover);') && popover.includes('border-color: var(--dsc-glass-edge);'))
+  check('浮层菜单阴影 = 玻璃阴影 + 顶部内高光', popover.includes('var(--dsc-glass-shadow),') && popover.includes('inset 0 1px 0 var(--dsc-glass-highlight);'))
+  check('浮层菜单模糊用独立的一档（20px）并提饱和', popover.includes('backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);') && popover.includes('-webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);'))
+  check('浮层玻璃规则没有硬编码色值', popover !== '' && !hasLiteralColor(popover))
+}
+
+// ── [7] 负向自证 ──────────────────────────────────────────────────────────────
+console.log('[7] 负向自证（判据不空转）')
 {
   const fakeShell = '.composer-shell {\n  backdrop-filter: blur(20px);\n}\n'
   check('壳上直接挂 backdrop-filter 会被抓到', /backdrop-filter/.test(ruleBody(fakeShell, '.composer-shell')))

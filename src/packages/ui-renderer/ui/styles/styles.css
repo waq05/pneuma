@@ -7743,3 +7743,30 @@ a.user-file-card:hover {
     --dsc-glass-popover: var(--dsc-bg-raised);
   }
 }
+
+/* ══════════ 浮层菜单玻璃与文字渲染（2026-12） ══════════
+ *
+ * 玻璃只加在「叠在正文上的浮层菜单」这一类上（模型 / 分支 / 行菜单 / 命令 / 提及 /
+ * 下拉），正文、侧栏与全屏面板一律不铺。背景/边缘/阴影读玻璃令牌，模糊半径用
+ * 独立一档（20px）比输入框外壳略轻，浮层里的小字不被过度糊掉。
+ * 文字渲染：关闭字重合成（缺字重时不再假装粗体）并交还浏览器的自动渲染策略；
+ * 字体栈保持系统栈（见 tokens.css），不引入打包字体。 */
+body {
+  font-synthesis-weight: none;
+  text-rendering: auto;
+}
+
+.model-pop,
+.row-menu,
+.ws-open-menu,
+.slash-pop,
+.mention-pop,
+.select-pop {
+  background: var(--dsc-glass-popover);
+  border-color: var(--dsc-glass-edge);
+  box-shadow:
+    var(--dsc-glass-shadow),
+    inset 0 1px 0 var(--dsc-glass-highlight);
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);
+  backdrop-filter: blur(var(--dsc-glass-blur-pop, 20px)) saturate(1.4);
+}

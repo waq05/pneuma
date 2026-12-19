@@ -233,10 +233,12 @@
   --dsc-lh-body: calc(18px * var(--dsc-font-scale));
   --dsc-fs-caption: calc(12px * var(--dsc-font-scale));
   --dsc-lh-caption: calc(16px * var(--dsc-font-scale));
-  --dsc-fs-tool: calc(11px * var(--dsc-font-scale));
-  --dsc-fs-label: calc(10.2px * var(--dsc-font-scale));
-  --dsc-fs-micro: calc(9.6px * var(--dsc-font-scale));
-  --dsc-fs-code: calc(11.2px * var(--dsc-font-scale));
+  /* 小字号一档：工具行 / 标签 / 微型字 / 代码各上调 0.4–1px，贴近桌面端清晰度
+     （对照 OpenAI Sans 14/1.5 与 Codex 的小字档；正文 14px 不动，行高放宽到 23px）。 */
+  --dsc-fs-tool: calc(12px * var(--dsc-font-scale));
+  --dsc-fs-label: calc(11px * var(--dsc-font-scale));
+  --dsc-fs-micro: calc(10.5px * var(--dsc-font-scale));
+  --dsc-fs-code: calc(12px * var(--dsc-font-scale));
   --dsc-fs-ui: calc(12px * var(--dsc-font-scale));
   --dsc-fs-ui-lg: calc(14px * var(--dsc-font-scale));
   /* 页面标题（技能、插件、归档那一行的 H1）。 */
@@ -245,7 +247,7 @@
   --dsc-fs-hero: calc(21px * var(--dsc-font-scale));
   /* 会话正文比 UI 控件松一档：读长回答时 13px 太挤。 */
   --dsc-fs-prose: calc(14px * var(--dsc-font-scale));
-  --dsc-lh-prose: calc(22px * var(--dsc-font-scale));
+  --dsc-lh-prose: calc(23px * var(--dsc-font-scale));
   /* 小节标题：全大写 + 字距，用来给侧栏分组打标签（PINNED 那种）。 */
   --dsc-label-case: uppercase;
   --dsc-label-track: 0.16em;
