@@ -85,6 +85,13 @@ export const INVOKABLE_METHODS = [
   'voiceAudio',
   'voiceFinish',
   'voiceCancel',
+  // 实时看屏操作（live-computer 插件；默认关着，插件没开时调用会得到一句「没开」）。
+  // 只放行到本机界面通道，远程壳不开放（手机上看不到桌面叠加层）。
+  'liveStart',
+  'liveStop',
+  'liveStatus',
+  'liveStep',
+  'liveConfirm',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问
   'setMode',

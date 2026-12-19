@@ -182,6 +182,15 @@
       "bundle": null
     },
     {
+      "file": "live-computer",
+      "name": "实时看屏操作",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "live-computer",
+      "bundle": null
+    },
+    {
       "file": "llm",
       "name": "模型路由",
       "enabled": true,
@@ -589,6 +598,15 @@
     {
       "file": "ui-layout",
       "name": "界面骨架",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "ui-live",
+      "name": "实时看屏（界面）",
       "enabled": true,
       "toggleable": true,
       "source": "builtin",
@@ -1013,6 +1031,11 @@
     },
     {
       "id": "layout",
+      "platform": "web",
+      "api": "^0.9.4"
+    },
+    {
+      "id": "live",
       "platform": "web",
       "api": "^0.9.4"
     },

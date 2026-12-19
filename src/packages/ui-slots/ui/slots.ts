@@ -28,6 +28,8 @@ declare module '@dsc/ui' {
     'shell.header': { kind: 'list' }
     'shell.header.lead': { kind: 'list' }
     'shell.sidebar': { kind: 'list' }
+    /** 侧栏底部用户条右侧的小按钮（实时看屏 / Super Agent 这类常驻快捷入口）。 */
+    'shell.sidebar.user-actions': { kind: 'list' }
     'shell.page': { kind: 'list' }
     'shell.main': { kind: 'list' }
     'shell.thread': { kind: 'list' }
@@ -78,6 +80,15 @@ export const SLOT = {
   /** 播报区：一句话的提示（同一时刻只显示第一条）。 */
   notice: 'shell.notice',
 } as const
+
+/**
+ * 侧栏底部用户条右侧的动作槽（list）：由 `ui-sessions` 的会话列表条目在自己的登记里
+ * 作为子槽声明并渲染（`children: { [SIDEBAR_USER_ACTION_SLOT]: 'list' }`）。
+ *
+ * 不放进 `SLOT` / `SHELL_SLOTS`：那两组是壳自己声明的槽，而这个槽只在展开态用户条
+ * 里存在，生命周期跟着 `sessions.list` 走。`SlotMap` 里仍要有声明，插件才能按类型注册。
+ */
+export const SIDEBAR_USER_ACTION_SLOT = 'shell.sidebar.user-actions' as const
 
 /** 界面壳声明的槽：名字 → 形态（形态必须与上面 SlotMap 的声明一致）。 */
 export const SHELL_SLOTS: { readonly [K in ShellSlot]: SlotMap[K]['kind'] } = {

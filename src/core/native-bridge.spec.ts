@@ -91,7 +91,7 @@ describe('白名单里不许有的东西', () => {
   })
 
   test('每个操作名都由既定动作动词开头（冒出 exec/spawn/write 就当场红）', () => {
-    const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'download', 'apply', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check']
+    const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'download', 'apply', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check', 'live']
     const odd = NATIVE_OPS.filter((op) => !ACTION_VERBS.some((verb) => op.toLowerCase().startsWith(verb)))
     expect(odd).toEqual([])
   })

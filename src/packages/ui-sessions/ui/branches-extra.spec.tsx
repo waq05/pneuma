@@ -299,7 +299,8 @@ describe('偏好的坏形状与启动图帧', () => {
     await flush()
     expect(rows(container)).toHaveLength(2)
     expect(rows(container).some((row) => row.className.includes('active'))).toBe(false)
-    expect(textOf(container.querySelector('.sidebar-footer .num'))).toContain('0 tok')
+    fireEvent.click(container.querySelector('.sidebar-user-trigger') as HTMLElement)
+    expect(textOf(container.querySelector('.sidebar-user-menu-hint'))).toContain('0 tok')
   })
 })
 

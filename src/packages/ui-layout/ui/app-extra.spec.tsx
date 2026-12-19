@@ -451,7 +451,7 @@ describe('页签路由与面板开合', () => {
     expect(container.querySelector('.app')?.getAttribute('data-rail')).toBe('0')
   })
 
-  test('窄栏底部：目录提示带 cwd、点目录展开、设置发 window 事件', () => {
+  test('窄栏底部：目录提示带 cwd、点目录展开、用户菜单里设置发 window 事件', () => {
     store(PANEL_KEYS.sidebarCollapsed, '1')
     const { container } = mount(makeChannel({ snapshot: { cwd: 'D:/proj' } }))
 
@@ -459,7 +459,10 @@ describe('页签路由与面板开合', () => {
     window.addEventListener('shell.settings.open', settings)
     const folder = container.querySelector('.rail-foot .rail-btn[aria-label="展开侧边栏（查看工作目录）"]') as HTMLElement
     expect(folder.getAttribute('data-tip')).toContain('工作目录 D:/proj')
-    fireEvent.click(container.querySelector('.rail-foot .rail-btn[aria-label="设置"]') as HTMLElement)
+    fireEvent.click(container.querySelector('.rail-foot .rail-user-btn') as HTMLElement)
+    const items = [...container.querySelectorAll('.rail-foot .sidebar-user-menu-item')] as HTMLElement[]
+    expect(items.map((item) => item.textContent)).toEqual(['使用统计', '设置'])
+    fireEvent.click(items[1] as HTMLElement)
     expect(settings).toHaveBeenCalledTimes(1)
     window.removeEventListener('shell.settings.open', settings)
 

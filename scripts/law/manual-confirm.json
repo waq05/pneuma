@@ -33,7 +33,7 @@
     },
     {
       "file": "src/packages/ui-sessions/ui/ui.tsx",
-      "line": 332,
+      "line": 345,
       "reason": "会话页通用 run() 包装：统一处理 ok/error 回执，方法名与参数由调用点传入",
       "owner": "界面"
     },
@@ -51,9 +51,21 @@
     },
     {
       "file": "desktop/electron/main/index.ts",
-      "line": 826,
+      "line": 873,
       "reason": "ipcMain.handle('dsc:invoke') 的转发：目标方法名来自渲染器，主进程只把白名单判断交给宿主",
       "owner": "桌面"
+    },
+    {
+      "file": "src/packages/ui-live/ui/ui.tsx",
+      "line": 119,
+      "reason": "实时看屏控制器注入的兜底通道：方法名在 controller.ts 里写死为 liveStatus / liveStart / liveStop / liveStep / liveConfirm（全在界面白名单内），这里只是把调用转发给 runtime.invoke",
+      "owner": "界面"
+    },
+    {
+      "file": "src/packages/ui-live/ui/ui.tsx",
+      "line": 176,
+      "reason": "实时看屏页面把带超时的 channel.invoke 交给控制器：方法名同上，由 controller.ts 以字面量传入（liveStep / liveConfirm 需要 90 秒超时）",
+      "owner": "界面"
     }
   ]
 }

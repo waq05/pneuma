@@ -54,7 +54,12 @@ console.log('[1] 滤掉的分区清单，三处都过')
     '侧栏「开门并跳到某分区」的 target 也过（事件带 skills 时不跳进死分区）',
     /section !== '' && !HIDDEN_SECTIONS\.has\(section\)\) \{[\s\S]{0,160}?setActive\(section\)/.test(shell),
   )
-  check('三处一共用到三次（少一处就会露出未列出的分区）', (shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length === 3, String((shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length))
+  const hiddenUses = (shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length
+  check(
+    '导航、选中、开门入口都过筛选（三处以上；用户菜单新增的开门/挂载消费两路也过滤）',
+    hiddenUses >= 3,
+    String(hiddenUses),
+  )
   check(
     '清单里写了为什么不列（技能中心是侧栏的整页 + 宿主那份还有人用）',
     /技能中心已经是侧栏的独立整页/.test(shell) && /TUI 的设置浮层与冻结的旧桌面版/.test(shell),

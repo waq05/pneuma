@@ -30,6 +30,14 @@ import type {
   RemoveWorktreeInput,
 } from '../contract/worktree.js'
 import type { VoiceAudioInput, VoiceStartInput, VoiceStreamEvent, VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
+import type {
+  LiveConfirmInput,
+  LiveStartInput,
+  LiveStatusView,
+  LiveStepInput,
+  LiveStepResult,
+  RealtimeModelProvider,
+} from '../contract/live.js'
 import type { CoreEvent } from '../core/events.js'
 import type { SkillDefinition, SkillSummary } from '../core/skills.js'
 import type { DscPrefs } from '../core/prefs.js'
@@ -1423,6 +1431,24 @@ export interface VoiceService {
   cancel(requestId: string): boolean
 }
 
+// ── live-computer ────────────────────────────────────────────────────────────
+
+/**
+ * 实时看屏操作（live-computer 插件提供）。
+ *
+ * 界面负责连续采集、叠加层绘制与用户交互；宿主负责模型规划、安全判定与 koffi
+ * 原生输入。`registerProvider` 是真实时模型适配器的接缝：首版注册表为空，走内置
+ * 回退规划器。
+ */
+export interface LiveComputerService {
+  start(input?: LiveStartInput): Promise<LiveStatusView>
+  stop(): Promise<LiveStatusView>
+  status(): LiveStatusView
+  step(input: LiveStepInput): Promise<LiveStepResult>
+  confirm(input: LiveConfirmInput): Promise<LiveStepResult>
+  registerProvider(provider: RealtimeModelProvider): () => void
+}
+
 // ── worktree ─────────────────────────────────────────────────────────────────
 
 /**
@@ -1879,6 +1905,8 @@ declare module '@deepseek-ai/cordis' {
     worktree?: WorktreeService
     /** 语音识别（voice 插件提供；插件被停用时不存在，读它要用 `ctx.get('voice')`）。 */
     voice?: VoiceService
+    /** 实时看屏操作（live-computer 插件提供；默认关着，读它要用 `ctx.get('liveComputer')`）。 */
+    liveComputer?: LiveComputerService
     /**
      * 后台作业与终端会话的收口（tools-default 提供；它停用时不存在，读它要用 `ctx.get`）。
      */
