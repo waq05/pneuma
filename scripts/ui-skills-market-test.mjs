@@ -687,6 +687,10 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // ThemeMode 从 session.ts 迁到 theme.ts 并由 contract.ts 转出（导出面不变）。
   'src/contract/theme.ts',
   'src/contract/theme.spec.ts',
+  // 实时看屏（2026-12-19）：新建 `contract/live.ts`（连续采集帧引用、标注、动作、状态与
+  // RealtimeModelProvider 接口），在 `contract/runtime.ts` 加可选 `liveComputer` 面与五个
+  // 宿主方法签名，`contract.ts` 转出一行。全是加法：老宿主/旧插件缺这格时界面按「未启动」画。
+  'src/contract/live.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)

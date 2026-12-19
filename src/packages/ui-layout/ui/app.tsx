@@ -37,6 +37,7 @@ import {
   IconBolt,
   IconChevronLeft,
   IconChevronRight,
+  IconCoins,
   IconFolder,
   IconGear,
   IconPlus,
@@ -950,6 +951,27 @@ function HostErrorStrip(): ReactNode {
 function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
   const page = useShellPage()
   const cwd = useHostSelector(readRailCwd)
+  const [userMenu, setUserMenu] = useState(false)
+  const footRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!userMenu) return undefined
+    const onDown = (event: globalThis.MouseEvent): void => {
+      const root = footRef.current
+      if (root !== null && event.target instanceof Node && root.contains(event.target)) return
+      setUserMenu(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setUserMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [userMenu])
+
   return (
     <>
       {/* 窄栏里 logo 就代表「点开侧栏」，不再另摆一颗开关（旧界面同款）。 */}
@@ -1000,7 +1022,7 @@ function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
           <IconPuzzle size={18} />
         </button>
       </nav>
-      <div className="rail-foot">
+      <div className="rail-foot" ref={footRef}>
         <button
           type="button"
           className="rail-btn"
@@ -1010,20 +1032,72 @@ function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
         >
           <IconFolder size={18} />
         </button>
-        {/* 设置收进左下角（对照 dsh 的底部锚位），窄栏里排在目录按钮下面。 */}
+        {/* 用户入口（ZCode 式）：头像按钮点开与展开态相同的菜单（使用统计 / 设置）。 */}
+        {userMenu ? (
+          <div className="sidebar-user-menu" role="menu" aria-label={t('layout.user.menu')}>
+            <div className="sidebar-user-card">
+              <span className="sidebar-user-avatar" aria-hidden="true">
+                <RailUserAvatar />
+              </span>
+              <span className="sidebar-user-meta">
+                <span className="sidebar-user-name">{t('layout.user.name')}</span>
+                <span className="sidebar-user-sub">{t('layout.user.sub')}</span>
+              </span>
+            </div>
+            <div className="sidebar-user-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-user-menu-item"
+              onClick={() => {
+                setUserMenu(false)
+                window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'usage' } }))
+              }}
+            >
+              <IconCoins size={15} />
+              <span>{t('layout.user.usage')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-user-menu-item"
+              onClick={() => {
+                setUserMenu(false)
+                window.dispatchEvent(new CustomEvent('shell.settings.open'))
+              }}
+            >
+              <IconGear size={15} />
+              <span>{t('layout.user.settings')}</span>
+            </button>
+          </div>
+        ) : null}
         <button
           type="button"
-          className="rail-btn"
-          data-tip={t('layout.nav.settingsTip')}
-          aria-label={t('layout.nav.settings')}
+          className={`rail-btn rail-user-btn${userMenu ? ' on' : ''}`}
+          data-tip={t('layout.user.menuTip')}
+          aria-label={t('layout.user.triggerAria')}
+          aria-haspopup="menu"
+          aria-expanded={userMenu}
           onClick={() => {
-            window.dispatchEvent(new CustomEvent('shell.settings.open'))
+            setUserMenu((current) => !current)
           }}
         >
-          <IconGear size={18} />
+          <span className="sidebar-user-avatar" aria-hidden="true">
+            <RailUserAvatar />
+          </span>
         </button>
       </div>
     </>
+  )
+}
+
+/** 窄栏用户头像：与展开态用户条同一枚剪影（默认本地用户）。 */
+function RailUserAvatar(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <circle cx="12" cy="8.1" r="3.7" fill="currentColor" />
+      <path d="M4.2 20c.7-4.1 3.8-6.3 7.8-6.3s7.1 2.2 7.8 6.3Z" fill="currentColor" />
+    </svg>
   )
 }
 

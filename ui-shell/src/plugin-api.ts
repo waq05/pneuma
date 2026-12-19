@@ -322,7 +322,7 @@ export type { DockReview, DockTabBodyProps, DockTabKindMeta } from '@dsc/ui-dock
 export { setShellPage, useShellPage } from '@dsc/ui-runtime'
 
 /** 槽名常量表也从这里转出去：插件写 `SLOT.header` 比手打字符串不容易错。 */
-export { SLOT, type ShellSlot } from '@dsc/ui-slots'
+export { SIDEBAR_USER_ACTION_SLOT, SLOT, type ShellSlot } from '@dsc/ui-slots'
 export { subscribePage, shellPage } from '@dsc/ui-runtime'
 
 /**

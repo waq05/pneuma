@@ -13,6 +13,7 @@ import type { ContextSegmentsView, TranscriptEntry } from './transcript.js'
 import type { TokenUsageView } from './usage.js'
 import type { WorktreeSurface } from './worktree.js'
 import type { VoiceSurface } from './voice.js'
+import type { LiveConfirmInput, LiveStartInput, LiveStatusView, LiveStepInput, LiveStepResult, LiveSurface } from './live.js'
 
 /**
  * 底部状态行数据：只放对话引擎自己的事实（哪条会话、哪个模型、这一轮在干什么）。
@@ -498,6 +499,11 @@ export interface RuntimeSurfaces {
    * 「语音不可用」处理——麦克风钮不画，不是画出来点了才报错。
    */
   voice?: VoiceSurface
+  /**
+   * 实时看屏操作（live-computer 插件贡献）。**可选**：插件默认关着，关着时整格缺席，
+   * 界面按「未启动」画。
+   */
+  liveComputer?: LiveSurface
 }
 
 /**
@@ -530,6 +536,27 @@ declare module './snapshot.js' {
     superagentCleanWorktree(input: SuperagentTicketRef | string): Promise<void>
     /** 只读读一张工单的执行会话转录。 */
     superagentPeekSession(input: SuperagentTicketRef | string): Promise<TranscriptEntry[]>
+  }
+}
+
+/**
+ * `DscRuntime` 上的实时看屏通道（live-computer 插件提供，默认关着）。
+ *
+ * 连续采集在界面里跑，每轮带一帧引用进来；宿主负责规划、安全判定、koffi 执行与
+ * 返回叠加层标注。没有全双工实时模型时由内置回退规划器（视觉 + 工具调用）顶上。
+ */
+declare module './snapshot.js' {
+  interface DscRuntime {
+    /** 显式开一场实时会话；已有会话时先收掉旧的。 */
+    liveStart(input?: LiveStartInput): Promise<LiveStatusView>
+    /** 急停 + 收掉会话（界面同时停采集、收叠加层）。 */
+    liveStop(): Promise<LiveStatusView>
+    /** 读当前状态（不产生副作用）。 */
+    liveStatus(): Promise<LiveStatusView>
+    /** 给一帧 + 一句指令：规划、安全判定、执行低风险动作、返回标注 / 挂起确认。 */
+    liveStep(input: LiveStepInput): Promise<LiveStepResult>
+    /** 确认或拒绝挂起的敏感动作。 */
+    liveConfirm(input: LiveConfirmInput): Promise<LiveStepResult>
   }
 }
 

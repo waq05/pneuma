@@ -204,6 +204,13 @@ export const UI_METHODS = [
   'voiceAudio',
   'voiceFinish',
   'voiceCancel',
+  // 实时看屏操作（live-computer 插件默认关着）：开会话 / 急停 / 状态 / 每轮送帧规划 /
+  // 确认敏感动作。帧字节走附件口，这里只传引用；远程壳不放行（REMOTE 清单不加）。
+  'liveStart',
+  'liveStop',
+  'liveStatus',
+  'liveStep',
+  'liveConfirm',
 ] as const satisfies readonly InvokableMethod[]
 
 /** 界面通道认得的方法名。 */
@@ -323,6 +330,8 @@ const MAX_PUBLISH_JSON = MAX_TEXT + MAX_NAME + MAX_PATH
 const MAX_WORKTREE_CREATE_JSON = MAX_TEXT + 8 * 1024
 /** 列 / 删工作树的入参：一个绝对路径 + 两个可选字段，不需要消息那么大的额度。 */
 const MAX_WORKTREE_QUERY_JSON = MAX_PATH + 512
+/** 实时看屏一帧请求：一句指令（普通消息上限）+ 帧引用 + 物理屏幕矩形 + 余量。 */
+const MAX_LIVE_STEP_JSON = MAX_TEXT + MAX_PATH + 1024
 
 /** 枚举取值直接绑到契约的类型上：契约改了而这里没跟上，编译期就报错。 */
 const EFFORT_LEVELS = ['default', 'off', 'low', 'high', 'max'] as const satisfies readonly EffortLevel[]
@@ -516,6 +525,16 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   voiceFinish: [{ shape: { kind: 'string', max: MAX_TICKET } }],
   // 取消：一张票据（uuid），长度与旁问的 requestId 同档。
   voiceCancel: [{ shape: { kind: 'string', max: MAX_TICKET } }],
+  // ── 实时看屏操作 ──────────────────────────────────────────────────────────
+  // 开会话：`{ allowlist?, disabledActions?, durationMinutes? }`（可省略整个对象）。
+  liveStart: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true }],
+  liveStop: [],
+  liveStatus: [],
+  // 送一帧规划：`{ instruction, frameRef, observe?, screen }`。指令正文按普通消息上限收；
+  // 帧字节本身走附件口（`POST /api/attachments`），这里只有一个短引用与坐标矩形。
+  liveStep: [{ shape: { kind: 'json', maxBytes: MAX_LIVE_STEP_JSON } }],
+  // 确认 / 拒绝：`{ token, approve, reason? }`（短票据 + 可选一句话）。
+  liveConfirm: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
 }
 
 /** 校验结果：过了一条新实参数组（尾部空值已去掉），没过给一句能读的错。 */

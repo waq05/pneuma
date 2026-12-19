@@ -25,6 +25,9 @@ import { shellCommandRejection, shellCommands } from '@pneuma/commands-core/comm
 import type {
   CreateWorktreeSessionInput,
   DscRuntime,
+  LiveConfirmInput,
+  LiveStartInput,
+  LiveStepInput,
   RemoveWorktreeInput,
   SettingsMutation,
   UiPrefsView,
@@ -224,6 +227,56 @@ export const runtimePlugin: Plugin.Object = {
         const voice = ctx.get('voice')
         if (voice === undefined) return false
         return voice.cancel(requestId)
+      },
+
+      // 实时看屏操作：插件默认关着，缺席时说清楚并让界面能画「未启动」。
+      async liveStart(input?: LiveStartInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.start(input)
+      },
+
+      async liveStop() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.stop()
+      },
+
+      async liveStatus() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) {
+          return {
+            active: false,
+            pluginRunning: false,
+            sessionId: null,
+            startedAt: null,
+            expiresAt: null,
+            provider: '',
+            model: '',
+            planner: 'none' as const,
+            configured: false,
+            problem: '实时看屏插件（live-computer）没开：去插件中心把它打开',
+            allowlist: [],
+            disabledActions: [],
+            actionsExecuted: 0,
+            pendingConfirm: false,
+            koffi: { available: false, problem: '插件未启用' },
+            auditEnabled: false,
+          }
+        }
+        return live.status()
+      },
+
+      async liveStep(input: LiveStepInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.step(input)
+      },
+
+      async liveConfirm(input: LiveConfirmInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.confirm(input)
       },
 
       async compact() {

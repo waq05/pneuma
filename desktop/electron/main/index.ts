@@ -37,6 +37,14 @@ import {
   type DockCommandResult,
 } from './dock.js'
 import { dscHome, readState, resolveHeadlessEntry, settingsPath, writeState } from './dsc-core.js'
+import {
+  clearLiveOverlay,
+  disposeLiveOverlay,
+  drawLiveOverlay,
+  hideLiveOverlay,
+  liveDisplayInfo,
+  showLiveOverlay,
+} from './live-overlay.js'
 import { readSessionUsage } from './session-usage.js'
 import { applyNow, checkNow, downloadNow, ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
 
@@ -1435,6 +1443,26 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   applyUpdate: () => applyNow(),
   /** 就地更新（下载 + 安装一步到位）：老调用方语义。 */
   installUpdate: () => installNow(),
+  /**
+   * 实时看屏的透明叠加层：show / hide / clear / draw 四档。窗口的建立、点击穿透、
+   * 排除采集与紧急停止快捷键都在 live-overlay.ts；这里只按实参分派。
+   */
+  liveOverlay: ([action, payload]) => {
+    const verb = String(action)
+    if (verb === 'show') return showLiveOverlay(mainWindow)
+    if (verb === 'hide') return hideLiveOverlay()
+    if (verb === 'clear') return clearLiveOverlay()
+    if (verb === 'draw') {
+      const record =
+        payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : null
+      return drawLiveOverlay(record !== null && 'ops' in record ? record['ops'] : payload)
+    }
+    throw new Error(`叠加层不认识的操作：${verb}`)
+  },
+  /** 显示器信息：主屏/全部屏的 DIP bounds、缩放系数与叠加层状态。 */
+  liveDisplayInfo: () => liveDisplayInfo(),
 }
 
 /**
@@ -1553,9 +1581,33 @@ function createWindow(): void {
    * 与剪贴板写入之前浏览器会先做一次同步检查，只注册请求处理器会在检查那一步就被拒。
    */
   const mainSession = mainWindow.webContents.session
+  /**
+   * 实时看屏的主屏采集：`getDisplayMedia` 不需要选源弹窗，直接给主显示器那一台。
+   * 只对主窗口的请求生效（与权限白名单同一扇门），浏览器页签的会话另有处理器。
+   */
+  mainSession.setDisplayMediaRequestHandler((request, callback) => {
+    if (!request.videoRequested) {
+      callback(null)
+      return
+    }
+    const primary = screen.getPrimaryDisplay()
+    void desktopCapturer
+      .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+      .then((sources) => {
+        const source = sources.find((item) => item.display_id === String(primary.id)) ?? sources[0]
+        if (source === undefined) {
+          callback(null)
+          return
+        }
+        callback({ video: source })
+      })
+      .catch(() => {
+        callback(null)
+      })
+  })
   const allowedMainPermission = (contents: WebContents | null, permission: string): boolean =>
     contents === mainWindow?.webContents &&
-    (permission === 'media' || permission === 'clipboard-sanitized-write')
+    (permission === 'media' || permission === 'display-capture' || permission === 'clipboard-sanitized-write')
   mainSession.setPermissionRequestHandler((contents, permission, callback) => {
     callback(allowedMainPermission(contents, permission))
   })
@@ -1734,6 +1786,8 @@ function createWindow(): void {
     // 窗口没了，内嵌浏览器的原生视图跟着收掉：它们挂在窗口的 contentView 上，
     // 不显式销毁会一直吊到进程退出（每台都带一个渲染进程）。
     disposeDockBrowsers()
+    // 实时看屏的叠加层与全局快捷键同理：主窗口没了就一起收掉。
+    disposeLiveOverlay()
     mainWindow = null
   })
 }

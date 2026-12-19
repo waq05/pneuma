@@ -178,9 +178,9 @@ numa config show              # 查看当前生效的端点/模型/key 来源（
 
 ## 插件
 
-功能包共 **91 个**（默认关 16 个；其中 20 个是界面单元 `ui-<id>`、1 个是界面骨架 `ui-layout`、1 个是渲染器 `ui-renderer`）。每个功能是一个包，住在 `src/packages/<id>/`，构建后落到 `lib/node_modules/@pneuma/<id>`，由 `@pneuma/base` 的行清单按顺序挂载。**核心服务（模型路由、会话、工具注册表、审批…）与 21 个功能档没有区别**：都能在插件中心停用，停了以后依赖它的行会报出原因。
+功能包共 **93 个**（默认关 16 个；含界面单元 `ui-<id>`、界面骨架 `ui-layout` 与渲染器 `ui-renderer`）。每个功能是一个包，住在 `src/packages/<id>/`，构建后落到 `lib/node_modules/@pneuma/<id>`，由 `@pneuma/base` 的行清单按顺序挂载。**核心服务（模型路由、会话、工具注册表、审批…）与 21 个功能档没有区别**：都能在插件中心停用，停了以后依赖它的行会报出原因。
 
-24 个功能档里，默认开 9 个（联网搜索、危险命令硬拦截、长输出转存、历史会话搜索、文件与命令围栏、媒体显示、DSH SDK 协议桥、数据飞轮、经验沉淀）；默认关 15 个，其中 10 个在官方档（子智能体与任务板、操作电脑桌面、MCP 外部工具、工具按需加载、定时任务、代码跳转与报错、受控浏览器、侧栏浏览器、Super Agent、Super Agent Webhook），另外 5 个收在「实验」档（dsh 插件兼容、文档与批量读取、图像 / 视频生成、OCR 识图、Office 文档生成与编辑）。完整清单与各自干什么见 [docs/development.md](docs/development.md) 第 4 节。
+24 个功能档里，默认开 9 个（联网搜索、危险命令硬拦截、长输出转存、历史会话搜索、文件与命令围栏、媒体显示、DSH SDK 协议桥、数据飞轮、经验沉淀）；默认关 16 个，其中 11 个在官方档（子智能体与任务板、操作电脑桌面、实时看屏操作、MCP 外部工具、工具按需加载、定时任务、代码跳转与报错、受控浏览器、侧栏浏览器、Super Agent、Super Agent Webhook），另外 5 个收在「实验」档（dsh 插件兼容、文档与批量读取、图像 / 视频生成、OCR 识图、Office 文档生成与编辑）。完整清单与各自干什么见 [docs/development.md](docs/development.md) 第 4 节。
 
 **长期记忆与做梦器这两个包默认开**（记忆三格每轮自动带给模型，空闲时后台整理）；**知识库默认关**，在「长期记忆」设置里打开。开关位置、命令与数据备份见 [docs/memory-usage.md](docs/memory-usage.md)。
 
@@ -254,7 +254,7 @@ src/core/           自研引擎（零 UI 依赖）
 src/adapter/        core 事件 → 快照投影（transcript 折叠 + core-runtime）
 src/contract.ts     UI ⇄ 运行时 的中性契约（DscRuntime）
 src/host/kernel.ts  内核装配器：建 Context、挂应用自带的行、挂外部插件（103 行）
-src/packages/       102 个包：90 个功能包（含 20 个界面单元、界面骨架与渲染器）+ 12 个库包（package.json + cordis.patch.yml + index.ts）
+src/packages/       105 个包：93 个功能包（含界面单元、界面骨架与渲染器）+ 12 个库包（package.json + cordis.patch.yml + index.ts）
 src/packages/tui/app/  ink UI（App/ChatView/Composer/ToolCard/ApprovalCard/SessionPicker/StatusBar）
 desktop/            Electron 桌面端：主进程 + 独立运行时子进程；界面就是插件壳（旧渲染层已删除）
 ui-shell/           桌面与手机共用的界面壳（插件化：布局 + 基元 + 官方界面插件；产物落 lib/ui/assets）

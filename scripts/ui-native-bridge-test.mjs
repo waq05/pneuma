@@ -101,8 +101,11 @@ for (const name of FORBIDDEN) {
  * `rememberCwd`（记一笔最近用过的工作区）——`pick` / `remember` 都是既定动作
  * （一个弹框取路径、一个写一行记忆），补进来。**注意：加 op 忘了补这里会红**，
  * 探针拦的正是"冒出一个没见过的动词"。
+ * 2026-12-19 新增实时看屏的叠加层与显示器信息（`liveOverlay` / `liveDisplayInfo`）：
+ * `live` 是「实时看屏」这一域的既定动作名词（只作用于主进程自建的叠加层窗口与只读显示器
+ * 信息，递不进任意窗口操作），补进来。
  */
-const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'download', 'apply', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check']
+const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'download', 'apply', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check', 'live']
 const oddVerbs = NATIVE_OPS.filter(
   (op) => !ACTION_VERBS.some((verb) => op.toLowerCase().startsWith(verb)),
 )

@@ -1,0 +1,4 @@
+{
+  "title": "Live screen control",
+  "description": "Continuous screen capture, overlay annotations and koffi desktop actions; realtime model API left empty, DeepSeek Flash vision tool-call fallback by default"
+}

@@ -27,7 +27,9 @@
  * 节奏只有一个来源；写在文件最顶部，后面任何一条自己的 transition 都会盖住它。 */
 .drop-tail,
 .fork-item,
-.sidebar-footer .row-btn,
+.sidebar-user-trigger,
+.sidebar-user-menu-item,
+.sidebar-user-action,
 .trace-think > summary,
 .plugin-more,
 .file-row,
@@ -1106,60 +1108,249 @@
   cursor: default;
 }
 
+/* ══════════ 侧栏底部用户条（ZCode 式：头像 + 名字 + 右侧快捷图标键 + 弹出菜单） ══════════ */
+
 .sidebar-footer {
-  padding: 8px 12px 12px;
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--dsc-stroke-4);
   font-size: var(--dsc-fs-caption);
   color: var(--dsc-text-tertiary);
+  position: relative;
 }
 
-.sidebar-footer .row {
+.sidebar-user-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
+  gap: 6px;
   min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--dsc-stroke-4);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--dsc-bg-card) 60%, transparent);
 }
 
-.sidebar-footer .row svg {
+.sidebar-user-trigger {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px 3px 3px;
+  border-radius: 9px;
+  color: var(--dsc-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-user-trigger:hover,
+.sidebar-user-trigger.on {
+  background: var(--dsc-row-hover-bg);
+}
+
+.sidebar-user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  color: var(--dsc-text-quaternary);
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--dsc-stroke-3);
+  background: color-mix(in srgb, var(--dsc-bg-page) 65%, var(--dsc-text-primary) 18%);
+  color: var(--dsc-text-secondary);
+  overflow: hidden;
 }
 
-.sidebar-footer .dir {
-  flex: 1;
+.sidebar-user-avatar svg {
+  display: block;
+}
+
+.sidebar-user-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  direction: rtl;
-  text-align: left;
+  color: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-body);
+  font-weight: 650;
+}
+
+.sidebar-user-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-user-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.sidebar-user-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* 右侧快捷图标键（实时看屏 / Super Agent）：方形圆角 + 细描边，选中或运行中走强调色。 */
+.sidebar-user-action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--dsc-stroke-3);
+  background: transparent;
+  color: var(--dsc-text-secondary);
   cursor: pointer;
 }
 
-.sidebar-footer .row:hover .dir {
-  color: var(--dsc-text-secondary);
+.sidebar-user-action svg {
+  width: 15px;
+  height: 15px;
+  color: currentColor;
 }
 
-.sidebar-footer .num {
-  margin-left: auto;
-  color: var(--dsc-text-secondary);
+.sidebar-user-action:hover {
+  background: var(--dsc-row-hover-bg);
+  border-color: var(--dsc-stroke-2);
+  color: var(--dsc-text-primary);
+}
+
+.sidebar-user-action.on {
+  background: var(--dsc-row-active-bg);
+  border-color: color-mix(in srgb, var(--dsc-accent) 55%, var(--dsc-stroke-3));
+  color: var(--dsc-text-primary);
+}
+
+.sidebar-user-action.live {
+  color: var(--dsc-accent);
+  border-color: color-mix(in srgb, var(--dsc-accent) 60%, var(--dsc-stroke-3));
+}
+
+.sidebar-user-action-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--dsc-accent);
+  color: var(--dsc-text-on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-/* 底部锚位的「设置」行：走行布局的按钮，hover 与目录行同一档提亮。 */
-.sidebar-footer .row-btn {
-  color: var(--dsc-text-tertiary);
-  cursor: pointer;
-  text-align: left;
-  width: 100%;
+.sidebar-user-action-badge.is-dot {
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 2px solid var(--dsc-bg-side);
+  box-sizing: content-box;
 }
 
-.sidebar-footer .row-btn:hover {
+/* 用户弹出菜单：贴在用户条上方，ZCode 式圆角卡片 + 分隔线。 */
+.sidebar-user-menu {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% - 4px);
+  z-index: 60;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--dsc-stroke-2);
+  background: var(--dsc-bg-popover, var(--dsc-bg-card));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  color: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-body);
+}
+
+.sidebar-user-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 6px 8px;
+}
+
+.sidebar-user-card .sidebar-user-avatar {
+  width: 38px;
+  height: 38px;
+}
+
+.sidebar-user-card .sidebar-user-avatar svg {
+  width: 21px;
+  height: 21px;
+}
+
+.sidebar-user-sep {
+  height: 1px;
+  margin: 4px 2px 6px;
+  background: var(--dsc-stroke-4);
+}
+
+.sidebar-user-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--dsc-text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-user-menu-item svg {
+  flex-shrink: 0;
+  color: var(--dsc-text-tertiary);
+}
+
+.sidebar-user-menu-item:hover {
+  background: var(--dsc-row-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.sidebar-user-menu-item:hover svg {
   color: var(--dsc-text-secondary);
 }
 
-.sidebar-footer .row-btn svg {
-  color: var(--dsc-text-quaternary);
+.sidebar-user-menu-hint {
+  margin-left: auto;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 收起态窄栏里的同一份用户菜单：从窄栏右侧弹出（窄栏自身 position: relative）。 */
+.sidebar.rail .sidebar-user-menu {
+  left: calc(100% + 8px);
+  right: auto;
+  bottom: 8px;
+  width: 230px;
+}
+
+.rail-user-btn .sidebar-user-avatar {
+  width: 28px;
+  height: 28px;
 }
 
 /* ══════════ 主区域 ══════════ */

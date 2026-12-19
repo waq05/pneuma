@@ -1,0 +1,229 @@
+/**
+ * 实时看屏操作（live-computer）的对外契约：界面负责连续采集与叠加层绘制，宿主负责
+ * 模型规划、安全检查与 koffi 原生输入。
+ *
+ * ## 坐标口径（唯一真源，界面/宿主/模型三方都按它走）
+ *
+ * 模型看到的是当前帧的 JPEG，它返回的坐标一律是**相对该帧的归一化 0–1000**：
+ * `{ x: 0..1000, y: 0..1000 }`（左上角 0,0，右下角 1000,1000）。为什么不用像素：
+ * 帧可能被缩到 1280 长边，而真实屏幕是 1920/2560/4K + DPI 缩放；归一化让模型输出
+ * 与分辨率解耦，宿主用 `LiveStepInput.screen`（采集画面在物理屏幕上的矩形）换算成
+ * `SendInput` 的绝对坐标，界面用显示器的 DIP 矩形换算成叠加层的 canvas 坐标。
+ *
+ * ## 分工
+ *
+ * - **界面**：`getDisplayMedia` 连续采集 + WebCodecs 编码；每轮取最新一帧压成 JPEG 上传
+ *   附件仓库，只把 `/api/attachments/<sha>` 引用发进来；把返回的标注画到透明叠加层。
+ * - **宿主**：读附件字节交给模型（视觉 + 工具调用）；校验会话/白名单/禁用动作；
+ *   低风险动作直接用 koffi 执行；敏感动作挂起等界面确认；每步写审计（不落原始画面）。
+ *
+ * @module dsc/contract/live
+ */
+
+/** 采集画面在物理屏幕上的矩形（像素）。界面从显示信息换算后随每步请求带上。 */
+export interface LiveScreenRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** 归一化坐标点（0–1000）。 */
+export interface LivePoint {
+  x: number
+  y: number
+}
+
+/** 模型可请求的桌面动作。坐标一律归一化 0–1000。 */
+export type LiveActionType =
+  | 'click'
+  | 'double_click'
+  | 'right_click'
+  | 'move'
+  | 'drag'
+  | 'scroll'
+  | 'type'
+  | 'key'
+  | 'hotkey'
+  | 'wait'
+
+/** 一个桌面动作。 */
+export interface LiveAction {
+  type: LiveActionType
+  /** 目标点（click/right_click/double_click/move/drag 起点/scroll 位置）。 */
+  x?: number
+  y?: number
+  /** drag 终点。 */
+  toX?: number
+  toY?: number
+  /** 鼠标键（click 缺省 left）。 */
+  button?: 'left' | 'right' | 'middle'
+  /** scroll 滚轮档数（正 = 向上；缺省 3）；wait 的毫秒数放在 waitMs。 */
+  amount?: number
+  /** type 要输入的文本（走 Unicode SendInput，中文可用）。 */
+  text?: string
+  /** key / hotkey：键名或组合键（例如 enter / ctrl+c / alt+tab；不支持 Win 键）。 */
+  key?: string
+  /** wait：等待毫秒。 */
+  waitMs?: number
+  /** 模型显式标了敏感（必须用户确认）；宿主也会自己判敏感动作。 */
+  sensitive?: boolean
+}
+
+/** 标注类型（叠加层原语）。坐标一律归一化 0–1000。 */
+export type LiveAnnotationType = 'box' | 'rect' | 'line' | 'circle' | 'arrow' | 'text' | 'label' | 'ink'
+
+/** 一条叠加层标注。 */
+export interface LiveAnnotation {
+  type: LiveAnnotationType
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  /** line / arrow 终点；ink 缺省用 points。 */
+  toX?: number
+  toY?: number
+  /** ink 折线点列。 */
+  points?: LivePoint[]
+  /** text / label 的文案。 */
+  text?: string
+  /** 颜色（#rrggbb）；缺省由叠加层按类型配色。 */
+  color?: string
+}
+
+/** 一次开会话的入参（可选覆盖设置里的默认值）。 */
+export interface LiveStartInput {
+  /** 应用白名单（逗号分隔的进程名或标题片段）；省略 = 用设置值，空串 = 不限。 */
+  allowlist?: string
+  /** 禁用动作（逗号分隔）；省略 = 用设置值。 */
+  disabledActions?: string
+  /** 会话时长上限（分钟）；省略 = 用设置里的 maxSessionMinutes。 */
+  durationMinutes?: number
+}
+
+/** 会话状态视图（`liveStart` / `liveStop` / `liveStatus` 的返回值，也进 `surfaces.liveComputer`）。 */
+export interface LiveStatusView {
+  active: boolean
+  /** 宿主插件是否真的挂着（false = 插件关着；适配层返回的占位状态）。 */
+  pluginRunning: boolean
+  sessionId: string | null
+  startedAt: number | null
+  expiresAt: number | null
+  /** 当前规划用的端点名与模型名（回退适配器）。 */
+  provider: string
+  model: string
+  /** 规划器来源：`realtime` = 已注册的真实时模型；`fallback` = 视觉 + 工具调用回退；`none` = 没有可用规划器。 */
+  planner: 'realtime' | 'fallback' | 'none'
+  /** 规划器此刻是否可用（端点/密钥/模型配置齐不齐）。 */
+  configured: boolean
+  /** 不可用时的一句话原因。 */
+  problem?: string
+  allowlist: string[]
+  disabledActions: string[]
+  actionsExecuted: number
+  /** 有挂起等确认的敏感动作时为真。 */
+  pendingConfirm: boolean
+  /** koffi 原生输入底座是否可用（不可用时只读规划能跑，动手会失败）。 */
+  koffi: { available: boolean; problem?: string }
+  auditEnabled: boolean
+}
+
+/** 一次规划的入参：用户指令 + 当前帧引用 + 画面在物理屏幕上的矩形。 */
+export interface LiveStepInput {
+  instruction: string
+  /** 当前帧在附件仓库里的引用（`/api/attachments/<sha>`）。 */
+  frameRef: string
+  /** 只观察、不执行动作（「看一眼」按钮）。 */
+  observe?: boolean
+  screen: LiveScreenRect
+}
+
+/** 挂起等用户确认的敏感动作。 */
+export interface LivePendingConfirm {
+  token: string
+  reason: string
+  actions: LiveAction[]
+  /** 过期时刻（ms）；过期后确认返回失败。 */
+  expiresAt: number
+}
+
+/** 一次规划 + 执行的结果。 */
+export interface LiveStepResult {
+  ok: boolean
+  /** 模型对用户说的一句话。 */
+  message: string
+  /** 叠加层要画的标注（坐标仍是归一化 0–1000，界面负责换算成叠加层 DIP）。 */
+  annotations: LiveAnnotation[]
+  /** 模型计划里的全部动作。 */
+  actions: LiveAction[]
+  /** 这次真正执行了的动作。 */
+  executed: LiveAction[]
+  /** 被安全策略拦下时的说明。 */
+  blocked?: string
+  /** 有待确认的敏感动作时非空；界面据此弹确认卡。 */
+  pendingConfirm: LivePendingConfirm | null
+  provider: string
+  model: string
+  planner: 'realtime' | 'fallback' | 'none'
+  ms: number
+}
+
+/** 确认 / 拒绝挂起的敏感动作。 */
+export interface LiveConfirmInput {
+  token: string
+  approve: boolean
+  /** 拒绝时可选的一句话说明（回给模型下一次参考）。 */
+  reason?: string
+}
+
+/** 实时看屏这一片界面投影（`surfaces.liveComputer`）。 */
+export interface LiveSurface {
+  active: boolean
+  planner: 'realtime' | 'fallback' | 'none'
+  configured: boolean
+  problem?: string
+  provider: string
+  model: string
+  actionsExecuted: number
+  pendingConfirm: boolean
+}
+
+/** 一次模型规划请求（`RealtimeModelProvider.plan` 的入参）。 */
+export interface LivePlanRequest {
+  /** 用户这轮说的话（observe=true 时是系统观察指令）。 */
+  instruction: string
+  observe: boolean
+  /** 当前帧的 data URL（`data:image/jpeg;base64,...`）。 */
+  frameDataUrl: string
+  /** 当前会话可见的约束（提示词里要告诉模型）。 */
+  allowlist: string[]
+  disabledActions: string[]
+  /** 上一轮模型说的话 / 被拦原因，给连续性用；没有就是空串。 */
+  previousMessage: string
+  signal: AbortSignal
+}
+
+/** 模型规划结果（与动作/标注同形）。 */
+export interface LiveModelPlan {
+  say: string
+  annotations: LiveAnnotation[]
+  actions: LiveAction[]
+}
+
+/**
+ * 实时模型适配器接口（`registerProvider` 注册）。
+ *
+ * 首版不接任何全双工实时音视频 API：注册表为空。回退规划器（DeepSeek Flash 视觉 +
+ * 工具调用）不走这个注册表，由插件内置；将来接入真正的实时模型时实现这个接口注册进来，
+ * 界面/叠加层/执行器一行不用改。
+ */
+export interface RealtimeModelProvider {
+  id: string
+  label: string
+  /** 此刻是否可用（密钥、端点、模型齐不齐）。 */
+  available(): boolean
+  /** 不可用时的一句话原因。 */
+  problem?(): string
+  /** 给一帧 + 一句指令，返回要说的话、标注与动作。 */
+  plan(request: LivePlanRequest): Promise<LiveModelPlan>
+}

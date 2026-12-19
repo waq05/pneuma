@@ -169,7 +169,12 @@ function stepsFor(lang) {
   })
 
   // ── 设置页逐个分区 ──
-  add({ name: '设置/打开', js: '(() => { const buttons = [...document.querySelectorAll(".sidebar .row-btn")]; const target = buttons[buttons.length - 1]; if (!target) throw new Error("侧栏没有设置行"); target.click(); return true })()', wait: 1000 })
+  add({ name: '设置/点用户条', click: '.sidebar .sidebar-user-trigger', wait: 350 })
+  add({
+    name: '设置/打开',
+    js: '(() => { const item = [...document.querySelectorAll(".sidebar-user-menu-item")].find((node) => (node.textContent || "").includes(' + JSON.stringify(zh ? '设置' : 'Settings') + ')); if (!item) throw new Error("用户菜单里没有设置项"); item.click(); return true })()',
+    wait: 1000,
+  })
   add({ name: '设置/弹层画出来了', expect: exists('.settings[role=dialog]'), shot: '14-settings' })
   add({ name: '设置/左侧导航至少六项', expect: 'document.querySelectorAll(".settings-nav-item").length >= 6' })
   const count = 7

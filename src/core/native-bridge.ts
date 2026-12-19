@@ -213,6 +213,18 @@ export const NATIVE_OPS = [
    * 接着 `applyUpdate`。新界面不用它——它没有「稍后安装」这一步。
    */
   'installUpdate',
+  /**
+   * 实时看屏的透明叠加层：`[action, payload?]`。`action` 钉死在四个枚举上
+   * （show / hide / clear / draw），payload 是绘制指令或显示参数（json，≤ 512KB）。
+   * 叠加层窗口由桌面主进程建（跨虚拟桌面、点击穿透、用 koffi 设 WDA_EXCLUDEFROMCAPTURE
+   * 不让自己被采集到）；这里只允许主窗口的文档发绘制指令，递不进任意窗口操作。
+   */
+  'liveOverlay',
+  /**
+   * 显示器信息（无实参）：主屏/全部屏的 DIP bounds、scaleFactor、虚拟桌面并集与
+   * 当前叠加层窗口的局部原点。界面拿它把采集帧的归一化坐标换算成叠加层 canvas 坐标。
+   */
+  'liveDisplayInfo',
 ] as const
 
 /** 桥能推给页面的事件（订阅入口按它白名单，别的名字直接拒）。 */
@@ -248,6 +260,11 @@ export const NATIVE_EVENTS = [
    * 订阅方每次进度回调都要重判一遍状态。
    */
   'update-progress',
+  /**
+   * 实时看屏的紧急停止请求：桌面主进程注册全局快捷键（Ctrl+Shift+F12）或叠加层收到停止
+   * 信号时推给主窗口，界面据此停止采集、调 `liveStop` 并收起叠加层。
+   */
+  'live-stop-requested',
   /**
    * 宿主请壳开一张浏览器页签并聚焦：`{ id, url }`。
    *
@@ -473,6 +490,13 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   applyUpdate: [],
   /** 就地更新（下载 + 安装 + 退出）：无实参。 */
   installUpdate: [],
+  /** 实时看屏叠加层：`[action, payload?]`；action 是四个枚举之一。 */
+  liveOverlay: [
+    { shape: { kind: 'enum', values: ['show', 'hide', 'clear', 'draw'] } },
+    { shape: { kind: 'json', maxBytes: 512 * 1024 }, optional: true },
+  ],
+  /** 显示器信息（无实参）：主屏/全部屏的 DIP bounds 与缩放系数。 */
+  liveDisplayInfo: [],
 }
 
 /** 一次桥调用的校验结果：过了就带收窄后的操作名与实参，没过给一句能读的错。 */

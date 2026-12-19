@@ -66,6 +66,7 @@ import {
   IconSpark,
   IconTerminal,
   createT,
+  setShellPage,
 } from '@dsc/ui'
 import {
   ACTIONS_SERVICE,
@@ -391,12 +392,35 @@ function matchesPattern(pattern: string, value: string): boolean {
   }
 }
 
+/**
+ * 待跳转的分区（`shell.settings.open` 事件带来的 `detail.section`）。
+ *
+ * 为什么放模块级：面板住在顶栏 `shell.header` 槽里，整页模式（Super Agent / 实时看屏 /
+ * 插件中心…）下顶栏不渲染、面板组件整个卸载；用户从底部用户菜单点「使用统计」时只能
+ * 先由永远在线的插件监听把页面切回对话、把 open 置真，等面板挂载后再消费这一格。
+ */
+let pendingSection: string | null = null
+
 export default defineUiPlugin({
   name: t('settings.app.title'),
   apply(ui) {
-    // 只有面板：齿轮钮在旧界面顶栏并不存在（设置入口在侧栏底部），壳里对齐旧界面——
-    // 展开侧栏时走底部「设置」行，收起后 Ctrl+B 展开即可。
-    ui.slots.register('shell.header', { id: 'settings.panel', order: 31 }, SettingsPanel)
+    // 入口在侧栏底部用户条展开的菜单（使用统计 / 设置），不在顶栏。
+    // 监听挂在这里而不是组件里：整页模式下组件没挂载，事件不能丢。
+    const onOpenRequest = (event: Event): void => {
+      const section = (event as CustomEvent<{ section?: string }>).detail?.section
+      if (typeof section === 'string' && section !== '' && !HIDDEN_SECTIONS.has(section)) {
+        pendingSection = section
+      }
+      setSettingsOpen(true)
+      // 整页模式顶栏不渲染（面板住在 shell.header 槽里）：先回对话页让面板挂载。
+      setShellPage(null)
+    }
+    window.addEventListener('shell.settings.open', onOpenRequest)
+    const offPanel = ui.slots.register('shell.header', { id: 'settings.panel', order: 31 }, SettingsPanel)
+    return () => {
+      window.removeEventListener('shell.settings.open', onOpenRequest)
+      if (typeof offPanel === 'function') offPanel()
+    }
   },
 })
 
@@ -416,13 +440,14 @@ function SettingsPanel(): ReactNode {
     setSettingsOpen(false)
   })
 
-  // 侧栏的「技能 / 插件 / 设置」入口经事件请它开门：打开面板并跳到指定分区（缺省留在原地）。
+  // 面板已挂载时经事件开门（并在打开瞬间跳到指定分区，缺省留在原地）。
   useEffect(() => {
     const onOpen = (event: Event): void => {
       setSettingsOpen(true)
       setSearchOpen(false)
       const section = (event as CustomEvent<{ section?: string }>).detail?.section
       if (typeof section === 'string' && section !== '' && !HIDDEN_SECTIONS.has(section)) {
+        pendingSection = null
         setActive(section)
         setSearchTarget(null)
       }
@@ -430,6 +455,18 @@ function SettingsPanel(): ReactNode {
     window.addEventListener('shell.settings.open', onOpen)
     return () => window.removeEventListener('shell.settings.open', onOpen)
   }, [])
+
+  // 面板刚从整页模式切回来挂载时消费插件监听留下的待跳转分区。
+  useEffect(() => {
+    if (!open || pendingSection === null) return
+    const section = pendingSection
+    pendingSection = null
+    if (!HIDDEN_SECTIONS.has(section)) {
+      setActive(section)
+      setSearchOpen(false)
+      setSearchTarget(null)
+    }
+  }, [open])
 
   // 面板关闭时把弹层里的临时状态一起收掉，下次打开不会停在搜索框或旧高亮上。
   useEffect(() => {
