@@ -28,6 +28,7 @@ const debugPort = 9351
 rmSync(home, { recursive: true, force: true })
 mkdirSync(join(dsc, 'sessions'), { recursive: true })
 mkdirSync(join(dsc, 'usage'), { recursive: true })
+mkdirSync(userData, { recursive: true })
 writeFileSync(join(dsc, 'config.yaml'), [
   'default:', '  provider: fake', '  model: fake-live', 'providers:', '  fake:',
   '    displayName: 自检假端点',
