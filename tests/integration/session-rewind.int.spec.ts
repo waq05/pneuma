@@ -291,6 +291,20 @@ describe('⑧ 界面通道认这条方法（白名单 + 参数校验都通）', 
     // 参数规格表本身就是公开导出：直接钉住「这项有规则」，避免哪天被删成空数组。
     expect(Array.isArray(UI_ARG_SPECS['rewindSession'])).toBe(true)
   })
+
+  // 2026-12-14 报障：一条 278 字的用户消息点「编辑并重发」，入口回
+  // 「第 3 个实参是字符串但太长（278 > 200 字符）」——第三个实参被当成了名字。
+  // 它是改过的整段正文（宿主只在改第一条时截前 60 字当自动标题），与 submit 同一量级。
+  test('第三个实参是整段正文：278 字原样放行', () => {
+    const text = 'x'.repeat(278)
+    const checked = validateUiArgs('rewindSession', [seedFile, 0, text])
+    expect(checked.ok).toBe(true)
+    if (checked.ok) expect(checked.args[2]).toBe(text)
+  })
+
+  test('正文仍有上界：超过 MAX_TEXT（32000）照拒', () => {
+    expect(validateUiArgs('rewindSession', [seedFile, 0, 'x'.repeat(32001)]).ok).toBe(false)
+  })
 })
 
 describe('⑨ 队友汇报不算「人打的一轮」', () => {

@@ -360,7 +360,11 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   rewindSession: [
     { shape: { kind: 'string', max: MAX_PATH } },
     { shape: { kind: 'number' } },
-    { shape: { kind: 'string', max: MAX_NAME }, optional: true },
+    // 第三参是**用户改过的整段正文**，不是标题：宿主只在改第一条消息时取它前 60 字当
+    // 自动标题（packages/session/index.ts 的 rewind）。它与 `submit` 的正文同一量级，所以
+    // 按 MAX_TEXT 放行；写成 MAX_NAME（200）会把所有长于 200 字的消息拦在重发门外
+    // （2026-12-14 报障：278 字的用户消息点「重发」直接被入口拒掉）。
+    { shape: { kind: 'string', max: MAX_TEXT }, optional: true },
   ],
   listArchivedSessions: [],
   usageStats: [],
@@ -585,4 +589,3 @@ function checkShape(shape: ArgShape, value: unknown): string | null {
     }
   }
 }
-
