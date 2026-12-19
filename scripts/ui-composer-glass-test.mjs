@@ -1,0 +1,191 @@
+/**
+ * Composer 浮动 + 液体玻璃的源码探针（2026-12）。
+ *
+ * 六组断言，全部落在源码文本上（不起浏览器、不打包）：
+ *   1. **令牌**：输入区层级、外壳/内层圆角、三主题的玻璃色值与模糊/饱和度；
+ *   2. **浮动定位**：非空会话的 `.composer-zone` 绝对定位贴底、空会话不命中；
+ *      渐隐带、指针穿透（只有真正的控件吃点击）；
+ *   3. **正文避让**：`.chat-inner`（对话 + 轨迹）底部留白、「回到底部」与刻度条
+ *      都读 `--dsc-composer-h`；
+ *   4. **玻璃壳**：`.composer-shell::before` 承担背景与 backdrop-filter、
+ *      `::after` 画 1px 渐变边缘，内层 `.composer` 用玻璃令牌；不设 overflow: hidden，
+ *      壳上不直接挂 backdrop-filter（否则 fixed 的 `.pop-mask` 会被限制在壳内）；
+ *   5. **测量接线**：app.tsx 用 ResizeObserver 盯 `.composer-zone`，Math.ceil 高度写
+ *      进 `--dsc-composer-h`，并清理 observer 与 resize 监听；
+ *   6. **降级与移动端**：`@supports not (backdrop-filter…)` 与
+ *      `prefers-reduced-transparency: reduce` 退回实色令牌；≤560px 覆写浮层与壳内距。
+ *
+ * 负向自证：畸形 CSS（壳上直接 backdrop-filter / 空态也被绝对定位）必须被判红。
+ *
+ * 跑法：node scripts/ui-composer-glass-test.mjs
+ *
+ * @module dsc/scripts/ui-composer-glass-test
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const read = (rel) => readFileSync(join(root, rel), 'utf8')
+const flat = (text) => text.replace(/\r\n/g, '\n')
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '')
+
+const tokens = flat(read('src/packages/ui-renderer/ui/styles/legacy/tokens.css'))
+const styles = flat(read('src/packages/ui-renderer/ui/styles/styles.css'))
+const app = flat(read('src/packages/ui-layout/ui/app.tsx'))
+
+let failures = 0
+const check = (name, condition, detail = '') => {
+  if (condition) {
+    console.log(`  ok  ${name}`)
+    return
+  }
+  failures += 1
+  console.log(`FAIL  ${name}${detail === '' ? '' : `  <- ${detail}`}`)
+}
+
+/** 取某个主题块（`:root` / `:root[data-theme='…']`）的块体；按行首 `}` 收尾。 */
+const themeBlock = (css, header) => {
+  const start = css.indexOf(`${header} {`)
+  if (start < 0) return ''
+  const open = start + `${header} {`.length - 1
+  const end = css.indexOf('\n}', open)
+  return end < 0 ? '' : css.slice(open + 1, end)
+}
+
+/** 取某个选择器（精确到行首写法）的规则体；取不到给空串。 */
+const ruleBody = (css, selector) => {
+  const source = `\n${stripComments(css)}`
+  const pattern = `\n${selector} {`
+  const start = source.indexOf(pattern)
+  if (start < 0) return ''
+  const open = start + pattern.length - 1
+  const end = source.indexOf('}', open)
+  return end < 0 ? '' : source.slice(open + 1, end)
+}
+
+/** 规则体里有没有硬编码色值（十六进制或 rgb()/rgba()）。 */
+const hasLiteralColor = (body) => /(#[0-9a-fA-F]{3,8}\b|rgba?\()/.test(body)
+
+// ── [1] 令牌 ───────────────────────────────────────────────────────────────────
+console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
+{
+  check('浮层输入区层级 30（handle 24 < composer 30 < menu 40）', /--dsc-z-handle: 24;[\s\S]*?--dsc-z-composer: 30;[\s\S]*?--dsc-z-menu: 40;/.test(tokens))
+  check('外层壳圆角 22 / 内层卡圆角 16', tokens.includes('--dsc-r-composer-shell: 22px;') && tokens.includes('--dsc-r-composer-inner: 16px;'))
+  check('模糊与饱和度令牌（24px / 1.6 / 浮层 20px）', tokens.includes('--dsc-glass-blur: 24px;') && tokens.includes('--dsc-glass-saturate: 1.6;') && tokens.includes('--dsc-glass-blur-pop: 20px;'))
+
+  const dark = themeBlock(tokens, ':root')
+  const light = themeBlock(tokens, ":root[data-theme='light']")
+  const claude = themeBlock(tokens, ":root[data-theme='claude']")
+  const glassKeys = [
+    '--dsc-glass-outer',
+    '--dsc-glass-inner',
+    '--dsc-glass-edge',
+    '--dsc-glass-edge-hi',
+    '--dsc-glass-highlight',
+    '--dsc-glass-popover',
+    '--dsc-glass-shadow',
+  ]
+  for (const [label, block] of [['深色', dark], ['浅色', light], ['Claude', claude]]) {
+    const missing = glassKeys.filter((key) => !block.includes(`${key}:`))
+    check(`${label}主题有整套玻璃令牌`, label !== '深色' ? missing.length === 0 : glassKeys.every((key) => dark.includes(`${key}:`)), missing.join(','))
+  }
+  check('浅色外层玻璃 74% 白', light.includes('--dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);'))
+  check('Claude 内层玻璃 78% 暖米白', claude.includes('--dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);'))
+  check('三主题玻璃边缘各有一档', light.includes('--dsc-glass-edge: color-mix(in srgb, #17171a 8%, transparent);') && claude.includes('--dsc-glass-edge: color-mix(in srgb, #141413 9%, transparent);') && dark.includes('--dsc-glass-edge: color-mix(in srgb, #fff 10%, transparent);'))
+}
+
+// ── [2] 浮动定位与正文避让 ─────────────────────────────────────────────────────
+console.log('[2] 浮动定位 / 指针 / 避让')
+{
+  const zone = ruleBody(styles, '.thread-main:not(.thread-main-empty) > .composer-zone')
+  check('只有非空会话的输入区浮动（选择器带 :not(.thread-main-empty)）', styles.includes('.thread-main:not(.thread-main-empty) > .composer-zone {'))
+  check('绝对定位贴底 + 左右铺满', /position: absolute;/.test(zone) && /bottom: 0;/.test(zone) && /left: 0;/.test(zone) && /right: 0;/.test(zone))
+  check('层级读令牌 + isolation 隔离', /z-index: var\(--dsc-z-composer, 30\);/.test(zone) && /isolation: isolate;/.test(zone))
+  check('输入区空白带不吃指针', /pointer-events: none;/.test(zone))
+  check('空态不命中绝对定位（没有 .thread-main-empty > .composer-zone 的 absolute 规则）', !/(?:^|\n)\s*\.thread-main-empty[ >][^{]*\{[^}]*position:\s*absolute/.test(stripComments(styles)))
+
+  const glow = ruleBody(styles, '.thread-main:not(.thread-main-empty) > .composer-zone::before')
+  check('底部渐隐带挂在伪元素上（top -36px / z-index -1）', /top: -36px;/.test(glow) && /z-index: -1;/.test(glow) && /var\(--dsc-bg-page\)/.test(glow) && /transparent 100%/.test(glow))
+
+  check(
+    '只有真实控件吃指针（状态胶囊 / 状态栏 / 槽条目）',
+    /\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.composer-status-host,\s*\n\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.statusbar,\s*\n\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.slot-entry > \* \{\s*\n\s*pointer-events: auto;/.test(styles),
+  )
+
+  const floating = styles.slice(styles.indexOf('/* ══════════ Composer 浮动与玻璃降级'))
+  check('对话页正文底部留白读 --dsc-composer-h', floating.includes('.thread-main:not(.thread-main-empty) .chat-wrap > .chat > .chat-inner,') && floating.includes('padding-bottom: calc(var(--dsc-composer-h, 160px) + 16px);'))
+  check('轨迹页正文同样留白', /\.thread-main:not\(\.thread-main-empty\) \.trace-page > \.chat > \.chat-inner \{\s*\n\s*padding-bottom: calc\(var\(--dsc-composer-h, 160px\) \+ 16px\);/.test(styles))
+
+  const toBottom = ruleBody(floating, '.chat-to-bottom')
+  check('「回到底部」浮到输入区上方（+18px）', toBottom.includes('bottom: calc(var(--dsc-composer-h, 160px) + 18px);'))
+  const rail = ruleBody(floating, '.jump-rail')
+  check('右缘刻度条在可用高度里居中并让开输入区', rail.includes('max-height: min(calc(100% - var(--dsc-composer-h, 160px) - 64px), 420px);') && rail.includes('top: calc((100% - var(--dsc-composer-h, 160px)) / 2);'))
+}
+
+// ── [3] 玻璃壳 ────────────────────────────────────────────────────────────────
+console.log('[3] 液体玻璃壳')
+{
+  const shell = ruleBody(styles, '.composer-shell')
+  check('壳自身不裁剪子级菜单（无 overflow: hidden）', shell !== '' && !/overflow:\s*hidden/.test(shell))
+  check('壳自身不直接挂 backdrop-filter（fixed 遮罩不被困在壳里）', shell !== '' && !/backdrop-filter/.test(shell))
+
+  const glass = ruleBody(styles, '.composer-shell::before')
+  check('玻璃面在 ::before：背景 = 高光 + 外层玻璃', /radial-gradient\([^;]*var\(--dsc-glass-highlight\)/.test(glass) && /var\(--dsc-glass-outer\)/.test(glass))
+  check('::before 用 backdrop-filter 模糊 + 提饱和', glass.includes('backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));') && glass.includes('-webkit-backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));'))
+  check('::before 挂玻璃阴影并压到内容之下（z-index -1）', glass.includes('box-shadow: var(--dsc-glass-shadow);') && /z-index: -1;/.test(glass))
+
+  const rim = ruleBody(styles, '.composer-shell::after')
+  check('::after 用 1px 渐变边缘 + mask-composite 掏空', rim.includes('padding: 1px;') && rim.includes('mask-composite: exclude;') && rim.includes('-webkit-mask-composite: xor;') && rim.includes('var(--dsc-glass-edge-hi)'))
+
+  const inner = ruleBody(styles, '.composer-shell > .composer')
+  check('内层输入卡走玻璃内层底色 + 玻璃边缘', inner.includes('background: var(--dsc-glass-inner);') && inner.includes('border: 1px solid var(--dsc-glass-edge);') && inner.includes('border-radius: var(--dsc-r-composer-inner);') && inner.includes('margin: 0 6px 6px;'))
+  check('内层卡有顶部内高光', inner.includes('box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);'))
+  const focusInner = ruleBody(styles, '.composer-shell > .composer:focus-within')
+  check('聚焦时提亮边缘（--dsc-glass-edge-hi）', focusInner.includes('border-color: var(--dsc-glass-edge-hi);'))
+
+  check('壳相关新规则没有硬编码色值', ![shell, glass, rim, inner, focusInner].some(hasLiteralColor))
+}
+
+// ── [4] 测量接线（ui-layout） ────────────────────────────────────────────────
+console.log('[4] 测量接线：ResizeObserver 写 --dsc-composer-h')
+{
+  check('正文区挂了 ref（threadAreaRef）', app.includes('const threadAreaRef = useRef<HTMLDivElement | null>(null)') && app.includes('data-thread-area=""') && app.includes('ref={threadAreaRef}'))
+  check('用 useLayoutEffect 挂观察（依赖 page / threadView）', /useLayoutEffect\(\(\) => \{[\s\S]*?\}, \[page, threadView\]\)/.test(app))
+  check('查 .composer-zone 并量高度', app.includes("area.querySelector<HTMLElement>('.composer-zone')") && app.includes('zone.getBoundingClientRect().height'))
+  check('高度取整后写入 --dsc-composer-h', app.includes('Math.ceil(zone.getBoundingClientRect().height)') && app.includes("area.style.setProperty('--dsc-composer-h'"))
+  check('ResizeObserver 盯住 .composer-zone（并有 window resize 兜底）', app.includes('new ResizeObserver(write)') && app.includes('observer?.observe(zone)') && app.includes("window.addEventListener('resize', write)"))
+  check('卸载时断开观察并撤监听', app.includes('observer?.disconnect()') && app.includes("window.removeEventListener('resize', write)"))
+  const effectStart = app.indexOf('const threadAreaRef')
+  const effectSlice = app.slice(effectStart, app.indexOf('// ── 面板几何', effectStart))
+  check('测量只写变量，不直接改 scrollTop / 视口', effectSlice !== '' && !/scrollTop|scrollHeight|viewport|follow\.ts/.test(effectSlice))
+}
+
+// ── [5] 降级与移动端 ──────────────────────────────────────────────────────────
+console.log('[5] 降级与移动端覆写')
+{
+  check('@supports 老内核：玻璃令牌退回实色', /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[\s\S]*?--dsc-glass-outer: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-inner: var\(--dsc-composer-fill\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);/.test(styles))
+  check('prefers-reduced-transparency：同样退回实色（模糊由 base.css 的 !important 撤掉）', /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?--dsc-glass-outer: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-inner: var\(--dsc-composer-fill\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);/.test(styles))
+
+  const mobile560 = [...styles.matchAll(/@media \(max-width: 560px\) \{([\s\S]*?)\n\}/g)]
+    .map((match) => match[1])
+    .find((body) => body.includes('.thread-main:not(.thread-main-empty) > .composer-zone'))
+  check('≤560px 有一条高特异性的输入区覆写', mobile560 !== undefined)
+  check('≤560px 输入区内距收到 12 / 8', mobile560 !== undefined && /\.thread-main:not\(\.thread-main-empty\) > \.composer-zone \{\s*\n\s*padding: 0 12px 8px;/.test(mobile560))
+  check('≤560px 壳内输入卡外边距收到 4px', mobile560 !== undefined && /\.composer-shell > \.composer \{\s*\n\s*margin: 0 4px 4px;/.test(mobile560))
+}
+
+// ── [6] 负向自证 ──────────────────────────────────────────────────────────────
+console.log('[6] 负向自证（判据不空转）')
+{
+  const fakeShell = '.composer-shell {\n  backdrop-filter: blur(20px);\n}\n'
+  check('壳上直接挂 backdrop-filter 会被抓到', /backdrop-filter/.test(ruleBody(fakeShell, '.composer-shell')))
+  const fakeEmpty = '.thread-main-empty > .composer-zone {\n  position: absolute;\n}\n'
+  check('空态被绝对定位会被抓到', /(?:^|\n)\s*\.thread-main-empty[ >][^{]*\{[^}]*position:\s*absolute/.test(fakeEmpty))
+  check('硬编码色扫描器对假 CSS 生效', hasLiteralColor('.composer-shell::before { background: #fff; }') === true)
+  check('真源码里没有硬编码色（与上一行同一台扫描器）', hasLiteralColor(ruleBody(styles, '.composer-shell::before')) === false)
+}
+
+console.log('')
+console.log(failures === 0 ? '全部通过' : `${String(failures)} 条失败`)
+process.exit(failures === 0 ? 0 : 1)

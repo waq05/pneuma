@@ -2965,23 +2965,81 @@
 }
 
 /* 外层壳：分支行与输入框同住一张卡，输入框不再是唯一的长方形轮廓。
-   不设 overflow: hidden——分支菜单、命令/提及面板都要能往上翻出壳外。 */
+   不设 overflow: hidden——分支菜单、命令/提及面板都要能往上翻出壳外。
+   玻璃面放在 ::before（负 z-index）：backdrop-filter 会建立 fixed 的包含块，
+   若直接挂在壳上，壳内浮层的 `.pop-mask`（fixed inset:0）会被限制在壳的矩形内；
+   ::after 只画 1px 的渐变边缘（mask-composite 掏空中间），不挡指针。 */
 .composer-shell {
   display: flex;
   flex-direction: column;
+  isolation: isolate;
   min-width: 0;
   position: relative;
   border-radius: var(--dsc-r-composer-shell);
 }
 
-/* 输入框本体嵌在壳里：四周内缩 6px，圆角比外壳小一档，成为第二层卡片。 */
+.composer-shell::before {
+  background:
+    radial-gradient(120% 90% at 18% 0%, var(--dsc-glass-highlight), transparent 58%),
+    var(--dsc-glass-outer);
+  border-radius: inherit;
+  box-shadow: var(--dsc-glass-shadow);
+  content: '';
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));
+  backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));
+  z-index: -1;
+}
+
+.composer-shell::after {
+  background: linear-gradient(
+    150deg,
+    var(--dsc-glass-edge-hi),
+    var(--dsc-glass-edge) 36%,
+    transparent 58%,
+    var(--dsc-glass-edge) 100%
+  );
+  border-radius: inherit;
+  content: '';
+  inset: 0;
+  padding: 1px;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+  -webkit-mask:
+    linear-gradient(currentColor 0 0) content-box,
+    linear-gradient(currentColor 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(currentColor 0 0) content-box,
+    linear-gradient(currentColor 0 0);
+  mask-composite: exclude;
+}
+
+/* 输入框本体嵌在壳里：四周内缩 6px，圆角比外壳小一档，成为第二层玻璃卡。 */
 .composer-shell > .composer {
+  background: var(--dsc-glass-inner);
+  border: 1px solid var(--dsc-glass-edge);
   border-radius: var(--dsc-r-composer-inner);
+  box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);
   margin: 0 6px 6px;
+  transition:
+    background var(--dsc-dur) var(--dsc-ease),
+    border-color var(--dsc-dur) var(--dsc-ease),
+    box-shadow var(--dsc-dur) var(--dsc-ease);
 }
 
 .composer-shell > .composer:first-child {
   margin-top: 6px;
+}
+
+.composer-shell > .composer:focus-within {
+  border-color: var(--dsc-glass-edge-hi);
+  box-shadow:
+    inset 0 1px 0 var(--dsc-glass-highlight),
+    0 0 0 1px color-mix(in srgb, var(--dsc-accent) 22%, transparent);
 }
 
 .composer-git {
@@ -7589,4 +7647,99 @@ a.user-file-card:hover {
 .ws-open-caret:focus-visible {
   box-shadow: inset 0 0 0 1px var(--dsc-accent);
   outline: none;
+}
+
+/* ══════════ Composer 浮动与玻璃降级（2026-12） ══════════
+ *
+ * 非空会话（含轨迹页）的输入区脱离文档流浮在正文下层，输入框不再把消息流顶上去；
+ * 空会话保持原来的文档流居中（`.thread-main-empty` 不命中下面任何一条）。
+ * 高度由 ui-layout 的 ResizeObserver 写回 `--dsc-composer-h`，正文与刻度条只读它。
+ * 玻璃仅用于 `.composer-shell` 与浮层菜单，不铺全屏 / 侧栏 / 正文。 */
+.thread-main:not(.thread-main-empty) > .composer-zone {
+  bottom: 0;
+  isolation: isolate;
+  left: 0;
+  padding: 0 24px 10px;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+  z-index: var(--dsc-z-composer, 30);
+}
+
+/* 底部渐隐：正文滚进输入区下缘时被页面底色渐次盖住，不是硬切一条边。 */
+.thread-main:not(.thread-main-empty) > .composer-zone::before {
+  background: linear-gradient(
+    to top,
+    var(--dsc-bg-page) 0%,
+    color-mix(in srgb, var(--dsc-bg-page) 82%, transparent) 58%,
+    transparent 100%
+  );
+  bottom: 0;
+  content: '';
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+  top: -36px;
+  z-index: -1;
+}
+
+/* 只有真正的控件吃指针：空白带（输入框左右两侧、渐隐带）继续让正文可点可选。 */
+.thread-main:not(.thread-main-empty) > .composer-zone > .composer-status-host,
+.thread-main:not(.thread-main-empty) > .composer-zone > .statusbar,
+.thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > * {
+  pointer-events: auto;
+}
+
+/* 正文给浮层让出底部空间：最后一条消息能滚到输入区上方而不是被压在玻璃底下。 */
+.thread-main:not(.thread-main-empty) .chat-wrap > .chat > .chat-inner,
+.thread-main:not(.thread-main-empty) .trace-page > .chat > .chat-inner {
+  padding-bottom: calc(var(--dsc-composer-h, 160px) + 16px);
+}
+
+/* 「回到底部」与右缘刻度条也避开输入区，不再被浮层压住。 */
+.chat-to-bottom {
+  bottom: calc(var(--dsc-composer-h, 160px) + 18px);
+}
+
+.jump-rail {
+  max-height: min(calc(100% - var(--dsc-composer-h, 160px) - 64px), 420px);
+  top: calc((100% - var(--dsc-composer-h, 160px)) / 2);
+}
+
+/* 手机那一档（≤560px）：浮层贴边更紧，shell 内外边距一起收一档。 */
+@media (max-width: 560px) {
+  .thread-main:not(.thread-main-empty) > .composer-zone {
+    padding: 0 12px 8px;
+  }
+
+  .composer-shell > .composer {
+    margin: 0 4px 4px;
+  }
+
+  .composer-shell > .composer:first-child {
+    margin-top: 4px;
+  }
+}
+
+/* 老内核不认 backdrop-filter，或系统要求减少透明度：把玻璃令牌退回实色，去掉模糊。
+   悬浮层次与边缘高光仍在，只是不再透出后方的正文。 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  :root[data-theme='light'],
+  :root[data-theme='claude'] {
+    --dsc-glass-outer: var(--dsc-bg-card);
+    --dsc-glass-inner: var(--dsc-composer-fill);
+    --dsc-glass-popover: var(--dsc-bg-raised);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme='light'],
+  :root[data-theme='claude'] {
+    --dsc-glass-outer: var(--dsc-bg-card);
+    --dsc-glass-inner: var(--dsc-composer-fill);
+    --dsc-glass-popover: var(--dsc-bg-raised);
+  }
 }

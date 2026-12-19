@@ -352,6 +352,21 @@
     0 36px 48px -28px color-mix(in srgb, #000 0%, transparent);
   --dsc-shadow-composer: 0 1px 2px color-mix(in srgb, #000 5%, transparent);
 
+  /* ── 液体玻璃（只服务 Composer 外壳与浮层菜单，不铺全屏/侧栏/正文）──
+     三层：外层壳 `--dsc-glass-outer`、内层输入卡 `--dsc-glass-inner`、浮层菜单
+     `--dsc-glass-popover`；边缘 / 高光 / 阴影各一档。模糊半径与饱和度三主题共用，
+     浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
+  --dsc-glass-blur: 24px;
+  --dsc-glass-blur-pop: 20px;
+  --dsc-glass-saturate: 1.6;
+  --dsc-glass-outer: color-mix(in srgb, #2c2c2e 72%, transparent);
+  --dsc-glass-inner: color-mix(in srgb, #232324 68%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #fff 10%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 26%, transparent);
+  --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
+  --dsc-glass-shadow: 0 16px 40px rgb(0 0 0 / 45%), 0 2px 8px rgb(0 0 0 / 30%);
+
   /* ── 模态遮罩：设置面板、会话选择、确认框共用这一档 ──
      以前三处各写一个值（设置面板 55% 不带模糊、确认框 40% 带模糊），
      于是开不同的框看到的压暗程度不一样。hermes 那边只有一套遮罩
@@ -365,6 +380,8 @@
   --dsc-z-dock: 20;
   /* 拖拽边界条：压在内容之上，浮层菜单之下。 */
   --dsc-z-handle: 24;
+  /* 浮动输入区：压在正文与刻度条之上，浮层菜单（40）之下。 */
+  --dsc-z-composer: 30;
   --dsc-z-menu: 40;
   --dsc-z-backdrop: 120;
   --dsc-z-modal: 130;
@@ -436,6 +453,15 @@
   --dsc-bg-raised: #ffffff;
   /* 输入容器：与卡片同为纯白，靠描边与外层玻璃壳分层，不再从页面底色里混。 */
   --dsc-composer-fill: #ffffff;
+
+  /* 浅色玻璃：白底上的透光壳，边缘用墨色细线收住，高光用白色提亮。 */
+  --dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);
+  --dsc-glass-inner: color-mix(in srgb, #fff 82%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #17171a 8%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
+  --dsc-glass-highlight: color-mix(in srgb, #fff 45%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
+  --dsc-glass-shadow: 0 14px 36px rgb(23 23 26 / 10%), 0 2px 6px rgb(23 23 26 / 6%);
 
   /* 下面这一组是「浅色主题今天实际生效的那些百分比」：以前它们继承深色块的默认值，
      深色按 dsh 改成纯白半透明之后必须显式写全，否则浅色会跟着一起变。
@@ -535,6 +561,15 @@
   --dsc-mix-card: 100%;
   --dsc-bg-raised: #ffffff;
   --dsc-composer-fill: #ffffff;
+
+  /* Claude 玻璃：外层白、内层暖米白（Ivory #faf9f5），边缘用 Slate 细线。 */
+  --dsc-glass-outer: color-mix(in srgb, #fff 72%, transparent);
+  --dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #141413 9%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);
+  --dsc-glass-highlight: color-mix(in srgb, #fff 50%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
+  --dsc-glass-shadow: 0 14px 36px rgb(20 20 19 / 10%), 0 2px 6px rgb(20 20 19 / 6%);
 
   /* 品牌色不进填充与描边（见文件头第 2 条），所以五档混比全是 0；
      刻度沿用浅色那一套（填充 10/7/5/4/3%、描边 14/10/7/4%），层次手感一致。 */
