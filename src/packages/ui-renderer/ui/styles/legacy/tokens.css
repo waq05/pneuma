@@ -421,23 +421,23 @@
   --dsc-base: #17171a;
   --dsc-accent: #0053fd;
 
-  --dsc-neutral-page: #f3f3f3;
-  --dsc-neutral-side: #f3f3f3;
-  --dsc-neutral-card: #fcfcfc;
-  --dsc-seed-page: #f8faff;
-  --dsc-seed-side: #f3f7ff;
+  --dsc-neutral-page: #ffffff;
+  --dsc-neutral-side: #f6f7f9;
+  --dsc-neutral-card: #ffffff;
+  --dsc-seed-page: #ffffff;
+  --dsc-seed-side: #f6f7f9;
   --dsc-seed-card: #ffffff;
-  --dsc-mix-page: 92%;
+  --dsc-mix-page: 100%;
   --dsc-mix-side: 100%;
-  --dsc-mix-card: 22%;
+  --dsc-mix-card: 100%;
   --dsc-bg-raised: #ffffff;
-  /* 输入容器：卡片色透出页面底色一档（深色那边现在是 dsh 的 layer-2 实色）。 */
-  --dsc-composer-fill: color-mix(in srgb, var(--dsc-bg-card) 88%, transparent);
+  /* 输入容器：与卡片同为纯白，靠描边与外层玻璃壳分层，不再从页面底色里混。 */
+  --dsc-composer-fill: #ffffff;
 
   /* 下面这一组是「浅色主题今天实际生效的那些百分比」：以前它们继承深色块的默认值，
      深色按 dsh 改成纯白半透明之后必须显式写全，否则浅色会跟着一起变。
-     数值就是改动前深色块里那一套（填充 10/7/5/4/3%、描边 10/7/5/3%、
-     文字 94/74/54/36、行 3/5%、控件 4/5%，品牌蓝占比照旧）。 */
+     文字对比度对齐全站纯白底：主文字不透明（#17171a），次级与辅助按 76/60/40%
+     递减，脚手架文字 68/54%；填充、描边与交互态的百分比照旧。 */
   --dsc-mix-primary: 16%;
   --dsc-mix-secondary: 11%;
   --dsc-mix-tertiary: 8%;
@@ -456,12 +456,12 @@
   --dsc-stroke-secondary-a: 7%;
   --dsc-stroke-tertiary-a: 5%;
   --dsc-stroke-quaternary-a: 3%;
-  --dsc-text-primary-a: 94%;
-  --dsc-text-secondary-a: 74%;
-  --dsc-text-tertiary-a: 54%;
-  --dsc-text-quaternary-a: 36%;
-  --dsc-text-scaffold-a: 64%;
-  --dsc-text-scaffold-meta-a: 44%;
+  --dsc-text-primary-a: 100%;
+  --dsc-text-secondary-a: 76%;
+  --dsc-text-tertiary-a: 60%;
+  --dsc-text-quaternary-a: 40%;
+  --dsc-text-scaffold-a: 68%;
+  --dsc-text-scaffold-meta-a: 54%;
   --dsc-row-hover: 4%;
   --dsc-row-active: 8%;
   --dsc-control-hover: 6%;
@@ -553,12 +553,12 @@
   --dsc-stroke-secondary-a: 10%;
   --dsc-stroke-tertiary-a: 7%;
   --dsc-stroke-quaternary-a: 4%;
-  --dsc-text-primary-a: 94%;
-  --dsc-text-secondary-a: 74%;
-  --dsc-text-tertiary-a: 54%;
-  --dsc-text-quaternary-a: 36%;
-  --dsc-text-scaffold-a: 64%;
-  --dsc-text-scaffold-meta-a: 44%;
+  --dsc-text-primary-a: 100%;
+  --dsc-text-secondary-a: 76%;
+  --dsc-text-tertiary-a: 60%;
+  --dsc-text-quaternary-a: 40%;
+  --dsc-text-scaffold-a: 68%;
+  --dsc-text-scaffold-meta-a: 54%;
   --dsc-row-hover: 0%;
   --dsc-row-active: 0%;
   --dsc-control-hover: 0%;

@@ -62,13 +62,12 @@
   :root[data-theme='light'] {
     --dsc-accent-hover: rgb(31 104 253);
     --dsc-accent-text: rgb(7 65 185);
-    --dsc-bg-card: rgb(253 253 253);
-    --dsc-bg-page: rgb(248 249 254);
+    --dsc-bg-card: rgb(255 255 255);
+    --dsc-bg-page: rgb(255 255 255);
     --dsc-bg-popover: rgb(255 255 255 / 0.96);
-    --dsc-bg-side: rgb(243 247 255);
-    --dsc-chrome-bar: rgb(248 249 254);
-    --dsc-chrome-symbol: rgb(82 82 85);
-    --dsc-composer-fill: rgb(253 253 253 / 0.88);
+    --dsc-bg-side: rgb(246 247 249);
+    --dsc-chrome-bar: rgb(255 255 255);
+    --dsc-chrome-symbol: rgb(83 83 86);
     --dsc-control-active-bg: rgb(8 61 170 / 0.126);
     --dsc-control-hover-bg: rgb(9 60 166 / 0.098);
     --dsc-diff-add-bg: rgb(31 138 101 / 0.12);
@@ -103,13 +102,13 @@
     --dsc-stroke-2: rgb(6 67 192 / 0.219);
     --dsc-stroke-3: rgb(7 64 183 / 0.145);
     --dsc-stroke-4: rgb(7 64 180 / 0.088);
-    --dsc-stroke-float: rgb(23 23 26 / 0.028);
-    --dsc-text-primary: rgb(23 23 26 / 0.94);
-    --dsc-text-quaternary: rgb(23 23 26 / 0.36);
-    --dsc-text-scaffold-meta: rgb(23 23 26 / 0.44);
-    --dsc-text-scaffold: rgb(23 23 26 / 0.64);
-    --dsc-text-secondary: rgb(23 23 26 / 0.74);
-    --dsc-text-tertiary: rgb(23 23 26 / 0.54);
+    --dsc-stroke-float: rgb(23 23 26 / 0.03);
+    --dsc-text-primary: rgb(23 23 26);
+    --dsc-text-quaternary: rgb(23 23 26 / 0.4);
+    --dsc-text-scaffold-meta: rgb(23 23 26 / 0.54);
+    --dsc-text-scaffold: rgb(23 23 26 / 0.68);
+    --dsc-text-secondary: rgb(23 23 26 / 0.76);
+    --dsc-text-tertiary: rgb(23 23 26 / 0.6);
   }
 
   :root[data-theme='claude'] {
@@ -153,12 +152,12 @@
     --dsc-stroke-2: rgb(20 20 19 / 0.1);
     --dsc-stroke-3: rgb(20 20 19 / 0.07);
     --dsc-stroke-4: rgb(20 20 19 / 0.04);
-    --dsc-stroke-float: rgb(20 20 19 / 0.028);
-    --dsc-text-primary: rgb(20 20 19 / 0.94);
-    --dsc-text-quaternary: rgb(20 20 19 / 0.36);
-    --dsc-text-scaffold-meta: rgb(20 20 19 / 0.44);
-    --dsc-text-scaffold: rgb(20 20 19 / 0.64);
-    --dsc-text-secondary: rgb(20 20 19 / 0.74);
-    --dsc-text-tertiary: rgb(20 20 19 / 0.54);
+    --dsc-stroke-float: rgb(20 20 19 / 0.03);
+    --dsc-text-primary: rgb(20 20 19);
+    --dsc-text-quaternary: rgb(20 20 19 / 0.4);
+    --dsc-text-scaffold-meta: rgb(20 20 19 / 0.54);
+    --dsc-text-scaffold: rgb(20 20 19 / 0.68);
+    --dsc-text-secondary: rgb(20 20 19 / 0.76);
+    --dsc-text-tertiary: rgb(20 20 19 / 0.6);
   }
 }
