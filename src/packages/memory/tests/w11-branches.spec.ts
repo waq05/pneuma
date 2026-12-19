@@ -246,7 +246,7 @@ test('设置保存：非法数字、坏格子与未知键都返回人话且不�
   const section = harness.section
   expect(String(section.save('reviewEveryTurns', 'abc'))).toContain('整数')
   expect(String(section.save('pruneAfterDays', 'abc'))).toContain('整数')
-  expect(String(section.save('cell', 'nope'))).toContain('格')
+  expect(String(section.save('cell', 'nope'))).toContain('未知分区')
   expect(String(section.save('no-such-key', 1))).toContain('no-such-key')
 })
 
@@ -268,7 +268,7 @@ test('设置动作：没选条目 / 删条目 / 清空需二次确认 / 整理 /
   section.save('cell', 'global')
   section.save('search', '')
   section.save('entry', '0')
-  expect(String(section.action('entryDelete'))).toContain('删掉')
+  expect(String(section.action('entryDelete'))).toContain('已删除')
 
   expect(String(section.action('cellClear'))).toContain('确认')
   section.save('clearArmed', true)
@@ -276,7 +276,7 @@ test('设置动作：没选条目 / 删条目 / 清空需二次确认 / 整理 /
 
   expect(typeof section.action('pruneNow')).toBe('string')
   expect(String(section.action('evalReport'))).toContain('覆盖率')
-  expect(String(section.action('refresh'))).toContain('重算')
+  expect(String(section.action('refresh'))).toContain('重新计算')
   expect(String(section.action('nope'))).toContain('nope')
 })
 

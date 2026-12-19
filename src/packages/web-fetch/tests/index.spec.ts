@@ -214,8 +214,8 @@ test('设置保存：非法数字被拒；合法值夹回区间并立刻生效�
   const save = section?.save
   expect(typeof save).toBe('function')
 
-  expect(String(await save?.('maxChars', 'abc'))).toContain('字数上限要填数字')
-  expect(String(await save?.('timeoutSec', 'abc'))).toContain('超时要填数字')
+  expect(String(await save?.('maxChars', 'abc'))).toContain('字数上限必须为数字')
+  expect(String(await save?.('timeoutSec', 'abc'))).toContain('超时必须为数字')
   expect(String(await save?.('bogus', '1'))).toContain('bogus')
 
   // 下限 5000、上限 500000：两端越界都夹回区间。

@@ -97,14 +97,19 @@ export function ArchiveGroup(): ReactNode {
   /** 用原生桥在文件管理器里打开回收站；桥缺席（浏览器）时说清而不是崩。 */
   const openTrash = (trashDir: string): void => {
     setNote(null)
-    void getHostNative()
+    const native = getHostNative()
+    if (!native.available) {
+      setNote({ tone: 'error', text: t('settings.archive.noBridge') })
+      return
+    }
+    void native
       .invoke<string>('openPath', [trashDir])
       .then((problem) => {
         if (problem === '') setNote({ tone: 'ok', text: t('settings.archive.trashOpened') })
         else setNote({ tone: 'error', text: t('settings.archive.openFailed', { message: problem }) })
       })
       .catch((error: unknown) =>
-        setNote({ tone: 'error', text: t('settings.archive.noBridge', { message: text(error) }) }),
+        setNote({ tone: 'error', text: t('settings.archive.openFailed', { message: text(error) }) }),
       )
   }
 

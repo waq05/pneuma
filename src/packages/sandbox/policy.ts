@@ -197,7 +197,7 @@ export function resolveSandboxConfig(raw: unknown): SandboxConfigResult {
   if (doc.mode !== undefined) {
     const mode = String(doc.mode)
     if ((SANDBOX_MODES as readonly string[]).includes(mode)) config.mode = mode as SandboxMode
-    else problems.push(`档位只能是 ${SANDBOX_MODES.join(' / ')}，收到「${mode}」，已按默认 workspace-write 走`)
+    else problems.push(`档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${mode}」，已按默认 workspace-write 走`)
   }
   if (doc.networkAccess !== undefined) {
     if (typeof doc.networkAccess === 'boolean') config.networkAccess = doc.networkAccess

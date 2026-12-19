@@ -626,7 +626,7 @@ export const lspPlugin: Plugin.Object = {
             }
             case 'idleSeconds': {
               const seconds = Number(value)
-              if (!Number.isFinite(seconds)) throw new Error('idleSeconds 要填数字')
+              if (!Number.isFinite(seconds)) throw new Error('空闲超时（idleSeconds）必须为数字。')
               writePluginConfig(CONFIG_KEY, {
                 idleSeconds: Math.round(Math.min(Math.max(seconds, IDLE_SECONDS_MIN), IDLE_SECONDS_MAX)),
               })
@@ -634,19 +634,19 @@ export const lspPlugin: Plugin.Object = {
             }
             case 'maxLocations': {
               const count = Number(value)
-              if (!Number.isFinite(count)) throw new Error('maxLocations 要填数字')
+              if (!Number.isFinite(count)) throw new Error('结果条数上限（maxLocations）必须为数字。')
               writePluginConfig(CONFIG_KEY, {
                 maxLocations: Math.round(Math.min(Math.max(count, MAX_LOCATIONS_MIN), MAX_LOCATIONS_MAX)),
               })
               break
             }
             default:
-              throw new Error(`这个分区没有这项：${key}`)
+              throw new Error(`未知的设置项：${key}。`)
           }
           serversCache = undefined
         },
         action: (name): string => {
-          if (name !== 'status') throw new Error(`这个分区没有这个按钮：${name}`)
+          if (name !== 'status') throw new Error(`未知的操作：${name}。`)
           return statusText()
         },
       }
@@ -655,9 +655,9 @@ export const lspPlugin: Plugin.Object = {
     /** 「看服务器状态」与 info 那一行共用的一句文案。 */
     function statusText(): string {
       const parsed = currentServers()
-      if (parsed.problem !== null) return `服务器清单读不了：${parsed.problem}`
+      if (parsed.problem !== null) return `无法读取服务器清单：${parsed.problem}`
       const entries = manager.status()
-      if (entries.length === 0) return '服务器表是空的（把内建表也覆盖没了？）'
+      if (entries.length === 0) return '服务器列表为空（内置列表已被覆盖）。'
       const parts = entries.map((entry) => describeEntry(entry))
       const ready = entries.filter((entry) => entry.available && entry.brokenSeconds === null).length
       return `${entries.length} 个服务器，${ready} 个可用：${parts.join('；')}`
@@ -667,12 +667,12 @@ export const lspPlugin: Plugin.Object = {
     function describeEntry(entry: LspStatusEntry): string {
       if (!entry.available) {
         const hint = installHint(entry.id)
-        return `${entry.id} 没装（PATH 里没有 ${entry.command}${hint === undefined ? '' : `，${hint}`}）`
+        return `${entry.id} 未安装（PATH 中找不到 ${entry.command}${hint === undefined ? '' : `；${hint}`}）`
       }
       if (entry.brokenSeconds !== null) {
-        return `${entry.id} 最近起不来（${entry.brokenSeconds} 秒后重试${entry.problem === undefined ? '' : `：${entry.problem}`}）`
+        return `${entry.id} 最近启动失败（${entry.brokenSeconds} 秒后重试${entry.problem === undefined ? '' : `：${entry.problem}`}）`
       }
-      if (entry.instances === 0) return `${entry.id} 可用，还没起进程`
+      if (entry.instances === 0) return `${entry.id} 可用，尚未启动`
       return `${entry.id} 有 ${entry.instances} 个实例`
     }
 

@@ -65,7 +65,7 @@ describe('validateDraft 的思考档位', () => {
       store.validateDraft(
         draft({ models: [{ id: 'm', contextWindow: 1, maxTokens: 1, thinkingParam: 'thinking', thinkingLevels: [] }] }),
       ),
-    ).toThrow(/没勾任何思考档位/)
+    ).toThrow(/未勾选任何思考档位/)
   })
 
   test('档位字段选 none 时允许空档位', () => {

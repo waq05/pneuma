@@ -779,7 +779,7 @@ export const mcpPlugin: Plugin.Object = {
             }
             case 'defaultRisk': {
               const risk = asRisk(value)
-              if (risk === undefined) throw new Error(`defaultRisk 只能是 read、write 或 exec，收到 ${String(value)}`)
+              if (risk === undefined) throw new Error(`defaultRisk 必须为 read、write 或 exec，当前值：${String(value)}。`)
               writePluginConfig(CONFIG_KEY, { defaultRisk: risk })
               break
             }
@@ -789,7 +789,7 @@ export const mcpPlugin: Plugin.Object = {
             case 'reconnectMaxDelayMs':
             case 'reconnectMaxAttempts': {
               const num = Number(value)
-              if (!Number.isFinite(num)) throw new Error(`${key} 要填数字`)
+              if (!Number.isFinite(num)) throw new Error(`${key} 必须为数字。`)
               writePluginConfig(CONFIG_KEY, { [key]: Math.round(num) })
               break
             }
@@ -797,13 +797,13 @@ export const mcpPlugin: Plugin.Object = {
               writePluginConfig(CONFIG_KEY, { reconnect: value === true || value === 'true' })
               break
             default:
-              throw new Error(`这个分区没有这项：${key}`)
+              throw new Error(`未知的设置项：${key}。`)
           }
           applyConfig()
           retryIdle()
         },
         action: (name): string => {
-          if (name !== 'reload') throw new Error(`这个分区没有这个按钮：${name}`)
+          if (name !== 'reload') throw new Error(`未知的操作：${name}。`)
           for (const key of [...states.keys()]) stopServer(key)
           const parsed = parseConfig()
           if (parsed.problem !== null) throw new Error(parsed.problem)

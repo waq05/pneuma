@@ -266,10 +266,10 @@ describe('分区清单与字段取不回来时的坏配置提示', () => {
     const { container } = await openPanel(channel)
 
     const navEmpty = container.querySelector('.settings-nav-empty')?.textContent ?? ''
-    expect(navEmpty).toContain('分区加载失败')
+    expect(navEmpty).toContain('读取设置失败')
     expect(navEmpty).toContain('settings.yaml 第 3 行解析失败')
     const bodyEmpty = container.querySelector('.settings-main .settings-empty')?.textContent ?? ''
-    expect(bodyEmpty).toContain('分区加载失败')
+    expect(bodyEmpty).toContain('读取设置失败')
     expect(bodyEmpty).not.toContain('未知分区')
     // 宿主分区表取不回来时，设置页自己的两个虚拟页（外观 / 交互与通知）仍在。
     expect([...container.querySelectorAll('.settings-nav-item .label')].map((node) => node.textContent)).toEqual([
@@ -520,7 +520,7 @@ describe('信息行的动作', () => {
       fireEvent.click(buttonOf(container, '打开') as HTMLButtonElement)
       await Promise.resolve()
     })
-    expect(container.querySelector('.settings-note.error')?.textContent).toContain('用系统程序打开只在桌面版里有')
+    expect(container.querySelector('.settings-note.error')?.textContent).toContain('仅桌面版支持用系统程序打开')
   })
 
   test('更换 / 恢复默认配置文件：两步原生调用、成功回执，成功后重取分区清单', async () => {
@@ -655,7 +655,7 @@ describe('外观', () => {
       fail = true
       await pickOption(themeSelect(), '浅色')
       await flush()
-      expect(container.querySelector('.settings-note.error')?.textContent).toBe('没写进去：配额满了')
+      expect(container.querySelector('.settings-note.error')?.textContent).toBe('保存失败：配额满了')
       expect(themeSelect().textContent).toContain('深色')
     } finally {
       window.removeEventListener('shell.uiprefs', onBroadcast)
@@ -673,8 +673,8 @@ describe('未搬的结构化分区与关闭路径', () => {
 
     expect(container.querySelector('.settings-main h2')?.textContent).toBe('远程控制')
     const body = container.querySelector('.settings-body')?.textContent ?? ''
-    expect(body).toContain('远程与手机连接的面板还没搬过来')
-    expect(body).toContain('这个分区还没有可用的界面，暂时只能查看。')
+    expect(body).toContain('远程与手机连接设置暂不支持在此界面配置')
+    expect(body).toContain('该分区暂不支持在界面中配置。')
   })
 
   test('关闭按钮、点遮罩都关；点面板内部不关', async () => {

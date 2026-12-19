@@ -705,10 +705,10 @@ describe('/memory 命令', () => {
 describe('设置分区操作', () => {
   test('save：坏值返回人话，开关与额度落盘并影响服务', () => {
     const harness = fakeCtx()
-    expect(String(harness.section.save('nope', 1))).toContain('没有这项')
+    expect(String(harness.section.save('nope', 1))).toContain('未知的设置项')
     expect(String(harness.section.save('reviewEveryTurns', 'abc'))).toContain('整数')
     expect(String(harness.section.save('pruneAfterDays', 'abc'))).toContain('整数')
-    expect(String(harness.section.save('cell', 'nope'))).toContain('不认识这一格')
+    expect(String(harness.section.save('cell', 'nope'))).toContain('未知分区')
 
     expect(harness.section.save('userLimit', 60)).toBeUndefined()
     expect(harness.section.values()).toMatchObject({ userLimit: 60 })
@@ -728,20 +728,20 @@ describe('设置分区操作', () => {
     await runTool(harness, { target: 'global', action: 'add', content: `${tag}第一条` })
     await runTool(harness, { target: 'global', action: 'add', content: `${tag}第二条` })
 
-    expect(String(harness.section.action('entryDelete'))).toContain('先在上面的下拉里选中')
+    expect(String(harness.section.action('entryDelete'))).toContain('请先在上方列表中选中')
     harness.section.save('entry', '0')
-    expect(String(harness.section.action('entryDelete'))).toContain('已删掉')
+    expect(String(harness.section.action('entryDelete'))).toContain('已删除')
     expect(harness.emitted.some((item) => item.event === 'dsc/changed')).toBe(true)
 
-    expect(String(harness.section.action('cellClear'))).toContain('先把上面那个确认开关打开')
+    expect(String(harness.section.action('cellClear'))).toContain('请先开启上方的确认开关')
     harness.section.save('clearArmed', true)
     const cleared = String(harness.section.action('cellClear'))
     expect(cleared).toContain('已清空「全局事实」')
 
     expect(String(harness.section.action('pruneNow'))).toContain('没有需要整理的条目')
     expect(String(harness.section.action('evalReport'))).toContain('记忆评估')
-    expect(String(harness.section.action('refresh'))).toContain('已重算')
-    expect(String(harness.section.action('nope'))).toContain('没有这个按钮')
+    expect(String(harness.section.action('refresh'))).toContain('已重新计算')
+    expect(String(harness.section.action('nope'))).toContain('未知的操作')
   })
 })
 
@@ -810,7 +810,7 @@ describe('删除归档（A2）', () => {
     await runTool(harness, { target: 'workspace', action: 'add', content: `${tag}第二条` })
 
     harness.section.save('entry', '0')
-    expect(String(harness.section.action('entryDelete'))).toContain('已删掉')
+    expect(String(harness.section.action('entryDelete'))).toContain('已删除')
     const archive = memory.archiveFileOf('workspace', harness.session.meta.cwd)
     expect(existsSync(archive), '设置页删单条也要留归档').toBe(true)
     const archived = memory.splitEntries(readFileSync(archive, 'utf8'))

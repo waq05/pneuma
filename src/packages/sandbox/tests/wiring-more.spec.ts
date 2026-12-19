@@ -389,8 +389,8 @@ describe('报告与设置分区补遗', () => {
   test('setup / uninstall 的失败结论来自提权结果，并带上体检结论', async () => {
     const booted = boot()
     if (process.platform !== 'win32') {
-      expect(await booted.section.action('setup')).toBe('网络第二级只适用于 Windows')
-      expect(await booted.section.action('uninstall')).toBe('网络第二级只适用于 Windows')
+      expect(await booted.section.action('setup')).toBe('网络第二级仅适用于 Windows')
+      expect(await booted.section.action('uninstall')).toBe('网络第二级仅适用于 Windows')
       return
     }
 
@@ -398,12 +398,12 @@ describe('报告与设置分区补遗', () => {
     const setup = String(await booted.section.action('setup'))
     expect(setup).toContain('提权 setup 未完成')
     expect(setup).toContain('账号没建起来')
-    expect(setup).toContain('体检：full —— √ 测试体检')
+    expect(setup).toContain('检查：full —— √ 测试体检')
     expect(mockState.setupCalls).toContain(HOME)
 
     mockState.uninstallResult = { ok: true, detail: '已清掉账号与规则' }
     const uninstall = String(await booted.section.action('uninstall'))
-    expect(uninstall).toContain('提权卸载完成')
+    expect(uninstall).toContain('提权卸载已完成')
     expect(uninstall).toContain('已清掉账号与规则')
     expect(mockState.uninstallCalls).toContain(HOME)
   })

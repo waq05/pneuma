@@ -282,9 +282,9 @@ describe('fact 行：有值显示、没有值给占位', () => {
     const rows = [...container.querySelectorAll('.setting-row.info')] as HTMLElement[]
     expect(rows).toHaveLength(3)
     expect(rows[0]?.querySelector('.setting-info')?.textContent).toBe('全部通过')
-    expect(rows[1]?.querySelector('.setting-info')?.textContent).toBe('（没有值）')
+    expect(rows[1]?.querySelector('.setting-info')?.textContent).toBe('（未设置）')
     // host 塞了对象：显示占位而不是 `[object Object]`
-    expect(rows[2]?.querySelector('.setting-info')?.textContent).toBe('（没有值）')
+    expect(rows[2]?.querySelector('.setting-info')?.textContent).toBe('（未设置）')
     expect(container.textContent).not.toContain('[object Object]')
   })
 })
@@ -304,7 +304,7 @@ describe('rows 记录表：增删行、文本格提交、正则拒绝、下拉�
       routes,
     )
 
-    expect(container.textContent).toContain('还没有记录，点「添加一行」建第一条。')
+    expect(container.textContent).toContain('暂无记录，点击「添加一行」添加。')
     await act(async () => {
       fireEvent.click(buttonOf(container, '添加一行') as HTMLButtonElement)
       await Promise.resolve()
@@ -316,7 +316,7 @@ describe('rows 记录表：增删行、文本格提交、正则拒绝、下拉�
     expect(callsOf(calls, 'getSectionValues').length).toBeGreaterThanOrEqual(2)
 
     await flush()
-    const remove = container.querySelector('button[aria-label="删除这一行"]') as HTMLButtonElement
+    const remove = container.querySelector('button[aria-label="删除此行"]') as HTMLButtonElement
     expect(remove).not.toBeNull()
     await act(async () => {
       fireEvent.click(remove)
@@ -377,7 +377,7 @@ describe('rows 记录表：增删行、文本格提交、正则拒绝、下拉�
     await flush()
     expect(callsOf(calls, 'setSettingValue')).toHaveLength(0)
     expect(store['allow']).toEqual([{ name: 'ok' }])
-    expect(noteText(container)).toContain('名称 这一格不符合格式：Has Space')
+    expect(noteText(container)).toContain('名称 格式不正确：Has Space')
     expect((container.querySelector('input[aria-label="第 1 行的名称"]') as HTMLInputElement).value).toBe('ok')
   })
 
@@ -529,8 +529,8 @@ describe('checks 分组多选', () => {
       {},
       { sources: ['stray-value'] },
     )
-    expect(container.textContent).toContain('（这一组没有选项）')
-    expect(container.textContent).toContain('其他（不在清单里）')
+    expect(container.textContent).toContain('（没有可选项）')
+    expect(container.textContent).toContain('其他（未列出）')
     expect(container.textContent).toContain('已选 1 / 0 项')
     expect(container.querySelector('input[aria-label="stray-value"]')).not.toBeNull()
   })
@@ -562,7 +562,7 @@ describe('info 行与 button 动作', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(noteText(container)).toBe('复制失败，请手动选中')
+    expect(noteText(container)).toBe('复制失败，请手动选中复制。')
   })
 
   test('打开路径：原生桥返回的失败原因原样写进行内说明；桥抛错也接住', async () => {
@@ -608,7 +608,7 @@ describe('info 行与 button 动作', () => {
       fireEvent.click(buttonOf(container, '更换') as HTMLButtonElement)
       await Promise.resolve()
     })
-    expect(noteText(container)).toBe('换配置文件要在桌面版里做（浏览器里没有这条桥）')
+    expect(noteText(container)).toBe('切换配置文件仅桌面版支持。')
   })
 
   test('换配置文件：选路径取消就停；宿主拒绝写原因；桥抛错走兜底说明', async () => {
@@ -634,7 +634,7 @@ describe('info 行与 button 动作', () => {
       await Promise.resolve()
     })
     expect(native.calls.map((call) => call.op)).toEqual(['pickConfigFile', 'setConfigFile'])
-    expect(noteText(container)).toBe('换配置文件失败：不是 YAML')
+    expect(noteText(container)).toBe('切换配置文件失败：不是 YAML')
 
     nativeOf().call = () => Promise.reject(new Error('对话框没起来'))
     await act(async () => {
@@ -642,7 +642,7 @@ describe('info 行与 button 动作', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(noteText(container)).toBe('换配置文件失败：对话框没起来')
+    expect(noteText(container)).toBe('切换配置文件失败：对话框没起来')
   })
 
   test('button 动作：失败与抛错都写「操作失败」', async () => {
@@ -682,7 +682,7 @@ describe('info 行与 button 动作', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(noteText(container)).toContain('只在桌面版里有')
+    expect(noteText(container)).toContain('仅桌面版支持用系统浏览器打开链接')
   })
 
   test('回执带 URL 且桥抛错：写「打开链接失败」', async () => {
@@ -769,7 +769,7 @@ describe('info 行与 button 动作', () => {
       await Promise.resolve()
     })
     expect(document.body.querySelector('.pair-error')?.textContent).toBe(
-      '这一版宿主没有返回配对码内容，请升级后再试',
+      '当前版本未返回配对码，请升级后重试。',
     )
 
     // 通道抛错 → 弹窗里写「操作失败：宿主超时」
@@ -845,7 +845,7 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
       },
     })
     await openNavPage(container, '外观')
-    expect(container.textContent).toContain('读外观失败：prefs.json 坏了')
+    expect(container.textContent).toContain('读取外观设置失败：prefs.json 坏了')
   })
 
   test('字体输入框：失焦写回；回车触发失焦；Esc 只清草稿不写（顺带关掉面板，见产出里的问题清单）', async () => {
@@ -880,7 +880,7 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
     const { container, calls } = await openFields([], { getUiPrefs: () => prefsOf() })
     await openNavPage(container, '外观')
 
-    const range = container.querySelector('input[aria-label="字号"]') as HTMLInputElement
+    const range = container.querySelector('input[aria-label="界面字号"]') as HTMLInputElement
     fireEvent.change(range, { target: { value: '16' } })
     await flush()
     expect(callsOf(calls, 'setUiPrefs')[0]).toEqual([{ textSizePx: 16 }])
@@ -891,19 +891,19 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
 
     await openNavPage(container, '交互与通知')
 
-    await pickOption(triggerOf(container, '过程折叠程度'), '完全展开')
+    await pickOption(triggerOf(container, '过程折叠'), '完全展开')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ processFold: 'verbose' }])
 
     await pickOption(triggerOf(container, '折叠时机'), '下次发言时收起')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ collapseTiming: 'next-input' }])
 
-    await pickOption(triggerOf(container, '收起后显示的回复'), '只留最终回答')
+    await pickOption(triggerOf(container, '收起后保留'), '仅最终回答')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ foldedReplies: 'final' }])
 
-    await pickOption(triggerOf(container, '定稿的思考行默认态'), '默认展开')
+    await pickOption(triggerOf(container, '已完成思考行的默认状态'), '默认展开')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ reasoningDefaultOpen: true }])
 
-    await pickOption(triggerOf(container, '工具卡默认态'), '默认展开')
+    await pickOption(triggerOf(container, '工具卡默认状态'), '默认展开')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ toolDefaultOpen: true }])
 
     // 音色：选中即试听（jsdom 没有 AudioContext，发声函数自己静默），再写偏好
@@ -917,7 +917,7 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ turnCompleteSound: false }])
 
     const notifySwitch = container.querySelector(
-      'button[role="switch"][aria-label="后台系统通知"]',
+      'button[role="switch"][aria-label="后台通知"]',
     ) as HTMLButtonElement
     fireEvent.click(notifySwitch)
     await flush()
@@ -932,12 +932,12 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
       },
     })
     await openNavPage(container, '外观')
-    const range = container.querySelector('input[aria-label="字号"]') as HTMLInputElement
+    const range = container.querySelector('input[aria-label="界面字号"]') as HTMLInputElement
     fireEvent.change(range, { target: { value: '18' } })
     await flush()
     expect(callsOf(calls, 'setUiPrefs')).toHaveLength(1)
-    expect((container.querySelector('input[aria-label="字号"]') as HTMLInputElement).value).not.toBe('18')
-    expect(container.querySelector('.settings-note.error')?.textContent).toContain('没写进去：磁盘满')
+    expect((container.querySelector('input[aria-label="界面字号"]') as HTMLInputElement).value).not.toBe('18')
+    expect(container.querySelector('.settings-note.error')?.textContent).toContain('保存失败：磁盘满')
   })
 })
 

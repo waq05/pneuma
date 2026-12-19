@@ -399,7 +399,7 @@ test('设置保存：数值夹取、notify 归一、授权模型校验与未知�
   expect(section.values()).toMatchObject({ maxTeammates: 8, maxDepth: 0, maxTurns: 5, notify: 'quiet' })
 
   // 2026-11：defaultModel 文本框已从界面移除（旧配置仍兼容读取，但设置键不再接受写入）
-  expect(String(section.save('defaultModel', 'fake/model'))).toMatch(/没有这项/)
+  expect(String(section.save('defaultModel', 'fake/model'))).toMatch(/未知的设置项/)
   expect('defaultModel' in section.values(), 'defaultModel 不该再出现在设置值里').toBe(false)
 
   // 授权模型：开关开着但清单为空必须拒；勾选后才能开；开着时清空也要拒

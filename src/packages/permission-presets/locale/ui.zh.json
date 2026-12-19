@@ -1,10 +1,10 @@
 {
   "preset.read-only.label": "只读",
-  "preset.read-only.description": "读文件、查状态直接过；写盘、执行命令、改机器先问你，允许这一次才动手",
+  "preset.read-only.description": "读取文件、查询状态直接通过；写入文件、执行命令或修改机器前需经你批准，且仅对本次操作生效。",
   "preset.workspace.label": "工作区可写",
-  "preset.workspace.description": "工作区内的文件改动自动放行；区外写入与命令走审批卡（默认档）",
+  "preset.workspace.description": "工作区内的文件修改自动允许；工作区外的写入与命令需经审批（默认）。",
   "preset.full-access.label": "完全访问",
-  "preset.full-access.description": "什么都不问，工作区内外都能改、命令直接跑（灾难性命令仍然拒）",
+  "preset.full-access.description": "不再询问，工作区内外的修改与命令均直接执行（灾难性命令仍会被拒绝）。",
   "preset.auto-review.label": "AI 复核",
-  "preset.auto-review.description": "每一次调用先给模型判官看：判放行就直接过，判高风险或判不出来才落到你的审批卡"
+  "preset.auto-review.description": "每次调用先由模型判断：允许则直接通过；高风险或无法判断时转交你的审批。"
 }

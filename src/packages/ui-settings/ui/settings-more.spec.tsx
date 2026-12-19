@@ -209,20 +209,20 @@ describe('模式页', () => {
     const fast = cardOf(container, '快速')
     expect(fast.classList.contains('on')).toBe(true)
     expect(fast.textContent).toContain('当前')
-    expect(fast.textContent).toContain('工具：全量（跟随当前挂载的插件）')
+    expect(fast.textContent).toContain('工具：全部（跟随当前挂载的插件）')
     expect(buttonWithText(fast, '使用中')?.disabled).toBe(true)
     expect(buttonWithText(fast, '删除')).toBeUndefined()
 
     const review = cardOf(container, '审查')
     expect(review.textContent).toContain('新会话默认')
     expect(review.textContent).toContain('工具：read、exec')
-    expect(review.textContent).toContain('去掉提示段：team')
-    expect(review.textContent).toContain('带 5 字提示词')
+    expect(review.textContent).toContain('移除的提示段：team')
+    expect(review.textContent).toContain('含 5 字提示词')
     expect(review.textContent).toContain('工具缺失')
 
     const bare = cardOf(container, '裸')
-    expect(bare.textContent).toContain('没有写说明')
-    expect(bare.textContent).toContain('工具：一个都不给')
+    expect(bare.textContent).toContain('未填写说明')
+    expect(bare.textContent).toContain('工具：不提供任何工具')
   })
 
   test('用 / 设为默认 / 刷新 / 查看原文四条动作各自回传参数并重取清单', async () => {
@@ -284,11 +284,11 @@ describe('模式页', () => {
     const nameInput = form.querySelector('input.setting-input') as HTMLInputElement
     const save = buttonWithText(form, '保存') as HTMLButtonElement
     fireEvent.change(nameInput, { target: { value: 'Bad Name' } })
-    expect(form.querySelector('.preset-problem')?.textContent).toContain('标识只能用小写字母')
+    expect(form.querySelector('.preset-problem')?.textContent).toContain('标识只能包含小写字母')
     expect(save.disabled).toBe(true)
 
     fireEvent.change(nameInput, { target: { value: 'fast' } })
-    expect(form.textContent).toContain('已经有一个叫「fast」的模式了')
+    expect(form.textContent).toContain('已存在名为「fast」的模式')
     expect(save.disabled).toBe(true)
 
     fireEvent.change(nameInput, { target: { value: 'deep-review' } })
@@ -404,8 +404,8 @@ describe('模式页', () => {
       listTools: () => new Error('工具表坏了'),
     })
     const second = mount(toolsBroken.channel, <PresetsGroup />)
-    await waitFor(() => expect(second.container.querySelector('.settings-note.error')?.textContent).toContain('读取工具目录失败'))
-    expect(second.container.textContent).toContain('读取工具目录失败，工具多选这一块是空的')
+    await waitFor(() => expect(second.container.querySelector('.settings-note.error')?.textContent).toContain('读取工具列表失败'))
+    expect(second.container.textContent).toContain('读取工具列表失败，无法选择工具')
     cleanup()
 
     const empty = channelOf({
@@ -484,7 +484,7 @@ describe('归档页', () => {
     fireEvent.click(buttonWithText(alpha, '全部恢复') as HTMLButtonElement)
     await waitFor(() => expect(callsOf(calls, 'restoreSessions')).toHaveLength(2))
     expect(callsOf(calls, 'restoreSessions')[1]?.[0]).toEqual(['C:/a/new.jsonl', 'C:/a/old.jsonl'])
-    await waitFor(() => expect(second.container.querySelector('.settings-note')?.textContent).toBe('已恢复这个工作区的 2 个会话'))
+    await waitFor(() => expect(second.container.querySelector('.settings-note')?.textContent).toBe('已恢复此工作区中的 2 个会话'))
   })
 
   test('恢复失败与调用失败：宿主拒收给 error，通道 reject 给原文', async () => {
@@ -513,7 +513,7 @@ describe('归档页', () => {
     const first = mount(noBridge.channel, <ArchiveGroup />)
     await waitFor(() => expect(first.container.querySelector('.arch-foot')).not.toBeNull())
     fireEvent.click(buttonWithText(first.container.querySelector('.arch-foot') as HTMLElement, '打开回收站') as HTMLButtonElement)
-    await waitFor(() => expect(first.container.querySelector('.settings-note.error')?.textContent).toContain('这个窗口里没有原生桥'))
+    await waitFor(() => expect(first.container.querySelector('.settings-note.error')?.textContent).toContain('仅桌面版支持打开归档目录'))
     cleanup()
 
     const okCalls = fakeNative(() => '')
@@ -579,7 +579,7 @@ describe('用量页', () => {
       },
     })
     const { container } = mount(channel, <UsageGroup />)
-    await waitFor(() => expect(container.querySelector('.settings-empty')?.textContent).toContain('用量统计读取失败：文件损坏'))
+    await waitFor(() => expect(container.querySelector('.settings-empty')?.textContent).toContain('读取用量统计失败：文件损坏'))
     fireEvent.click(buttonWithText(container, '重试') as HTMLButtonElement)
     await waitFor(() => expect(container.querySelector('.usage')).not.toBeNull())
     expect(attempts).toBe(2)
@@ -588,13 +588,13 @@ describe('用量页', () => {
   test('两档空态：没有任何记录与记录损坏', async () => {
     const none = channelOf({ usageStats: () => statsOf({ sinceTs: null, days: [], models: [], peakDay: null }) })
     const first = mount(none.channel, <UsageGroup />)
-    await waitFor(() => expect(first.container.querySelector('.usage-empty')?.textContent).toContain('还没有任何用量记录。'))
+    await waitFor(() => expect(first.container.querySelector('.usage-empty')?.textContent).toContain('暂无用量记录。'))
     expect(first.container.querySelector('.usage-empty')?.textContent).toContain('开始使用后显示统计。')
     cleanup()
 
     const broken = channelOf({ usageStats: () => statsOf({ sinceTs: 1, days: [] }) })
     const second = mount(broken.channel, <UsageGroup />)
-    await waitFor(() => expect(second.container.querySelector('.settings-empty')?.textContent).toBe('用量记录存在，但没有逐日数据（记录文件可能损坏）。'))
+    await waitFor(() => expect(second.container.querySelector('.settings-empty')?.textContent).toBe('用量记录存在，但缺少逐日数据（记录文件可能已损坏）。'))
   })
 
   test('汇总卡：亿 / 万亿换算、峰值缺失写「—」、缓存命中率只在有上报时出现', async () => {
@@ -618,8 +618,8 @@ describe('用量页', () => {
     expect(cardText('活跃天数')).toBe('2 天')
     expect(cardText('当前连续')).toBe('2 天')
     expect(cardText('最长连续')).toBe('2 天')
-    expect(cardText('前缀缓存命中')).toBe('80%')
-    expect(container.querySelector('.usage-foot')?.textContent).toContain('起记录 · 共 2 轮请求')
+    expect(cardText('前缀缓存命中率')).toBe('80%')
+    expect(container.querySelector('.usage-foot')?.textContent).toContain('记录自 11 月 14 日 · 共 2 轮请求')
   })
 
   test('趋势：单日居中、四条线截取、30 日切换；模型全零时环形图给空态', async () => {
@@ -658,14 +658,14 @@ describe('用量页', () => {
     })
     const second = mount(channelOf({ usageStats: () => zero }).channel, <UsageGroup />)
     await waitFor(() => expect(second.container.querySelector('.donut-empty, .settings-empty')).not.toBeNull())
-    expect(second.container.textContent).toContain('还没有模型用量。')
+    expect(second.container.textContent).toContain('暂无模型用量。')
   })
 
   test('趋势没有模型：图例写「这段时间没有请求」', async () => {
     const { channel } = channelOf({ usageStats: () => statsOf({ models: [] }) })
     const { container } = mount(channel, <UsageGroup />)
     await waitFor(() => expect(container.querySelector('.trend-legend')).not.toBeNull())
-    expect(container.querySelector('.trend-legend')?.textContent).toBe('这段时间没有请求')
+    expect(container.querySelector('.trend-legend')?.textContent).toBe('此时间段内没有请求')
   })
 
   test('刷新按钮重新取一次数据', async () => {
@@ -739,7 +739,7 @@ describe('模型页剩余分支', () => {
     await waitFor(() => expect(container.querySelector('[data-provider="deepseek"]')).not.toBeNull())
 
     fireEvent.click(container.querySelector('[data-model-discover="1"]') as HTMLButtonElement)
-    await waitFor(() => expect(toastText()).toContain('拉取失败：端点连不上'))
+    await waitFor(() => expect(toastText()).toContain('拉取模型列表失败：端点连不上'))
 
     fireEvent.click(container.querySelector('[data-model-bulk="1"]') as HTMLButtonElement)
     const bulkBox = container.querySelector('[data-model-bulk-box="1"]') as HTMLElement
@@ -845,11 +845,11 @@ describe('手机连接弹窗', () => {
         onClose={() => undefined}
       />,
     )
-    expect(document.querySelector('.pair-qr-guide-title')?.textContent).toBe('手机连不上：现在只允许本机访问')
+    expect(document.querySelector('.pair-qr-guide-title')?.textContent).toBe('手机无法连接：当前仅允许本机访问')
     expect(document.querySelector('.pair-qr-guide-body')?.textContent).toContain('127.0.0.1')
     expect(document.querySelector('.pair-qr-img')).toBeNull()
     const button = document.querySelector('.pair-qr-guide .btn-primary') as HTMLButtonElement
-    expect(button.textContent).toBe('打开局域网访问并生成二维码')
+    expect(button.textContent).toBe('开启局域网访问并生成二维码')
 
     fireEvent.click(button)
     await waitFor(() => expect(button.textContent).toBe('正在生成…'))
@@ -869,9 +869,9 @@ describe('手机连接弹窗', () => {
         onClose={() => undefined}
       />,
     )
-    expect(document.querySelector('.pair-qr-guide-title')?.textContent).toBe('手机连不上：远程服务没在跑')
+    expect(document.querySelector('.pair-qr-guide-title')?.textContent).toBe('手机无法连接：远程服务未运行')
     const guideButton = document.querySelector('.pair-qr-guide .btn-primary') as HTMLButtonElement
-    expect(guideButton.textContent).toBe('重新打开远程控制并生成二维码')
+    expect(guideButton.textContent).toBe('重新开启远程控制并生成二维码')
     fireEvent.click(guideButton)
     await waitFor(() => expect(document.querySelector('.pair-error')?.textContent).toBe('端口被占用'))
 

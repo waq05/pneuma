@@ -137,10 +137,10 @@ describe('③ 端点校验与写入口', () => {
 
   test('validateDraft：名字 / URL / 模型 / 上下文的硬校验', () => {
     expect(() => store.validateDraft(draft())).not.toThrow()
-    expect(() => store.validateDraft(draft({ name: 'Bad Name' }))).toThrow(/非法/)
+    expect(() => store.validateDraft(draft({ name: 'Bad Name' }))).toThrow(/不合法/)
     expect(() => store.validateDraft(draft({ baseUrl: 'ftp://x' }))).toThrow(/http/)
-    expect(() => store.validateDraft(draft({ models: [] }))).toThrow(/至少填一个模型/)
-    expect(() => store.validateDraft(draft({ models: [{ id: ' ', contextWindow: 1, maxTokens: 1 }] }))).toThrow(/id 是空的/)
+    expect(() => store.validateDraft(draft({ models: [] }))).toThrow(/至少需要一个模型/)
+    expect(() => store.validateDraft(draft({ models: [{ id: ' ', contextWindow: 1, maxTokens: 1 }] }))).toThrow(/模型 id 不能为空/)
     expect(() =>
       store.validateDraft(draft({ models: [{ id: 'm', contextWindow: 0, maxTokens: 1 }] })),
     ).toThrow(/上下文窗口/)
@@ -176,7 +176,7 @@ describe('③ 端点校验与写入口', () => {
 
   test('deleteProvider：不存在报错；删默认端点后改指第一个或清空', () => {
     reset()
-    expect(() => store.deleteProvider('nope')).toThrow(/没有名为/)
+    expect(() => store.deleteProvider('nope')).toThrow(/端点不存在/)
     store.upsertProvider(null, draft({ name: 'a' }))
     store.upsertProvider(null, draft({ name: 'b' }))
     store.writeDefaultModel('a', 'm')
@@ -189,9 +189,9 @@ describe('③ 端点校验与写入口', () => {
 
   test('writeDefaultModel：端点/模型不在都报错', () => {
     reset()
-    expect(() => store.writeDefaultModel('nope', 'm')).toThrow(/没有名为/)
+    expect(() => store.writeDefaultModel('nope', 'm')).toThrow(/端点不存在/)
     store.upsertProvider(null, draft())
-    expect(() => store.writeDefaultModel('demo', 'nope')).toThrow(/没有模型/)
+    expect(() => store.writeDefaultModel('demo', 'nope')).toThrow(/不存在模型/)
     store.writeDefaultModel('demo', 'm')
     expect(store.readConfigDoc().default).toEqual({ provider: 'demo', model: 'm' })
   })
@@ -207,7 +207,7 @@ describe('③ 端点校验与写入口', () => {
   test('writeProviderKey：空 ref / 空 key 报错；写入后 keyAvailable 为真，清除后看环境变量', () => {
     reset()
     expect(() => store.writeProviderKey('', 'k')).toThrow(/无法定位/)
-    expect(() => store.writeProviderKey('DEMO_KEY', '   ')).toThrow(/是空的/)
+    expect(() => store.writeProviderKey('DEMO_KEY', '   ')).toThrow(/不能为空/)
     const message = store.writeProviderKey('DEMO_KEY', 'secret')
     expect(message).toContain('已写入')
     expect(store.keyAvailable('DEMO_KEY')).toBe(true)

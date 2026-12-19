@@ -213,7 +213,7 @@ test('新增端点填了非法名字 → 提交被拦，报错原文在 Toast �
   const nameInput = form.querySelector('input.setting-input') as HTMLInputElement
   fireEvent.change(nameInput, { target: { value: 'Bad Name!' } })
   fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-  await waitFor(() => expect(lastToast()).toContain('端点名只能用小写字母、数字、- 或 _'))
+  await waitFor(() => expect(lastToast()).toContain('端点名只能包含小写字母、数字、- 或 _'))
   expect(native.calls, '校验不过不得写桥').toHaveLength(0)
 })
 
@@ -230,7 +230,7 @@ test('新增端点模型 id 空白 → 提交被拦（宿主那侧同样拒收�
   fireEvent.change(inputs[0] as HTMLInputElement, { target: { value: 'newprov' } })
   fireEvent.change(inputs[2] as HTMLInputElement, { target: { value: 'https://x.example/v1' } })
   fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-  await waitFor(() => expect(lastToast()).toContain('每个模型都要填 id'))
+  await waitFor(() => expect(lastToast()).toContain('每个模型都必须填写 id'))
   expect(native.calls).toHaveLength(0)
 })
 

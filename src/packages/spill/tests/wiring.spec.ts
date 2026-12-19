@@ -155,7 +155,7 @@ test('设置字段与当前值：目录现状按真实文件数算；保存数�
   expect(String(section.save('thresholdChars', 'not-a-number'))).toContain('数字')
   expect(section.save('thresholdChars', '1234')).toBeUndefined()
   expect(section.values()['thresholdChars']).toBe(1234)
-  expect(String(section.save('dir', '  '))).toContain('溢出目录不能空着')
+  expect(String(section.save('dir', '  '))).toContain('溢出目录不能为空')
 
   const moved = join(home, 'spill-moved')
   expect(section.save('dir', moved)).toBeUndefined()
@@ -168,10 +168,10 @@ test('清理按钮：真扫一遍并回报删了几个、还剩几个；未知�
   const dir = join(home, 'spill-c')
   const { captured, dispose } = mount({ dir })
   captured.observers[0]!.observe('bash', 'z'.repeat(200))
-  expect(String(captured.section.action('鬼按钮'))).toContain('没有这个按钮')
+  expect(String(captured.section.action('鬼按钮'))).toContain('未知的操作')
   const done = String(captured.section.action('cleanup'))
-  expect(done).toContain('清掉')
-  expect(done).toMatch(/还剩 \d+ 个/)
+  expect(done).toContain('已删除')
+  expect(done).toMatch(/剩余 \d+ 个/)
   dispose()
 })
 
