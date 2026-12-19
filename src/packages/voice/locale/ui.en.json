@@ -1,11 +1,11 @@
 {
   "section.title": "Voice input",
-  "section.subtitle": "Select a recognition channel and start speaking. The DeepSeek channel reuses the key configured for chat.",
+  "section.subtitle": "Pick a transcription channel and start speaking. DeepSeek reuses the chat credential; local offline recognition needs a one-time model download and then works without network.",
   "field.channel.label": "Recognition channel",
   "option.channel.deepseek": "DeepSeek official (recommended)",
   "option.channel.openai": "OpenAI-compatible endpoint",
   "option.channel.volcengine": "Volcengine realtime (live captions)",
-  "field.channel.help": "DeepSeek is billed by audio duration, recognizes Chinese well, and requires no model selection; the OpenAI-compatible option is for endpoints on another provider. Volcengine realtime writes text into the composer as you speak.",
+  "field.channel.help": "DeepSeek official bills by audio duration and needs no model choice; OpenAI-compatible fits other endpoints; Volcengine streams text into the composer while you speak; local offline runs SenseVoiceSmall on CPU with no network or cloud quota after downloading the model from Settings → Local speech recognition.",
   "field.appId.label": "Volcengine App ID",
   "field.appId.placeholder": "APP ID from the console",
   "field.appId.help": "The legacy console's X-Api-App-Key; leave empty when using the newer console with only the API Key below.",
@@ -31,11 +31,16 @@
   "option.language.en": "English",
   "field.maxSeconds.label": "Recording limit (seconds)",
   "field.maxSeconds.help": "Stops automatically at the limit and transcribes the recorded audio without error.",
-  "save.badChannel": "The channel must be DeepSeek official, an OpenAI-compatible endpoint, or Volcengine realtime.",
+  "save.badChannel": "Channel must be DeepSeek official, OpenAI-compatible, Volcengine realtime, or local offline.",
   "save.tooLong": "The value is too long (maximum {max} characters).",
   "save.modelEmpty": "The transcription model cannot be empty.",
   "save.modelTooLong": "The model name is too long (maximum {max} characters).",
   "save.badLanguage": "The recognition language must be Follow interface language, Chinese, or English.",
   "save.badMaxSeconds": "Seconds must be between 5 and 600 (DeepSeek channel limit is 120 seconds).",
-  "save.unknownKey": "Unknown setting: {key}."
+  "save.unknownKey": "Unknown setting: {key}.",
+  "option.channel.local": "Local offline (SenseVoice, model download required)",
+  "field.localAsr.label": "Local offline recognition status",
+  "field.localAsr.ready": "Model is ready: record and transcribe fully offline without cloud quota.",
+  "field.localAsr.missing": "Model not ready ({problem}): download it in Settings → Local speech recognition first.",
+  "field.localAsr.noProblem": "local speech model not downloaded yet"
 }

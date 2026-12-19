@@ -10,6 +10,7 @@
 - **确认与标注**：模型可用 `confirm:{title,detail}` 或动作 `{type:"confirm",...}` 显式要求确认，批准后才执行 actions；`label` 在叠加层顶部显示短标签，`clearAnnotations` 清空已有标注（可传 `{ingress}` 或顶层 `ingress` 绑定画面帧，过期则忽略清层）；函数参数流式到达时会通过 `annotations-preview` 提前预览已闭合标注与墨迹点列（最终结果仍以完整参数解析为准）；被拦截的动作会推 `safety` 事件显示安全横幅。
 - **画面新鲜度与物理打断**：界面每帧带上 `{epoch, revision, capturedAt}`，宿主保留最近帧索引；指针/键盘类动作（click/move/drag/scroll/type/key/hotkey）依据的画面帧超过 `frameFreshnessMs` 就拒绝执行，`release/inspect/stop/hangup` 始终放行；`ingress` 支持 `epoch:revision`、帧号或时间戳毫秒。模型执行动作期间通过 `GetAsyncKeyState` 轮询（60ms）检测用户物理键鼠，忽略基线已按住的键与模型自己注入的键/拖拽鼠标键；一旦检测到用户接管，中止当前动作、释放挂起输入并自动进入 Planner Hold。
 - **Planner Hold**：胶囊展开面板、宿主 `liveSetPlannerHold` 与模型工具参数 `hold` 都能切换；开启期间模型的新动作不执行（release/inspect/stop/hangup 控制类仍放行），并广播 `planner-setting` 更新界面状态与横幅；`directive` 通过同一事件在顶部横幅显示短提示。
+- **唤醒词（默认关闭）**：设置 `wakeWordEnabled` / `wakeWordPhrase`（默认 `hey skydive`）/ `wakeWordAsr`（`auto` 默认 / `local` / `qwen`）。开启后空闲时界面本地 VAD 只在检测到人声时分段送 PCM（`liveWakeStart/Audio/Commit/Stop`）：`local` 由 local-asr 插件用 SenseVoiceSmall int8 完全离线识别（宿主缓存 PCM 拼 16kHz WAV 调 `localAsr.transcribe`），不联网、不消耗百炼额度；`qwen` 用 Qwen 实时会话的手动 commit 转写（`turn_detection:null`）；`auto` 在本地模型就绪时优先本地，否则回退 Qwen。口令匹配忽略大小写/空格/标点，默认兼容「你好 skydive」「嘿 skydive」等别名，命中后广播 `wake-detected` 自动开始会话；设置保存广播 `preferences` 让界面即时生效：修改唤醒词口令或识别引擎后，空闲监听会自动用新配置重启（Qwen 会话重连、本地引擎直接换匹配口令），侧栏提示同步更新；会话进行中自动暂停监听，监听失败 15 秒后重试。
 - **回退模式（`fallback`）**：沿用 DeepSeek Flash 视觉 + 工具调用；模型每轮看到当前屏幕一帧 JPEG、用户一句话、应用白名单与禁用动作约束（planner.ts 的 `systemPrompt`），必须调用 `live_computer` 返回 `say` / `annotations` / `actions`。
 - 低风险动作直接经 koffi `SendInput` 执行；模型标了 `sensitive` 的动作、`computer.confirm` 与系统级热键先挂起等用户确认；Win 键、密钥形状文本与灾难命令文本永远拒绝；控制/只读动作（release/inspect/stop/hangup）不受白名单与禁用清单限制。
 - 每步写一行独立审计到 `~/.dsc/audit/live-computer.jsonl`，并把摘要经 `appendNote` 落进当前会话日志（原始画面字节与音频不落日志）。
@@ -26,5 +27,5 @@
 - 系统音频 loopback 仅 Windows；不可用时自动退回仅麦克风并在日志提示；本地 TTS 回读使用系统 `speechSynthesis`。
 - 原始帧附件读完即删；实时模式图片帧只经内存/base64 发送，不落盘。
 - 物理键鼠打断只在模型执行动作期间轮询 `GetAsyncKeyState`（约 60ms 间隔）：极短的一次轻点可能漏检；基线时已按住的键与模型注入的键/拖拽鼠标键被忽略。急停仍可走侧栏开关、胶囊停止按钮、胶囊内双击 Esc 或全局快捷键 `Ctrl+Shift+F12`。
-- 唤醒词（hey skydive）与本地语音识别属于可选非核心增强，当前未实现（设计文档 §2.2 明确不属于官方 Skydive 核心体验）。其它实时 Provider（GLM/OpenAI/Gemini 等）留了 Provider 适配接缝，尚未接适配器。
+- 唤醒词是默认关闭的可选实现：界面只做本地能量 VAD 分段，识别引擎取决于 `wakeWordAsr`——`local` 需要先在设置 → 本地语音识别下载 local-asr 模型（约 230 MiB，完全离线，首次转写有子进程冷启动延迟）；`qwen` 需要 `DASHSCOPE_API_KEY` 与实时模型可用（占用麦克风、消耗百炼额度）；`auto` 本地模型未就绪时回退 Qwen。local-asr 插件停用且引擎为 `local` 时会明确报错。其它实时 Provider（GLM/OpenAI/Gemini 等）留了 Provider 适配接缝，尚未接适配器。
 - 审计里的动作/指令/回复都过 `redact()`，不记录原始画面字节、音频与密钥。

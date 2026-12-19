@@ -11,6 +11,7 @@
 import { readConfig, resolveCredentialRef, type ProviderConfig } from '@pneuma/runtime/core/config.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import { clampInt } from '@pneuma/runtime/core/clamp.js'
+import type { LiveWakeAsrEngine } from '@pneuma/runtime/contract.js'
 
 /** 插件配置键（`plugins.json` 条目树）。 */
 export const CONFIG_KEY = 'live-computer'
@@ -23,6 +24,9 @@ export const DEEPSEEK_CREDENTIAL = 'DEEPSEEK_API_KEY'
 
 /** 默认回退规划模型（支持视觉与工具调用）。 */
 export const DEFAULT_MODEL = 'deepseek-flash'
+
+/** 默认唤醒词（口令）。 */
+export const DEFAULT_WAKE_PHRASE = 'hey skydive'
 
 /** 归一后的插件配置。 */
 export interface LiveComputerConfig {
@@ -62,6 +66,12 @@ export interface LiveComputerConfig {
   confirmTimeoutSeconds: number
   /** 画面新鲜度窗口（毫秒）：超过窗口的指针/键盘动作不执行。 */
   frameFreshnessMs: number
+  /** 唤醒词监听（默认关）：开启后空闲时本地 VAD 分段上传，由实时模型转写匹配唤醒词。 */
+  wakeWordEnabled: boolean
+  /** 唤醒词口令（默认 hey skydive；支持自定义短语）。 */
+  wakeWordPhrase: string
+  /** 唤醒词的识别引擎：auto（本地模型就绪优先本地，否则 Qwen）/ local / qwen。 */
+  wakeWordAsr: LiveWakeAsrEngine
   /** 应用白名单：逗号分隔的进程名或窗口标题片段；空 = 不限。 */
   allowedApps: string
   /** 禁用动作：逗号分隔（click / type / key / scroll / drag / move / wait）。 */
@@ -96,6 +106,9 @@ export const DEFAULTS: LiveComputerConfig = {
   idleTimeoutSeconds: 120,
   confirmTimeoutSeconds: 60,
   frameFreshnessMs: 1500,
+  wakeWordEnabled: false,
+  wakeWordPhrase: DEFAULT_WAKE_PHRASE,
+  wakeWordAsr: 'auto',
   allowedApps: '',
   disabledActions: '',
   confirmSensitive: true,
@@ -130,6 +143,12 @@ export function resolveLiveConfig(passed: unknown): LiveComputerConfig {
     idleTimeoutSeconds: clampInt(raw.idleTimeoutSeconds, 0, 3600, DEFAULTS.idleTimeoutSeconds),
     confirmTimeoutSeconds: clampInt(raw.confirmTimeoutSeconds, 10, 300, DEFAULTS.confirmTimeoutSeconds),
     frameFreshnessMs: clampInt(raw.frameFreshnessMs, 200, 10_000, DEFAULTS.frameFreshnessMs),
+    wakeWordEnabled: bool(raw.wakeWordEnabled, DEFAULTS.wakeWordEnabled),
+    wakeWordPhrase: text(raw.wakeWordPhrase, DEFAULTS.wakeWordPhrase, 80) || DEFAULTS.wakeWordPhrase,
+    wakeWordAsr:
+      raw.wakeWordAsr === 'local' || raw.wakeWordAsr === 'qwen' || raw.wakeWordAsr === 'auto'
+        ? raw.wakeWordAsr
+        : DEFAULTS.wakeWordAsr,
     allowedApps: text(raw.allowedApps, DEFAULTS.allowedApps, 2000),
     disabledActions: text(raw.disabledActions, DEFAULTS.disabledActions, 500),
     confirmSensitive: bool(raw.confirmSensitive, DEFAULTS.confirmSensitive),

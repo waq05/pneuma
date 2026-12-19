@@ -139,13 +139,30 @@ export interface LiveStatusView {
   providers?: LiveRealtimeProviderInfo[]
   /** 实时链路状态（未启动实时时缺省）。 */
   realtime?: LiveRealtimeRuntimeView
+  /** 唤醒词监听状态（未开启时也返回 enabled=false / state=idle）。 */
+  wake?: LiveWakeRuntimeView
   /** 界面需要遵循的运行偏好（来自 live-computer 配置）。 */
   preferences?: LiveRuntimePreferences
   /** Planner Hold 是否开启（开启时模型的新动作暂停执行）。 */
   plannerHold?: boolean
 }
 
-/** 界面需要知道的运行偏好（音频设备、回读、超时、采集帧率、会话上下文）。 */
+/** 唤醒词识别引擎：auto = 本地模型就绪时用本地，否则用 Qwen 实时转写；local = 仅本地；qwen = 仅 Qwen。 */
+export type LiveWakeAsrEngine = 'auto' | 'local' | 'qwen'
+
+/** 唤醒词监听运行状态。 */
+export interface LiveWakeRuntimeView {
+  enabled: boolean
+  /** 唤醒监听已就绪并等待语音（本地引擎就绪即算；Qwen 引擎要等连接 ready）。 */
+  listening: boolean
+  phrase: string
+  state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+  /** 这次唤醒监听实际用的识别引擎（监听中就绪 / 错误时给出）。 */
+  engine?: 'local' | 'qwen'
+  problem?: string
+}
+
+/** 界面需要知道的运行偏好（音频设备、回读、超时、采集帧率、会话上下文、唤醒词）。 */
 export interface LiveRuntimePreferences {
   micEnabled: boolean
   micDevice: string
@@ -155,6 +172,9 @@ export interface LiveRuntimePreferences {
   captureFps: number
   captureDisplay: 'primary' | 'all'
   context: string
+  wakeWordEnabled: boolean
+  wakeWordPhrase: string
+  wakeWordAsr: LiveWakeAsrEngine
 }
 
 /** 更新会话上下文（写入设置并在实时会话里告知模型）。 */
@@ -392,6 +412,9 @@ export type LiveRealtimeEventType =
   | 'voice-activity'
   | 'mic-level'
   | 'planner-setting'
+  | 'preferences'
+  | 'wake-state'
+  | 'wake-detected'
   | 'log'
   | 'pending-confirm'
   | 'usage'
@@ -424,7 +447,7 @@ export interface LiveRealtimeEvent {
   level?: number
   /** Planner Hold 状态（planner-setting 事件）。 */
   hold?: boolean
-  /** 语音活动是否开始（voice-activity 事件：true=说话/朗读开始，false=结束）。 */
+  /** 语音活动是否开始（voice-activity / wake-state 事件：true=说话或唤醒监听已就绪，false=结束）。 */
   active?: boolean
   /** 语音活动来源（voice-activity 事件：user / assistant）。 */
   source?: 'user' | 'assistant'

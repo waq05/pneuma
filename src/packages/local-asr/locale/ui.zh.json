@@ -1,0 +1,4 @@
+{
+  "section.title": "本地语音识别",
+  "section.subtitle": "选装离线语音模型（SenseVoiceSmall int8 + Silero VAD）：下载并校验后，语音输入与唤醒词都可以完全在本地识别，不联网、不消耗云端额度"
+}

@@ -95,8 +95,9 @@ export interface TranscribeRequest {
 const DEFAULT_TIMEOUT_MS: Readonly<Record<VoiceChannel, number>> = {
   deepseek: 30_000,
   openai: 60_000,
-  // 实时通道不走这里（`transcribeAudio` 只被批量通道调用）；占位让类型表完整。
+  // 实时通道与本地通道不走这里（`transcribeAudio` 只被云端批量通道调用）；占位让类型表完整。
   volcengine: 30_000,
+  local: 120_000,
 }
 
 /**
@@ -105,6 +106,9 @@ const DEFAULT_TIMEOUT_MS: Readonly<Record<VoiceChannel, number>> = {
  * @throws VoiceEngineError（分类见 `core/voice.ts`）
  */
 export async function transcribeAudio(request: TranscribeRequest): Promise<{ text: string }> {
+  if (request.channel === 'local') {
+    throw voiceFailure('unconfigured', '本地通道在 voice 插件里直接调用 local-asr 服务，不走这里')
+  }
   return request.channel === 'deepseek' ? transcribeDeepSeek(request) : transcribeOpenAi(request)
 }
 

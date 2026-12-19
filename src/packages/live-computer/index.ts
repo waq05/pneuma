@@ -33,6 +33,7 @@ import { attachmentStore, parseAttachmentUrl, resolveImageForRequest } from '@pn
 import { redact } from '@pneuma/runtime/core/secrets.js'
 import { splitList } from '@pneuma/runtime/core/strings.js'
 import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { buildWavHeader } from '@pneuma/runtime/core/voice.js'
 import type {
   LiveAction,
   LiveActionType,
@@ -69,6 +70,7 @@ import {
   resolveRealtimeModel,
 } from './providers.js'
 import { QwenRealtimeSession, type QwenToolCall } from './qwen-realtime.js'
+import { buildWakeInstructions, matchWakePhrase } from './wake.js'
 import {
   ALLOWLIST_EXEMPT_TYPES,
   CONTROL_ACTION_TYPES,
@@ -212,6 +214,40 @@ export const liveComputerPlugin: Plugin.Object = {
       state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
       problem?: string
     } = { active: false, provider: 'qwen', model: '', state: 'idle' }
+    /** 唤醒词监听会话（Qwen 实时；空闲时运行；与实时看屏会话互斥）。 */
+    let wakeSession: QwenRealtimeSession | null = null
+    /** 本地离线唤醒监听状态（与 wakeSession 二选一；非空表示正在监听）。 */
+    let wakeLocal: {
+      chunks: Buffer[]
+      bytes: number
+      queue: Promise<void>
+      abort: AbortController | null
+    } | null = null
+    let wakeInfo: {
+      state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+      problem?: string
+      engine?: 'local' | 'qwen'
+    } = { state: 'idle' }
+    /** 本地唤醒单个片段缓存上限（正常 VAD 片段最长 12 秒约 384KB）。 */
+    const WAKE_LOCAL_MAX_BYTES = 4 * 1024 * 1024
+
+    /** 当前是否有唤醒监听在运行（Qwen 会话或本地离线监听）。 */
+    const wakeActive = (): boolean => wakeSession !== null || wakeLocal !== null
+
+    /** 关掉当前唤醒监听（不广播事件；需要广播的调用方自己发 wake-state）。 */
+    const closeWake = (reason: string): void => {
+      const currentSession = wakeSession
+      wakeSession = null
+      const currentLocal = wakeLocal
+      wakeLocal = null
+      if (currentSession !== null) currentSession.close(reason)
+      if (currentLocal !== null) {
+        const abort = currentLocal.abort
+        currentLocal.abort = null
+        abort?.abort(new Error(reason))
+      }
+      wakeInfo = { state: 'idle' }
+    }
 
     const cfg = (): LiveComputerConfig => resolveLiveConfig(passed)
     const home = (): string => ctx.settings.about().home
@@ -507,8 +543,19 @@ export const liveComputerPlugin: Plugin.Object = {
           captureFps: config.videoFps,
           captureDisplay: config.captureDisplay,
           context: session?.context ?? config.context,
+          wakeWordEnabled: config.wakeWordEnabled,
+          wakeWordPhrase: config.wakeWordPhrase,
+          wakeWordAsr: config.wakeWordAsr,
         },
         plannerHold: session?.plannerHold ?? false,
+        wake: {
+          enabled: config.wakeWordEnabled,
+          listening: wakeInfo.state === 'ready' && wakeActive(),
+          phrase: config.wakeWordPhrase,
+          state: wakeActive() ? (wakeInfo.state === 'idle' ? 'connecting' : wakeInfo.state) : wakeInfo.state,
+          ...(wakeInfo.engine === undefined ? {} : { engine: wakeInfo.engine }),
+          ...(wakeInfo.problem === undefined ? {} : { problem: wakeInfo.problem }),
+        },
         realtime: {
           active: realtimeSession !== null,
           provider: realtimeInfo.provider,
@@ -697,6 +744,7 @@ export const liveComputerPlugin: Plugin.Object = {
         rt.close('会话被替换')
         realtimeInfo = { ...realtimeInfo, state: 'closed' }
       }
+      closeWake('开始实时看屏会话')
       const allowRaw = typeof input?.allowlist === 'string' ? input.allowlist : config.allowedApps
       const disabledRaw = typeof input?.disabledActions === 'string' ? input.disabledActions : config.disabledActions
       const requestedMinutes = Number(input?.durationMinutes ?? config.maxSessionMinutes)
@@ -1407,6 +1455,221 @@ export const liveComputerPlugin: Plugin.Object = {
       return statusView()
     }
 
+    /**
+     * 开唤醒词监听：按设置选识别引擎。
+     *
+     * - `qwen`：连一个轻量的 Qwen 实时会话（纯文本、手动 commit、只收转写），界面按本地 VAD
+     *   分段送 PCM，宿主用转写结果匹配口令；
+     * - `local`：完全离线——界面仍按本地 VAD 分段送 PCM，宿主缓存片段，`wakeCommit` 时拼成
+     *   WAV 交给 local-asr 插件的 `sensevoice-small-int8` 识别并匹配口令；
+     * - `auto`：本地模型已就绪时走 local，否则回退 qwen。
+     *
+     * 命中后关闭监听并广播 wake-detected，界面收到后自动开始实时看屏会话。
+     */
+    async function wakeStart(): Promise<LiveStatusView> {
+      expireIfNeeded()
+      const config = cfg()
+      if (!config.wakeWordEnabled) {
+        throw new Error('设置里没有开启唤醒词监听（wakeWordEnabled），先在设置里打开')
+      }
+      if (session !== null) {
+        throw new Error('实时看屏会话进行中，唤醒词监听会等会话结束后恢复')
+      }
+      const targetPhrase = config.wakeWordPhrase
+      const localService = ctx.get('localAsr')
+      const localReady = localService !== undefined && localService.ready()
+      const engineChoice = config.wakeWordAsr
+      let engine: 'local' | 'qwen'
+      if (engineChoice === 'local') {
+        if (localService === undefined) {
+          throw new Error(
+            '唤醒词识别设成了本地离线，但本地语音识别插件（local-asr）没开：去插件中心把它打开，或把识别引擎改成自动 / Qwen',
+          )
+        }
+        if (!localReady) {
+          const status = localService.status()
+          const detail = status.problem === undefined ? '' : `（${status.problem}）`
+          throw new Error(
+            `唤醒词识别设成了本地离线，但本地语音识别模型还没准备好${detail}：请先到 设置 → 本地语音识别 下载模型`,
+          )
+        }
+        engine = 'local'
+      } else if (engineChoice === 'auto' && localReady) {
+        engine = 'local'
+      } else {
+        const choice = normalizeRealtimeProvider(config.realtimeProvider)
+        if (choice === 'fallback') {
+          throw new Error(
+            engineChoice === 'auto'
+              ? '唤醒词监听需要本地离线语音模型或实时模型（Qwen）：本地模型还没下载，当前实时来源又是回退模式（fallback）'
+              : '唤醒词监听需要实时模型（Qwen）；当前设置是回退模式（fallback）',
+          )
+        }
+        const cred = providerCredential(config)
+        if (cred.problem !== undefined) {
+          throw new Error(
+            engineChoice === 'auto'
+              ? `唤醒词监听需要本地离线语音模型或实时模型凭据：本地模型还没下载，且 ${cred.problem}`
+              : `唤醒词监听需要实时模型凭据：${cred.problem}`,
+          )
+        }
+        engine = 'qwen'
+      }
+      closeWake('重新连接唤醒词监听')
+      if (engine === 'local') {
+        wakeLocal = { chunks: [], bytes: 0, queue: Promise.resolve(), abort: null }
+        wakeInfo = { state: 'ready', engine: 'local' }
+        audit({
+          kind: 'realtime',
+          detail: `wake-listening engine=local model=sensevoice-small-int8 phrase=${redact(targetPhrase)}`,
+        })
+        emitLive({ type: 'wake-state', active: true, text: targetPhrase })
+        return statusView()
+      }
+      const cred = providerCredential(config)
+      if (cred.problem !== undefined) {
+        throw new Error(`唤醒词监听需要实时模型凭据：${cred.problem}`)
+      }
+      const model = resolveRealtimeModel(config)
+      wakeInfo = { state: 'connecting', engine: 'qwen' }
+      let sessionRef: QwenRealtimeSession | null = null
+      sessionRef = new QwenRealtimeSession({
+        config,
+        apiKey: cred.value,
+        instructions: buildWakeInstructions(targetPhrase),
+        mode: 'wake',
+        onEvent: (event) => {
+          if (wakeSession !== sessionRef) return
+          if (event.type === 'ready') {
+            wakeInfo = { state: 'ready', engine: 'qwen' }
+            emitLive({ type: 'wake-state', active: true, text: targetPhrase })
+            return
+          }
+          if (event.type === 'user-transcript' && event.final === true) {
+            const transcript = typeof event.text === 'string' ? event.text : ''
+            // 每段转写都按当前设置里的口令匹配：用户刚改了唤醒词也能立即生效。
+            const activePhrase = cfg().wakeWordPhrase
+            if (!matchWakePhrase(transcript, activePhrase)) return
+            wakeSession = null
+            wakeInfo = { state: 'idle' }
+            sessionRef?.close('唤醒词命中')
+            audit({ kind: 'realtime', detail: `wake-detected engine=qwen phrase=${redact(activePhrase)}` })
+            emitLive({ type: 'wake-state', active: false })
+            emitLive({ type: 'wake-detected', text: activePhrase })
+            return
+          }
+          if (event.type === 'error') {
+            const message = event.error ?? event.message ?? '唤醒词监听失败'
+            wakeSession = null
+            wakeInfo = { state: 'error', problem: message, engine: 'qwen' }
+            sessionRef?.close('唤醒词监听出错')
+            emitLive({ type: 'wake-state', active: false, error: message, message })
+            return
+          }
+          if (event.type === 'closed') {
+            const message = event.message ?? ''
+            wakeSession = null
+            wakeInfo = { state: 'closed', engine: 'qwen', ...(message === '' ? {} : { problem: message }) }
+            emitLive({
+              type: 'wake-state',
+              active: false,
+              message: message === '' ? '唤醒词监听连接已关闭' : message,
+            })
+          }
+        },
+        onToolCall: () => undefined,
+      })
+      wakeSession = sessionRef
+      audit({ kind: 'realtime', detail: `wake-listening engine=qwen model=${model} phrase=${redact(targetPhrase)}` })
+      sessionRef.connect()
+      return statusView()
+    }
+
+    /** 送一块唤醒词监听音频（只由界面在本地 VAD 判定人声时发送）。 */
+    async function wakeAudio(input: LiveRealtimeAudioInput): Promise<void> {
+      const audio = typeof input?.audio === 'string' ? input.audio : ''
+      if (audio === '') return
+      if (wakeSession !== null) {
+        wakeSession.sendAudio(audio)
+        return
+      }
+      const local = wakeLocal
+      if (local === null || wakeInfo.state !== 'ready') return
+      const chunk = Buffer.from(audio, 'base64')
+      if (chunk.length === 0 || chunk.length > WAKE_LOCAL_MAX_BYTES) return
+      // 正常 VAD 片段最长 12 秒（约 384KB PCM）；这里留足余量，异常堆积时丢弃旧块。
+      if (local.bytes + chunk.length > WAKE_LOCAL_MAX_BYTES) {
+        local.chunks = []
+        local.bytes = 0
+      }
+      local.chunks.push(chunk)
+      local.bytes += chunk.length
+    }
+
+    /**
+     * 提交当前人声片段：Qwen 引擎发 `input_audio_buffer.commit`；本地引擎把缓存的 PCM
+     * 拼成 WAV 交给 local-asr 识别，命中口令后广播 wake-detected。
+     *
+     * 本地识别在后台队列里跑，本方法立即返回（不阻塞界面继续送下一段语音）。
+     */
+    async function wakeCommit(): Promise<void> {
+      const current = wakeSession
+      if (current !== null) {
+        current.commitAudioBuffer()
+        return
+      }
+      const local = wakeLocal
+      if (local === null) return
+      const chunks = local.chunks
+      local.chunks = []
+      local.bytes = 0
+      if (chunks.length === 0) return
+      const pcm = Buffer.concat(chunks)
+      if (pcm.length === 0) return
+      const wav = Buffer.concat([Buffer.from(buildWavHeader(pcm.length)), pcm])
+      const targetPhrase = cfg().wakeWordPhrase
+      local.queue = local.queue
+        .then(async () => {
+          if (wakeLocal !== local) return
+          const service = ctx.get('localAsr')
+          if (service === undefined) return
+          const controller = new AbortController()
+          local.abort = controller
+          try {
+            const result = await service.transcribe({ audio: wav, language: 'auto' }, controller.signal)
+            if (wakeLocal !== local) return
+            local.abort = null
+            const transcript = typeof result.text === 'string' ? result.text : ''
+            if (!matchWakePhrase(transcript, targetPhrase)) return
+            wakeLocal = null
+            wakeInfo = { state: 'idle' }
+            audit({ kind: 'realtime', detail: `wake-detected engine=local phrase=${redact(targetPhrase)}` })
+            emitLive({ type: 'wake-state', active: false })
+            emitLive({ type: 'wake-detected', text: targetPhrase })
+          } catch (error) {
+            if (wakeLocal !== local) return
+            local.abort = null
+            wakeLocal = null
+            const message = error instanceof Error ? error.message : String(error)
+            wakeInfo = { state: 'error', problem: message, engine: 'local' }
+            audit({ kind: 'error', detail: `wake-local ${redact(message)}` })
+            emitLive({ type: 'wake-state', active: false, error: message, message })
+          }
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error)
+          audit({ kind: 'error', detail: `wake-local ${redact(message)}` })
+        })
+    }
+
+    /** 停止唤醒词监听（幂等）。 */
+    async function wakeStop(): Promise<LiveStatusView> {
+      const had = wakeActive()
+      closeWake('停止唤醒词监听')
+      if (had) emitLive({ type: 'wake-state', active: false })
+      return statusView()
+    }
+
     const service: LiveComputerService = {
       start,
       stop,
@@ -1422,6 +1685,10 @@ export const liveComputerPlugin: Plugin.Object = {
       setPlannerHold,
       setPreference,
       realtimeStop,
+      wakeStart,
+      wakeAudio,
+      wakeCommit,
+      wakeStop,
     }
     ctx.provide('liveComputer', service)
 
@@ -1479,6 +1746,8 @@ export const liveComputerPlugin: Plugin.Object = {
       },
       saveConfig: (patch) => {
         writePluginConfig(CONFIG_KEY, patch)
+        // 设置页保存后通知界面刷新 liveStatus（唤醒词开关等运行偏好即时生效）
+        emitLive({ type: 'preferences' })
       },
     })
     ctx.effect(() => ctx.settings.registerSection(section, { inSettings: true }), 'live-computer: settings.registerSection')
@@ -1493,6 +1762,7 @@ export const liveComputerPlugin: Plugin.Object = {
           rt.close('插件停用')
           realtimeInfo = { ...realtimeInfo, state: 'closed' }
         }
+        closeWake('插件停用')
       },
       'live-computer: dispose session',
     )

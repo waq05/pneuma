@@ -1,4 +1,4 @@
 {
   "title": "Live screen control (UI)",
-  "description": "UI for live screen control: sidebar toggle, desktop capsule, overlay drawing, realtime audio/video and provider switching"
+  "description": "UI for live screen: sidebar toggle, capsule, overlay, audio/video, model switch"
 }

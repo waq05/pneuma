@@ -42,14 +42,18 @@ wss.on('connection', (socket, request) => {
 
 const { liveComputerPlugin } = await import('../../../../lib/packages/live-computer/index.js')
 
-function fakeCtx() {
+function fakeCtx(locals = {}) {
   const events = []
   const notes = []
   const provided = {}
+  const sections = []
   const ctx = {
     settings: {
       about: () => ({ version: '0', apiVersion: 0, home: HOME, skillsDir: '', pluginsDir: '' }),
-      registerSection: () => () => {},
+      registerSection: (section) => {
+        sections.push(section)
+        return () => {}
+      },
     },
     surfaces: { register: () => () => {} },
     session: {
@@ -66,9 +70,10 @@ function fakeCtx() {
       const off = fn()
       return off
     },
+    get: (name) => locals[name],
     logger: { info() {}, warn() {} },
   }
-  return { ctx, events, notes, provided }
+  return { ctx, events, notes, provided, sections, locals }
 }
 
 async function waitFor(predicate, timeoutMs = 3000) {
@@ -724,6 +729,170 @@ test('voice-activity 与模型 Planner Hold / Directive 事件源', async () => 
   await live.stop()
 })
 
+test('唤醒词监听：设置开关、手动 commit 转写、口令命中与偏好广播', async () => {
+  const { ctx, events, provided, sections } = fakeCtx()
+  liveComputerPlugin.apply(ctx, {
+    realtimeProvider: 'qwen',
+    qwenWsTemplate: `ws://127.0.0.1:${String(port)}/api-ws/v1/realtime?model={model}`,
+    wakeWordEnabled: false,
+  })
+  const live = provided.liveComputer
+  assert.equal(live.status().wake?.enabled, false)
+  assert.equal(live.status().preferences?.wakeWordEnabled, false)
+  assert.equal(live.status().preferences?.wakeWordPhrase, 'hey skydive')
+  await assert.rejects(() => live.wakeStart(), /唤醒词/)
+  await assert.rejects(() => live.wakeStart(), /wakeWordEnabled/)
+
+  // 设置页保存开关 → 广播 preferences 事件，状态立即生效
+  const section = sections.at(-1)
+  assert.ok(section)
+  assert.equal(section.save('wakeWordEnabled', true), undefined)
+  assert.ok(events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'preferences'))
+  const enabled = live.status()
+  assert.equal(enabled.preferences?.wakeWordEnabled, true)
+  assert.equal(enabled.wake?.enabled, true)
+
+  received.length = 0
+  await live.wakeStart()
+  assert.equal(await waitFor(() => received.some((item) => item.kind === 'connection')), true)
+  assert.equal(
+    await waitFor(() => received.some((item) => item.kind === 'message' && item.message.type === 'session.update')),
+    true,
+  )
+  const wakeUpdate = received.find((item) => item.kind === 'message' && item.message.type === 'session.update').message
+  assert.deepEqual(wakeUpdate.session.modalities, ['text'])
+  assert.equal(wakeUpdate.session.turn_detection, null)
+  assert.equal(wakeUpdate.session.tools, undefined)
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' && item.payload.type === 'wake-state' && item.payload.active === true,
+      ),
+    ),
+    true,
+  )
+  assert.equal(live.status().wake?.engine, 'qwen')
+
+  // 音频块 + commit 上行
+  received.length = 0
+  await live.wakeAudio({ audio: 'QUJD' })
+  await live.wakeCommit()
+  assert.equal(
+    await waitFor(() =>
+      received.some(
+        (item) =>
+          item.kind === 'message' &&
+          item.message.type === 'input_audio_buffer.append' &&
+          item.message.audio === 'QUJD',
+      ),
+    ),
+    true,
+  )
+  assert.equal(
+    await waitFor(() =>
+      received.some((item) => item.kind === 'message' && item.message.type === 'input_audio_buffer.commit'),
+    ),
+    true,
+  )
+
+  // 口令命中：广播 wake-held 状态变化 + wake-detected，并关闭唤醒连接
+  const beforeDetects = events.filter(
+    (item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected',
+  ).length
+  socketRef.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: 'Hey, Sky Dive!',
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'wake-detected' &&
+          item.payload.text === 'hey skydive',
+      ),
+    ),
+    true,
+  )
+  assert.equal(
+    events.filter((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected').length,
+    beforeDetects + 1,
+  )
+  assert.ok(
+    events.some(
+      (item) =>
+        item.name === 'dsc/live-event' && item.payload.type === 'wake-state' && item.payload.active === false,
+    ),
+  )
+  assert.equal(live.status().wake?.listening, false)
+
+  // 未命中口令的转写不触发唤醒；再次开启后仍可监听
+  await live.wakeStart()
+  assert.equal(
+    await waitFor(
+      () =>
+        events.filter(
+          (item) =>
+            item.name === 'dsc/live-event' && item.payload.type === 'wake-state' && item.payload.active === true,
+        ).length >= 2,
+    ),
+    true,
+  )
+  socketRef.send(JSON.stringify({ type: 'input_audio_buffer.speech_started' }))
+  socketRef.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '打开浏览器',
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  assert.equal(
+    events.filter((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected').length,
+    beforeDetects + 1,
+  )
+
+  // 用户改唤醒词：保存后立即按新口令匹配（无需重启宿主）
+  assert.ok(section.save('wakeWordPhrase', '  !!!  '))
+  assert.equal(section.save('wakeWordPhrase', ' 小屏小屏 '), undefined)
+  assert.equal(live.status().preferences?.wakeWordPhrase, '小屏小屏')
+  socketRef.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '小屏小屏，打开浏览器',
+    }),
+  )
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'wake-detected' &&
+          item.payload.text === '小屏小屏',
+      ),
+    ),
+    true,
+  )
+  assert.equal(
+    events.filter((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected').length,
+    beforeDetects + 2,
+  )
+  assert.equal(live.status().wake?.listening, false)
+
+  // 会话开始/停止与唤醒互斥：wakeStart 在会话中报错，stop 后 wakeStop 幂等
+  await live.wakeStop()
+  await live.start()
+  await assert.rejects(() => live.wakeStart(), /会话进行中/)
+  await live.stop()
+  await live.wakeStop()
+
+  // 关掉开关恢复默认状态
+  assert.equal(section.save('wakeWordEnabled', false), undefined)
+  assert.equal(live.status().preferences?.wakeWordEnabled, false)
+})
+
 test('清理假服务与临时目录', async () => {
   for (const client of wss.clients) client.terminate()
   await new Promise((resolve) => wss.close(resolve))
@@ -732,4 +901,117 @@ test('清理假服务与临时目录', async () => {
   if (OLD_KEY === undefined) delete process.env.DASHSCOPE_API_KEY
   else process.env.DASHSCOPE_API_KEY = OLD_KEY
   rmSync(HOME, { recursive: true, force: true })
+})
+
+test('本地唤醒：wakeWordAsr=local 用 localAsr 识别片段并命中口令', async () => {
+  const calls = []
+  let nextText = '今天天气不错'
+  let ready = true
+  const localAsr = {
+    ready: () => ready,
+    status: () => ({
+      ready,
+      phase: ready ? 'standby' : 'unprepared',
+      ...(ready ? {} : { problem: '还没有下载本地语音识别模型' }),
+    }),
+    transcribe: async (input) => {
+      calls.push(input)
+      return { text: nextText, audioSeconds: 0.2, inferenceSeconds: 0.01 }
+    },
+  }
+  const { ctx, events, provided, sections } = fakeCtx({ localAsr })
+  liveComputerPlugin.apply(ctx, { wakeWordEnabled: true, wakeWordAsr: 'local', realtimeProvider: 'fallback' })
+  const live = provided.liveComputer
+  assert.equal(live.status().preferences?.wakeWordAsr, 'local')
+  await live.wakeStart()
+  const started = live.status()
+  assert.equal(started.wake?.listening, true)
+  assert.equal(started.wake?.state, 'ready')
+  assert.equal(started.wake?.engine, 'local')
+  assert.equal(
+    events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-state' && item.payload.active === true),
+    true,
+  )
+
+  const chunk = Buffer.alloc(3200, 5).toString('base64')
+  await live.wakeAudio({ audio: chunk })
+  await live.wakeCommit()
+  assert.equal(await waitFor(() => calls.length === 1), true)
+  assert.equal(calls[0].language, 'auto')
+  const wav = Buffer.from(calls[0].audio)
+  assert.equal(wav.subarray(0, 4).toString('latin1'), 'RIFF')
+  assert.equal(wav.length, 44 + 3200)
+  // 未命中口令：继续监听，不广播 wake-detected
+  assert.equal(
+    events.filter((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected').length,
+    0,
+  )
+  assert.equal(live.status().wake?.listening, true)
+
+  nextText = 'hey skydive 帮我看一下'
+  await live.wakeAudio({ audio: chunk })
+  await live.wakeCommit()
+  assert.equal(await waitFor(() => calls.length === 2), true)
+  assert.equal(
+    await waitFor(() =>
+      events.some((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected'),
+    ),
+    true,
+  )
+  const detected = events.find(
+    (item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-detected',
+  )
+  assert.equal(detected.payload.text, 'hey skydive')
+  assert.equal(live.status().wake?.listening, false)
+  const states = events.filter((item) => item.name === 'dsc/live-event' && item.payload.type === 'wake-state')
+  assert.equal(states.at(-1).payload.active, false)
+
+  // 自定义口令：设置保存后本地唤醒按新口令匹配
+  const section = sections.at(-1)
+  assert.ok(section.save('wakeWordPhrase', '!!'))
+  assert.equal(section.save('wakeWordPhrase', '小屏小屏'), undefined)
+  nextText = '小屏小屏 帮我看一下'
+  await live.wakeStart()
+  await live.wakeAudio({ audio: chunk })
+  await live.wakeCommit()
+  assert.equal(await waitFor(() => calls.length === 3), true)
+  assert.equal(
+    await waitFor(() =>
+      events.some(
+        (item) =>
+          item.name === 'dsc/live-event' &&
+          item.payload.type === 'wake-detected' &&
+          item.payload.text === '小屏小屏',
+      ),
+    ),
+    true,
+  )
+  assert.equal(live.status().wake?.listening, false)
+
+  // 本地模型未就绪时给出可读错误
+  ready = false
+  await assert.rejects(() => live.wakeStart(), /本地离线|没准备好/)
+  await live.wakeStop()
+})
+
+test('唤醒引擎 auto：本地模型就绪时优先本地，不需要 Qwen 凭据', async () => {
+  const oldKey = process.env.DASHSCOPE_API_KEY
+  delete process.env.DASHSCOPE_API_KEY
+  try {
+    const localAsr = {
+      ready: () => true,
+      status: () => ({ ready: true, phase: 'standby' }),
+      transcribe: async () => ({ text: 'hello', audioSeconds: 0.1, inferenceSeconds: 0.01 }),
+    }
+    const { ctx, provided } = fakeCtx({ localAsr })
+    liveComputerPlugin.apply(ctx, { wakeWordEnabled: true, wakeWordAsr: 'auto', realtimeProvider: 'qwen' })
+    const live = provided.liveComputer
+    const status = await live.wakeStart()
+    assert.equal(status.wake?.engine, 'local')
+    assert.equal(status.wake?.listening, true)
+    await live.wakeStop()
+  } finally {
+    if (oldKey === undefined) delete process.env.DASHSCOPE_API_KEY
+    else process.env.DASHSCOPE_API_KEY = oldKey
+  }
 })

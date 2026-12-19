@@ -1,13 +1,15 @@
 /**
  * 转写配置归一（`config.yaml` 的 `voice:` 段 + `plugins.json` 里设置页写的那一份）。
  *
- * ## 三条通道，三套「配好了」的判据
+ * ## 四条通道，四套「配好了」的判据
  *
  * - `deepseek`：只要有 `DEEPSEEK_API_KEY` 就能用——密钥与端点都借聊天那份配置，
  *   用户不需要为语音再填一遍。所以**什么都没配也是有 key 就能用的**。
  * - `openai`：需要用户显式写 `voice:` 段（端点 + 模型名）。
  * - `volcengine`（实时流式）：需要 App ID + Access Token，或新版控制台的单个 API Key；
  *   资源 id 有缺省值。
+ * - `local`（离线）：不需要任何凭据，只要求 local-asr 插件已就绪（模型下载并校验过；
+ *   由 voice 插件的 `usable` 查服务状态）。
  *
  * 因此「配置文件里写了没」与「此刻能不能用」是两件事，分开两个函数：
  * {@link readVoiceConfig} 只回答前者，{@link voiceReady} 回答后者。
@@ -51,7 +53,7 @@ export const VOICE_RESOURCE_ID_MAX = 200
 /** 归一后的整份配置。 */
 export interface VoiceConfig {
   /** 走哪条通道：`deepseek`（缺省，DeepSeek 官方批量）/ `openai`（OpenAI 兼容批量）/
-   * `volcengine`（火山引擎实时流式，边录边出字）。 */
+   * `volcengine`（火山引擎实时流式，边录边出字）/ `local`（本地离线 SenseVoice 批量）。 */
   channel: VoiceChannel
   /** `openai` 通道用哪个端点（`config.yaml` 里 providers 的键）；空串 = 默认端点。 */
   provider: string
@@ -106,7 +108,7 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
 
 /** 通道归一：认不出的值（含旧配置里没有这个字段）一律回落 `deepseek`。 */
 export function normalizeChannel(value: unknown): VoiceChannel {
-  if (value === 'openai' || value === 'volcengine') return value
+  if (value === 'openai' || value === 'volcengine' || value === 'local') return value
   return 'deepseek'
 }
 
@@ -221,7 +223,8 @@ export function volcengineAuthReady(config: VoiceConfig): boolean {
  * 比 `configured` 严一档，也是界面画不画麦克风钮的唯一判据：
  *   - `deepseek`：拿到 `DEEPSEEK_API_KEY` 就算可用（端点有兜底）；
  *   - `openai`：写过配置、模型名非空，并且真能解析出端点（缺密钥时由调用方再判一道）；
- *   - `volcengine`：拿到凭据（`apiKey` 或 `appId` + `accessToken`）即可，端点与资源 id 有缺省。
+ *   - `volcengine`：拿到凭据（`apiKey` 或 `appId` + `accessToken`）即可，端点与资源 id 有缺省；
+ *   - `local`：只要 local-asr 插件就绪即可（服务状态由 voice 插件的 `usable` 另判）。
  *
  * @param config - 归一后的配置
  * @param hasCredential - 凭据查询（生产传 `resolveCredentialRef`，测试传替身）
@@ -229,6 +232,7 @@ export function volcengineAuthReady(config: VoiceConfig): boolean {
 export function voiceReady(config: VoiceConfig, hasCredential: (name: string) => boolean): boolean {
   if (config.channel === 'deepseek') return hasCredential(DEEPSEEK_CREDENTIAL)
   if (config.channel === 'volcengine') return volcengineAuthReady(config)
+  if (config.channel === 'local') return true
   return config.configured && config.model.trim() !== ''
 }
 

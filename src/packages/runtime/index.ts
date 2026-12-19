@@ -35,6 +35,8 @@ import type {
   LiveRealtimeTextInput,
   LiveStartInput,
   LiveStepInput,
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
   RemoveWorktreeInput,
   SettingsMutation,
   UiPrefsView,
@@ -44,6 +46,7 @@ import type {
 } from '@pneuma/runtime/contract.js'
 import {
   FONT_SIZE_PX_DEFAULT,
+  LOCAL_ASR_LANGUAGES,
   fontScaleFromTextSizePx,
   normalizeTextSizePx,
   textSizePxFromLegacy,
@@ -63,6 +66,20 @@ function superagentTicketId(input: unknown): string {
     if (typeof id === 'string') return id
   }
   throw new Error('要给一个工单 id（`{ id }` 或裸字符串）')
+}
+
+/** local-asr 插件缺席时的占位状态：界面上说清为什么不能用。 */
+function missingLocalAsrStatus(): LocalAsrStatusView {
+  return {
+    pluginRunning: false,
+    phase: 'unprepared',
+    ready: false,
+    preparing: false,
+    modelDir: '',
+    languages: [...LOCAL_ASR_LANGUAGES],
+    downloadSources: [],
+    problem: '本地语音识别插件（local-asr）没开：去插件中心把它打开',
+  }
 }
 
 /**
@@ -236,6 +253,25 @@ export const runtimePlugin: Plugin.Object = {
         return voice.cancel(requestId)
       },
 
+      // 本地离线语音识别：状态轮询 / 后台下载模型 / 取消准备。插件没开时给可读的占位状态。
+      async localAsrStatus(): Promise<LocalAsrStatusView> {
+        const local = ctx.get('localAsr')
+        if (local === undefined) return missingLocalAsrStatus()
+        return local.status()
+      },
+
+      async localAsrPrepare(input?: LocalAsrPrepareInput) {
+        const local = ctx.get('localAsr')
+        if (local === undefined) throw new Error('本地语音识别插件（local-asr）没开：去插件中心把它打开')
+        return local.prepare(input)
+      },
+
+      async localAsrCancel(): Promise<LocalAsrStatusView> {
+        const local = ctx.get('localAsr')
+        if (local === undefined) return missingLocalAsrStatus()
+        return local.cancel()
+      },
+
       // 实时看屏操作：插件默认关着，缺席时说清楚并让界面能画「未启动」。
       async liveStart(input?: LiveStartInput) {
         const live = ctx.get('liveComputer')
@@ -332,6 +368,30 @@ export const runtimePlugin: Plugin.Object = {
         const live = ctx.get('liveComputer')
         if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
         return live.realtimeStop()
+      },
+
+      async liveWakeStart() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.wakeStart()
+      },
+
+      async liveWakeAudio(input: LiveRealtimeAudioInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        await live.wakeAudio(input)
+      },
+
+      async liveWakeCommit() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        await live.wakeCommit()
+      },
+
+      async liveWakeStop() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件（live-computer）没开：去插件中心把它打开')
+        return live.wakeStop()
       },
 
       async compact() {

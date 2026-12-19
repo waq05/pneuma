@@ -27,7 +27,7 @@
 > - **M1 / F4–F6 实时链路**：Qwen-Omni-Realtime WebSocket（`qwen`）已接；PCM16 16k 上行 / 24k 播放、1fps JPEG（主屏或全部显示器合成）、文字输入、打断（`speech-started` 取消回复并清播放）、连接超时（15s）与断线收尾已实现。**按用户决定不做** Codex Skydive 原生链路（WebRTC/SkydiveEvents/Codex OAuth 登录），Skydive 的功能在 Qwen provider 上实现；不涉及 Codex 凭据/信令协议。
 > - **M2 / F7–F9 命令与安全**：动作全集 `click/double_click/right_click/middle_click/move/drag/scroll(axis)/type/key/hotkey/wait/release/inspect/stop/hangup` + 字段别名兼容（`computer.` 前缀、`text`/`sleep`/`x2,y2`/`modifiers`/`seconds`/`count`）已实现；挂起键鼠追踪与 `releaseHeld`、可中断等待（停止时 AbortSignal）、控制动作免白名单/不可禁用、确认超时可配（`confirmTimeoutSeconds`）、执行失败/停止/超时自动释放键鼠已实现；显式确认 `confirm:{title,detail}`/`{type:"confirm"}`、安全横幅 `safety`、Planner Hold 本地开关与模型 `hold`/`directive`、动作暂停、胶囊确认倒计时、Y/N/Esc 与双击 Esc 急停、物理键鼠打断（自动释放输入并进入 Planner Hold）已实现。
 > - **M3 / F10–F11 标注与多屏**：叠加层原语（box/rect/circle/line/arrow/text/label/ink）+ 顶部横幅 `banner`（待确认 / 标签 / 安全提示 / Planner Hold / Directive）+ 清空已实现；模型 `label` / `clearAnnotations` 字段已接入；Qwen 流式函数参数到达时通过 `annotations-preview` 提前预览已闭合标注与墨迹点列（最终仍以完整工具参数为准）；多屏采集合成（主屏优先轮转 `getDisplayMedia` + 离屏 canvas，最长边 2560）与虚拟桌面坐标映射（`captureScreenRect` / `toOverlayOps(capture:'all')`）已实现。`annotations.clear { ingress }` 已按本地帧标识（`epoch:revision` / 帧号 / 时间戳毫秒）与 `frameFreshnessMs` 实现新鲜度校验（过期忽略并记安全提示）；原生服务端时钟语义不做。
-> - **M4 / F12–F15 体验与设置**：会话上下文（设置 + 胶囊编辑 + `liveSetContext`）、空闲超时（`idleTimeoutSeconds`）、帧新鲜度窗口（`frameFreshnessMs`）、麦克风开关/按设备名选择、系统音频 Windows loopback 混音（胶囊可运行中开关，不可用自动退回仅麦克风）、本地 TTS 回读（`speechSynthesis`，胶囊可开关，打断/`audio-clear` 取消）、采集帧率（`videoFps`）、采集连续 3 次失败自动停止、设置分区新增字段、胶囊状态补齐（听/说/操作/Planner Hold）均已实现。Qwen 侧 `speech_started/stopped` 与助手音频起止已归一为 `voice-activity`（`active/source`）；模型工具参数 `hold` / `directive` 与 `planner_setting` 别名映射为 `planner-setting` 事件；原生服务端事件不做；唤醒词（设计列为可选非核心）未实现。
+> - **M4 / F12–F15 体验与设置**：会话上下文（设置 + 胶囊编辑 + `liveSetContext`）、空闲超时（`idleTimeoutSeconds`）、帧新鲜度窗口（`frameFreshnessMs`）、麦克风开关/按设备名选择、系统音频 Windows loopback 混音（胶囊可运行中开关，不可用自动退回仅麦克风）、本地 TTS 回读（`speechSynthesis`，胶囊可开关，打断/`audio-clear` 取消）、采集帧率（`videoFps`）、采集连续 3 次失败自动停止、设置分区新增字段、胶囊状态补齐（听/说/操作/Planner Hold）均已实现。Qwen 侧 `speech_started/stopped` 与助手音频起止已归一为 `voice-activity`（`active/source`）；模型工具参数 `hold` / `directive` 与 `planner_setting` 别名映射为 `planner-setting` 事件；原生服务端事件不做；唤醒词当时未实现（第四轮已作为默认关闭的可选增强补齐）。
 > - **M5 / F16 回退与验证**：DeepSeek 回退规划器保持可用；单测覆盖别名/新动作/显式确认/流式预览/koffi 假绑定/连接超时/上下文/stop 控制/空闲超时/偏好切换/多屏坐标换算/帧新鲜度/ingress/voice-activity/模型 Planner Hold/物理键鼠监测；全量门禁见交付记录。**未做**：用户真实桌面上的 WGC 采集、系统音频 loopback 与多屏实拍验收（自动化环境 `E_ACCESSDENIED` 限制），需交互式桌面手工确认。
 >
 > **2026-12-19 第三轮实现进度（收尾）**：
@@ -36,6 +36,17 @@
 > - **事件源**：Qwen 适配器新增 `voice-activity`（用户说话/助手音频起止）；工具参数支持 `hold` / `plannerSetting` 与 `directive`，经 `planner-setting` 驱动胶囊状态、日志与横幅。
 > - **物理键鼠打断**：koffi 新增 `GetAsyncKeyState` 绑定与 `begin/end/probePhysicalInput` 基线监测；模型执行动作期间每 60ms 探测，检测到用户接管即中止当前动作、释放挂起输入并自动进入 Planner Hold；胶囊内双层 Esc 700ms 内触发急停。
 > - **M5 收尾**：胶囊补齐 `role=status`/`aria-live`、本地化 `aria-label`、键盘焦点样式；主窗口 `render-process-gone` 与 `app.will-quit` 兜底销毁叠加层/胶囊并注销急停快捷键。
+>
+> **2026-12-19 第四轮实现进度（可选唤醒词，默认关闭）**：
+>
+> - 配置 `wakeWordEnabled`（默认 false）与 `wakeWordPhrase`（默认 `hey skydive`），设置分区提供开关与口令输入；保存后经 `preferences` 事件即时刷新界面。
+> - 界面新增 `WakeVad`/`WakeWordListener`：本地能量 VAD 只在检测到 ≥300ms 人声时按 100ms 块上传（预录 400ms、静音 600ms 收尾、单段上限 12s），不常传静音；宿主新增 `liveWakeStart/Audio/Commit/Stop`，用 Qwen 实时会话纯文本手动 commit 模式（`turn_detection:null`）只做输入音频转写，再用本地口令匹配（忽略大小写/空格/标点，默认口令兼容「你好 skydive」「嘿 skydive」等别名）触发 `wake-detected`，界面收到后自动开始实时看屏。
+> - 侧栏开关在空闲监听时显示强调色圆点与「说口令开始」提示；会话开始/停止与唤醒监听互斥，监听失败 15 秒重试。开启后麦克风持续占用且人声片段会上传到百炼转写（默认关闭，设置页有说明）；不使用本地离线 ASR，也不依赖系统语言包。
+
+> **2026-12-19 第五轮实现进度（选装本地离线 ASR 与本地唤醒）**：
+> - 新增 `@pneuma/local-asr` 插件（order 3788，默认启用、模型按需下载）：基于 `sherpa-onnx-node@1.13.8` 在独立 CPU 子进程里跑 SenseVoiceSmall int8 + Silero VAD，模型（`model.int8.onnx` 239MB / `tokens.txt` / `silero_vad.onnx`，共约 230 MiB）按固定 revision 下载到 `~/.dsc/models/`，默认 `hf-mirror.com` 优先、`huggingface.co` 回退，并发 HEAD 探测、流式 SHA-256 + 大小校验、唯一 `.part` 临时文件校验后原子改名；设置 → 本地语音识别（custom 分区，`LocalAsrPanel`）显示状态与下载进度，提供下载 / 取消 / 刷新；宿主方法 `localAsrStatus/localAsrPrepare/localAsrCancel`，空闲 300 秒回收子进程，取消/超时/崩溃立即终止，日志不记识别文本。
+> - voice 插件新增 `local` 批量通道（`provider: 'local'`、`model: 'sensevoice-small-int8'`）：不依赖凭据与网络，`surfaces.voice.configured` 取决于 `localAsr.ready()`，模型未下载时不显示麦克风钮，设置页语音分区显示「本地离线识别状态」并指引去下载；保留 deepseek / openai / volcengine 三条原通道。
+> - live-computer 新增 `wakeWordAsr: 'auto' | 'local' | 'qwen'`（默认 `auto`）：`auto` 在本地模型就绪时优先本地、否则回退 Qwen；`local` 只用本地模型识别 VAD 片段（宿主把缓存 PCM 拼成 16kHz WAV 交给 `localAsr.transcribe`，命中口令后广播 `wake-detected`），不联网、不消耗百炼额度；`qwen` 保持原来实时转写链路。设置保存仍经 `preferences` 广播即时生效，界面 VAD 分段与自动开会话无需改动。
 
 本文档是「把实时看屏（live-computer）改造成完整复刻 OpenAI Codex Skydive」的落地设计。
 读者是接手写代码的人（尤其是下一次坐在这儿的 AI 助手）。读之前先读
@@ -180,8 +191,9 @@
 - 不照搬参考客户端 freefall 的私有功能：`@ff` 本地命令、demo 模式、Nix 打包、托盘菜单等。
 - 不保留旧整页（预览/状态卡/活动日志页）；需要日志时看胶囊展开面板与审计文件。
 - 不把原始帧/音频长期落盘（仅内存/短生命周期附件；审计只记动作与摘要）。
-- 唤醒词（hey skydive）与本地语音识别不属于官方 Skydive 核心体验，列为 M5 可选增强；
-  实时模式下语音由服务端识别。
+- 唤醒词（hey skydive）不属于官方 Skydive 核心体验；本项目提供默认关闭的可选实现：
+  本地能量 VAD 分段 + 可选的识别引擎（`wakeWordAsr`: `auto` 本地模型就绪时用离线 SenseVoice，否则 Qwen 实时转写；也可强制 `local` / `qwen`）；
+  本地模型由选装的 local-asr 插件按需下载，未下载时回退 Qwen；实时模式下对话语音仍由服务端识别。
 - 不修改 `src/core/` 既有行为（只扩展白名单/契约/原生桥规格，见 §12.1）。
 
 ### 2.3 硬约束
@@ -830,7 +842,8 @@ wire 类型归一化后映射到内部命令联合类型；括号内为字段（
 - 模式与实时：`mode`（auto/realtime/fallback）、`endpoint`、`clientVersion`、
   `reasoningEffort`、`context`、`captureDisplay`（primary/all）、`videoFps`、`videoBitrateKbps`、
   `idleTimeoutSeconds`。
-- 音频：`micEnabled`、`micDevice`、`systemAudio`、`readback`（开关）。
+- 音频：`micEnabled`、`micDevice`、`systemAudio`、`readback`（开关）、`wakeWordEnabled` / `wakeWordPhrase` / `wakeWordAsr`（唤醒词，默认关闭；识别引擎 auto/local/qwen）。
+- 本地离线 ASR（`@pneuma/local-asr`）：默认启用但不自动下载，设置 → 本地语音识别里按需下载并校验模型（约 230 MiB 到 `~/.dsc/models/`）；voice 的 `local` 通道与 live-computer 的本地唤醒共用 `localAsr` 服务。
 - 回退规划器：`provider`、`model`（现有）。
 - 安全：`allowedApps`、`disabledActions`、`confirmSensitive`、`confirmTimeoutSeconds`、
   `actionDelayMs`、`maxSessionMinutes`、`auditEnabled`。
@@ -1002,6 +1015,10 @@ wire 类型归一化后映射到内部命令联合类型；括号内为字段（
 | `idleTimeoutSeconds` | `120` | 0–3600（0=关） | 无活动自动断开 |
 | `confirmTimeoutSeconds` | `60` | 10–300 | 敏感确认超时 |
 | `frameFreshnessMs` | `1500` | 200–10000 | 画面帧新鲜度窗口；过期帧上的指针/键盘动作与 `annotations.clear` 被拒 |
+| `wakeWordEnabled` | `false` | bool | 唤醒词监听（默认关）：空闲时本地 VAD 分段 + 按 `wakeWordAsr` 选本地/Qwen 识别口令 |
+| `wakeWordPhrase` | `hey skydive` | ≤80 字符 | 唤醒词口令；忽略大小写/空格/标点，默认兼容常见中文前导词；可自定义（如「小屏小屏」），保存后正在监听的会话自动重启并使用新口令 |
+| `wakeWordAsr` | `auto` | `auto`/`local`/`qwen` | 唤醒识别引擎：auto=本地模型就绪优先本地否则 Qwen；local=仅离线 SenseVoice；qwen=仅实时转写 |
+| `local-asr.modelDirectory` / `vadModelPath` | 空 | 绝对路径 | 可选：使用已有模型目录 / VAD 文件（跳过下载与哈希校验）；默认 `~/.dsc/models/` |
 | `allowedApps` | `''` | 逗号分隔进程/标题 | 空=不限；沿用现有 |
 | `disabledActions` | `''` | 逗号分隔动作 | 沿用现有 |
 | `confirmSensitive` | `true` | bool | 敏感动作/显式敏感需确认 |
@@ -1102,7 +1119,7 @@ WGC 可能 `E_ACCESSDENIED`，需在用户真实桌面确认）。
 ### M5 打磨、全量回归与可选增强
 
 **改动**：性能调优（fps/内存/状态节流）、错误文案与空态、无障碍（胶囊焦点/标签）、崩溃
-清理、文档/README/基线/门禁同步；可选唤醒词/本地回读增强（若拍板）。
+清理、文档/README/基线/门禁同步；可选本地回读、唤醒词与选装本地离线 ASR 已实现（唤醒词默认关闭，见第四、五轮）。
 
 **出口条件**：
 - 全部门禁全绿（PASS/FAIL 数 + 退出码自证）；完整 CDP smoke（临时 HOME）覆盖开关、胶囊、
@@ -1205,7 +1222,7 @@ WGC 可能 `E_ACCESSDENIED`，需在用户真实桌面确认）。
 | 2 | 默认采集范围 | 主屏；设置提供「全部显示器」 | 对齐 Skydive 的简单体验；多屏作为完整能力保留 |
 | 3 | 系统音频默认 | 关 | 隐私与兼容性（loopback 依赖 Windows/Electron 支持） |
 | 4 | 登录方式 | M1 读系统凭据；M4 补设备码登录（浏览器 PKCE 可选） | 先用用户已有 Codex 登录；设备码在 Windows 最稳 |
-| 5 | 本地回读/唤醒词 | 回读 M4 可选；唤醒词不强制（M5 可选） | 非官方 Skydive 核心；先保证协议与命令闭环 |
+| 5 | 本地回读/唤醒词 | 回读 M4 可选（已实现）；唤醒词已作为默认关闭的可选实现（本地 VAD + 可选本地离线 ASR / Qwen 实时转写） | 非官方 Skydive 核心；默认关闭不影响开箱体验 |
 | 6 | 协议不确定点处理 | 先做 M1 抓包核对再冻结适配器 | 避免按错误字段写完返工 |
 | 7 | 回退模式是否自动在实时失败时接管 | 是（`auto` 下连接失败提示后可一键/自动回退） | 体验不中断，且不隐瞒实时失败原因 |
 

@@ -1230,6 +1230,16 @@
   color: var(--dsc-accent);
 }
 
+/* 唤醒词监听中（空闲）：同样用强调色提示麦克风正在监听。 */
+.sidebar-user-action.wake {
+  color: var(--dsc-accent);
+}
+
+.sidebar-user-action.wake .sidebar-user-action-badge.is-wake {
+  background: var(--dsc-accent);
+  opacity: 0.8;
+}
+
 .sidebar-user-action-badge {
   position: absolute;
   top: -5px;

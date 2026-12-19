@@ -85,6 +85,10 @@ export const INVOKABLE_METHODS = [
   'voiceAudio',
   'voiceFinish',
   'voiceCancel',
+  // 本地离线语音识别（local-asr 插件）：查状态 / 开始后台下载模型 / 取消准备。
+  'localAsrStatus',
+  'localAsrPrepare',
+  'localAsrCancel',
   // 实时看屏操作（live-computer 插件；默认关着，插件没开时调用会得到一句「没开」）。
   // 只放行到本机界面通道，远程壳不开放（手机上看不到桌面叠加层）。
   'liveStart',
@@ -100,6 +104,10 @@ export const INVOKABLE_METHODS = [
   'liveSetPlannerHold',
   'liveSetPreference',
   'liveRealtimeStop',
+  'liveWakeStart',
+  'liveWakeAudio',
+  'liveWakeCommit',
+  'liveWakeStop',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问
   'setMode',

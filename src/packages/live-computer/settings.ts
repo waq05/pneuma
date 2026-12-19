@@ -11,6 +11,7 @@ import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import type { SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import { CONFIG_KEY, type LiveComputerConfig } from './config.js'
 import { DISABLABLE_ACTIONS, disabledNameOf } from './safety.js'
+import { normalizeWakeText } from './wake.js'
 import type { LiveActionType } from '@pneuma/runtime/contract.js'
 
 /** 设置面文案的取词器（字典是本包的 `locale/ui.zh.json` / `ui.en.json`）。 */
@@ -187,6 +188,30 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         help: t('field.frameFreshnessMs.help'),
       },
       {
+        type: 'switch',
+        key: 'wakeWordEnabled',
+        label: t('field.wakeWordEnabled.label'),
+        help: t('field.wakeWordEnabled.help'),
+      },
+      {
+        type: 'text',
+        key: 'wakeWordPhrase',
+        label: t('field.wakeWordPhrase.label'),
+        placeholder: t('field.wakeWordPhrase.placeholder'),
+        help: t('field.wakeWordPhrase.help'),
+      },
+      {
+        type: 'select',
+        key: 'wakeWordAsr',
+        label: t('field.wakeWordAsr.label'),
+        options: [
+          { value: 'auto', label: t('option.wakeWordAsr.auto') },
+          { value: 'local', label: t('option.wakeWordAsr.local') },
+          { value: 'qwen', label: t('option.wakeWordAsr.qwen') },
+        ],
+        help: t('field.wakeWordAsr.help'),
+      },
+      {
         type: 'text',
         key: 'provider',
         label: t('field.provider.label'),
@@ -280,6 +305,9 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
       idleTimeoutSeconds: config.idleTimeoutSeconds,
       confirmTimeoutSeconds: config.confirmTimeoutSeconds,
       frameFreshnessMs: config.frameFreshnessMs,
+      wakeWordEnabled: config.wakeWordEnabled,
+      wakeWordPhrase: config.wakeWordPhrase,
+      wakeWordAsr: config.wakeWordAsr,
       provider: config.provider,
       model: config.model,
       allowedApps: config.allowedApps,
@@ -370,6 +398,24 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
           return t('save.badFrameFreshness')
         }
         saveConfig({ frameFreshnessMs: ms })
+        return
+      }
+      case 'wakeWordEnabled':
+        saveConfig({ wakeWordEnabled: value === true || value === 'true' })
+        return
+      case 'wakeWordPhrase': {
+        const phrase = String(value ?? '').trim().slice(0, 80)
+        if (phrase === '') return t('save.wakePhraseEmpty')
+        if (normalizeWakeText(phrase) === '') return t('save.wakePhraseInvalid')
+        saveConfig({ wakeWordPhrase: phrase })
+        return
+      }
+      case 'wakeWordAsr': {
+        const choice = String(value ?? '').trim().toLowerCase()
+        if (choice !== 'auto' && choice !== 'local' && choice !== 'qwen') {
+          return t('save.badWakeWordAsr')
+        }
+        saveConfig({ wakeWordAsr: choice })
         return
       }
       case 'provider':

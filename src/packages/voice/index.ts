@@ -16,16 +16,18 @@
  * 不做：**不记识别文本**。日志里只有分类与耗时——音频和转写结果都不落盘，落盘的只有
  * 用户最后发出去的那句话（会话 jsonl 本来就记这个）。
  *
- * ## 三条通道
+ * ## 四条通道
  *
  * - `deepseek`（缺省）：DeepSeek 官方 `POST /v1/tools/asr`。端点与密钥借 `config.yaml`
  *   里 `deepseek` 端点那一份——**用户不需要为语音再配一遍**，有聊天用的 key 就能听写。
  * - `openai`：任意 OpenAI 兼容端点。需要用户显式写 `voice:` 段（端点 + 模型名）。
  * - `volcengine`：火山引擎大模型实时识别（WebSocket）。需要显式写火山凭据；说话时实时出字，
  *   由宿主直接连火山（不依赖 zcode-server）。
+ * - `local`：本地离线 SenseVoice（local-asr 插件的 `localAsr` 服务）。不需要凭据、不联网；
+ *   模型未下载时该通道不可用（界面不画麦克风钮，设置页提示去下载）。
  *
  * 为什么缺省是前者：跟 DSH 的云端模式是同一条接口、同一个计费口子，且零额外注册。
- * 后两者留着给「端点已经换到别家」或要实时出字的人。
+ * 后三者留着给「端点已经换到别家」「要实时出字」或「要离线隐私」的人。
  *
  * @module dsc/plugins/voice
  */
@@ -33,7 +35,8 @@ import { readFile } from 'node:fs/promises'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { attachmentStore, parseAttachmentUrl } from '@pneuma/runtime/core/attachments.js'
 import { readConfig, resolveCredentialRef } from '@pneuma/runtime/core/config.js'
-import { buildWavHeader, VOICE_DEEPSEEK_MAX_SECONDS, VOICE_VOLCENGINE_RESOURCE_ID } from '@pneuma/runtime/core/voice.js'
+import { buildWavHeader, normalizeTranscript, VOICE_DEEPSEEK_MAX_SECONDS, VOICE_VOLCENGINE_RESOURCE_ID, type VoiceErrorCode } from '@pneuma/runtime/core/voice.js'
+import { LOCAL_ASR_MODEL_ID } from '@pneuma/runtime/contract.js'
 import type {
   VoiceAudioInput,
   VoiceStartInput,
@@ -144,6 +147,7 @@ export const voicePlugin: Plugin.Object = {
         }
       }
       if (settings.channel === 'volcengine') return volcengineAuthReady(settings)
+      if (settings.channel === 'local') return ctx.get('localAsr')?.ready() === true
       if (!voiceReady(settings, () => true)) return false
       try {
         resolveOpenAiEndpoint(settings.provider)
@@ -187,17 +191,71 @@ export const voicePlugin: Plugin.Object = {
         const controller = new AbortController()
         running.set(input.requestId, controller)
         const startedAt = Date.now()
-        // 语言提示只在 openai 通道生效：DeepSeek 的服务自动判断，发过去也是被忽略。
-        const language =
-          input.language === undefined
-            ? settings.language === 'auto'
-              ? undefined
-              : settings.language
-            : input.language
-        const endpoint =
-          settings.channel === 'deepseek' ? resolveDeepSeekEndpoint() : resolveOpenAiEndpoint(settings.provider)
-        const model = settings.channel === 'deepseek' ? '' : settings.model
         try {
+          // 本地离线通道：不走网络、不需要端点和凭据，直接交给 local-asr 插件。
+          if (settings.channel === 'local') {
+            const local = ctx.get('localAsr')
+            if (local === undefined) {
+              throw new VoiceEngineError('unconfigured', '本地语音识别插件（local-asr）没开：去插件中心把它打开')
+            }
+            if (!local.ready()) {
+              throw new VoiceEngineError(
+                'unconfigured',
+                '本地离线语音识别模型还没准备好：请先到 设置 → 本地语音识别 下载模型',
+              )
+            }
+            const language =
+              input.language === undefined
+                ? settings.language === 'auto'
+                  ? 'auto'
+                  : settings.language
+                : input.language
+            let result: { text: string }
+            try {
+              result = await local.transcribe({ audio: wav, language }, controller.signal)
+            } catch (error) {
+              if (error instanceof VoiceEngineError) throw error
+              const detail = error instanceof Error ? error.message : String(error)
+              const localCode =
+                typeof (error as { code?: unknown }).code === 'string'
+                  ? (error as { code: string }).code
+                  : ''
+              const code: VoiceErrorCode =
+                localCode === 'invalid_audio'
+                  ? 'invalid_audio'
+                  : localCode === 'timeout'
+                    ? 'timeout'
+                    : localCode === 'unavailable'
+                      ? 'unconfigured'
+                      : detail.includes('排队已满')
+                        ? 'rate_limited'
+                        : 'failed'
+              throw new VoiceEngineError(code, detail)
+            }
+            const normalized = normalizeTranscript(result.text)
+            if (normalized.empty) throw voiceFailure('no_speech')
+            const durationMs = Date.now() - startedAt
+            ctx.logger.info(
+              `voice transcribe channel=local bytes=${String(audio.length)} chars=${String(normalized.text.length)} ms=${String(durationMs)}`,
+            )
+            return {
+              text: normalized.text,
+              durationMs,
+              provider: 'local',
+              model: LOCAL_ASR_MODEL_ID,
+            }
+          }
+
+          // 语言提示只在 openai 通道生效：DeepSeek 的服务自动判断，发过去也是被忽略。
+          const language =
+            input.language === undefined
+              ? settings.language === 'auto'
+                ? undefined
+                : settings.language
+              : input.language
+          const endpoint =
+            settings.channel === 'deepseek' ? resolveDeepSeekEndpoint() : resolveOpenAiEndpoint(settings.provider)
+          const model = settings.channel === 'deepseek' ? '' : settings.model
           const result = await transcribeAudio({
             channel: settings.channel,
             baseUrl: endpoint.baseUrl,
@@ -344,6 +402,15 @@ export const voicePlugin: Plugin.Object = {
                 return true
               } catch {
                 return false
+              }
+            },
+            localAsrStatus: () => {
+              const local = ctx.get('localAsr')
+              if (local === undefined) return { ready: false, problem: '本地语音识别插件（local-asr）没开' }
+              const status = local.status()
+              return {
+                ready: status.ready,
+                ...(status.problem === undefined ? {} : { problem: status.problem }),
               }
             },
           }),

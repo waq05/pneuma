@@ -160,7 +160,7 @@ export type VoiceLanguage = 'zh' | 'en'
  * 为什么放在 core：配置归一（宿主、设置页）与请求发起（`packages/voice`）两边都要写这个名字，
  * 各写一份字符串迟早对不上。
  */
-export type VoiceChannel = 'deepseek' | 'openai' | 'volcengine'
+export type VoiceChannel = 'deepseek' | 'openai' | 'volcengine' | 'local'
 
 /**
  * 波形竖条的音量档位（0..1）：照 ZCode 的 dBFS 映射，-50 dBFS 以下为 0，-10 dBFS 以上为 1。

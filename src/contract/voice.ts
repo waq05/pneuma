@@ -45,7 +45,7 @@ export interface VoiceTranscribeView {
   text: string
   /** 这次识别花了多久（毫秒）：界面用它决定要不要给一句「有点慢」的提示。 */
   durationMs: number
-  /** 实际用到的通道（`deepseek` / `openai`）与模型名（界面在设置页回显 / 排错时看它）。 */
+  /** 实际用到的通道（`deepseek` / `openai` / `local`）与模型名（界面在设置页回显 / 排错时看它）。 */
   provider: string
   model: string
 }

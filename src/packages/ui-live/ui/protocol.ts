@@ -127,6 +127,17 @@ export interface LiveRealtimeRuntimeView {
   problem?: string
 }
 
+/** 唤醒词监听运行状态（与宿主契约同形）。 */
+export interface LiveWakeRuntimeView {
+  enabled: boolean
+  listening: boolean
+  phrase: string
+  state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+  /** 这次唤醒监听实际用的识别引擎（本地离线 / Qwen 实时）。 */
+  engine?: 'local' | 'qwen'
+  problem?: string
+}
+
 /** 界面需要遵循的运行偏好（与宿主契约同形）。 */
 export interface LiveRuntimePreferences {
   micEnabled: boolean
@@ -137,6 +148,9 @@ export interface LiveRuntimePreferences {
   captureFps: number
   captureDisplay: 'primary' | 'all'
   context: string
+  wakeWordEnabled: boolean
+  wakeWordPhrase: string
+  wakeWordAsr: 'auto' | 'local' | 'qwen'
 }
 
 /** 宿主 `liveStatus` / `liveStart` / `liveStop` 的返回。 */
@@ -159,6 +173,7 @@ export interface LiveStatusView {
   auditEnabled: boolean
   providers?: LiveRealtimeProviderInfo[]
   realtime?: LiveRealtimeRuntimeView
+  wake?: LiveWakeRuntimeView
   preferences?: LiveRuntimePreferences
   plannerHold?: boolean
 }

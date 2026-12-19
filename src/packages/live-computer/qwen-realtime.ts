@@ -67,6 +67,11 @@ export interface QwenRealtimeOptions {
   socketFactory?: QwenSocketFactory
   /** 连接超时（毫秒，默认 15s；测试可调小）。 */
   connectTimeoutMs?: number
+  /**
+   * 会话用途：`computer` = 实时看屏全双工会话；`wake` = 唤醒词监听（纯文本、手动 commit
+   * 音频片段、只收转写事件，不声明工具也不自动触发模型回复）。
+   */
+  mode?: 'computer' | 'wake'
 }
 
 /** 生成 Qwen WebSocket 地址（设置可覆盖模板）。 */
@@ -102,30 +107,48 @@ export function qwenSessionUpdate(
   config: LiveComputerConfig,
   instructions: string,
   model: string,
+  mode: 'computer' | 'wake' = 'computer',
 ): Record<string, unknown> {
   const voice = config.realtimeVoice.trim() || 'Tina'
+  const audio = {
+    input: {
+      format: {
+        type: 'pcm',
+        sample_rate: 16000,
+        sample_format: 's16le',
+        channels: 1,
+        packing: 'interleaved',
+        channel_layout: 'mono',
+      },
+    },
+    output: {
+      voice,
+      format: { type: 'pcm', sample_rate: 24000 },
+    },
+  }
+  if (mode === 'wake') {
+    // 唤醒监听：不自动出话（turn_detection=null），界面按本地 VAD 分段 append + commit；
+    // 服务端只做输入音频转写，宿主据此匹配唤醒词。
+    return {
+      type: 'session.update',
+      session: {
+        modalities: ['text'],
+        instructions,
+        voice,
+        audio,
+        turn_detection: null,
+        input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
+        ...(model === '' ? {} : {}),
+      },
+    }
+  }
   return {
     type: 'session.update',
     session: {
       modalities: ['text', 'audio'],
       instructions,
       voice,
-      audio: {
-        input: {
-          format: {
-            type: 'pcm',
-            sample_rate: 16000,
-            sample_format: 's16le',
-            channels: 1,
-            packing: 'interleaved',
-            channel_layout: 'mono',
-          },
-        },
-        output: {
-          voice,
-          format: { type: 'pcm', sample_rate: 24000 },
-        },
-      },
+      audio,
       turn_detection: {
         type: 'server_vad',
         threshold: 0.5,
@@ -464,7 +487,14 @@ export class QwenRealtimeSession {
   private flushUpdate(): void {
     if (this.updatedSent) return
     this.updatedSent = true
-    this.sendRaw(qwenSessionUpdate(this.options.config, this.options.instructions, this.model))
+    this.sendRaw(
+      qwenSessionUpdate(
+        this.options.config,
+        this.options.instructions,
+        this.model,
+        this.options.mode ?? 'computer',
+      ),
+    )
   }
 
   private onRawMessage(data: unknown): void {
@@ -629,6 +659,12 @@ export class QwenRealtimeSession {
     const audio = sanitizeAudioBase64(audioBase64)
     if (!this.sendRaw({ type: 'input_audio_buffer.append', audio })) return
     this.audioSeen = true
+  }
+
+  /** 提交当前输入音频缓冲（唤醒模式手动 VAD 分段用，配合 `turn_detection: null`）。 */
+  commitAudioBuffer(): void {
+    if (this.closed) return
+    this.sendRaw({ type: 'input_audio_buffer.commit' })
   }
 
   /**

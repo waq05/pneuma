@@ -587,6 +587,14 @@ declare module './snapshot.js' {
     liveSetPreference(input: LivePreferenceInput): Promise<LiveStatusView>
     /** 停止实时链路并收尾。 */
     liveRealtimeStop(): Promise<LiveStatusView>
+    /** 开唤醒词监听（默认关闭；开启后空闲时本地 VAD 分段送实时模型做转写匹配）。 */
+    liveWakeStart(): Promise<LiveStatusView>
+    /** 上传一块唤醒词监听音频（PCM16 16k 单声道 base64）。 */
+    liveWakeAudio(input: LiveRealtimeAudioInput): Promise<void>
+    /** 结束当前人声片段并提交转写。 */
+    liveWakeCommit(): Promise<void>
+    /** 停止唤醒词监听。 */
+    liveWakeStop(): Promise<LiveStatusView>
   }
 }
 

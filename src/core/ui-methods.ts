@@ -204,6 +204,11 @@ export const UI_METHODS = [
   'voiceAudio',
   'voiceFinish',
   'voiceCancel',
+  // 本地离线语音识别（local-asr 插件）：状态轮询 / 下载模型 / 取消下载。
+  // 模型下载是用户亲手点的设置页动作；不涉及凭据、命令执行或会话数据。
+  'localAsrStatus',
+  'localAsrPrepare',
+  'localAsrCancel',
   // 实时看屏操作（live-computer 插件默认关着）：开会话 / 急停 / 状态 / 每轮送帧规划 /
   // 确认敏感动作。帧字节走附件口，这里只传引用；远程壳不放行（REMOTE 清单不加）。
   'liveStart',
@@ -219,6 +224,10 @@ export const UI_METHODS = [
   'liveSetPlannerHold',
   'liveSetPreference',
   'liveRealtimeStop',
+  'liveWakeStart',
+  'liveWakeAudio',
+  'liveWakeCommit',
+  'liveWakeStop',
 ] as const satisfies readonly InvokableMethod[]
 
 /** 界面通道认得的方法名。 */
@@ -533,6 +542,11 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   voiceFinish: [{ shape: { kind: 'string', max: MAX_TICKET } }],
   // 取消：一张票据（uuid），长度与旁问的 requestId 同档。
   voiceCancel: [{ shape: { kind: 'string', max: MAX_TICKET } }],
+  // ── 本地离线语音识别 ──────────────────────────────────────────────────────
+  // 状态：只读；准备：可选 `{ downloadSource? }` 一个短对象；取消：无实参。
+  localAsrStatus: [],
+  localAsrPrepare: [{ shape: { kind: 'json', maxBytes: 1024 }, optional: true }],
+  localAsrCancel: [],
   // ── 实时看屏操作 ──────────────────────────────────────────────────────────
   // 开会话：`{ allowlist?, disabledActions?, durationMinutes? }`（可省略整个对象）。
   liveStart: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true }],
@@ -556,6 +570,11 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   // 运行偏好：`{ key: 'systemAudio'|'readback', value }`。
   liveSetPreference: [{ shape: { kind: 'json', maxBytes: 1024 } }],
   liveRealtimeStop: [],
+  // 唤醒词监听：开始 / 送一块人声片段音频（与实时音频同一上限）/ 提交转写 / 停止。
+  liveWakeStart: [],
+  liveWakeAudio: [{ shape: { kind: 'json', maxBytes: MAX_VOICE_AUDIO_JSON } }],
+  liveWakeCommit: [],
+  liveWakeStop: [],
 }
 
 /** 校验结果：过了一条新实参数组（尾部空值已去掉），没过给一句能读的错。 */

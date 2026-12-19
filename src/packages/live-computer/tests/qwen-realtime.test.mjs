@@ -33,6 +33,12 @@ const {
 } = await import('../../../../lib/packages/live-computer/providers.js')
 const { DEFAULTS, resolveLiveConfig } = await import('../../../../lib/packages/live-computer/config.js')
 const { createLiveSection } = await import('../../../../lib/packages/live-computer/settings.js')
+const {
+  buildWakeInstructions,
+  matchWakePhrase,
+  normalizeWakeText,
+  wakePhraseCandidates,
+} = await import('../../../../lib/packages/live-computer/wake.js')
 
 /** 假 WebSocket：记录发出的 JSON 帧，可手动触发 open/message/close。 */
 function fakeSocket() {
@@ -96,6 +102,9 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
     'idleTimeoutSeconds',
     'confirmTimeoutSeconds',
     'frameFreshnessMs',
+    'wakeWordEnabled',
+    'wakeWordPhrase',
+    'wakeWordAsr',
   ]) {
     assert.ok(fields.includes(key), `缺少设置字段 ${key}`)
   }
@@ -137,6 +146,19 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.ok(section.save('frameFreshnessMs', 100))
   assert.equal(section.save('frameFreshnessMs', 2500), undefined)
   assert.deepEqual(patches.at(-1), { frameFreshnessMs: 2500 })
+  assert.equal(section.save('wakeWordEnabled', true), undefined)
+  assert.deepEqual(patches.at(-1), { wakeWordEnabled: true })
+  assert.equal(section.save('wakeWordPhrase', '嘿 看屏幕'), undefined)
+  assert.deepEqual(patches.at(-1), { wakeWordPhrase: '嘿 看屏幕' })
+  assert.equal(section.save('wakeWordPhrase', '   '), '唤醒词不能为空。')
+  assert.equal(section.save('wakeWordPhrase', '  !!!  '), '唤醒词至少需要包含字母、数字或汉字（标点和空格不算）。')
+  assert.ok(section.save('wakeWordAsr', 'bogus'))
+  assert.equal(section.save('wakeWordAsr', 'local'), undefined)
+  assert.deepEqual(patches.at(-1), { wakeWordAsr: 'local' })
+  assert.equal(section.save('wakeWordAsr', 'qwen'), undefined)
+  assert.deepEqual(patches.at(-1), { wakeWordAsr: 'qwen' })
+  assert.equal(section.save('wakeWordAsr', 'auto'), undefined)
+  assert.deepEqual(patches.at(-1), { wakeWordAsr: 'auto' })
   const values = section.values()
   assert.equal(values.realtimeProvider, 'auto')
   assert.equal(values.realtimeModel, DEFAULT_QWEN_MODEL)
@@ -145,6 +167,9 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.equal(values.idleTimeoutSeconds, 120)
   assert.equal(values.confirmTimeoutSeconds, 60)
   assert.equal(values.frameFreshnessMs, 1500)
+  assert.equal(values.wakeWordEnabled, false)
+  assert.equal(values.wakeWordPhrase, 'hey skydive')
+  assert.equal(values.wakeWordAsr, 'auto')
 })
 
 test('配置默认值与 provider 选择（可自由更换模型）', () => {
@@ -152,6 +177,12 @@ test('配置默认值与 provider 选择（可自由更换模型）', () => {
   assert.equal(config.realtimeProvider, DEFAULTS.realtimeProvider)
   assert.equal(config.realtimeModel, DEFAULT_QWEN_MODEL)
   assert.equal(config.frameFreshnessMs, 1500)
+  assert.equal(config.wakeWordEnabled, false)
+  assert.equal(config.wakeWordPhrase, 'hey skydive')
+  assert.equal(config.wakeWordAsr, 'auto')
+  assert.equal(resolveLiveConfig({ wakeWordPhrase: '   ' }).wakeWordPhrase, 'hey skydive')
+  assert.equal(resolveLiveConfig({ wakeWordAsr: 'local' }).wakeWordAsr, 'local')
+  assert.equal(resolveLiveConfig({ wakeWordAsr: 'bogus' }).wakeWordAsr, 'auto')
   assert.equal(resolveLiveConfig({ frameFreshnessMs: 50 }).frameFreshnessMs, 200)
   assert.equal(resolveLiveConfig({ frameFreshnessMs: 99999 }).frameFreshnessMs, 10000)
   assert.equal(resolveRealtimeModel({ ...config, realtimeModel: '' }), DEFAULT_QWEN_MODEL)
@@ -223,6 +254,69 @@ test('session.update：16k 输入 / 24k 输出 / server VAD / live_computer 工�
   for (const key of ['say', 'label', 'clearAnnotations', 'ingress', 'hold', 'directive', 'confirm', 'annotations', 'actions']) {
     assert.ok(props[key], `工具参数缺少 ${key}`)
   }
+})
+
+test('唤醒词：口令匹配（默认别名 / 自定义短语）与唤醒 session.update', () => {
+  assert.equal(normalizeWakeText(' Hey,  Sky-Dive!! '), 'heyskydive')
+  assert.equal(matchWakePhrase('Hey Skydive!', 'hey skydive'), true)
+  assert.equal(matchWakePhrase('hey, sky dive please', 'hey skydive'), true)
+  assert.equal(matchWakePhrase('你好 skydive', 'hey skydive'), true)
+  assert.equal(matchWakePhrase('嘿，斯盖戴夫', 'hey skydive'), false)
+  assert.equal(matchWakePhrase('嘿 skydive', 'hey skydive'), true)
+  assert.equal(matchWakePhrase('sky diving is fun', 'hey skydive'), false)
+  assert.equal(matchWakePhrase('hey there', 'hey skydive'), false)
+  assert.equal(matchWakePhrase('Open the window', 'hey skydive'), false)
+  assert.equal(matchWakePhrase('小屏小屏', '小屏小屏'), true)
+  assert.equal(matchWakePhrase('请打开小屏小屏设置', '小屏小屏'), true)
+  assert.equal(matchWakePhrase('Hey Skydive', '小屏小屏'), false)
+  assert.equal(wakePhraseCandidates('hey skydive').includes('你好skydive'), true)
+  assert.equal(wakePhraseCandidates('小屏小屏').includes('你好skydive'), false)
+  const config = resolveLiveConfig({ realtimeVoice: 'Tina' })
+  const update = qwenSessionUpdate(config, buildWakeInstructions('hey skydive'), 'qwen3.8-omni-flash-realtime', 'wake')
+  assert.equal(update.type, 'session.update')
+  const session = update.session
+  assert.deepEqual(session.modalities, ['text'])
+  assert.equal(session.turn_detection, null)
+  assert.equal(session.tools, undefined)
+  assert.equal(session.audio.input.format.sample_rate, 16000)
+  assert.equal(session.input_audio_transcription.model, 'qwen3-asr-flash-realtime')
+  assert.match(session.instructions, /hey skydive/)
+})
+
+test('唤醒模式会话：手动 append + commit 触发转写事件', () => {
+  const socket = fakeSocket()
+  const events = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: '唤醒词监听',
+    mode: 'wake',
+    onEvent: (event) => events.push(event),
+    onToolCall: () => {
+      throw new Error('唤醒模式不应调用工具')
+    },
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  const update = socket.sent[0]
+  assert.equal(update.type, 'session.update')
+  assert.equal(update.session.turn_detection, null)
+  assert.equal(update.session.tools, undefined)
+  socket.message({ type: 'session.updated' })
+  assert.equal(events.at(-1).type, 'ready')
+  session.sendAudio('QUJD')
+  session.commitAudioBuffer()
+  assert.ok(socket.sent.some((msg) => msg.type === 'input_audio_buffer.append' && msg.audio === 'QUJD'))
+  assert.ok(socket.sent.some((msg) => msg.type === 'input_audio_buffer.commit'))
+  socket.message({
+    type: 'conversation.item.input_audio_transcription.completed',
+    transcript: 'Hey Skydive',
+  })
+  const transcript = events.find((event) => event.type === 'user-transcript' && event.final === true)
+  assert.ok(transcript)
+  assert.equal(transcript.text, 'Hey Skydive')
+  session.close('测试结束')
 })
 
 test('normalizeQwenEvent：服务端事件归一成统一内部事件', () => {

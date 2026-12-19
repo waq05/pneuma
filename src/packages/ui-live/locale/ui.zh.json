@@ -1,6 +1,9 @@
 {
   "plugin.name": "实时看屏",
   "entry.badge": "进行中",
+  "entry.wakeBadge": "唤醒词监听中",
+  "entry.startWake": "唤醒词监听中：说「{phrase}」开始实时看屏（点击直接开始）",
+  "entry.wakeProblem": "唤醒词监听未启动：{problem}（点击直接开始）",
   "entry.start": "开始实时看屏",
   "entry.starting": "正在开始实时看屏…",
   "entry.stop": "停止实时看屏",
@@ -33,6 +36,8 @@
   "log.blocked": "拦截",
   "log.started": "实时看屏会话已开始：连续采集已启动，叠加层与胶囊已显示。",
   "log.stopped": "实时看屏已停止：采集已关闭，叠加层与胶囊已收起。",
+  "log.wakeFailed": "唤醒词监听启动失败：{message}",
+  "log.wakeTriggered": "已通过唤醒词开始实时看屏：{phrase}",
   "log.realtimeStarted": "正在连接实时模型 {model}…",
   "log.realtimeReady": "实时模型已连接：{model}",
   "log.realtimeClosed": "实时连接已断开：{message}",

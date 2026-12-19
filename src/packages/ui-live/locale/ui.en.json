@@ -1,6 +1,9 @@
 {
   "plugin.name": "Live screen",
   "entry.badge": "Active",
+  "entry.wakeBadge": "Wake word listening",
+  "entry.startWake": "Listening for wake word \"{phrase}\" (click to start now)",
+  "entry.wakeProblem": "Wake word listening inactive: {problem} (click to start now)",
   "entry.start": "Start live screen",
   "entry.starting": "Starting live screen…",
   "entry.stop": "Stop live screen",
@@ -33,6 +36,8 @@
   "log.blocked": "Blocked",
   "log.started": "Live screen session started: capture is running, overlay and capsule are shown.",
   "log.stopped": "Live screen stopped: capture is off, overlay and capsule are hidden.",
+  "log.wakeFailed": "Wake word listening failed to start: {message}",
+  "log.wakeTriggered": "Live screen started by wake word: {phrase}",
   "log.realtimeStarted": "Connecting to realtime model {model}…",
   "log.realtimeReady": "Realtime model connected: {model}",
   "log.realtimeClosed": "Realtime connection closed: {message}",

@@ -20,7 +20,7 @@
  * @module pneuma/ui-live/ui/controller
  */
 import { getHostNative, uiLanguage } from '@dsc/ui'
-import { MicCapture, PcmPlayer, blobToBase64 } from './audio'
+import { MicCapture, PcmPlayer, WakeWordListener, blobToBase64 } from './audio'
 import { ScreenCapture, type CaptureSnapshot, type CaptureStartOptions } from './capture'
 import { t } from './i18n'
 import {
@@ -92,6 +92,10 @@ export interface LiveUiState {
   inputValue: string
   listening: boolean
   acting: boolean
+  wakeListening: boolean
+  wakeWordEnabled: boolean
+  wakeWordPhrase: string
+  wakeProblem: string
 }
 
 const EMPTY_CAPTURE: CaptureSnapshot = {
@@ -200,9 +204,14 @@ class LiveController {
     inputValue: '',
     listening: false,
     acting: false,
+    wakeListening: false,
+    wakeWordEnabled: false,
+    wakeWordPhrase: 'hey skydive',
+    wakeProblem: '',
   }
   private capture: ScreenCapture
   private mic: MicCapture
+  private wakeMic: WakeWordListener
   private player: PcmPlayer
   private fallbackInvoke: LiveInvoke | null = null
   private transport: LiveInvoke | null = null
@@ -225,6 +234,14 @@ class LiveController {
   private lastMicPublish = 0
   private captureMode: 'primary' | 'all' = 'primary'
   private captureFailures = 0
+  private wakeLifecycle = 0
+  private wakeStarting = false
+  private wakeRetryTimer: number | null = null
+  private wakeAudioChain: Promise<void> = Promise.resolve()
+  private wakeAudioErrorLogged = false
+  /** 当前唤醒监听对应的配置键（口令 + 引擎）；用户改了设置后据此自动重启监听。 */
+  private wakeConfigKey = ''
+  private wakeNeedsRestart = false
 
   constructor() {
     this.capture = new ScreenCapture({
@@ -253,6 +270,19 @@ class LiveController {
         this.update({ micAvailable: false, micMuted: false, micLevel: 0 })
       },
     })
+    this.wakeMic = new WakeWordListener({
+      onChunk: (base64) => {
+        this.sendWakeAudio(base64)
+      },
+      onCommit: () => {
+        this.sendWakeCommit()
+      },
+      onEnded: () => {
+        this.update({ wakeListening: false, wakeProblem: t('log.micEnded') })
+        void this.stopWake(false).catch(() => undefined)
+        this.scheduleWakeRetry()
+      },
+    })
     this.player = new PcmPlayer()
   }
 
@@ -260,6 +290,7 @@ class LiveController {
   configure(invoke: LiveInvoke): void {
     this.fallbackInvoke = invoke
     this.disposed = false
+    void this.refreshStatus()
   }
 
   /** 侧栏按钮组件挂载后绑定带 SSE 事件的通道（`useHostChannel`）。 */
@@ -319,6 +350,9 @@ class LiveController {
       }
       if (prefs !== null) {
         patch.prefs = prefs
+        patch.wakeWordEnabled = prefs.wakeWordEnabled
+        patch.wakeWordPhrase = prefs.wakeWordPhrase
+        if (!prefs.wakeWordEnabled) patch.wakeProblem = ''
         if (this.state.phase === 'idle' || this.state.phase === 'error') {
           patch.context = prefs.context
           patch.readback = prefs.readback
@@ -332,8 +366,187 @@ class LiveController {
       }
       if (host.plannerHold !== undefined) patch.plannerHold = host.plannerHold === true
       this.update(patch)
+      void this.syncWake()
     } catch (error) {
       this.update({ error: errorMessage(error) })
+    }
+  }
+
+  /** 是否应该保持唤醒词监听（设置开启、空闲、插件运行；实时模型/凭据由宿主校验并回报问题）。 */
+  private wakeWanted(): boolean {
+    return (
+      !this.disposed &&
+      this.state.prefs?.wakeWordEnabled === true &&
+      (this.state.phase === 'idle' || this.state.phase === 'error') &&
+      this.state.pluginMissing !== true
+    )
+  }
+
+  /** 当前设置对应的唤醒配置键（口令与识别引擎变化都要重启宿主侧的唤醒会话）。 */
+  private wakeConfigKeyOf(): string {
+    const prefs = this.state.prefs
+    return `${prefs?.wakeWordAsr ?? 'auto'}
+${prefs?.wakeWordPhrase ?? ''}`
+  }
+
+  private clearWakeRetry(): void {
+    if (this.wakeRetryTimer !== null) {
+      window.clearTimeout(this.wakeRetryTimer)
+      this.wakeRetryTimer = null
+    }
+  }
+
+  private scheduleWakeRetry(): void {
+    if (this.wakeRetryTimer !== null) return
+    this.wakeRetryTimer = window.setTimeout(() => {
+      this.wakeRetryTimer = null
+      void this.syncWake()
+    }, 15_000)
+  }
+
+  /** 按当前设置与阶段 reconciled 唤醒词监听（幂等：配置没变且已在运行则不动）。 */
+  private async syncWake(): Promise<void> {
+    if (!this.wakeWanted()) {
+      this.wakeNeedsRestart = false
+      if (this.wakeMic.running || this.wakeStarting || this.state.wakeListening) {
+        await this.stopWake(true).catch(() => undefined)
+      }
+      return
+    }
+    const key = this.wakeConfigKeyOf()
+    if (this.wakeMic.running || this.wakeStarting) {
+      if (this.wakeStarting) {
+        // 正在启动时配置又变了：等这次启动收尾后立刻按新配置重启
+        if (this.wakeConfigKey !== key) this.wakeNeedsRestart = true
+        return
+      }
+      if (this.wakeConfigKey === key) return
+      // 用户改了唤醒词口令或识别引擎：停掉旧监听，下面按新设置重新开始
+      await this.stopWake(false)
+    }
+    this.clearWakeRetry()
+    const token = (this.wakeLifecycle += 1)
+    this.wakeStarting = true
+    this.wakeConfigKey = key
+    try {
+      const status = await this.call<LiveStatusView>('liveWakeStart', [])
+      if (token !== this.wakeLifecycle || !this.wakeWanted()) {
+        await this.call('liveWakeStop', []).catch(() => undefined)
+        return
+      }
+      const prefs = status.preferences ?? this.state.prefs
+      this.update({
+        host: status,
+        prefs,
+        wakeWordEnabled: prefs?.wakeWordEnabled ?? this.state.wakeWordEnabled,
+        wakeWordPhrase: prefs?.wakeWordPhrase ?? this.state.wakeWordPhrase,
+        wakeProblem: '',
+      })
+      await this.wakeMic.start({ deviceLabel: prefs?.micDevice ?? '' })
+      if (token !== this.wakeLifecycle || !this.wakeWanted()) {
+        await this.wakeMic.stop().catch(() => undefined)
+        await this.call('liveWakeStop', []).catch(() => undefined)
+        return
+      }
+      this.wakeAudioErrorLogged = false
+      this.wakeConfigKey = this.wakeConfigKeyOf()
+      this.update({ wakeListening: true, wakeProblem: '' })
+    } catch (error) {
+      if (token === this.wakeLifecycle) {
+        this.wakeNeedsRestart = false
+        const message = errorMessage(error)
+        await this.wakeMic.stop().catch(() => undefined)
+        await this.call('liveWakeStop', []).catch(() => undefined)
+        if (this.state.wakeProblem !== message) this.pushLog('system', t('log.wakeFailed', { message }))
+        this.update({ wakeListening: false, wakeProblem: message })
+        this.scheduleWakeRetry()
+      }
+    } finally {
+      if (token === this.wakeLifecycle) {
+        this.wakeStarting = false
+        if (this.wakeNeedsRestart && this.wakeWanted() && this.state.wakeListening) {
+          this.wakeNeedsRestart = false
+          void this.stopWake(false)
+            .then(() => this.syncWake())
+            .catch(() => undefined)
+        } else if (!this.wakeNeedsRestart) {
+          this.wakeNeedsRestart = false
+        }
+      }
+    }
+  }
+
+  /** 停掉唤醒词监听（麦克风 + 宿主唤醒会话）；updateState=false 用于交给随后流程接管状态。 */
+  private async stopWake(updateState = true): Promise<void> {
+    this.wakeLifecycle += 1
+    this.wakeStarting = false
+    this.wakeConfigKey = ''
+    this.clearWakeRetry()
+    await this.wakeMic.stop().catch(() => undefined)
+    this.wakeAudioChain = Promise.resolve()
+    this.wakeAudioErrorLogged = false
+    try {
+      await this.call('liveWakeStop', [])
+    } catch {
+      // 插件没开 / 通道已断开
+    }
+    if (updateState) {
+      const patch: Partial<LiveUiState> = {}
+      if (this.state.wakeListening) patch.wakeListening = false
+      if (!this.wakeWanted() && this.state.wakeProblem !== '') patch.wakeProblem = ''
+      if (Object.keys(patch).length > 0) this.update(patch)
+    }
+  }
+
+  private sendWakeAudio(base64: string): void {
+    this.wakeAudioChain = this.wakeAudioChain.then(async () => {
+      try {
+        await this.call('liveWakeAudio', [{ audio: base64 }])
+        this.wakeAudioErrorLogged = false
+      } catch (error) {
+        if (!this.wakeAudioErrorLogged) {
+          this.wakeAudioErrorLogged = true
+          this.pushLog('system', t('log.wakeFailed', { message: errorMessage(error) }))
+        }
+      }
+    })
+  }
+
+  private sendWakeCommit(): void {
+    this.wakeAudioChain = this.wakeAudioChain.then(async () => {
+      try {
+        await this.call('liveWakeCommit', [])
+      } catch {
+        // 唤醒会话已停止时忽略
+      }
+    })
+  }
+
+  private handleWakeState(event: LiveRealtimeEvent): void {
+    if (event.active === true) {
+      if (this.state.phase === 'idle' || this.state.phase === 'error') {
+        if (!this.state.wakeListening || this.state.wakeProblem !== '') {
+          this.update({ wakeListening: true, wakeProblem: '' })
+        }
+      }
+      return
+    }
+    if (event.active !== false) return
+    const problem = (event.error ?? event.message ?? '').trim()
+    this.update({
+      wakeListening: false,
+      ...(problem === '' ? {} : { wakeProblem: problem }),
+    })
+    void this.stopWake(true).catch(() => undefined)
+    if (this.state.wakeWordEnabled) this.scheduleWakeRetry()
+  }
+
+  private async handleWakeDetected(phrase: string): Promise<void> {
+    if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
+    await this.stopWake(false)
+    await this.start()
+    if (this.getState().phase === 'active') {
+      this.pushLog('system', t('log.wakeTriggered', { phrase: phrase || this.state.wakeWordPhrase }))
     }
   }
 
@@ -370,8 +583,10 @@ class LiveController {
       inputValue: '',
       listening: false,
       acting: false,
+      wakeListening: false,
     })
     const alive = (): boolean => this.lifecycle === token && !this.disposed
+    await this.stopWake(false)
     try {
       const status = await this.call<LiveStatusView>('liveStatus', [])
       if (!alive()) return
@@ -394,6 +609,8 @@ class LiveController {
         context: prefs?.context ?? '',
         readback: prefs?.readback ?? false,
         systemAudio: prefs?.systemAudio ?? false,
+        wakeWordEnabled: prefs?.wakeWordEnabled ?? this.state.wakeWordEnabled,
+        wakeWordPhrase: prefs?.wakeWordPhrase ?? this.state.wakeWordPhrase,
       })
       await native.invoke('liveOverlay', ['show'])
       await native.invoke('liveCapsule', ['show'])
@@ -468,6 +685,7 @@ class LiveController {
       await this.call<LiveStatusView>('liveRealtimeStop', []).catch(() => undefined)
       await this.call<LiveStatusView>('liveStop', []).catch(() => undefined)
       this.update({ phase: 'idle', error: errorMessage(error), capture: this.capture.stats })
+      void this.syncWake()
     }
   }
 
@@ -760,6 +978,18 @@ class LiveController {
         }
         break
       }
+      case 'preferences': {
+        void this.refreshStatus()
+        break
+      }
+      case 'wake-state': {
+        this.handleWakeState(event)
+        break
+      }
+      case 'wake-detected': {
+        void this.handleWakeDetected(event.text ?? '')
+        break
+      }
       case 'usage':
       default:
         break
@@ -835,6 +1065,8 @@ class LiveController {
         prefs,
         context: prefs?.context ?? text.trim().slice(0, 8000),
         readback: prefs?.readback ?? this.state.readback,
+        wakeWordEnabled: prefs?.wakeWordEnabled ?? this.state.wakeWordEnabled,
+        wakeWordPhrase: prefs?.wakeWordPhrase ?? this.state.wakeWordPhrase,
       })
       this.pushLog('system', t('log.contextSaved'))
     } catch (error) {
@@ -905,6 +1137,7 @@ class LiveController {
       acting: false,
     })
     if (!silent) this.pushLog('system', t('log.stopped'))
+    void this.syncWake()
   }
 
   /** 胶囊输入 / 「看一眼」 / 文本指令。 */
@@ -1363,6 +1596,9 @@ class LiveController {
     if (this.disposed) return
     this.disposed = true
     this.lifecycle += 1
+    this.wakeLifecycle += 1
+    this.wakeStarting = false
+    this.clearWakeRetry()
     this.offLive?.()
     this.offLive = null
     this.liveChannel = null
@@ -1373,6 +1609,8 @@ class LiveController {
     this.clearImageLoop()
     this.stopSpeaking()
     this.player.dispose()
+    this.wakeAudioChain = Promise.resolve()
+    void this.wakeMic.stop().catch(() => undefined)
     void this.mic.stop().catch(() => undefined)
     void this.capture.stop().catch(() => undefined)
     const native = getHostNative()
@@ -1382,6 +1620,7 @@ class LiveController {
     }
     const invoke = this.transport ?? this.fallbackInvoke
     if (invoke !== null) {
+      void invoke('liveWakeStop', []).catch(() => undefined)
       void invoke('liveRealtimeStop', []).catch(() => undefined)
       void invoke('liveStop', []).catch(() => undefined)
     }
@@ -1396,6 +1635,7 @@ class LiveController {
       micMuted: false,
       micLevel: 0,
       speaking: false,
+      wakeListening: false,
     }
     for (const listener of [...this.listeners]) {
       try {

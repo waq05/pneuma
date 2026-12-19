@@ -71,12 +71,16 @@ function EntryRow(): ReactNode {
         ? t('entry.stopping')
         : phase === 'active'
           ? t('entry.stop')
-          : t('entry.start')
+          : phase === 'idle' && state.wakeListening
+            ? t('entry.startWake', { phrase: state.wakeWordPhrase })
+            : phase === 'idle' && state.wakeProblem !== ''
+              ? t('entry.wakeProblem', { problem: state.wakeProblem })
+              : t('entry.start')
   const disabled = phase === 'stopping'
   return (
     <button
       type="button"
-      className={`sidebar-user-action${live ? ' live' : ''}`}
+      className={`sidebar-user-action${live ? ' live' : ''}${phase === 'idle' && state.wakeListening ? ' wake' : ''}`}
       aria-pressed={phase === 'active'}
       aria-label={label}
       title={label}
@@ -87,7 +91,11 @@ function EntryRow(): ReactNode {
       }}
     >
       <IconActivity size={16} />
-      {live ? <span className="sidebar-user-action-badge is-dot" aria-label={t('entry.badge')} /> : null}
+      {live ? (
+        <span className="sidebar-user-action-badge is-dot" aria-label={t('entry.badge')} />
+      ) : phase === 'idle' && state.wakeListening ? (
+        <span className="sidebar-user-action-badge is-dot is-wake" aria-label={t('entry.wakeBadge')} />
+      ) : null}
     </button>
   )
 }
