@@ -24,12 +24,14 @@
  * @module dsc-tui/app/Home
  */
 import { Box, Text, useStdout } from 'ink'
-import type { JSX, ReactNode } from 'react'
+import { useEffect, useState, type JSX, type ReactNode } from 'react'
 import type { RuntimeSurfaces } from '@pneuma/runtime/contract.js'
 import { DSC_VERSION } from '@pneuma/runtime/core/version.js'
 import { shortCwd } from '@pneuma/runtime/core/text-format.js'
 import { displayWidth } from './display-width.js'
+import { shimmerColor, StarfieldSpaces, StarTagline } from './motion.js'
 import { PAD, PALETTE, STATUS_COLOR, TEXT } from './theme.js'
+import { useTick } from './ticker.js'
 
 /** 参数段之间的分隔符（两侧各两格，对齐 dsh 的 PARAM_SEPARATOR）。 */
 const PARAM_SEPARATOR = '  ·  '
@@ -70,15 +72,36 @@ const lerpColor = (from: string, to: string, t: number): string => {
   return `#${[r, g, b].map((part) => part.toString(16).padStart(2, '0')).join('')}`
 }
 
-/** 一行点阵按渐变色渲染。 */
-function BigWord({ rows }: { rows: string[] }): JSX.Element {
+/**
+ * 一行点阵按渐变色渲染；开场 300ms 后扫一趟光（~2s），播完即停。
+ * 首帧（tick=0 且延迟未到）与静态版逐字节相同，整屏快照不受动效影响。
+ */
+function BigWord({ rows, animations }: { rows: string[]; animations: boolean }): JSX.Element {
+  const [active, setActive] = useState(false)
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    if (!animations) return undefined
+    const timer = setTimeout(() => {
+      setActive(true)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [animations])
+  const frame = useTick(90, active && !done)
+  useEffect(() => {
+    if (active && frame >= 24) setDone(true)
+  }, [active, frame])
+  const progress = active && !done && frame > 0 ? Math.min(1, frame / 22) : 0
   return (
     <Box flexDirection="column">
-      {rows.map((row, index) => (
-        <Text key={index} bold color={lerpColor(PALETTE.brand, PALETTE.pale, index / 4)}>
-          {row}
-        </Text>
-      ))}
+      {rows.map((row, index) => {
+        const base = lerpColor(PALETTE.brand, PALETTE.pale, index / 4)
+        const color = progress > 0 ? shimmerColor(base, index / 4, progress) : base
+        return (
+          <Text key={index} bold color={color}>
+            {row}
+          </Text>
+        )
+      })}
     </Box>
   )
 }
@@ -130,6 +153,8 @@ export function Home({
   cwd,
   tips,
   reserveRows = 0,
+  animations = true,
+  starfield = true,
   children,
 }: {
   model: string
@@ -138,9 +163,15 @@ export function Home({
   cwd?: string
   tips?: string
   reserveRows?: number
+  /** 界面动效总开关（缺省开启；关掉后大字/标语静态）。 */
+  animations?: boolean
+  /** 新会话星光（首页标语明灭；与 animations 是「且」关系）。 */
+  starfield?: boolean
   children: (width: number) => ReactNode
 }): JSX.Element {
   const { stdout } = useStdout()
+  // 非 TTY（快照/管道）不动：整屏快照要逐字节稳定，重定向输出也不该有空转定时器。
+  const interactiveAnimations = animations && stdout?.isTTY === true
   const columns = stdout?.columns ?? 100
   const rows = stdout?.rows ?? 24
   /** 内容区列数：App 根盒左右各 2 列页边距。 */
@@ -217,9 +248,13 @@ export function Home({
         overflow="hidden"
       >
         <Box flexDirection="column" alignItems="center" flexShrink={0}>
-          {showLogo ? <BigWord rows={wordRows('PNEUMA')} /> : null}
+          {showLogo ? <BigWord rows={wordRows('PNEUMA')} animations={interactiveAnimations} /> : null}
           {showTagline ? (
-            <Text color={PALETTE.accent}>{showLogo ? '✦ 把想法变成代码' : '✦ Pneuma'}</Text>
+            <StarTagline
+              text={showLogo ? '✦ 把想法变成代码' : '✦ Pneuma'}
+              animations={interactiveAnimations}
+              starfield={starfield}
+            />
           ) : null}
           <Box flexDirection="column" width={cardWidth} marginTop={heroGap} flexShrink={0}>
             {children(cardWidth)}
@@ -246,7 +281,11 @@ export function Home({
             // 左缩进、整行一个 Text——盒子比实际宽时最多右缘被裁，提示开头一定在。
             <Box width="100%" height={1} marginTop={1} flexShrink={0}>
               <Text wrap="truncate">
-                {' '.repeat(tipIndent)}
+                <StarfieldSpaces
+                  count={tipIndent}
+                  animations={interactiveAnimations}
+                  starfield={starfield}
+                />
                 <Text color={STATUS_COLOR.waiting}>●</Text>
                 <Text {...TEXT.secondary}> {tipText}</Text>
               </Text>

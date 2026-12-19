@@ -85,11 +85,11 @@ describe('从样式表现读的读数（读不到落回常数）', () => {
     expect(readRightRailPx()).toBe(41)
   })
 
-  test('侧栏默认宽：读得到用读到的，读不到是 237', () => {
+  test('侧栏默认宽：读得到用读到的，读不到是 264', () => {
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: (name: string): string => (name === '--dsc-sidebar-w' ? '300px' : '') }))
     expect(readSidebarDefaultPx()).toBe(300)
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: (): string => '' }))
-    expect(readSidebarDefaultPx()).toBe(237)
+    expect(readSidebarDefaultPx()).toBe(264)
   })
 })
 

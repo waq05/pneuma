@@ -11,7 +11,7 @@
  */
 import type { ReactNode } from 'react'
 import { IconClock, IconCode, IconDiff, IconSpark, IconTarget, createT } from '@dsc/ui'
-import { ReviewNoticeCard, parseReviewNotice } from '@dsc/ui-primitives'
+import { BrandIntro, ReviewNoticeCard, parseReviewNotice } from '@dsc/ui-primitives'
 import type { GreetingSlot } from './greeting'
 import { keyOf, type Row } from './shared'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
@@ -144,6 +144,11 @@ export interface WelcomeStateProps {
 export function WelcomeState({ cards, greeting, resume, leading, sessionKey, cwd, composerReady, onResume }: WelcomeStateProps): ReactNode {
   return (
     <div className="welcome">
+      {/* 品牌入场（codex empty_state_animation 的桌面轻量版）：绝对定位在欢迎语背后，
+          不占布局、不拦指针；播完即停；reduced-motion 画静态终态。 */}
+      <div className="brand-intro" aria-hidden="true">
+        <BrandIntro />
+      </div>
       <h1>{greetingLine(greeting)}</h1>
       <p>
         {t('transcript.welcome.lead')} <code>/</code> {t('transcript.welcome.leadTail')}

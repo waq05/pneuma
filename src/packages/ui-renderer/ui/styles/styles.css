@@ -30,6 +30,329 @@
   overflow-x: clip;
 }
 
+/* ══════════ 工作区独立面板（布局 B：ZCode 同款骨架）══════════
+ *
+ * `.app > .sidebar` 仍是全高左栏；右侧 `.workspace-panels` 把主区（对话）与右侧
+ * dock 各收进一张带圆角/细边框的面板，外沿留白 + 面板间 gap 露出侧栏底色。
+ * 窄屏（≤860px）退回无框通栏（见文件末尾窄屏段），避免手机远程把圆角/间距带进小屏。
+ * 几何令牌：4px gap/留白、12px 圆角；所有面板内部结构（topbar/thread-zone/composer）
+ * 保持不变，插件与槽位一行都不用改。 */
+:root {
+  --dsc-panel-gap: 4px;
+  --dsc-panel-radius: 12px;
+  --dsc-panel-border: var(--dsc-stroke-4);
+}
+
+.workspace-panels {
+  display: flex;
+  flex: 1;
+  gap: var(--dsc-panel-gap);
+  min-height: 0;
+  min-width: 0;
+  padding: var(--dsc-panel-gap);
+  background: var(--dsc-bg-side);
+}
+
+.workspace-panels > .main[data-workspace-frame='conversation'] {
+  background: var(--dsc-bg-page);
+  border: 1px solid var(--dsc-panel-border);
+  border-radius: var(--dsc-panel-radius);
+  box-shadow: var(--dsc-shadow-xs);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 侧栏与面板之间已经是 gap + 底色差，不再叠一条竖线；移动端抽屉保留原边框。 */
+@media (min-width: 861px) {
+  .app > .sidebar {
+    border-right: 0;
+    transition: width var(--dsc-dur-slow) var(--dsc-ease);
+  }
+}
+
+/* dock 自身不再画边线/底色，外框收进 `.dock-frame`；拖动条留在框外（gap 里）。 */
+.workspace-panels > .dock {
+  background: transparent;
+  border-left: 0;
+  transition:
+    transform var(--dsc-dur-slow) var(--dsc-ease),
+    margin-right var(--dsc-dur-slow) var(--dsc-ease);
+}
+
+.workspace-panels > .dock > .dock-frame {
+  background: var(--dsc-bg-page);
+  border: 1px solid var(--dsc-panel-border);
+  border-radius: var(--dsc-panel-radius);
+  box-shadow: var(--dsc-shadow-xs);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-panels > .dock:not(.collapsed):not(.mode-fullscreen) {
+  max-width: min(
+    820px,
+    max(300px, calc(100vw - var(--dsc-sidebar-w, 264px) - 480px - 3 * var(--dsc-panel-gap)))
+  );
+}
+
+/* 收起后 dock 不再占位：把列间距一起收掉，正文面板扩到右沿。 */
+.workspace-panels:has(> .dock.collapsed) {
+  column-gap: 0;
+}
+
+.workspace-panels > .dock.collapsed {
+  transform: translateX(calc(100% + var(--dsc-panel-gap)));
+}
+
+.workspace-panels > .dock.mode-fullscreen > .dock-frame {
+  background: var(--dsc-bg-side);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.workspace-panels > .dock > .dock-resizer {
+  border-radius: var(--dsc-r-pill);
+  left: calc(-1 * var(--dsc-panel-gap) - 1px);
+  top: 4px;
+  bottom: 4px;
+  width: calc(var(--dsc-panel-gap) + 5px);
+}
+
+/* 输入框上方的状态胶囊宿主（ui-status portal 落点）：空态不占高，有内容时让出一行药丸；
+ * 展开面板脱离文档流向上浮出，不推挤消息列（ZCode 同款）。 */
+.composer-status-host {
+  margin-left: auto;
+  margin-right: auto;
+  max-width: var(--dsc-thread-max);
+  position: relative;
+}
+
+.composer-status-host:has(.sp) {
+  margin-bottom: 6px;
+  min-height: 34px;
+}
+
+.composer-status-host > .sp-host {
+  display: flex;
+  justify-content: center;
+  left: 0;
+  position: static;
+  right: auto;
+  top: auto;
+}
+
+.composer-status-host .sp[data-expanded='1'] {
+  bottom: calc(100% + 6px);
+  left: 0;
+  margin: 0 auto;
+  position: absolute;
+  right: 0;
+  transform-origin: bottom center;
+  z-index: calc(var(--dsc-z-menu) - 1);
+}
+
+/* ══════════ 动效 A：停靠卡进/退场与工具栏标签滚动 ══════════ */
+
+/* 底部停靠卡（审批/计划/提问/队列/通知）统一进出场：只动 opacity / transform。 */
+.dsc-dock-transition {
+  animation: dsc-dock-enter var(--dsc-dur-enter) var(--dsc-ease-enter) both;
+}
+
+.dsc-dock-transition[data-dock-state='leaving'] {
+  animation: dsc-dock-exit var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+@keyframes dsc-dock-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dsc-dock-exit {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.985);
+  }
+}
+
+/* 侧栏/dock 开合期间：正文列与输入区按开合前测到的列宽锁住，避免 200ms 里边框在动、
+ * 文字跟着逐帧重排；容器真的变窄时由 min(…, 100%) 收回，不横向溢出。 */
+.app.panel-animating .chat-inner {
+  max-width: min(var(--dsc-panel-lock-w, var(--dsc-thread-max)), 100%);
+}
+
+.app.panel-animating .composer-zone > .slot-entry > * {
+  max-width: min(var(--dsc-panel-lock-w, var(--dsc-thread-max)), 100%);
+}
+
+/* 工具栏状态文字（模型名 / 档位）切换：200ms 纵向滚动 + 淡入（ZCode 同款）。 */
+.dsc-roll-text {
+  animation: dsc-roll-in 200ms var(--dsc-ease-standard) both;
+}
+
+@keyframes dsc-roll-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.75em);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 状态读数逐字翻牌（ZCode FlipMetricValue）：160ms，只动字符自身，不改格子宽度。 */
+.dsc-flip-metric {
+  display: inline-flex;
+  overflow: hidden;
+  vertical-align: bottom;
+  white-space: pre;
+}
+
+.dsc-flip-cell {
+  display: inline-flex;
+  overflow: hidden;
+  perspective: 8em;
+}
+
+.dsc-flip-char {
+  animation: dsc-flip-in 160ms var(--dsc-ease-standard) both;
+  display: inline-block;
+  transform-origin: 50% 50%;
+}
+
+@keyframes dsc-flip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.35em) rotateX(-90deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 流式正文增量：只动 opacity（ZCode 同口径），文字首帧就占最终位置，不改行高。 */
+.md-stream-new {
+  animation: dsc-stream-reveal 300ms ease-out both;
+}
+
+@keyframes dsc-stream-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ── 空会话首屏：品牌入场 + 错峰淡入（只播一次，不延迟任何交互）── */
+.welcome {
+  position: relative;
+}
+
+.brand-intro {
+  height: 130px;
+  left: 50%;
+  opacity: 0.72;
+  pointer-events: none;
+  position: absolute;
+  top: -128px;
+  transform: translateX(-50%);
+  width: min(420px, 86%);
+}
+
+.brand-intro-canvas {
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+
+.welcome > h1,
+.welcome > p,
+.welcome > .welcome-cards,
+.welcome > .welcome-resume {
+  animation: dsc-welcome-rise 360ms var(--dsc-ease-enter) both;
+}
+
+.welcome > p {
+  animation-delay: 50ms;
+}
+
+.welcome > .welcome-cards {
+  animation-delay: 100ms;
+}
+
+.welcome > .welcome-resume {
+  animation-delay: 150ms;
+}
+
+.welcome-card {
+  animation: dsc-welcome-rise 320ms var(--dsc-ease-enter) both;
+}
+
+.welcome-card:nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.welcome-card:nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.welcome-card:nth-child(4) {
+  animation-delay: 120ms;
+}
+
+@keyframes dsc-welcome-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .brand-intro {
+    display: none;
+  }
+}
+
+/* 输入区星光场：在输入框底色与内容之间（composer 建 isolation，负 z-index 不会跑到
+   底色后面），不拦指针、不占布局；淡出 1s。 */
+.composer {
+  isolation: isolate;
+}
+
+.composer-starfield {
+  border-radius: inherit;
+  height: 100%;
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  transition: opacity 1s ease-out;
+  width: 100%;
+  z-index: -1;
+}
+
 /* ── 槽位外壳 ─────────────────────────────────────────────────────────────────
  *
  * 条目容器必须是「透明的」：旧界面的布局规则大部分按**直接子节点**写（侧栏是 flex 列、
@@ -504,7 +827,7 @@
    这段动画因此每次都重播——纯 CSS 拿到「值变了」的时机，不引动画库。
    只动 transform / opacity，200ms、末端过冲（y=1.56 就是那一下回弹）。 */
 .composer-model-chip .composer-effort-chip {
-  animation: effort-chip-land 200ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  animation: dsc-roll-in 200ms var(--dsc-ease-standard) both;
 }
 
 @keyframes effort-chip-land {
@@ -755,6 +1078,7 @@
 }
 
 .effort-track {
+  position: relative;
   --effort-ramp: linear-gradient(90deg, var(--dsc-green), var(--dsc-cyan) 55%, var(--dsc-purple));
   /* 换档的「力量感」全在这一条曲线上：末端过冲约 6%（y 超过 1 就是回弹那一下），
      200ms 收住。数值放在这里而不是令牌表（令牌表是全站的，这条只服务档位条）。 */
@@ -897,6 +1221,75 @@
   content: '';
   inset: -1px;
   position: absolute;
+}
+
+/* 切到 max 的一次性点火（Wave / Ribbon / Pulse 三循环，900–1200ms 后停住）。
+   只叠一层不占位的伪元素，结束即透明；不延迟档位落盘。 */
+.effort-ignition {
+  border-radius: var(--dsc-r-pill);
+  inset: 4px 0;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+}
+
+.effort-ignition::before {
+  animation: effort-ignite-wave 1000ms var(--dsc-ease-enter) both;
+  background: linear-gradient(90deg, transparent 25%, rgb(255 255 255 / 62%) 50%, transparent 75%);
+  border-radius: inherit;
+  content: '';
+  inset: 0;
+  position: absolute;
+  transform: translateX(-120%);
+}
+
+.effort-ignition[data-style='1']::before {
+  animation: effort-ignite-ribbon 1150ms var(--dsc-ease-enter) both;
+}
+
+.effort-ignition[data-style='2']::before {
+  animation: effort-ignite-pulse 1000ms ease-out both;
+  background: radial-gradient(circle at 50% 50%, rgb(255 255 255 / 70%), transparent 62%);
+  inset: -8px;
+}
+
+@keyframes effort-ignite-wave {
+  0% {
+    opacity: 0;
+    transform: translateX(-120%);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(120%);
+  }
+}
+
+@keyframes effort-ignite-ribbon {
+  0% {
+    opacity: 0;
+    transform: translateX(-110%) skewX(-18deg);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(110%) skewX(-18deg);
+  }
+}
+
+@keyframes effort-ignite-pulse {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
 }
 
 /* 档位越深，滑钮越「沉」：放大一档、内影加深、外圈描边压上去（不是一个只会换色的白点）。
@@ -2105,6 +2498,19 @@
 @media (max-width: 860px) {
   .app {
     position: relative;
+  }
+  /* 布局 B 的独立面板只给桌面窗口；手机档退回无框通栏（外沿/圆角/边框/gap 全撤）。 */
+  .workspace-panels {
+    background: transparent;
+    gap: 0;
+    padding: 0;
+  }
+  .workspace-panels > .main[data-workspace-frame='conversation'] {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
   }
   /* 停靠区整块不给（上面那条口径的**落地**）。这里原先打的是 `.dock-slot`，而壳里
      没有这个类名——规则是死的，手机上照样点得开一个全屏面板，里面四件事
@@ -4386,7 +4792,7 @@
  *   正文 13/18 → 14/20（与 --dsc-fs-prose 齐平，长回答不再比侧栏字还小）
  *   首屏 H1 21 → 28（首屏需要一个能接住视线的重心）
  *   卡片 10 → 14、输入区 8 → 12、行 6 → 8、控制件 2.5 → 6（整档上调，仍不做胶囊）
- *   动效 100ms ease → 140/200ms cubic-bezier(0.16, 1, 0.3, 1)
+ *   动效 100ms ease → 140/200ms cubic-bezier(0.16, 1, 0.3, 1)（令牌真源已并回 tokens.css）
  */
 :root {
   /* 控件行：侧栏会话行、分组合头、选择器行共用。 */
@@ -4405,11 +4811,6 @@
   --dsc-r-row: 8px;
   --dsc-r-card: 14px;
   --dsc-r-composer: 12px;
-
-  /* 动效：前段快、尾段收，收起的侧栏与弹层会有「到位」的手感，不是滑到位就停。 */
-  --dsc-dur: 140ms;
-  --dsc-dur-slow: 200ms;
-  --dsc-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* 浅色侧栏换成灰绿。旧值 #f3f7ff 带蓝调，和品牌蓝挨在一起分不出来；
@@ -5174,6 +5575,18 @@
   .sidebar .sess-item > .when {
     transition: none;
   }
+}
+
+/* 动效总开关（设置 → 外观 → 动效）：与系统 prefers-reduced-motion 同一落点。
+ * 用 !important 是为了兜住逐条自己写了 transition/animation 的旧规则；
+ * 全屏扫光/粒子由 JS 消费方另查 data-motion，不靠这条兜底。 */
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 /* ── 会话行标题：放不下时悬停滚一遍（2026-10-27，用户：鼠标放到会话上，标题显示不全要能滚）──
  *

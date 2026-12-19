@@ -240,7 +240,71 @@ function rehypeSourceLines(): (tree: SourceLineNode) => void {
 }
 
 /** rehype 插件表：与 remark 一样提成常量，避免每帧新建导致解析管线重建。 */
-const REHYPE_PLUGINS = [rehypeSourceLines] as unknown as Options['rehypePlugins']
+const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [rehypeSourceLines] as unknown as NonNullable<Options['rehypePlugins']>
+
+/** 流式显现用的 hast 节点（只读 text / 元素这两类）。 */
+interface StreamRevealNode {
+  type?: string
+  value?: string
+  tagName?: string
+  properties?: Record<string, unknown>
+  position?: {
+    start?: { offset?: number }
+    end?: { offset?: number }
+  }
+  children?: StreamRevealNode[]
+}
+
+/**
+ * 流式正文的增量显现：只给「这次新长出来的字符」套一层 `.md-stream-new`（300ms opacity）。
+ *
+ * 为什么不改每个块或整段重播：流式里整段重播会让已经读过的内容闪；只包后缀与 ZCode
+ * 的逐词 opacity 同一口径，且只动 opacity，文字从第一帧就占最终位置、不改行高。
+ * 跳过 pre/code 子树，代码高亮与行号结构保持不动；文本节点跨越增量边界时切成前缀 + 后缀。
+ */
+function rehypeStreamReveal(fromOffset: number): (tree: StreamRevealNode) => void {
+  const wrap = (value: string): StreamRevealNode => ({
+    type: 'element',
+    tagName: 'span',
+    properties: { className: ['md-stream-new'] },
+    children: [{ type: 'text', value }],
+  })
+  const walk = (node: StreamRevealNode): void => {
+    if (node.children === undefined) return
+    if (node.tagName === 'pre' || node.tagName === 'code') return
+    const next: StreamRevealNode[] = []
+    for (const child of node.children) {
+      if (child.type === 'text' && typeof child.value === 'string') {
+        const start = child.position?.start?.offset
+        const end = child.position?.end?.offset ?? (start === undefined ? undefined : start + child.value.length)
+        if (start === undefined || end === undefined || end <= fromOffset) {
+          next.push(child)
+          continue
+        }
+        if (child.value.trim() === '') {
+          next.push(child)
+          continue
+        }
+        if (start >= fromOffset) {
+          next.push(wrap(child.value))
+          continue
+        }
+        const cut = Math.max(0, Math.min(child.value.length, fromOffset - start))
+        const prefix = child.value.slice(0, cut)
+        const suffix = child.value.slice(cut)
+        if (prefix !== '') next.push({ type: 'text', value: prefix })
+        if (suffix !== '') next.push(suffix.trim() === '' ? { type: 'text', value: suffix } : wrap(suffix))
+        continue
+      }
+      walk(child)
+      next.push(child)
+    }
+    node.children = next
+  }
+  return (tree): void => {
+    walk(tree)
+  }
+}
 
 /** 没挂改动快照时的空区间表：模块级常量，免得 memo 的入参每帧新引用。 */
 const NO_CHANGED_RANGES: ReadonlyArray<readonly [number, number]> = []
@@ -664,6 +728,23 @@ export const MarkdownView = memo(function MarkdownView({ text, path, baseDir, fs
   const env = useMemo<MarkdownEnv>(() => ({ base, fsRead, streaming }), [base, fsRead, streaming])
   const bodyRef = useRef<HTMLDivElement>(null)
   const ranges = changedRanges ?? NO_CHANGED_RANGES
+  // 流式增量边界：上一帧文本是当前文本的前缀时，把后缀标成「新出现」交给 rehype 包 span。
+  // ref 在渲染期读/写一次，StrictMode 重入同文本时沿用同一偏移，保证不会丢显现也不整段重播。
+  const streamRef = useRef({ text, from: text.length })
+  let revealFrom = text.length
+  if (streaming) {
+    const previous = streamRef.current
+    if (text === previous.text) revealFrom = previous.from
+    else if (text.length > previous.text.length && text.startsWith(previous.text)) revealFrom = previous.text.length
+  }
+  streamRef.current = { text, from: revealFrom }
+  const revealPlugins = useMemo(
+    () =>
+      streaming && revealFrom < text.length
+        ? ([...REHYPE_PLUGINS, [rehypeStreamReveal, revealFrom]] as unknown as Options['rehypePlugins'])
+        : REHYPE_PLUGINS,
+    [revealFrom, streaming, text.length],
+  )
   // 渲染完再把「改过」标到块上：DOM 刚生成时还没有类名，这里按 rehypeSourceLines 写下的
   // data-line-* 与改动区间求交。ranges 为空直接跳过，不白遍历一遍 DOM。
   useEffect(() => {
@@ -691,7 +772,7 @@ export const MarkdownView = memo(function MarkdownView({ text, path, baseDir, fs
       <div className="file-md" ref={bodyRef}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={revealPlugins}
           components={MARKDOWN_COMPONENTS}
           urlTransform={keepLocalHref}
         >

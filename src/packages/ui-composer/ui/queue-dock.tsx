@@ -6,7 +6,7 @@
  * @module dsc-ui-shell/plugins/composer/queue-dock
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { IconArrowUp, IconCheck, IconChevronDown, IconClose, IconEdit, IconQueue, IconTrash } from '@dsc/ui'
+import { DockTransition, IconArrowUp, IconCheck, IconChevronDown, IconClose, IconEdit, IconQueue, IconTrash } from '@dsc/ui'
 import { createT, useHostChannel, useHostSelector } from '@dsc/ui'
 import { readTurnState } from '@dsc/ui-primitives'
 // 本包自己的中英对照：中文原文是语义真源，英文是译本（构建时内联进插件 bundle）。
@@ -53,7 +53,6 @@ export function QueueDock(): ReactNode {
     if (editing !== null && !items.some((item) => item.index === editing.index)) setEditing(null)
   }, [collapsed, editing, items, count])
 
-  if (count === 0) return null
   const expanded = count === 1 || !collapsed || editing !== null
   const running = turnState !== 'idle'
 
@@ -108,6 +107,8 @@ export function QueueDock(): ReactNode {
   }
 
   return (
+    <DockTransition show={count > 0}>
+      {count === 0 ? null : (
     <div className="queue-dock" data-queue-dock="">
       <div className="queue-panel">
         {count > 1 ? (
@@ -242,5 +243,7 @@ export function QueueDock(): ReactNode {
       </div>
       {fault === null ? null : <div className="shell-composer-fault">{fault}</div>}
     </div>
+      )}
+    </DockTransition>
   )
 }

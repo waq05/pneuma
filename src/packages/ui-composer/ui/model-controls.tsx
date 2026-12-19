@@ -555,14 +555,14 @@ export function useModelControls({ channel, onFault, onTakeOver }: ModelControls
                         {chip.prefix === '' || dropPrefix ? null : (
                           <span className="composer-model-provider">{chip.prefix}</span>
                         )}
-                        <span className="model-name">{chip.name}</span>
+                        <span key={chip.name} className="model-name dsc-roll-text">{chip.name}</span>
                         {/* 推理等级也写在这颗 chip 上（用户指定的形态：一颗读完两个读数）。
                             `key` 跟着档位走：换档时这个 span 重挂一次，CSS 那条 200ms 的
                             「落位」动效因此每次都播（纯 CSS，靠重挂重放，不引动画库）。
                             手机档 `.model-name` 被藏掉，两个读数都靠 aria-label 与卡里的行。 */}
                         <span
                           key={shownEffort}
-                          className={`model-name composer-effort-chip${switchEffort ? '' : ' fixed'}`}
+                          className={`model-name composer-effort-chip dsc-roll-text${switchEffort ? '' : ' fixed'}`}
                           title={switchEffort ? t('model.effort.title', { level: effortText }) : t('model.effort.fixed', { level: effortText })}
                         >
                           {effortText}

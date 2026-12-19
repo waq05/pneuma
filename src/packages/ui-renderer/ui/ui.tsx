@@ -23,7 +23,7 @@
  */
 import { StrictMode, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createT, defineUiPlugin, normalizeFontList, normalizeTextSizePx, onAppearanceRequest, textSizePxFromLegacy } from '@dsc/ui'
+import { createT, defineUiPlugin, normalizeFontList, normalizeMotionPrefs, normalizeTextSizePx, onAppearanceRequest, textSizePxFromLegacy } from '@dsc/ui'
 import type { UiPrefsView } from '@dsc/ui-core'
 import { primePanelGeometry, setPanelGeometrySaver } from '@dsc/ui-primitives'
 // 共享运行时（平台种子）：通道工厂、RuntimeProvider、外观落地。它们由 **shell** 提供，
@@ -156,6 +156,7 @@ onAppearanceRequest((patch) => {
   if (patch.codeFontFamily !== undefined) next.codeFontFamily = normalizeFontList(patch.codeFontFamily)
   if (patch.themeMode !== undefined) next.themeMode = patch.themeMode
   if (patch.density !== undefined) next.density = patch.density
+  if (patch.motion !== undefined) next.motion = normalizeMotionPrefs(patch.motion)
   appearance = next
   applyAppearance(appearance)
   saveCachedAppearance(appearance)

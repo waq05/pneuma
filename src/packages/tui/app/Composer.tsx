@@ -16,7 +16,7 @@
  * @module dsc/app/Composer
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text, useInput, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
 import type { JSX } from 'react'
 import type { ModelChoiceView } from '@pneuma/runtime/contract.js'
@@ -35,7 +35,8 @@ import { displayWidth } from './display-width.js'
 import { loadHistory, recordHistory } from './history-store.js'
 import { settingsWindowStart } from './settings-model.js'
 import { SuggestionCard, type SuggestionRow } from './SuggestionCard.js'
-import { ACCENT, BORDER, GAP, PAD, STATUS_COLOR, TEXT } from './theme.js'
+import { useTick } from './ticker.js'
+import { ACCENT, BORDER, GAP, PAD, PALETTE, STATUS_COLOR, TEXT, mixHex } from './theme.js'
 
 /** 补全面板视口行数：候选再多也只画这行窗口，聊天区不被挤没（选中越缘窗口跟滑）。
  *  5 行对齐 dsh-TUI 的命令面板（用户截图口径）。 */
@@ -102,6 +103,10 @@ export interface ComposerProps {
   onOpenSessions?: () => void
   /** 回合跑动中：❯ 提示符变暗（dsh 同语义）。 */
   working?: boolean
+  /** 界面动效总开关（TUI 设置 → 动效）。 */
+  animations?: boolean
+  /** 切到 max 档的一次性点火；seq 变化重播，1050ms 后停回静态边框色。 */
+  ignition?: { seq: number; style: number; startedAt: number } | null
   registerClick?: RegisterClick
   onSubmit: (text: string) => void
 }
@@ -179,10 +184,33 @@ export function Composer({
   onPreviewAttachment,
   onOpenSessions,
   working = false,
+  animations = true,
+  ignition = null,
   registerClick,
   onSubmit,
 }: ComposerProps): JSX.Element {
   const [value, setValue] = useState('')
+  const { stdout } = useStdout()
+  const interactiveAnimations = animations && stdout?.isTTY === true
+  const [ignitionDone, setIgnitionDone] = useState(0)
+  useEffect(() => {
+    if (ignition === null || !interactiveAnimations) return undefined
+    const timer = setTimeout(() => {
+      setIgnitionDone(ignition.seq)
+    }, 1050)
+    return () => clearTimeout(timer)
+  }, [ignition, interactiveAnimations])
+  const ignitionActive = interactiveAnimations && ignition !== null && ignitionDone !== ignition.seq
+  const ignitionFrame = useTick(55, ignitionActive)
+  const ignitionColor =
+    ignitionActive && ignition !== null
+      ? mixHex(
+          BORDER.active,
+          [PALETTE.brand, PALETTE.ice, PALETTE.merged][ignition.style % 3] ?? PALETTE.ice,
+          0.5 + 0.5 * Math.sin(ignitionFrame * 0.8),
+        )
+      : null
+  const frameColor = disabled ? BORDER.frame : (ignitionColor ?? BORDER.active)
   const [caret, setCaret] = useState(0)
   const [history, setHistory] = useState<string[]>(() => loadHistory())
   const [historyIndex, setHistoryIndex] = useState(-1)
@@ -474,7 +502,7 @@ export function Composer({
           ))}
         </Box>
       ) : null}
-      <Box ref={inputBoxRef} borderStyle="round" borderColor={disabled ? BORDER.frame : BORDER.active} paddingX={PAD.inline}>
+      <Box ref={inputBoxRef} borderStyle="round" borderColor={frameColor} paddingX={PAD.inline}>
         {onOpenSessions !== undefined ? (
           <Box ref={homeRef}>
             <Text {...TEXT.secondary}>⌸ </Text>

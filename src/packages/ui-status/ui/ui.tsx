@@ -190,6 +190,8 @@ const THREAD_AREA_SELECTOR = '[data-thread-area]'
  * 手机档（<860px）没有这一行，回落正文区右上角。
  */
 const TOPBAR_TABS_SELECTOR = '.topbar .tabs'
+/** 布局 B 的新落点：输入框上方那一格（ui-layout 的 `.composer-zone` 里）。 */
+const COMPOSER_STATUS_SELECTOR = '[data-composer-status-host]'
 /** 展示档位的存档键（本机，跟人走而不跟会话走）。 */
 const MODE_KEY = 'dsc.statusPanel.mode'
 /** 胶囊位置的存档键（本机存档，与 {@link MODE_KEY} 同一套规矩；不跟会话走）。 */
@@ -679,15 +681,17 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
   })
 
   // 落点与宽度锚一次性解析出来（换会话 / 换视图时重算）：
-  //   落点（portal 目标）：优先顶栏页签行 `.topbar .tabs`——那一行右侧本来就是空的；
-  //   取不到（手机档没有这一行）再回落正文区右上角。
+  //   落点（portal 目标）：优先输入框上方的 `.composer-status-host`（布局 B，ZCode 同款），
+  //   没有输入区的整页/轨迹页再回退到顶栏页签行，最后才是正文区右上角。
   //   宽度锚：正文区 `[data-thread-area]`，与落点无关（自动档 1280px 的口径不跟着胶囊走）。
   // **不认 `.chat-wrap`**（右缘刻度条至今认它）：空会话态里它只有内容高、还被居中边距
   // 推着走，认它会把这面板锚到版心——0.6.67 用户报的「更改面板位置不对」就是这一条。
   useEffect(() => {
     const node = sentinel.current
+    const composerHost = document.querySelector(COMPOSER_STATUS_SELECTOR)
     const tabs = document.querySelector(TOPBAR_TABS_SELECTOR)
-    const nextHost: Element | null = tabs ?? node?.closest(THREAD_AREA_SELECTOR) ?? null
+    const nextHost: Element | null =
+      composerHost ?? tabs ?? node?.closest(THREAD_AREA_SELECTOR) ?? null
     setHost(nextHost instanceof HTMLElement ? nextHost : null)
     const nextArea = node?.closest(THREAD_AREA_SELECTOR) ?? null
     setArea(nextArea instanceof HTMLElement ? nextArea : null)

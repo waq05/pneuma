@@ -35,6 +35,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  DockTransition,
   createT,
   defineUiPlugin,
   useHostChannel,
@@ -82,27 +83,36 @@ function PromptCards(): ReactNode {
   const approval = useHostSelector(readApproval, sameContent)
   const plan = useHostSelector(readPlan, sameContent)
   const question = useHostSelector(readQuestion, sameContent)
-  if (approval === null && plan === null && question === null) return null
+  // 脏数据 / 空题在 askItems 里被过滤成 0 题：此时不能挂空 wrapper（旧测试与视觉都要求整块不占位）。
+  const hasQuestion = question !== null && askItems(question).length > 0
+  // 不在三张都空时提前 return null：每张卡各自包在 DockTransition 里，
+  // show 翻 false 后还要留着最后一帧播 180ms 退场；提前卸载会把退场动画掐掉。
   return (
     <>
-      {approval === null ? null : (
-        // key 跟着请求 id 走：挂起的请求换了（上一张答完、下一张顶上来）就整块重挂，
-        // 「差异展开没展开」「上一次交失败的原因」这些本地状态自然归零，不会串到新卡上。
-        <CardBoundary key={`approval:${approval.id}`} label={t('card.approval')}>
-          <ApprovalCard request={approval} />
-        </CardBoundary>
-      )}
-      {plan === null ? null : (
-        // 同旧界面：计划换了文件就重挂，拒绝框里没提交的反馈不留给下一份计划。
-        <CardBoundary key={`plan:${plan.file}`} label={t('card.plan')}>
-          <PlanReview plan={plan} />
-        </CardBoundary>
-      )}
-      {question === null ? null : (
-        <CardBoundary key={`ask:${question.id}`} label={t('card.ask')}>
-          <AskCard question={question} />
-        </CardBoundary>
-      )}
+      <DockTransition show={approval !== null}>
+        {approval === null ? null : (
+          // key 跟着请求 id 走：挂起的请求换了（上一张答完、下一张顶上来）就整块重挂，
+          // 「差异展开没展开」「上一次交失败的原因」这些本地状态自然归零，不会串到新卡上。
+          <CardBoundary key={`approval:${approval.id}`} label={t('card.approval')}>
+            <ApprovalCard request={approval} />
+          </CardBoundary>
+        )}
+      </DockTransition>
+      <DockTransition show={plan !== null}>
+        {plan === null ? null : (
+          // 同旧界面：计划换了文件就重挂，拒绝框里没提交的反馈不留给下一份计划。
+          <CardBoundary key={`plan:${plan.file}`} label={t('card.plan')}>
+            <PlanReview plan={plan} />
+          </CardBoundary>
+        )}
+      </DockTransition>
+      <DockTransition show={hasQuestion}>
+        {!hasQuestion || question === null ? null : (
+          <CardBoundary key={`ask:${question.id}`} label={t('card.ask')}>
+            <AskCard question={question} />
+          </CardBoundary>
+        )}
+      </DockTransition>
     </>
   )
 }
