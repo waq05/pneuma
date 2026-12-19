@@ -21,6 +21,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { isLocalFilePath, isRelativeFilePath, MarkdownView, registerFileLinkOpener } from './markdown.js'
+import zh from '../locale/ui.zh.json'
 
 const hl = vi.hoisted(() => ({ highlightToLines: vi.fn() }))
 
@@ -39,6 +40,7 @@ afterEach(() => {
   vi.useRealTimers()
   document.body.innerHTML = ''
   Reflect.deleteProperty(navigator, 'clipboard')
+  Reflect.deleteProperty(document, 'execCommand')
 })
 
 /** 渲染一段 markdown，返回容器。 */
@@ -266,7 +268,7 @@ describe('代码块：高亮状态机与按钮', () => {
     expect(hl.highlightToLines).not.toHaveBeenCalled()
   })
 
-  test('折行开关与复制反馈：成功 1.6s 后复原；写剪贴板失败不抛到界面', async () => {
+  test('折行开关与复制反馈：成功 1.6s 后复原；写剪贴板失败给失败回执且不假装已复制', async () => {
     vi.useFakeTimers()
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -296,6 +298,38 @@ describe('代码块：高亮状态机与按钮', () => {
       fireEvent.click(copyButton!)
     })
     expect(copyButton?.getAttribute('data-copied')).toBeNull()
+    expect(document.querySelector('.dsc-toasts')?.textContent).toContain(zh['primitives.code.copyFailed'])
+  })
+
+  test('Clipboard API 被拒时退回 execCommand 兜底，并清掉临时 textarea', async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error('NotAllowedError')
+    })
+    const execCommand = vi.fn(() => true)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+    const { container } = render(<MarkdownView text={'```ts\nfallback\n```'} path="" />)
+    const copyButton = container.querySelectorAll<HTMLButtonElement>('button.md-code-act')[1]
+
+    await act(async () => {
+      fireEvent.click(copyButton!)
+    })
+    expect(writeText).toHaveBeenCalledWith('fallback')
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(copyButton?.getAttribute('data-copied')).toBe('true')
+    expect(document.querySelectorAll('textarea')).toHaveLength(0)
+  })
+
+  test('非安全上下文没有 Clipboard API 且 execCommand 失败：弹失败回执', async () => {
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn(() => false) })
+    const { container } = render(<MarkdownView text={'```ts\nnope\n```'} path="" />)
+    const copyButton = container.querySelectorAll<HTMLButtonElement>('button.md-code-act')[1]
+
+    await act(async () => {
+      fireEvent.click(copyButton!)
+    })
+    expect(copyButton?.getAttribute('data-copied')).toBeNull()
+    expect(document.querySelector('.dsc-toasts')?.textContent).toContain(zh['primitives.code.copyFailed'])
   })
 })
 

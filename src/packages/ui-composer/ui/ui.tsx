@@ -68,7 +68,7 @@ import {
 // 构建时 JSON 直接内联进 `client.js`，运行期不需要宿主下发文件。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
-import { formatBytes, ImageLightbox, readTurnState, sameGitSurface as sameGit } from '@dsc/ui-primitives'
+import { formatBytes, ImageLightbox, Presence, readTurnState, sameGitSurface as sameGit } from '@dsc/ui-primitives'
 import { useMention } from './mention'
 import { useCommandMenu } from './command-menu'
 import { blockedNow, commandQuery } from './commands'
@@ -1597,8 +1597,9 @@ function ComposerBox(): ReactNode {
         />
 
         {/* `/` 命令候选面板：与 @ 提及同一块位置（输入框上方），两者不会同时开。 */}
-        {command.open ? (
-          <div className="slash-pop" role="listbox" aria-label={t('slash.aria')}>
+        <Presence show={command.open}>
+          {(leaving) => (
+            <div className="slash-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('slash.aria')}>
             {command.loading ? (
               <div className="slash-item" data-loading="1">
                 {t('slash.loading')}
@@ -1646,11 +1647,13 @@ function ComposerBox(): ReactNode {
             )}
             <div className="slash-hint">{t('slash.hint')}</div>
           </div>
-        ) : null}
+          )}
+        </Presence>
 
         {/* @ 文件提及的候选面板：贴在输入框上方（textarea 是 relative 容器的兄弟）。 */}
-        {mention.open ? (
-          <div className="mention-pop" role="listbox" aria-label={t('mention.aria')}>
+        <Presence show={mention.open}>
+          {(leaving) => (
+            <div className="mention-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('mention.aria')}>
             {mention.loading ? (
               <div className="mention-item" data-loading="1">
                 {t('mention.loading')}
@@ -1680,7 +1683,8 @@ function ComposerBox(): ReactNode {
             )}
             <div className="mention-hint">{t('mention.hint')}</div>
           </div>
-        ) : null}
+          )}
+        </Presence>
 
         <div className="composer-bar" ref={controls.barRef}>
           <div className="bar-left">
@@ -1729,15 +1733,22 @@ function ComposerBox(): ReactNode {
                 <span className="chip-label">{permOption?.label ?? t('preset.custom')}</span>
                 <IconChevronDown size={12} />
               </button>
-              {permOpen ? (
+              <Presence show={permOpen}>
+                {(leaving) => (
                 <>
                   <div
                     className="pop-mask"
+                    data-leaving={leaving ? '1' : undefined}
                     onClick={() => {
                       setPermOpen(false)
                     }}
                   />
-                  <div className="model-pop policy-pop" role="menu" aria-label={t('preset.menu.aria')}>
+                  <div
+                    className="model-pop policy-pop"
+                    data-leaving={leaving ? '1' : undefined}
+                    role="menu"
+                    aria-label={t('preset.menu.aria')}
+                  >
                     <div className="pop-label">
                       {t('preset.label')}
                       <span className="pop-note">{t('preset.note')}</span>
@@ -1767,7 +1778,8 @@ function ComposerBox(): ReactNode {
                     )}
                   </div>
                 </>
-              ) : null}
+                )}
+              </Presence>
             </div>
             {/* 独立工作树那颗钮搬到输入框上方的分支行里了（与 git 钮同排，见 BranchMenu 的 trailing）：
                 它管的是「这次发送落在哪」，和分支钮是同一类东西，放底栏反而像附件开关。 */}
@@ -2020,15 +2032,22 @@ function PresetChip(): ReactNode {
         <span className="chip-label">{option?.label ?? preset.current}</span>
         <IconChevronDown size={12} />
       </button>
-      {open ? (
+      <Presence show={open}>
+        {(leaving) => (
         <>
           <div
             className="pop-mask"
+            data-leaving={leaving ? '1' : undefined}
             onClick={() => {
               setOpen(false)
             }}
           />
-          <div className="model-pop preset-pop" role="menu" aria-label={t('mode.menu.aria')}>
+          <div
+            className="model-pop preset-pop"
+            data-leaving={leaving ? '1' : undefined}
+            role="menu"
+            aria-label={t('mode.menu.aria')}
+          >
             {/* 这里原来挂着「新建/编辑：设置 → 模式」——一句话把菜单顶行撑满，又让读者以为
                 要跳去设置页才改得动。删掉：新建/编辑模式本来就是设置页的事，菜单只回答
                 「现在用哪一档」。 */}
@@ -2064,7 +2083,8 @@ function PresetChip(): ReactNode {
             )}
           </div>
         </>
-      ) : null}
+        )}
+      </Presence>
     </div>
   )
 }

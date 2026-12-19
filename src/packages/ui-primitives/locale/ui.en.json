@@ -4,6 +4,7 @@
   "primitives.code.unwrap": "No wrap",
   "primitives.code.copy": "Copy code",
   "primitives.code.copied": "Copied",
+  "primitives.code.copyFailed": "Copy failed — select the text manually",
   "primitives.mermaid.pending": "Drawing the diagram…",
   "primitives.mermaid.failed": "This diagram could not be rendered; the source is below",
   "primitives.mermaid.showSource": "View source",

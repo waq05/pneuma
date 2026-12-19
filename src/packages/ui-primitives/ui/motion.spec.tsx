@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
-import { DockTransition, FlipMetric, prefersReducedMotion } from './motion.js'
+import { DockTransition, FlipMetric, Presence, prefersReducedMotion } from './motion.js'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -18,6 +18,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   delete document.documentElement.dataset.motion
 })
 
@@ -73,6 +74,63 @@ describe('DockTransition：底部停靠卡进出场', () => {
         <div className="card">卡</div>
       </DockTransition>,
     )
+    expect(container.innerHTML).toBe('')
+  })
+})
+
+describe('Presence：浮层/弹窗退场延迟卸载', () => {
+  const browserMatchMedia = (): void => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }))
+  }
+
+  test('有 matchMedia 时保留上一帧并挂 leaving 180ms，再卸载', () => {
+    browserMatchMedia()
+    const view = (show: boolean) => (
+      <Presence show={show}>
+        {(leaving) => (
+          <div className="pop" data-leaving={leaving ? '1' : undefined}>
+            面板
+          </div>
+        )}
+      </Presence>
+    )
+    const { container, rerender } = render(view(true))
+    expect(container.textContent).toBe('面板')
+    expect(container.querySelector('[data-leaving="1"]')).toBeNull()
+
+    rerender(view(false))
+    expect(container.textContent).toBe('面板')
+    expect(container.querySelector('.pop')?.getAttribute('data-leaving')).toBe('1')
+    act(() => {
+      vi.advanceTimersByTime(179)
+    })
+    expect(container.querySelector('.pop')).not.toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(container.innerHTML).toBe('')
+  })
+
+  test('无 matchMedia 的纯 DOM 环境立即卸载（不把测试拖进 180ms 等待）', () => {
+    const { container, rerender } = render(
+      <Presence show>{(leaving) => <div className="pop" data-leaving={leaving ? '1' : undefined}>面板</div>}</Presence>,
+    )
+    rerender(<Presence show={false}>{(leaving) => <div className="pop" data-leaving={leaving ? '1' : undefined}>面板</div>}</Presence>)
+    expect(container.innerHTML).toBe('')
+  })
+
+  test('总开关 reduced：有 matchMedia 也立即卸载', () => {
+    browserMatchMedia()
+    document.documentElement.dataset.motion = 'reduced'
+    const view = (show: boolean) => (
+      <Presence show={show}>{(leaving) => <div className="pop" data-leaving={leaving ? '1' : undefined}>面板</div>}</Presence>
+    )
+    const { container, rerender } = render(view(true))
+    rerender(view(false))
     expect(container.innerHTML).toBe('')
   })
 })

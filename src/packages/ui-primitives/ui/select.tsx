@@ -15,6 +15,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { createPortal } from 'react-dom'
 import { IconCheck, IconChevronDown } from './icons'
 import { anchorNameOf, anchorPositioningSupported, anchoredStyles } from './anchored'
+import { Presence } from './motion'
 
 /** 一个候选项：值 + 展示文字。 */
 export interface SelectOption<T extends string> {
@@ -195,12 +196,14 @@ export function Select<T extends string>(props: {
         <span className="select-value">{label}</span>
         <IconChevronDown size={14} className="select-chevron" />
       </button>
-      {open &&
-        createPortal(
+      {createPortal(
+        <Presence show={open}>
+          {(leaving) => (
           <div
             ref={popRef}
             id={listId}
             className="select-pop"
+            data-leaving={leaving ? '1' : undefined}
             role="listbox"
             style={
               anchored !== null
@@ -230,9 +233,11 @@ export function Select<T extends string>(props: {
                 </button>
               )
             })}
-          </div>,
-          document.body,
-        )}
+          </div>
+          )}
+        </Presence>,
+        document.body,
+      )}
     </>
   )
 }

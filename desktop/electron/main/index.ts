@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell, utilityProcess, type UtilityProcess } from 'electron'
-import type { NativeImage } from 'electron'
+import type { NativeImage, WebContents } from 'electron'
 import { validateNativeCall, type NativeOp } from '@dsc/runtime/core/native-bridge.js'
 import { isThemeId, normalizeThemeMode, resolveThemeId, themeDefinitionOf, type ThemeId } from '@dsc/runtime/contract/theme.js'
 import {
@@ -1370,22 +1370,27 @@ function createWindow(): void {
   ;(globalThis as { __dscMainWindow?: BrowserWindow }).__dscMainWindow = mainWindow
 
   /**
-   * 麦克风权限：主窗口只放 media，其余一律拒（2026-12-05，语音输入要它）。
+   * 主窗口权限白名单：只放 media（语音输入）与 clipboard-sanitized-write（复制按钮）。
    *
-   * 为什么必须显式写：Electron 默认不弹权限框、也不放行 `getUserMedia`——不注册这个处理器，
-   * 页面里点麦克风只会拿到一个 `NotAllowedError`，界面上表现为「点了没反应」。
+   * 为什么必须显式写：Electron 默认不弹权限框、也不放行 `getUserMedia` / 剪贴板写入——
+   * 不注册这个处理器，页面里点麦克风或复制只会拿到一个 `NotAllowedError`，界面上表现为
+   * 「点了没反应」。`navigator.clipboard.writeText` 也会先后走 `clipboard-sanitized-write`
+   * 的请求与检查，漏了它代码块、轮尾、会话 ID 等所有复制入口都会静默失败。
    *
-   * 边界：只给**主窗口**、只给 `media` 这一类。摄像头、地理、通知、剪贴板读取都走不到这里
-   * （同一个 session 里 dock 的浏览器视图另有自己的处理器，见 `dock.ts` 那句「一律拒绝」）。
-   * `setPermissionCheckHandler` 也要一起给：`getUserMedia` 之前浏览器会先做一次同步检查，
-   * 只注册请求处理器会在检查那一步就被拒。
+   * 边界：只给**主窗口**、只放 `media` 与 `clipboard-sanitized-write`。摄像头、地理、通知、
+   * 剪贴板读取都走不到这里（同一个 session 里 dock 的浏览器视图另有自己的处理器，见
+   * `dock.ts` 那句「一律拒绝」）。`setPermissionCheckHandler` 也要一起给：`getUserMedia`
+   * 与剪贴板写入之前浏览器会先做一次同步检查，只注册请求处理器会在检查那一步就被拒。
    */
   const mainSession = mainWindow.webContents.session
+  const allowedMainPermission = (contents: WebContents | null, permission: string): boolean =>
+    contents === mainWindow?.webContents &&
+    (permission === 'media' || permission === 'clipboard-sanitized-write')
   mainSession.setPermissionRequestHandler((contents, permission, callback) => {
-    callback(permission === 'media' && contents === mainWindow?.webContents)
+    callback(allowedMainPermission(contents, permission))
   })
   mainSession.setPermissionCheckHandler((contents, permission) => {
-    return permission === 'media' && contents === mainWindow?.webContents
+    return allowedMainPermission(contents, permission)
   })
 
   // 主窗口只跑界面，绝不许自己换页。
