@@ -87,6 +87,7 @@ import { PresetsGroup } from './presets'
 import { ModelsGroup } from './models'
 import { UsageGroup } from './usage'
 import { ArchiveGroup } from './archive'
+import { LocalAsrPanel } from './local-asr'
 import { PairModal, type PairRegenerateResult } from './pair-modal'
 import { VoiceDeviceRow } from './voice-device'
 import { AppearancePage, InteractionPage } from './appearance'
@@ -146,6 +147,8 @@ const SECTION_GROUP: Readonly<Record<string, NavGroupId>> = {
   models: 'agent',
   presets: 'agent',
   voice: 'agent',
+  'local-asr': 'agent',
+  'live-computer': 'agent',
   'media-gen': 'agent',
   ocr: 'agent',
   usage: 'data',
@@ -162,7 +165,9 @@ const NAV_RANK: Readonly<Record<string, number>> = {
   models: 10,
   presets: 11,
   voice: 12,
-  interaction: 13,
+  'local-asr': 13,
+  'live-computer': 14,
+  interaction: 15,
   usage: 20,
   archive: 21,
   about: 30,
@@ -332,7 +337,7 @@ function sectionIcon(id: string): ReactNode {
   if (id === 'tui') return <IconTerminal size={size} />
   if (id === 'models') return <IconPackage size={size} />
   if (id === 'presets') return <IconLayers size={size} />
-  if (id === 'voice') return <IconMic size={size} />
+  if (id === 'voice' || id === 'local-asr') return <IconMic size={size} />
   if (id === 'interaction') return <IconActivity size={size} />
   if (id === 'archive') return <IconArchive size={size} />
   if (id === 'usage') return <IconChart size={size} />
@@ -788,6 +793,8 @@ function SettingsPanel(): ReactNode {
                 <UsageGroup />
               ) : section.id === 'archive' ? (
                 <ArchiveGroup />
+              ) : section.id === 'local-asr' ? (
+                <LocalAsrPanel />
               ) : (
                 <NotYetPanel section={section} />
               )

@@ -65,6 +65,11 @@ export interface VoiceSectionDeps {
    * 免得注入方漏传时把活着的通道标成没配）。
    */
   hasDeepSeekKey?: () => boolean
+  /**
+   * 本地离线语音识别的状态（`local` 通道用来显示一行状态；缺省视为未就绪，
+   * 提醒去 设置 → 本地语音识别 下载模型）。
+   */
+  localAsrStatus?: () => { ready: boolean; problem?: string }
 }
 
 /** 语言下拉的显示名（写死分支而不是拼 key：界面文案闸只认静态 `t('…')` 调用）。 */
@@ -106,6 +111,7 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
           { value: 'deepseek', label: t('option.channel.deepseek') },
           { value: 'openai', label: t('option.channel.openai') },
           { value: 'volcengine', label: t('option.channel.volcengine') },
+          { value: 'local', label: t('option.channel.local') },
         ],
         help: t('field.channel.help'),
       },
@@ -153,6 +159,18 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
           mono: true,
         },
       )
+    } else if (config.channel === 'local') {
+      const local = deps.localAsrStatus?.() ?? { ready: false, problem: '还没有下载本地语音识别模型' }
+      fields.push({
+        type: 'info',
+        label: t('field.localAsr.label'),
+        text: local.ready
+          ? t('field.localAsr.ready')
+          : t('field.localAsr.missing', {
+              problem: local.problem ?? t('field.localAsr.noProblem'),
+            }),
+        alert: !local.ready,
+      })
     } else {
       fields.push({
         type: 'info',
@@ -207,10 +225,10 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
     }
   }
 
-  /** 保存通道：只认三条，认不出的当场拒（静默回落会让人以为切成功了）。 */
+  /** 保存通道：只认四条，认不出的当场拒（静默回落会让人以为切成功了）。 */
   const saveChannel = (value: unknown): string | void => {
     const raw = typeof value === 'string' ? value.trim() : ''
-    if (raw !== 'deepseek' && raw !== 'openai' && raw !== 'volcengine') return t('save.badChannel')
+    if (raw !== 'deepseek' && raw !== 'openai' && raw !== 'volcengine' && raw !== 'local') return t('save.badChannel')
     saveConfig({ channel: raw })
   }
 

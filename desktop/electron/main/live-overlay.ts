@@ -66,6 +66,7 @@ let excluded = false
 let excludeError: string | undefined
 let loaded = false
 let pendingOps: unknown[] | null = null
+let pendingBanner: { text: string; tone: 'info' | 'warn' | 'error'; ttlMs: number } | null = null
 
 /** 虚拟桌面并集（DIP）。所有显示器拼起来，含负坐标。 */
 function virtualBounds(): LiveRect {
@@ -158,6 +159,8 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block;pointer-
   var canvas = document.getElementById('live-overlay-canvas');
   var ctx = canvas.getContext('2d');
   var ops = [];
+  var banner = null;
+  var bannerTimer = 0;
   var raf = 0;
 
   function schedule() {
@@ -308,6 +311,27 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block;pointer-
       }
       ctx.restore();
     }
+    if (banner && typeof banner.text === 'string' && banner.text !== '') {
+      var toneColor = banner.tone === 'warn' ? '#f59e0b' : banner.tone === 'error' ? '#ef4444' : '#60a5fa';
+      ctx.save();
+      ctx.font = '600 15px "Segoe UI", "Microsoft YaHei", sans-serif';
+      var label = banner.text.length > 90 ? banner.text.slice(0, 90) + '…' : banner.text;
+      var boxW = Math.min(Math.max(120, window.innerWidth - 48), ctx.measureText(label).width + 36);
+      var boxH = 36;
+      var bx = Math.round((window.innerWidth - boxW) / 2);
+      var by = 14;
+      roundRect(bx, by, boxW, boxH, 12);
+      ctx.fillStyle = 'rgba(14, 16, 22, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = toneColor;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + boxW / 2, by + boxH / 2, boxW - 24);
+      ctx.restore();
+    }
   }
 
   window.addEventListener('resize', resize);
@@ -317,6 +341,25 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block;pointer-
   };
   window.__liveOverlayClear = function () {
     ops = [];
+    banner = null;
+    if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = 0; }
+    schedule();
+  };
+  window.__liveOverlayBanner = function (nextText, nextTone, ttlMs) {
+    if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = 0; }
+    if (typeof nextText !== 'string' || nextText.trim() === '') {
+      banner = null;
+      schedule();
+      return;
+    }
+    banner = {
+      text: nextText.slice(0, 200),
+      tone: nextTone === 'warn' ? 'warn' : nextTone === 'error' ? 'error' : 'info',
+    };
+    var wait = typeof ttlMs === 'number' && isFinite(ttlMs) ? ttlMs : 0;
+    if (wait > 0) {
+      bannerTimer = setTimeout(function () { banner = null; bannerTimer = 0; schedule(); }, Math.min(60000, wait));
+    }
     schedule();
   };
   resize();
@@ -357,16 +400,14 @@ function loadKoffi(): KoffiLike {
 }
 
 /**
- * 让叠加层不出现在屏幕采集里（Windows 10 2004+）。
+ * 让任意窗口不出现在屏幕采集里（Windows 10 2004+）。
  *
  * 传 HWND 用 `uintptr_t`；`getNativeWindowHandle()` 在 64 位是 8 字节小端。
- * 失败只记录原因不抛：这层是「防反馈环」的增强，不是叠加层能不能显示的前提。
+ * 失败只返回原因不抛：这层是「防反馈环」的增强，不是窗口能不能显示的前提。
  */
-function excludeFromCapture(win: BrowserWindow): void {
+export function excludeWindowFromCapture(win: BrowserWindow): { excluded: boolean; error?: string } {
   if (process.platform !== 'win32') {
-    excluded = false
-    excludeError = '仅 Windows 支持将叠加层排除出采集'
-    return
+    return { excluded: false, error: '仅 Windows 支持将窗口排除出采集' }
   }
   try {
     const handle = win.getNativeWindowHandle()
@@ -375,17 +416,19 @@ function excludeFromCapture(win: BrowserWindow): void {
     const user32 = koffi.load('user32.dll')
     const setWindowDisplayAffinity = user32.func('__stdcall', 'SetWindowDisplayAffinity', 'int', ['uintptr_t', 'uint32'])
     const ok = Number(setWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) !== 0
-    excluded = ok
-    if (ok) {
-      excludeError = undefined
-    } else {
-      const getLastError = koffi.load('kernel32.dll').func('__stdcall', 'GetLastError', 'uint32', ['void *'])
-      excludeError = `SetWindowDisplayAffinity 返回 0（Win32 错误码 ${String(getLastError())}）`
-    }
+    if (ok) return { excluded: true }
+    const getLastError = koffi.load('kernel32.dll').func('__stdcall', 'GetLastError', 'uint32', ['void *'])
+    return { excluded: false, error: `SetWindowDisplayAffinity 返回 0（Win32 错误码 ${String(getLastError())}）` }
   } catch (error) {
-    excluded = false
-    excludeError = error instanceof Error ? error.message : String(error)
+    return { excluded: false, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/** 叠加层自己的排除采集：结果记进模块状态供 `liveDisplayInfo` 报告。 */
+function excludeFromCapture(win: BrowserWindow): void {
+  const result = excludeWindowFromCapture(win)
+  excluded = result.excluded
+  excludeError = result.error
 }
 
 /** 当前叠加层状态（给 native handler 回值）。 */
@@ -498,6 +541,11 @@ export function showLiveOverlay(target: BrowserWindow | null): LiveOverlayState 
       pendingOps = null
       pushOps(win, ops)
     }
+    if (pendingBanner !== null) {
+      const banner = pendingBanner
+      pendingBanner = null
+      pushBanner(win, banner.text, banner.tone, banner.ttlMs)
+    }
   })
   win.once('ready-to-show', () => {
     win.showInactive()
@@ -515,6 +563,39 @@ export function showLiveOverlay(target: BrowserWindow | null): LiveOverlayState 
 
 function payloadReset(): void {
   pendingOps = null
+  pendingBanner = null
+}
+
+/** 把顶部横幅（标签 / 安全提示 / 待确认）送进叠加层页面。 */
+function pushBanner(win: BrowserWindow, text: string, tone: string, ttlMs: number): void {
+  const call = `window.__liveOverlayBanner && window.__liveOverlayBanner(${JSON.stringify(text)}, ${JSON.stringify(tone)}, ${String(ttlMs)})`
+  void win.webContents.executeJavaScript(call, true).catch((error: unknown) => {
+    process.stderr.write(
+      `[dsc-desktop] 叠加层横幅失败：${error instanceof Error ? error.message : String(error)}\n`,
+    )
+  })
+}
+
+/** 在叠加层顶部显示一条横幅（text 为空清除；ttlMs>0 自动消失）。 */
+export function bannerLiveOverlay(payload: unknown): LiveOverlayState {
+  const record =
+    payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : {}
+  const text = typeof record['text'] === 'string' ? record['text'].slice(0, 500) : ''
+  const rawTone = record['tone']
+  const tone = rawTone === 'warn' || rawTone === 'error' ? rawTone : 'info'
+  const rawTtl = record['ttlMs']
+  const ttlMs =
+    typeof rawTtl === 'number' && Number.isFinite(rawTtl) ? Math.min(60_000, Math.max(0, Math.round(rawTtl))) : 0
+  const win = overlayWindow
+  if (win === null || win.isDestroyed()) return overlayState()
+  if (!loaded) {
+    pendingBanner = { text, tone, ttlMs }
+    return overlayState()
+  }
+  pushBanner(win, text, tone, ttlMs)
+  return overlayState()
 }
 
 /** 隐藏并销毁叠加层（停会话、退出、急停都走这里）。 */
@@ -524,6 +605,7 @@ export function hideLiveOverlay(): LiveOverlayState {
   overlayWindow = null
   loaded = false
   pendingOps = null
+  pendingBanner = null
   excluded = false
   excludeError = undefined
   if (win !== null && !win.isDestroyed()) {
@@ -538,6 +620,7 @@ export function clearLiveOverlay(): LiveOverlayState {
   if (win === null || win.isDestroyed()) return overlayState()
   if (!loaded) {
     pendingOps = []
+    pendingBanner = null
     return overlayState()
   }
   void win.webContents

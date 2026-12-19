@@ -109,6 +109,14 @@ export interface UiEventsOptions {
     /** 订阅语音事件；返回退订函数。 */
     subscribe(listener: (event: unknown) => void): () => void
   }
+  /**
+   * 实时看屏事件（`event: live`）：统一内部实时事件（文本/音频/标注/确认/状态）。
+   * 与 ask / voice 同一套瞬时口径；音频块丢了由下一次语音/字幕兜底，不补帧。
+   */
+  live?: {
+    /** 订阅实时看屏事件；返回退订函数。 */
+    subscribe(listener: (event: unknown) => void): () => void
+  }
   throttleMs?: number
   heartbeatMs?: number
   /** 同时最多几条 SSE，缺省 8。 */
@@ -356,6 +364,27 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
     }
     for (const res of [...clients]) writeVoice(res, data)
   })
+  /** 实时看屏事件帧：与旁问 / 启动图 / 语音同一套「不补帧」口径。 */
+  const writeLive = (res: ServerResponse, data: string): void => {
+    if (res.writableEnded || res.destroyed) {
+      forget(res)
+      return
+    }
+    try {
+      writeEvent(res, 'live', data)
+    } catch {
+      forget(res)
+    }
+  }
+  const unsubscribeLive = options.live?.subscribe((event) => {
+    let data: string
+    try {
+      data = JSON.stringify(event)
+    } catch {
+      return
+    }
+    for (const res of [...clients]) writeLive(res, data)
+  })
 
   const unsubscribePlugins = options.plugins?.subscribe((frame) => {
     let data: string
@@ -489,6 +518,7 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
       unsubscribePlugins?.()
       unsubscribeAsk?.()
       unsubscribeVoice?.()
+      unsubscribeLive?.()
       for (const res of [...clients]) {
         try {
           res.end()

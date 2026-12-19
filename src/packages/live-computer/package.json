@@ -1,7 +1,7 @@
 {
   "name": "@pneuma/live-computer",
   "version": "0.9.4",
-  "description": "连续看屏 + 叠加层标注 + koffi 桌面操作；实时模型接口留空，默认用 DeepSeek Flash 视觉工具调用回退",
+  "description": "连续看屏 + 叠加层标注 + koffi 桌面操作；实时链路首选阿里云百炼 qwen3.8-omni-flash-realtime（可换模型），DeepSeek Flash 回退",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -28,7 +28,7 @@
     "order": 3625,
     "resolution": "overridable",
     "title": "实时看屏操作",
-    "description": "连续看屏 + 叠加层标注 + koffi 桌面操作；实时模型接口留空，默认用 DeepSeek Flash 视觉工具调用回退",
+    "description": "连续看屏 + 叠加层标注 + koffi 桌面操作；实时链路首选阿里云百炼 qwen3.8-omni-flash-realtime（可换模型），DeepSeek Flash 回退",
     "settingsSection": "live-computer",
     "toggleable": true
   },

@@ -4,7 +4,14 @@
  * @module @pneuma/ui-live/ui/protocol.spec
  */
 import { describe, expect, test } from 'vitest'
-import { describeLiveAction, formatBytes, toOverlayOps, type LiveDisplayInfo } from './protocol.js'
+import {
+  captureScreenRect,
+  describeLiveAction,
+  formatBytes,
+  orderedDisplays,
+  toOverlayOps,
+  type LiveDisplayInfo,
+} from './protocol.js'
 
 const INFO: LiveDisplayInfo = {
   primary: {
@@ -82,6 +89,43 @@ describe('toOverlayOps', () => {
     expect(ops[0]!.color).toBeUndefined()
     expect(ops[1]!.width).toBeGreaterThan(0)
   })
+
+  test('多屏：全部显示器模式按虚拟桌面映射，负坐标副屏也正确', () => {
+    const dual: LiveDisplayInfo = {
+      ...INFO,
+      primary: {
+        id: 2,
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        physicalBounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        scaleFactor: 1,
+        primary: true,
+      },
+      displays: [
+        {
+          id: 1,
+          bounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+          physicalBounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+          scaleFactor: 1,
+          primary: false,
+        },
+        {
+          id: 2,
+          bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+          physicalBounds: { x: 0, y: 0, width: 1920, height: 1080 },
+          scaleFactor: 1,
+          primary: true,
+        },
+      ],
+      virtualBounds: { x: -1920, y: 0, width: 3840, height: 1080 },
+    }
+    expect(orderedDisplays(dual).map((item) => item.id)).toEqual([2, 1])
+    expect(captureScreenRect(dual, 'primary')).toEqual({ x: 0, y: 0, width: 1920, height: 1080 })
+    expect(captureScreenRect(dual, 'all')).toEqual({ x: -1920, y: 0, width: 3840, height: 1080 })
+    const ops = toOverlayOps([{ type: 'line', x: 0, y: 0, toX: 1000, toY: 1000 }], dual, { capture: 'all' })
+    expect(ops[0]!.x).toBeCloseTo(0)
+    expect(ops[0]!.toX).toBeCloseTo(3840)
+    expect(ops[0]!.toY).toBeCloseTo(1080)
+  })
 })
 
 describe('describeLiveAction / formatBytes', () => {
@@ -90,6 +134,11 @@ describe('describeLiveAction / formatBytes', () => {
     expect(describeLiveAction({ type: 'type', text: '你好' }, zh.t)).toContain('你好')
     expect(describeLiveAction({ type: 'hotkey', key: 'ctrl+c' }, zh.t)).toContain('ctrl+c')
     expect(describeLiveAction({ type: 'drag', x: 1, y: 2, toX: 3, toY: 4 }, zh.t)).toContain('"toX":3')
+    expect(describeLiveAction({ type: 'middle_click', x: 1, y: 2 }, zh.t)).toContain('action.middle_click')
+    expect(describeLiveAction({ type: 'release' }, zh.t)).toContain('action.release')
+    expect(describeLiveAction({ type: 'inspect' }, zh.t)).toContain('action.inspect')
+    expect(describeLiveAction({ type: 'stop' }, zh.t)).toContain('action.stop')
+    expect(describeLiveAction({ type: 'hangup' }, zh.t)).toContain('action.hangup')
   })
 
   test('字节格式化', () => {

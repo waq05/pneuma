@@ -13,7 +13,10 @@ import { DEFAULT_VOICE_CONFIG, VOICE_DEVICE_MAX, type VoiceConfig } from '../con
 import { VOICE_MAX_SECONDS_MAX, VOICE_MAX_SECONDS_MIN, VOICE_MODEL_MAX, createVoiceSection } from '../settings.js'
 
 /** 造一个会写回内存的配置读取器（saveConfig 直接改这份对象）。 */
-function makeSection(overrides: Partial<VoiceConfig> = {}): {
+function makeSection(
+  overrides: Partial<VoiceConfig> = {},
+  localAsrStatus?: () => { ready: boolean; problem?: string },
+): {
   section: ReturnType<typeof createVoiceSection>
   writes: Record<string, unknown>[]
   configNow: () => VoiceConfig
@@ -26,6 +29,7 @@ function makeSection(overrides: Partial<VoiceConfig> = {}): {
       writes.push(patch)
       current = { ...current, ...(patch as Partial<VoiceConfig>) }
     },
+    ...(localAsrStatus === undefined ? {} : { localAsrStatus }),
   })
   return { section, writes, configNow: () => current }
 }
@@ -78,6 +82,28 @@ describe('分区身份与控件清单', () => {
   test('openai 通道才出现「转写模型」那一栏', () => {
     const { section } = makeSection({ channel: 'openai' })
     expect(fieldKeys(section.fields())).toEqual(['channel', 'model', 'device', 'language', 'maxSeconds'])
+  })
+
+  test('local 通道出现本地模型状态行（就绪 / 未下载），不出现云凭据或模型栏', () => {
+    const ready = makeSection({ channel: 'local' }, () => ({ ready: true }))
+    const fields = ready.section.fields()
+    expect(fieldKeys(fields)).toEqual(['channel', 'device', 'language', 'maxSeconds'])
+    const readyInfo = fields.find((field) => field.type === 'info')
+    if (readyInfo?.type !== 'info') throw new Error('应当有一行 local info')
+    expect(readyInfo.label).toContain('本地')
+    expect(readyInfo.alert).toBe(false)
+    const missing = makeSection({ channel: 'local' }, () => ({ ready: false, problem: '还没有下载本地语音识别模型' }))
+    const missingInfo = missing.section.fields().find((field) => field.type === 'info')
+    if (missingInfo?.type !== 'info') throw new Error('应当有一行 local info')
+    expect(missingInfo.alert).toBe(true)
+    expect(missingInfo.text).toContain('本地语音识别')
+  })
+
+  test('channel 选项包含 local', () => {
+    const { section } = makeSection()
+    const channel = fieldOf(section.fields(), 'channel')
+    if (channel?.type !== 'select') throw new Error('channel 应当是 select')
+    expect(channel.options.map((option) => option.value)).toContain('local')
   })
 
   test('deepseek 通道补一行密钥状态：有 key 显示已配置，没有就标红', () => {
@@ -254,6 +280,14 @@ describe('save：火山凭据与通道', () => {
     const { section, writes } = makeSection()
     expect(await section.save!('channel', 'volcengine')).toBeUndefined()
     expect(writes).toEqual([{ channel: 'volcengine' }])
+  })
+
+  test('通道接受 local；未知通道仍被拒', async () => {
+    const { section, writes } = makeSection()
+    expect(await section.save!('channel', 'local')).toBeUndefined()
+    expect(writes).toEqual([{ channel: 'local' }])
+    failureOf(await section.save!('channel', 'bogus'))
+    expect(writes).toEqual([{ channel: 'local' }])
   })
 
   test('凭据去掉首尾空白；空串合法（清除）', async () => {

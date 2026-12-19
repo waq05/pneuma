@@ -1,0 +1,4 @@
+{
+  "section.title": "Local speech recognition",
+  "section.subtitle": "Optional offline speech models (SenseVoiceSmall int8 + Silero VAD): once downloaded and verified, voice input and wake word can run fully on-device without network or cloud quota"
+}

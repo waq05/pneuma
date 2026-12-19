@@ -39,6 +39,7 @@ export type LiveActionType =
   | 'click'
   | 'double_click'
   | 'right_click'
+  | 'middle_click'
   | 'move'
   | 'drag'
   | 'scroll'
@@ -46,11 +47,15 @@ export type LiveActionType =
   | 'key'
   | 'hotkey'
   | 'wait'
+  | 'release'
+  | 'inspect'
+  | 'stop'
+  | 'hangup'
 
 /** 一个桌面动作。 */
 export interface LiveAction {
   type: LiveActionType
-  /** 目标点（click/right_click/double_click/move/drag 起点/scroll 位置）。 */
+  /** 目标点（click/right_click/double_click/middle_click/move/drag 起点/scroll 位置）。 */
   x?: number
   y?: number
   /** drag 终点。 */
@@ -60,6 +65,10 @@ export interface LiveAction {
   button?: 'left' | 'right' | 'middle'
   /** scroll 滚轮档数（正 = 向上；缺省 3）；wait 的毫秒数放在 waitMs。 */
   amount?: number
+  /** scroll 轴向（缺省 vertical）。 */
+  axis?: 'vertical' | 'horizontal'
+  /** drag 拖动时长（毫秒，可选；缺省按内置节奏）。 */
+  durationMs?: number
   /** type 要输入的文本（走 Unicode SendInput，中文可用）。 */
   text?: string
   /** key / hotkey：键名或组合键（例如 enter / ctrl+c / alt+tab；不支持 Win 键）。 */
@@ -126,6 +135,62 @@ export interface LiveStatusView {
   /** koffi 原生输入底座是否可用（不可用时只读规划能跑，动手会失败）。 */
   koffi: { available: boolean; problem?: string }
   auditEnabled: boolean
+  /** 可选择的实时 Provider 与模型清单（设置页/胶囊展示用）。 */
+  providers?: LiveRealtimeProviderInfo[]
+  /** 实时链路状态（未启动实时时缺省）。 */
+  realtime?: LiveRealtimeRuntimeView
+  /** 唤醒词监听状态（未开启时也返回 enabled=false / state=idle）。 */
+  wake?: LiveWakeRuntimeView
+  /** 界面需要遵循的运行偏好（来自 live-computer 配置）。 */
+  preferences?: LiveRuntimePreferences
+  /** Planner Hold 是否开启（开启时模型的新动作暂停执行）。 */
+  plannerHold?: boolean
+}
+
+/** 唤醒词识别引擎：auto = 本地模型就绪时用本地，否则用 Qwen 实时转写；local = 仅本地；qwen = 仅 Qwen。 */
+export type LiveWakeAsrEngine = 'auto' | 'local' | 'qwen'
+
+/** 唤醒词监听运行状态。 */
+export interface LiveWakeRuntimeView {
+  enabled: boolean
+  /** 唤醒监听已就绪并等待语音（本地引擎就绪即算；Qwen 引擎要等连接 ready）。 */
+  listening: boolean
+  phrase: string
+  state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+  /** 这次唤醒监听实际用的识别引擎（监听中就绪 / 错误时给出）。 */
+  engine?: 'local' | 'qwen'
+  problem?: string
+}
+
+/** 界面需要知道的运行偏好（音频设备、回读、超时、采集帧率、会话上下文、唤醒词）。 */
+export interface LiveRuntimePreferences {
+  micEnabled: boolean
+  micDevice: string
+  systemAudio: boolean
+  readback: boolean
+  idleTimeoutSeconds: number
+  captureFps: number
+  captureDisplay: 'primary' | 'all'
+  context: string
+  wakeWordEnabled: boolean
+  wakeWordPhrase: string
+  wakeWordAsr: LiveWakeAsrEngine
+}
+
+/** 更新会话上下文（写入设置并在实时会话里告知模型）。 */
+export interface LiveContextInput {
+  text: string
+}
+
+/** 切换 Planner Hold（开启时暂停执行模型的新动作）。 */
+export interface LivePlannerHoldInput {
+  hold: boolean
+}
+
+/** 切换运行偏好（系统音频 / 本地朗读），同时写回设置。 */
+export interface LivePreferenceInput {
+  key: 'systemAudio' | 'readback'
+  value: boolean
 }
 
 /** 一次规划的入参：用户指令 + 当前帧引用 + 画面在物理屏幕上的矩形。 */
@@ -208,6 +273,17 @@ export interface LiveModelPlan {
   say: string
   annotations: LiveAnnotation[]
   actions: LiveAction[]
+  label?: string
+  clearAnnotations?: boolean
+  confirm?: { title: string; detail: string }
+  /** 模型给出的画面帧标识（epoch:revision / 帧号 / 时间戳）；用于新鲜度校验。 */
+  ingress?: string | number
+  /** `annotations.clear` 绑定的帧标识；过期时忽略清层。 */
+  clearIngress?: string | number
+  /** 请求开启/退出 Planner Hold。 */
+  hold?: boolean
+  /** 给用户的短提示（顶部横幅 + 日志）。 */
+  directive?: string
 }
 
 /**
@@ -226,4 +302,214 @@ export interface RealtimeModelProvider {
   problem?(): string
   /** 给一帧 + 一句指令，返回要说的话、标注与动作。 */
   plan(request: LivePlanRequest): Promise<LiveModelPlan>
+}
+
+// ── 实时 Provider 抽象（可自由更换模型/厂商） ────────────────────────────────
+
+/** 一个实时模型的能力声明（界面按它决定显示/禁用哪些控件）。 */
+export interface LiveRealtimeModelInfo {
+  /** 模型 id（如 `qwen3.8-omni-flash-realtime`）。 */
+  id: string
+  label: string
+  /** 输入模态：text / audio / image（周期截图）/ video（连续视频流）/ system_audio。 */
+  input: ('text' | 'audio' | 'image' | 'video' | 'system_audio')[]
+  /** 输出模态。 */
+  output: ('text' | 'audio')[]
+  /** 是否支持自定义 Function Calling（工具操作电脑）。 */
+  toolCalling: boolean
+  /** 是否支持服务端 VAD（否则要手动 commit/response.create）。 */
+  serverVad: boolean
+  /** 传输：websocket / webrtc / both。 */
+  transport: 'websocket' | 'webrtc' | 'both'
+  /** 一句限制说明（可选）。 */
+  note?: string
+}
+
+/** 一个实时 Provider（厂商/协议适配器）的描述与可用状态。 */
+export interface LiveRealtimeProviderInfo {
+  id: string
+  label: string
+  /** 凭据名（`~/.dsc/credentials.yaml` 的 ref 或环境变量名）。 */
+  credential: string
+  /** 模型清单。 */
+  models: LiveRealtimeModelInfo[]
+  /** 当前默认模型。 */
+  defaultModel: string
+  /** 此刻是否可用（凭据齐不齐）。 */
+  configured: boolean
+  /** 不可用原因。 */
+  problem?: string
+  /** 接入说明（设置页显示）。 */
+  help: string
+}
+
+/** 开启实时会话的入参（可选覆盖设置里的 provider/model/voice/instructions）。 */
+export interface LiveRealtimeStartInput {
+  provider?: string
+  model?: string
+  voice?: string
+  instructions?: string
+}
+
+/** 实时链路运行状态。 */
+export interface LiveRealtimeRuntimeView {
+  active: boolean
+  provider: string
+  model: string
+  /** 连接状态。 */
+  state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+  problem?: string
+}
+
+/** 实时音频块（base64 PCM16LE 16kHz 单声道）。 */
+export interface LiveRealtimeAudioInput {
+  audio: string
+}
+
+/** 一帧的元数据（界面采集器维护，随图片帧发给宿主做新鲜度 / ingress 校验）。 */
+export interface LiveFrameMeta {
+  /** 采集流 / 分辨率 / 布局变化时 +1。 */
+  epoch: number
+  /** 每抓一帧 +1。 */
+  revision: number
+  /** 采集时刻（epoch 毫秒，与宿主 Date.now() 同源）。 */
+  capturedAt: number
+}
+
+/** 实时画面帧（base64 JPEG + 主屏物理矩形）。 */
+export interface LiveRealtimeImageInput {
+  image: string
+  screen: LiveScreenRect
+  /** 可选的帧元数据；省略时宿主按接收时刻建档。 */
+  frame?: LiveFrameMeta
+}
+
+/** 实时文字输入。 */
+export interface LiveRealtimeTextInput {
+  text: string
+}
+
+/** 统一内部实时事件类型（各家 provider 都归一成这一份）。 */
+export type LiveRealtimeEventType =
+  | 'ready'
+  | 'closed'
+  | 'error'
+  | 'speech-started'
+  | 'speech-stopped'
+  | 'user-transcript'
+  | 'assistant-delta'
+  | 'assistant-done'
+  | 'audio-delta'
+  | 'audio-done'
+  | 'tool-call'
+  | 'annotations'
+  | 'annotations-preview'
+  | 'annotations-clear'
+  | 'label-updated'
+  | 'safety'
+  | 'audio-clear'
+  | 'submit-text'
+  | 'voice-activity'
+  | 'mic-level'
+  | 'planner-setting'
+  | 'preferences'
+  | 'wake-state'
+  | 'wake-detected'
+  | 'log'
+  | 'pending-confirm'
+  | 'usage'
+  | 'info'
+
+/** 统一内部实时事件（宿主经 `dsc/live-event` → SSE `event: live` 推给界面）。 */
+export interface LiveRealtimeEvent {
+  type: LiveRealtimeEventType
+  /** 文本（转录 / 回复 / 状态说明）。 */
+  text?: string
+  /** 增量文本。 */
+  delta?: string
+  /** 一句最终文本（assistant-done / user-transcript final）。 */
+  final?: boolean
+  /** base64 PCM16 音频块（output sampleRate 见下）。 */
+  audio?: string
+  /** 输出音频采样率（默认 24000）。 */
+  sampleRate?: number
+  /** 本轮标注（绘制到叠加层）。 */
+  annotations?: LiveAnnotation[]
+  /** 待确认的敏感动作。 */
+  pendingConfirm?: LivePendingConfirm
+  /** 结果/错误文案。 */
+  message?: string
+  /** 错误信息。 */
+  error?: string
+  /** 用量（response.done usage 原样）。 */
+  usage?: unknown
+  /** 电平（mic-level 事件，0..1）。 */
+  level?: number
+  /** Planner Hold 状态（planner-setting 事件）。 */
+  hold?: boolean
+  /** 语音活动是否开始（voice-activity / wake-state 事件：true=说话或唤醒监听已就绪，false=结束）。 */
+  active?: boolean
+  /** 语音活动来源（voice-activity 事件：user / assistant）。 */
+  source?: 'user' | 'assistant'
+  /** 时间戳（ms）。 */
+  at: number
+}
+
+/** 胶囊窗口的状态载荷（界面 → 桌面主进程 → 胶囊页面）。 */
+export interface LiveCapsuleState {
+  phase: 'idle' | 'starting' | 'active' | 'stopping' | 'error'
+  mode: 'realtime' | 'fallback' | 'none'
+  provider: string
+  model: string
+  statusText: string
+  tone: 'gray' | 'green' | 'blue' | 'yellow' | 'red'
+  reply: string
+  /** 最近的活动日志（截断）。 */
+  log: { role: string; text: string; at: number }[]
+  inputPlaceholder: string
+  inputDisabled: boolean
+  inputBusy: boolean
+  micMuted: boolean
+  micAvailable: boolean
+  micLevel: number
+  speaking: boolean
+  overlayOn: boolean
+  pendingConfirm: LivePendingConfirm | null
+  /** 待确认动作的人话描述（胶囊直接展示）。 */
+  pendingActions?: string[]
+  error: string
+  locale: 'zh' | 'en'
+  expanded: boolean
+  authNote: string
+  /** 会话上下文（胶囊展开面板可编辑）。 */
+  context?: string
+  /** 是否开启本地 TTS 回读。 */
+  readback?: boolean
+  /** 系统音频是否开启（胶囊可展示）。 */
+  systemAudio?: boolean
+  /** Planner Hold 状态。 */
+  plannerHold?: boolean
+  /** 服务端 `submit_text` 填入输入框的文本。 */
+  inputValue?: string
+}
+
+/** 胶囊动作（桌面主进程转发给渲染层）。 */
+export type LiveCapsuleActionType =
+  | 'submit'
+  | 'observe'
+  | 'stop'
+  | 'confirm'
+  | 'reject'
+  | 'mic-toggle'
+  | 'overlay-toggle'
+  | 'expand'
+  | 'collapse'
+  | 'settings'
+  | 'clear'
+  | 'context'
+
+/** 胶囊动作载荷。 */
+export interface LiveCapsuleAction {
+  action: LiveCapsuleActionType
+  text?: string
 }

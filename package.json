@@ -78,6 +78,7 @@
     "pptxgenjs": "^4.0.1",
     "react": "^19.2.0",
     "semver": "^7.8.5",
+    "sherpa-onnx-node": "1.13.8",
     "turndown": "^7.2.5",
     "web-push": "^3.6.7",
     "ws": "^8.21.3",

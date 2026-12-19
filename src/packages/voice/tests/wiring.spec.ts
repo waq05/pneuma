@@ -7,17 +7,29 @@
  *
  * @module @pneuma/voice/tests/wiring
  */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { buildWavHeader } from '@pneuma/runtime/core/voice.js'
 import type { VoiceSurface } from '@pneuma/runtime/contract.js'
+import type { VoiceService } from '@pneuma/runtime/services/types.js'
 import { voicePlugin } from '../index.js'
+import { AttachmentStore, setAttachmentStoreForTest } from '@pneuma/runtime/core/attachments.js'
 
-/** 假 ctx：把 voice 用到的五个入口记下来（surfaces / settings / provide / effect / logger）。 */
-function makeCtx(): {
+/** 假 ctx：把 voice 用到的入口记下来（surfaces / settings / provide / effect / logger / get）。 */
+function makeCtx(locals: Record<string, unknown> = {}): {
   ctx: Record<string, unknown>
   offs: string[]
   labels: string[]
+  services: Record<string, unknown>
   surface: () => VoiceSurface
-  section: () => { id: string } | undefined
+  section: () =>
+    | {
+        id: string
+        fields: () => Array<{ type: string; alert?: boolean; text?: string; label?: string }>
+      }
+    | undefined
   sectionOptions: () => { inSettings?: boolean } | undefined
   /** 模拟 cordis 卸载：逐个执行 effect 返回的清理函数。 */
   runEffects: () => void
@@ -25,8 +37,14 @@ function makeCtx(): {
   const offs: string[] = []
   const labels: string[] = []
   const effectOffs: (() => void)[] = []
+  const services: Record<string, unknown> = {}
   let reader: (() => VoiceSurface) | null = null
-  let section: { id: string } | undefined
+  let section:
+    | {
+        id: string
+        fields: () => Array<{ type: string; alert?: boolean; text?: string; label?: string }>
+      }
+    | undefined
   let sectionOptions: { inSettings?: boolean } | undefined
   const ctx = {
     surfaces: {
@@ -39,7 +57,13 @@ function makeCtx(): {
       },
     },
     settings: {
-      registerSection: (spec: { id: string }, options: { inSettings?: boolean }) => {
+      registerSection: (
+        spec: {
+          id: string
+          fields: () => Array<{ type: string; alert?: boolean; text?: string; label?: string }>
+        },
+        options: { inSettings?: boolean },
+      ) => {
         section = spec
         sectionOptions = options
         return () => {
@@ -47,12 +71,14 @@ function makeCtx(): {
         }
       },
     },
-    provide: (name: string) => {
+    provide: (name: string, value: unknown) => {
       expect(name).toBe('voice')
+      services[name] = value
       return () => {
         offs.push('service')
       }
     },
+    get: (name: string) => locals[name],
     effect: (execute: () => unknown, label: string) => {
       labels.push(label)
       const off = execute()
@@ -65,6 +91,7 @@ function makeCtx(): {
     ctx,
     offs,
     labels,
+    services,
     surface: () => {
       if (reader === null) throw new Error('surfaces.register 没被调用')
       return reader()
@@ -115,5 +142,76 @@ describe('语音插件装配', () => {
     ;(voicePlugin.apply as (ctx: unknown, passed?: unknown) => void)(harness.ctx, {})
     harness.runEffects()
     expect(harness.offs).toEqual(['surface', 'section'])
+  })
+
+  test('local 通道：localAsr.ready() 决定 configured 与设置状态行', () => {
+    let ready = false
+    const localAsr = {
+      ready: () => ready,
+      status: () => ({
+        ready,
+        phase: ready ? 'standby' : 'unprepared',
+        ...(ready ? {} : { problem: '还没有下载本地语音识别模型' }),
+      }),
+    }
+    const harness = makeCtx({ localAsr })
+    ;(voicePlugin.apply as (ctx: unknown, passed?: unknown) => void)(harness.ctx, { channel: 'local' })
+    expect(harness.surface().configured).toBe(false)
+    expect(harness.surface().realtime).toBe(false)
+    const missingInfo = harness.section()?.fields().find((field) => field.type === 'info')
+    expect(missingInfo?.alert).toBe(true)
+    expect(missingInfo?.text).toContain('本地语音识别')
+    ready = true
+    expect(harness.surface().configured).toBe(true)
+    const readyInfo = harness.section()?.fields().find((field) => field.type === 'info')
+    expect(readyInfo?.alert).toBe(false)
+  })
+
+  test('local 通道：没有 local-asr 插件时不可用；直接转写给出可读错误', async () => {
+    const harness = makeCtx()
+    ;(voicePlugin.apply as (ctx: unknown, passed?: unknown) => void)(harness.ctx, { channel: 'local' })
+    expect(harness.surface().configured).toBe(false)
+    const service = harness.services['voice'] as VoiceService
+    const error = await service
+      .transcribe({ audioRef: '/api/attachments/not-a-sha', requestId: 'r0' })
+      .catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message.length).toBeGreaterThan(0)
+  })
+
+  test('local 通道批量转写交给 localAsr：补 WAV 头、结果 provider=local', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pneuma-voice-local-'))
+    const store = new AttachmentStore({ root: join(dir, 'attachments') })
+    setAttachmentStoreForTest(store)
+    try {
+      const meta = store.save('speech.pcm', Buffer.alloc(3200, 1))
+      const calls: Array<{ audio: Uint8Array; language?: string }> = []
+      const localAsr = {
+        ready: () => true,
+        status: () => ({ ready: true, phase: 'standby' }),
+        transcribe: async (input: { audio: Uint8Array; language?: string }) => {
+          calls.push(input)
+          return { text: ' 本地听写 ', audioSeconds: 0.1, inferenceSeconds: 0.01 }
+        },
+      }
+      const harness = makeCtx({ localAsr })
+      ;(voicePlugin.apply as (ctx: unknown, passed?: unknown) => void)(harness.ctx, { channel: 'local' })
+      const service = harness.services['voice'] as VoiceService
+      const result = await service.transcribe({
+        audioRef: meta.url,
+        requestId: 'r1',
+        format: { sampleRate: 16000, channels: 1 },
+      })
+      expect(result.text).toBe('本地听写')
+      expect(result.provider).toBe('local')
+      expect(result.model).toBe('sensevoice-small-int8')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.language).toBe('auto')
+      expect(Buffer.from(calls[0]!.audio).subarray(0, 4).toString('latin1')).toBe('RIFF')
+      expect(Buffer.from(calls[0]!.audio).length).toBe(buildWavHeader(3200).length + 3200)
+    } finally {
+      setAttachmentStoreForTest(null)
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

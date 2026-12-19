@@ -11,6 +11,7 @@ import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import type { SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import { CONFIG_KEY, type LiveComputerConfig } from './config.js'
 import { DISABLABLE_ACTIONS, disabledNameOf } from './safety.js'
+import { normalizeWakeText } from './wake.js'
 import type { LiveActionType } from '@pneuma/runtime/contract.js'
 
 /** 设置面文案的取词器（字典是本包的 `locale/ui.zh.json` / `ui.en.json`）。 */
@@ -60,6 +61,155 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         type: 'info',
         text: koffiText(state),
         alert: !state.koffi.available,
+      },
+      {
+        type: 'select',
+        key: 'realtimeProvider',
+        label: t('field.realtimeProvider.label'),
+        options: [
+          { value: 'auto', label: t('option.realtimeProvider.auto') },
+          { value: 'qwen', label: t('option.realtimeProvider.qwen') },
+          { value: 'fallback', label: t('option.realtimeProvider.fallback') },
+        ],
+        help: t('field.realtimeProvider.help'),
+      },
+      {
+        type: 'text',
+        key: 'realtimeModel',
+        label: t('field.realtimeModel.label'),
+        placeholder: 'qwen3.8-omni-flash-realtime',
+        help: t('field.realtimeModel.help'),
+      },
+      {
+        type: 'text',
+        key: 'qwenWorkspaceId',
+        label: t('field.qwenWorkspaceId.label'),
+        placeholder: t('field.qwenWorkspaceId.placeholder'),
+        help: t('field.qwenWorkspaceId.help'),
+      },
+      {
+        type: 'text',
+        key: 'qwenWsTemplate',
+        label: t('field.qwenWsTemplate.label'),
+        placeholder: t('field.qwenWsTemplate.placeholder'),
+        help: t('field.qwenWsTemplate.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'realtimeVoice',
+        label: t('field.realtimeVoice.label'),
+        placeholder: 'Tina',
+        help: t('field.realtimeVoice.help'),
+      },
+      {
+        type: 'text',
+        key: 'realtimeInstructions',
+        label: t('field.realtimeInstructions.label'),
+        placeholder: t('field.realtimeInstructions.placeholder'),
+        help: t('field.realtimeInstructions.help'),
+      },
+      {
+        type: 'text',
+        key: 'context',
+        label: t('field.context.label'),
+        placeholder: t('field.context.placeholder'),
+        help: t('field.context.help'),
+      },
+      {
+        type: 'select',
+        key: 'captureDisplay',
+        label: t('field.captureDisplay.label'),
+        options: [
+          { value: 'primary', label: t('option.captureDisplay.primary') },
+          { value: 'all', label: t('option.captureDisplay.all') },
+        ],
+        help: t('field.captureDisplay.help'),
+      },
+      {
+        type: 'number',
+        key: 'videoFps',
+        label: t('field.videoFps.label'),
+        min: 5,
+        max: 30,
+        step: 1,
+        help: t('field.videoFps.help'),
+      },
+      {
+        type: 'switch',
+        key: 'micEnabled',
+        label: t('field.micEnabled.label'),
+        help: t('field.micEnabled.help'),
+      },
+      {
+        type: 'text',
+        key: 'micDevice',
+        label: t('field.micDevice.label'),
+        placeholder: t('field.micDevice.placeholder'),
+        help: t('field.micDevice.help'),
+      },
+      {
+        type: 'switch',
+        key: 'systemAudio',
+        label: t('field.systemAudio.label'),
+        help: t('field.systemAudio.help'),
+      },
+      {
+        type: 'switch',
+        key: 'readback',
+        label: t('field.readback.label'),
+        help: t('field.readback.help'),
+      },
+      {
+        type: 'number',
+        key: 'idleTimeoutSeconds',
+        label: t('field.idleTimeoutSeconds.label'),
+        min: 0,
+        max: 3600,
+        step: 10,
+        help: t('field.idleTimeoutSeconds.help'),
+      },
+      {
+        type: 'number',
+        key: 'confirmTimeoutSeconds',
+        label: t('field.confirmTimeoutSeconds.label'),
+        min: 10,
+        max: 300,
+        step: 5,
+        help: t('field.confirmTimeoutSeconds.help'),
+      },
+      {
+        type: 'number',
+        key: 'frameFreshnessMs',
+        label: t('field.frameFreshnessMs.label'),
+        min: 200,
+        max: 10000,
+        step: 100,
+        help: t('field.frameFreshnessMs.help'),
+      },
+      {
+        type: 'switch',
+        key: 'wakeWordEnabled',
+        label: t('field.wakeWordEnabled.label'),
+        help: t('field.wakeWordEnabled.help'),
+      },
+      {
+        type: 'text',
+        key: 'wakeWordPhrase',
+        label: t('field.wakeWordPhrase.label'),
+        placeholder: t('field.wakeWordPhrase.placeholder'),
+        help: t('field.wakeWordPhrase.help'),
+      },
+      {
+        type: 'select',
+        key: 'wakeWordAsr',
+        label: t('field.wakeWordAsr.label'),
+        options: [
+          { value: 'auto', label: t('option.wakeWordAsr.auto') },
+          { value: 'local', label: t('option.wakeWordAsr.local') },
+          { value: 'qwen', label: t('option.wakeWordAsr.qwen') },
+        ],
+        help: t('field.wakeWordAsr.help'),
       },
       {
         type: 'text',
@@ -139,6 +289,25 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
   const values = (): SettingsValues => {
     const config = deps.getConfig()
     return {
+      realtimeProvider: config.realtimeProvider,
+      realtimeModel: config.realtimeModel,
+      qwenWorkspaceId: config.qwenWorkspaceId,
+      qwenWsTemplate: config.qwenWsTemplate,
+      realtimeVoice: config.realtimeVoice,
+      realtimeInstructions: config.realtimeInstructions,
+      context: config.context,
+      captureDisplay: config.captureDisplay,
+      videoFps: config.videoFps,
+      micEnabled: config.micEnabled,
+      micDevice: config.micDevice,
+      systemAudio: config.systemAudio,
+      readback: config.readback,
+      idleTimeoutSeconds: config.idleTimeoutSeconds,
+      confirmTimeoutSeconds: config.confirmTimeoutSeconds,
+      frameFreshnessMs: config.frameFreshnessMs,
+      wakeWordEnabled: config.wakeWordEnabled,
+      wakeWordPhrase: config.wakeWordPhrase,
+      wakeWordAsr: config.wakeWordAsr,
       provider: config.provider,
       model: config.model,
       allowedApps: config.allowedApps,
@@ -152,6 +321,103 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
 
   const save = (key: string, value: unknown): string | void => {
     switch (key) {
+      case 'realtimeProvider': {
+        const choice = String(value ?? '').trim().toLowerCase()
+        if (choice !== 'auto' && choice !== 'qwen' && choice !== 'fallback') {
+          return t('save.badRealtimeProvider')
+        }
+        saveConfig({ realtimeProvider: choice })
+        return
+      }
+      case 'realtimeModel': {
+        const model = String(value ?? '').trim()
+        if (model === '') return t('save.modelEmpty')
+        saveConfig({ realtimeModel: model.slice(0, 200) })
+        return
+      }
+      case 'qwenWorkspaceId':
+        saveConfig({ qwenWorkspaceId: String(value ?? '').trim().slice(0, 120) })
+        return
+      case 'qwenWsTemplate':
+        saveConfig({ qwenWsTemplate: String(value ?? '').trim().slice(0, 500) })
+        return
+      case 'realtimeVoice':
+        saveConfig({ realtimeVoice: String(value ?? '').trim().slice(0, 80) })
+        return
+      case 'realtimeInstructions':
+        saveConfig({ realtimeInstructions: String(value ?? '').trim().slice(0, 4000) })
+        return
+      case 'context':
+        saveConfig({ context: String(value ?? '').trim().slice(0, 8000) })
+        return
+      case 'captureDisplay': {
+        const choice = String(value ?? '').trim().toLowerCase()
+        if (choice !== 'primary' && choice !== 'all') return t('save.badCaptureDisplay')
+        saveConfig({ captureDisplay: choice })
+        return
+      }
+      case 'videoFps': {
+        const fps = Number(value)
+        if (!Number.isFinite(fps) || !Number.isInteger(fps) || fps < 5 || fps > 30) {
+          return t('save.badFps')
+        }
+        saveConfig({ videoFps: fps })
+        return
+      }
+      case 'micEnabled':
+        saveConfig({ micEnabled: value === true || value === 'true' })
+        return
+      case 'micDevice':
+        saveConfig({ micDevice: String(value ?? '').trim().slice(0, 200) })
+        return
+      case 'systemAudio':
+        saveConfig({ systemAudio: value === true || value === 'true' })
+        return
+      case 'readback':
+        saveConfig({ readback: value === true || value === 'true' })
+        return
+      case 'idleTimeoutSeconds': {
+        const seconds = Number(value)
+        if (!Number.isFinite(seconds) || !Number.isInteger(seconds) || seconds < 0 || seconds > 3600) {
+          return t('save.badIdleTimeout')
+        }
+        saveConfig({ idleTimeoutSeconds: seconds })
+        return
+      }
+      case 'confirmTimeoutSeconds': {
+        const seconds = Number(value)
+        if (!Number.isFinite(seconds) || !Number.isInteger(seconds) || seconds < 10 || seconds > 300) {
+          return t('save.badConfirmTimeout')
+        }
+        saveConfig({ confirmTimeoutSeconds: seconds })
+        return
+      }
+      case 'frameFreshnessMs': {
+        const ms = Number(value)
+        if (!Number.isFinite(ms) || !Number.isInteger(ms) || ms < 200 || ms > 10_000) {
+          return t('save.badFrameFreshness')
+        }
+        saveConfig({ frameFreshnessMs: ms })
+        return
+      }
+      case 'wakeWordEnabled':
+        saveConfig({ wakeWordEnabled: value === true || value === 'true' })
+        return
+      case 'wakeWordPhrase': {
+        const phrase = String(value ?? '').trim().slice(0, 80)
+        if (phrase === '') return t('save.wakePhraseEmpty')
+        if (normalizeWakeText(phrase) === '') return t('save.wakePhraseInvalid')
+        saveConfig({ wakeWordPhrase: phrase })
+        return
+      }
+      case 'wakeWordAsr': {
+        const choice = String(value ?? '').trim().toLowerCase()
+        if (choice !== 'auto' && choice !== 'local' && choice !== 'qwen') {
+          return t('save.badWakeWordAsr')
+        }
+        saveConfig({ wakeWordAsr: choice })
+        return
+      }
       case 'provider':
         saveConfig({ provider: String(value ?? '').trim().slice(0, 200) })
         return

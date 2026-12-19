@@ -50,10 +50,11 @@ describe('readVoiceConfig：段在不在、缺项怎么补', () => {
 })
 
 describe('字段归一：错值不该让功能不可用', () => {
-  test('通道只认 deepseek / openai / volcengine，其余（含旧配置没有这个字段）回 deepseek', () => {
+  test('通道只认 deepseek / openai / volcengine / local，其余（含旧配置没有这个字段）回 deepseek', () => {
     expect(normalizeChannel('openai')).toBe('openai')
     expect(normalizeChannel('deepseek')).toBe('deepseek')
     expect(normalizeChannel('volcengine')).toBe('volcengine')
+    expect(normalizeChannel('local')).toBe('local')
     expect(normalizeChannel(undefined)).toBe('deepseek')
     expect(normalizeChannel('siliconflow')).toBe('deepseek')
   })
@@ -98,6 +99,12 @@ describe('voiceReady：此刻能不能发请求', () => {
     expect(voiceReady(written, () => false)).toBe(true)
     const empty = readVoiceConfig({ channel: 'openai' }, false)
     expect(voiceReady(empty, () => true)).toBe(false)
+  })
+
+  test('local 通道不需要凭据（模型是否就绪由 voice 插件查 localAsr 服务）', () => {
+    const local = readVoiceConfig({ channel: 'local' }, false)
+    expect(voiceReady(local, () => false)).toBe(true)
+    expect(voiceReady(local, () => true)).toBe(true)
   })
 })
 

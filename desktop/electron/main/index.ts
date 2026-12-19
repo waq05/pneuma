@@ -38,6 +38,7 @@ import {
 } from './dock.js'
 import { dscHome, readState, resolveHeadlessEntry, settingsPath, writeState } from './dsc-core.js'
 import {
+  bannerLiveOverlay,
   clearLiveOverlay,
   disposeLiveOverlay,
   drawLiveOverlay,
@@ -45,6 +46,7 @@ import {
   liveDisplayInfo,
   showLiveOverlay,
 } from './live-overlay.js'
+import { disposeLiveCapsule, hideLiveCapsule, showLiveCapsule, updateLiveCapsule } from './live-capsule.js'
 import { readSessionUsage } from './session-usage.js'
 import { applyNow, checkNow, downloadNow, ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
 
@@ -53,6 +55,8 @@ let protocol: HostProtocol | null = null
 let quitting = false
 /** 计划内重启（插件变更）时抑制 host-exit 事件，避免 renderer 误报崩溃。 */
 let suppressHostExit = false
+/** 多屏采集轮转下标：每次 liveDisplayInfo 归零，连续 getDisplayMedia 依次取主屏→其它屏。 */
+let liveCaptureCycle = 0
 
 /** 当前宿主工作目录（会话 cwd；desktop.json 记忆）。 */
 let hostCwd = ''
@@ -1444,7 +1448,7 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   /** 就地更新（下载 + 安装一步到位）：老调用方语义。 */
   installUpdate: () => installNow(),
   /**
-   * 实时看屏的透明叠加层：show / hide / clear / draw 四档。窗口的建立、点击穿透、
+   * 实时看屏的透明叠加层：show / hide / clear / draw / banner 五档。窗口的建立、点击穿透、
    * 排除采集与紧急停止快捷键都在 live-overlay.ts；这里只按实参分派。
    */
   liveOverlay: ([action, payload]) => {
@@ -1452,6 +1456,7 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
     if (verb === 'show') return showLiveOverlay(mainWindow)
     if (verb === 'hide') return hideLiveOverlay()
     if (verb === 'clear') return clearLiveOverlay()
+    if (verb === 'banner') return bannerLiveOverlay(payload)
     if (verb === 'draw') {
       const record =
         payload !== null && typeof payload === 'object' && !Array.isArray(payload)
@@ -1461,8 +1466,19 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
     }
     throw new Error(`叠加层不认识的操作：${verb}`)
   },
-  /** 显示器信息：主屏/全部屏的 DIP bounds、缩放系数与叠加层状态。 */
-  liveDisplayInfo: () => liveDisplayInfo(),
+  /** 显示器信息：主屏/全部屏的 DIP bounds、缩放系数与叠加层状态；同时重置多屏采集轮转。 */
+  liveDisplayInfo: () => {
+    liveCaptureCycle = 0
+    return liveDisplayInfo()
+  },
+  /** 实时看屏胶囊：show / hide / update 三档（窗口由 live-capsule.ts 建，排除采集）。 */
+  liveCapsule: ([action, payload]) => {
+    const verb = String(action)
+    if (verb === 'show') return showLiveCapsule(mainWindow)
+    if (verb === 'hide') return hideLiveCapsule()
+    if (verb === 'update') return updateLiveCapsule(payload)
+    throw new Error(`胶囊不认识的操作：${verb}`)
+  },
 }
 
 /**
@@ -1591,12 +1607,29 @@ function createWindow(): void {
       return
     }
     const primary = screen.getPrimaryDisplay()
+    const ordered = [
+      primary,
+      ...screen
+        .getAllDisplays()
+        .filter((display) => display.id !== primary.id)
+        .sort((a, b) => a.id - b.id),
+    ]
+    const target = ordered[liveCaptureCycle % Math.max(1, ordered.length)] ?? primary
+    liveCaptureCycle += 1
     void desktopCapturer
       .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
       .then((sources) => {
-        const source = sources.find((item) => item.display_id === String(primary.id)) ?? sources[0]
+        const source =
+          sources.find((item) => item.display_id === String(target.id)) ??
+          sources.find((item) => item.display_id === String(primary.id)) ??
+          sources[0]
         if (source === undefined) {
           callback(null)
+          return
+        }
+        // 系统音频 loopback（仅 Windows）：请求了音频且平台支持时一起返回
+        if (request.audioRequested && process.platform === 'win32') {
+          callback({ video: source, audio: 'loopback' })
           return
         }
         callback({ video: source })
@@ -1782,12 +1815,19 @@ function createWindow(): void {
     }
   })
 
+  // 渲染进程崩溃时不能把透明叠加层 / 胶囊 / 全局快捷键留在桌面上：一起收干净。
+  mainWindow.webContents.on('render-process-gone', () => {
+    disposeLiveOverlay()
+    disposeLiveCapsule()
+  })
+
   mainWindow.on('closed', () => {
     // 窗口没了，内嵌浏览器的原生视图跟着收掉：它们挂在窗口的 contentView 上，
     // 不显式销毁会一直吊到进程退出（每台都带一个渲染进程）。
     disposeDockBrowsers()
-    // 实时看屏的叠加层与全局快捷键同理：主窗口没了就一起收掉。
+    // 实时看屏的叠加层、胶囊与全局快捷键同理：主窗口没了就一起收掉。
     disposeLiveOverlay()
+    disposeLiveCapsule()
     mainWindow = null
   })
 }
@@ -1900,5 +1940,11 @@ if (!gotLock) {
 
   app.on('window-all-closed', () => {
     quitApp()
+  })
+
+  // 退出兜底：即使主窗口没有走 closed / 渲染进程先没了，也要销毁叠加层、胶囊并注销急停快捷键。
+  app.on('will-quit', () => {
+    disposeLiveOverlay()
+    disposeLiveCapsule()
   })
 }

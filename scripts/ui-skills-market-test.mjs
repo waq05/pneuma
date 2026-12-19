@@ -691,6 +691,9 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // RealtimeModelProvider 接口），在 `contract/runtime.ts` 加可选 `liveComputer` 面与五个
   // 宿主方法签名，`contract.ts` 转出一行。全是加法：老宿主/旧插件缺这格时界面按「未启动」画。
   'src/contract/live.ts',
+  // 本地离线语音识别（2026-12-19）：新建 `contract/local-asr.ts`（模型准备状态 / 三个宿主方法 /
+  // 服务转写入参），并在 `contract.ts` 转出一行。全是加法：老宿主/缺插件时界面按未准备画。
+  'src/contract/local-asr.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)

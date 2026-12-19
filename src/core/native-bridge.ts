@@ -214,12 +214,18 @@ export const NATIVE_OPS = [
    */
   'installUpdate',
   /**
-   * 实时看屏的透明叠加层：`[action, payload?]`。`action` 钉死在四个枚举上
-   * （show / hide / clear / draw），payload 是绘制指令或显示参数（json，≤ 512KB）。
+   * 实时看屏的透明叠加层：`[action, payload?]`。`action` 钉死在五个枚举上
+   * （show / hide / clear / draw / banner），payload 是绘制指令 / 横幅参数（json，≤ 512KB）。
    * 叠加层窗口由桌面主进程建（跨虚拟桌面、点击穿透、用 koffi 设 WDA_EXCLUDEFROMCAPTURE
    * 不让自己被采集到）；这里只允许主窗口的文档发绘制指令，递不进任意窗口操作。
    */
   'liveOverlay',
+  /**
+   * 实时看屏的胶囊窗口：`[action, payload?]`。`action` 钉死在 show / hide / update 三档；
+   * `update` 的 payload 是胶囊状态 JSON（≤64KB，界面已翻译好文案）。窗口由桌面主进程建
+   * （主屏顶部置顶、可拖动、可聚焦、排除采集），一切都只作用于主进程自建的胶囊窗口。
+   */
+  'liveCapsule',
   /**
    * 显示器信息（无实参）：主屏/全部屏的 DIP bounds、scaleFactor、虚拟桌面并集与
    * 当前叠加层窗口的局部原点。界面拿它把采集帧的归一化坐标换算成叠加层 canvas 坐标。
@@ -265,6 +271,12 @@ export const NATIVE_EVENTS = [
    * 信号时推给主窗口，界面据此停止采集、调 `liveStop` 并收起叠加层。
    */
   'live-stop-requested',
+  /**
+   * 实时看屏胶囊里的用户动作：`{ action, text?, ... }`。动作白名单由桌面主进程校验
+   * （submit / observe / stop / confirm / reject / mic-toggle / overlay-toggle / expand /
+   * collapse / settings / clear / context），再转发给主窗口的界面控制器。
+   */
+  'live-capsule-action',
   /**
    * 宿主请壳开一张浏览器页签并聚焦：`{ id, url }`。
    *
@@ -490,10 +502,15 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   applyUpdate: [],
   /** 就地更新（下载 + 安装 + 退出）：无实参。 */
   installUpdate: [],
-  /** 实时看屏叠加层：`[action, payload?]`；action 是四个枚举之一。 */
+  /** 实时看屏叠加层：`[action, payload?]`；action 是五个枚举之一（含 banner）。 */
   liveOverlay: [
-    { shape: { kind: 'enum', values: ['show', 'hide', 'clear', 'draw'] } },
+    { shape: { kind: 'enum', values: ['show', 'hide', 'clear', 'draw', 'banner'] } },
     { shape: { kind: 'json', maxBytes: 512 * 1024 }, optional: true },
+  ],
+  /** 实时看屏胶囊：`[action, payload?]`；action 是三个枚举之一（show / hide / update）。 */
+  liveCapsule: [
+    { shape: { kind: 'enum', values: ['show', 'hide', 'update'] } },
+    { shape: { kind: 'json', maxBytes: 64 * 1024 }, optional: true },
   ],
   /** 显示器信息（无实参）：主屏/全部屏的 DIP bounds 与缩放系数。 */
   liveDisplayInfo: [],

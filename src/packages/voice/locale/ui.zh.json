@@ -1,11 +1,11 @@
 {
   "section.title": "语音输入",
-  "section.subtitle": "选择识别通道后即可开始说话。DeepSeek 通道复用聊天配置中的密钥，无需单独配置。",
+  "section.subtitle": "选择识别通道后即可开始说话。DeepSeek 通道复用聊天配置中的密钥；本地离线识别需先下载模型，之后不联网也能听写。",
   "field.channel.label": "识别通道",
   "option.channel.deepseek": "DeepSeek 官方（推荐）",
   "option.channel.openai": "OpenAI 兼容端点",
   "option.channel.volcengine": "火山引擎实时识别（边说边出字）",
-  "field.channel.help": "DeepSeek 官方按录音时长计费，中文识别效果较好，无需选择模型；OpenAI 兼容适用于已切换至其他服务端点的情况；火山引擎实时识别会在说话过程中将文字写入输入框。",
+  "field.channel.help": "DeepSeek 官方按录音时长计费，中文识别效果较好，无需选择模型；OpenAI 兼容适用于已切换至其他服务端点的情况；火山引擎实时识别会在说话过程中将文字写入输入框；本地离线识别用 SenseVoiceSmall 在 CPU 上识别，不联网、不消耗云端额度，需先在「设置 → 本地语音识别」下载模型。",
   "field.appId.label": "火山 App ID",
   "field.appId.placeholder": "控制台中的 APP ID",
   "field.appId.help": "旧版控制台的 X-Api-App-Key；使用新版控制台且仅填写下方 API Key 时可留空。",
@@ -31,11 +31,16 @@
   "option.language.en": "英文",
   "field.maxSeconds.label": "单次录音上限（秒）",
   "field.maxSeconds.help": "达到上限后自动停止并继续转写，不报错。",
-  "save.badChannel": "识别通道仅支持 DeepSeek 官方、OpenAI 兼容端点或火山引擎实时识别。",
+  "save.badChannel": "识别通道仅支持 DeepSeek 官方、OpenAI 兼容端点、火山引擎实时识别或本地离线识别。",
   "save.tooLong": "内容过长（上限 {max} 个字符）。",
   "save.modelEmpty": "转写模型不能为空。",
   "save.modelTooLong": "模型名称过长（上限 {max} 个字符）。",
   "save.badLanguage": "识别语言仅支持跟随界面语言、中文或英文。",
   "save.badMaxSeconds": "秒数必须在 5 到 600 之间（DeepSeek 通道上限为 120 秒）。",
-  "save.unknownKey": "未知的设置项：{key}。"
+  "save.unknownKey": "未知的设置项：{key}。",
+  "option.channel.local": "本地离线识别（SenseVoice，需先下载模型）",
+  "field.localAsr.label": "本地离线识别状态",
+  "field.localAsr.ready": "模型已就绪，可以直接录音识别（不联网、不消耗云端额度）。",
+  "field.localAsr.missing": "模型未就绪（{problem}）：请先到「设置 → 本地语音识别」下载模型。",
+  "field.localAsr.noProblem": "还没有下载本地语音识别模型"
 }
