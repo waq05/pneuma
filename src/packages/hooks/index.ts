@@ -842,6 +842,7 @@ export const hooksPlugin: Plugin.Object = {
           help: t('field.externalConfigPath.help'),
           advanced: true,
           group: EXTERNAL_GROUP,
+          pick: 'file',
         },
         {
           type: 'number',

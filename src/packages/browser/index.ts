@@ -1270,6 +1270,7 @@ export const browserPlugin: Plugin.Object = {
           mono: true,
           group: 'startup',
           help: t('field.executablePath.help'),
+          pick: 'file',
         },
         { type: 'info', label: t('field.probe.label'), text: probe ?? t('field.probe.missing'), mono: true, copyable: true, group: 'startup' },
         {
@@ -1280,6 +1281,7 @@ export const browserPlugin: Plugin.Object = {
           mono: true,
           group: 'startup',
           help: t('field.profileDir.help'),
+          pick: 'directory',
         },
         {
           type: 'text',
@@ -1303,7 +1305,7 @@ export const browserPlugin: Plugin.Object = {
           help: t('field.dialogPolicy.help'),
         },
         { type: 'switch', key: 'enableEvaluate', label: t('field.enableEvaluate.label'), group: 'safety', help: t('field.enableEvaluate.help') },
-        { type: 'text', key: 'downloadDir', label: t('field.downloadDir.label'), placeholder: t('field.downloadDir.placeholder'), mono: true, group: 'startup', help: t('field.downloadDir.help') },
+        { type: 'text', key: 'downloadDir', label: t('field.downloadDir.label'), placeholder: t('field.downloadDir.placeholder'), mono: true, group: 'startup', help: t('field.downloadDir.help'), pick: 'directory' },
         { type: 'number', key: 'waitTimeoutMs', label: t('field.waitTimeoutMs.label'), min: 500, max: 60000, step: 500, group: 'runtime', help: t('field.waitTimeoutMs.help') },
         { type: 'number', key: 'consoleBuffer', label: t('field.consoleBuffer.label'), min: 0, max: 2000, step: 20, group: 'runtime' },
         { type: 'number', key: 'networkBuffer', label: t('field.networkBuffer.label'), min: 0, max: 2000, step: 10, group: 'runtime' },

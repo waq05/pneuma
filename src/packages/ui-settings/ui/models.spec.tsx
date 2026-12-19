@@ -323,3 +323,25 @@ test('拉取清单弹窗：每行带推断来源（data-discover-source 四档�
   expect(row.querySelector('.ctx')?.textContent).toBe('1M')
   expect(row.textContent).toContain('图')
 })
+
+// ── 选择配置：原生文件对话框选 YAML → 宿主切换活动配置并重读 ───────────────────────
+
+test('选择配置按钮：pickConfigFile → setConfigFile，成功后重读模型配置', async () => {
+  const native = fakeNative({
+    pickConfigFile: () => 'D:\\other\\config.yaml',
+    setConfigFile: () => ({ ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' }),
+  })
+  const { channel, calls } = fakeChannel(configOf(), {
+    setConfigFile: { ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' },
+  })
+  const page = mount(channel)
+  await waitRail(page)
+  const choose = page.container.querySelector('[data-models-choose-config="1"]') as HTMLButtonElement | null
+  expect(choose).not.toBeNull()
+  expect(choose?.textContent).toBe('选择配置')
+  fireEvent.click(choose as HTMLButtonElement)
+  await waitFor(() => expect(native.calls.map((call) => call.op)).toEqual(['pickConfigFile', 'setConfigFile']))
+  expect(native.calls[1]?.args).toEqual(['D:\\other\\config.yaml'])
+  await waitFor(() => expect(lastToast()).toContain('已切换配置文件'))
+  expect(calls.filter((call) => call.method === 'getModelConfig').length).toBeGreaterThanOrEqual(2)
+})

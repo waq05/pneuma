@@ -88,26 +88,35 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   for (const key of [
     'realtimeProvider',
     'realtimeModel',
+    'captureDisplay',
+    'videoFps',
+    'micEnabled',
+    'systemAudio',
+    'readback',
+    'idleTimeoutSeconds',
+    'confirmTimeoutSeconds',
+    'wakeWordEnabled',
+    'wakeWordPhrase',
+    'wakeWordAsr',
+    'model',
+  ]) {
+    assert.ok(fields.includes(key), `缺少设置字段 ${key}`)
+  }
+  for (const key of [
     'qwenWorkspaceId',
     'qwenWsTemplate',
     'realtimeVoice',
     'realtimeInstructions',
     'context',
-    'captureDisplay',
-    'videoFps',
-    'micEnabled',
     'micDevice',
-    'systemAudio',
-    'readback',
-    'idleTimeoutSeconds',
-    'confirmTimeoutSeconds',
     'frameFreshnessMs',
-    'wakeWordEnabled',
-    'wakeWordPhrase',
-    'wakeWordAsr',
+    'provider',
   ]) {
-    assert.ok(fields.includes(key), `缺少设置字段 ${key}`)
+    assert.ok(!fields.includes(key), `已移除的设置字段仍出现：${key}`)
   }
+  const actions = section.fields().filter((field) => field.type === 'button').map((field) => field.action)
+  assert.deepEqual(actions, ['check-live'])
+  assert.ok(!section.fields().some((field) => field.type === 'info' && field.text?.includes('koffi')))
   assert.ok(section.save('realtimeProvider', 'bogus'))
   assert.equal(patches.length, 0)
   assert.equal(section.save('realtimeProvider', 'qwen'), undefined)
@@ -162,11 +171,11 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   const values = section.values()
   assert.equal(values.realtimeProvider, 'auto')
   assert.equal(values.realtimeModel, DEFAULT_QWEN_MODEL)
-  assert.equal(values.context, '')
+  assert.equal(values.context, undefined)
   assert.equal(values.videoFps, 15)
   assert.equal(values.idleTimeoutSeconds, 120)
   assert.equal(values.confirmTimeoutSeconds, 60)
-  assert.equal(values.frameFreshnessMs, 1500)
+  assert.equal(values.frameFreshnessMs, undefined)
   assert.equal(values.wakeWordEnabled, false)
   assert.equal(values.wakeWordPhrase, 'hey skydive')
   assert.equal(values.wakeWordAsr, 'auto')

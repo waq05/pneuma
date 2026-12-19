@@ -40,11 +40,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
       writePluginConfig(CONFIG_KEY, patch)
     })
 
-  const koffiText = (state: ReturnType<LiveSectionDeps['status']>): string =>
-    state.koffi.available
-      ? t('koffi.ready')
-      : t('koffi.problem', { problem: state.koffi.problem ?? '未知原因' })
-
   const fields = (): SettingsField[] => {
     const state = deps.status()
     const config = deps.getConfig()
@@ -56,11 +51,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
           ? t('status.ready', { planner: state.planner, provider: state.provider, model: state.model })
           : t('status.problem', { problem: state.problem ?? '未知原因' }),
         alert: !state.configured,
-      },
-      {
-        type: 'info',
-        text: koffiText(state),
-        alert: !state.koffi.available,
       },
       {
         type: 'select',
@@ -79,42 +69,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         label: t('field.realtimeModel.label'),
         placeholder: 'qwen3.8-omni-flash-realtime',
         help: t('field.realtimeModel.help'),
-      },
-      {
-        type: 'text',
-        key: 'qwenWorkspaceId',
-        label: t('field.qwenWorkspaceId.label'),
-        placeholder: t('field.qwenWorkspaceId.placeholder'),
-        help: t('field.qwenWorkspaceId.help'),
-      },
-      {
-        type: 'text',
-        key: 'qwenWsTemplate',
-        label: t('field.qwenWsTemplate.label'),
-        placeholder: t('field.qwenWsTemplate.placeholder'),
-        help: t('field.qwenWsTemplate.help'),
-        advanced: true,
-      },
-      {
-        type: 'text',
-        key: 'realtimeVoice',
-        label: t('field.realtimeVoice.label'),
-        placeholder: 'Tina',
-        help: t('field.realtimeVoice.help'),
-      },
-      {
-        type: 'text',
-        key: 'realtimeInstructions',
-        label: t('field.realtimeInstructions.label'),
-        placeholder: t('field.realtimeInstructions.placeholder'),
-        help: t('field.realtimeInstructions.help'),
-      },
-      {
-        type: 'text',
-        key: 'context',
-        label: t('field.context.label'),
-        placeholder: t('field.context.placeholder'),
-        help: t('field.context.help'),
       },
       {
         type: 'select',
@@ -140,13 +94,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         key: 'micEnabled',
         label: t('field.micEnabled.label'),
         help: t('field.micEnabled.help'),
-      },
-      {
-        type: 'text',
-        key: 'micDevice',
-        label: t('field.micDevice.label'),
-        placeholder: t('field.micDevice.placeholder'),
-        help: t('field.micDevice.help'),
       },
       {
         type: 'switch',
@@ -179,15 +126,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         help: t('field.confirmTimeoutSeconds.help'),
       },
       {
-        type: 'number',
-        key: 'frameFreshnessMs',
-        label: t('field.frameFreshnessMs.label'),
-        min: 200,
-        max: 10000,
-        step: 100,
-        help: t('field.frameFreshnessMs.help'),
-      },
-      {
         type: 'switch',
         key: 'wakeWordEnabled',
         label: t('field.wakeWordEnabled.label'),
@@ -210,13 +148,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
           { value: 'qwen', label: t('option.wakeWordAsr.qwen') },
         ],
         help: t('field.wakeWordAsr.help'),
-      },
-      {
-        type: 'text',
-        key: 'provider',
-        label: t('field.provider.label'),
-        placeholder: t('field.provider.placeholder'),
-        help: t('field.provider.help'),
       },
       {
         type: 'text',
@@ -271,13 +202,6 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
       },
       {
         type: 'button',
-        action: 'stop-live',
-        label: t('field.stop.label'),
-        style: 'ghost',
-        help: t('field.stop.help'),
-      },
-      {
-        type: 'button',
         action: 'check-live',
         label: t('field.check.label'),
         style: 'ghost',
@@ -291,24 +215,16 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
     return {
       realtimeProvider: config.realtimeProvider,
       realtimeModel: config.realtimeModel,
-      qwenWorkspaceId: config.qwenWorkspaceId,
-      qwenWsTemplate: config.qwenWsTemplate,
-      realtimeVoice: config.realtimeVoice,
-      realtimeInstructions: config.realtimeInstructions,
-      context: config.context,
       captureDisplay: config.captureDisplay,
       videoFps: config.videoFps,
       micEnabled: config.micEnabled,
-      micDevice: config.micDevice,
       systemAudio: config.systemAudio,
       readback: config.readback,
       idleTimeoutSeconds: config.idleTimeoutSeconds,
       confirmTimeoutSeconds: config.confirmTimeoutSeconds,
-      frameFreshnessMs: config.frameFreshnessMs,
       wakeWordEnabled: config.wakeWordEnabled,
       wakeWordPhrase: config.wakeWordPhrase,
       wakeWordAsr: config.wakeWordAsr,
-      provider: config.provider,
       model: config.model,
       allowedApps: config.allowedApps,
       disabledActions: config.disabledActions,

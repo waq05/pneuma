@@ -103,6 +103,12 @@ export type SettingsField =
       mono?: boolean
       advanced?: boolean
       group?: string
+      /**
+       * 路径选择方式：'file' = 选择文件，'directory' = 选择目录。
+       * 声明后设置界面在输入框旁画「选择文件 / 选择目录」按钮，打开系统对话框选中后提交；
+       * 输入框本身仍保留，可手动修改路径。
+       */
+      pick?: 'file' | 'directory'
     }
   | {
       type: 'number'

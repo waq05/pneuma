@@ -162,6 +162,7 @@ export const opsPlugin: Plugin.Object = {
           placeholder: t('field.workerPath.placeholder'),
           mono: true,
           help: t('field.workerPath.help'),
+          pick: 'file',
         },
         {
           type: 'number',

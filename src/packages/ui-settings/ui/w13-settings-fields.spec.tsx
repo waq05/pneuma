@@ -1009,3 +1009,54 @@ describe('命令面板：每个分区登记一条跳转动作', () => {
   })
 })
 
+describe('路径字段：选择文件 / 选择目录走原生资源管理器对话框', () => {
+  test('选择文件：pickFile 返回路径后提交并清掉草稿；取消不提交', async () => {
+    const native = fakeNative({ pickFile: () => 'D:\\tools\\ffmpeg.exe' })
+    const { store, routes } = storeRoutes({ ffmpegPath: '' })
+    const { container, calls } = await openFields(
+      [{ type: 'text', key: 'ffmpegPath', label: 'ffmpeg 路径', pick: 'file', mono: true }],
+      routes,
+    )
+    const choose = buttonOf(container, '选择文件')
+    expect(choose).not.toBeUndefined()
+    await act(async () => {
+      fireEvent.click(choose as HTMLButtonElement)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(native.calls).toEqual([{ op: 'pickFile', args: [] }])
+    expect(callsOf(calls, 'setSettingValue')).toEqual([['general', 'ffmpegPath', 'D:\\tools\\ffmpeg.exe']])
+    expect(store.ffmpegPath).toBe('D:\\tools\\ffmpeg.exe')
+    await flush()
+    expect((container.querySelector('input[aria-label="ffmpeg 路径"]') as HTMLInputElement).value).toBe('D:\\tools\\ffmpeg.exe')
+
+    cleanup()
+    const cancelled = fakeNative({ pickDirectory: () => '' })
+    const second = await openFields(
+      [{ type: 'text', key: 'profileDir', label: 'profile 目录', pick: 'directory' }],
+      storeRoutes({ profileDir: '' }).routes,
+    )
+    await act(async () => {
+      fireEvent.click(buttonOf(second.container, '选择目录') as HTMLButtonElement)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(cancelled.calls).toEqual([{ op: 'pickDirectory', args: [] }])
+    expect(callsOf(second.calls, 'setSettingValue')).toEqual([])
+  })
+
+  test('无原生桥：点选择按钮提示仅桌面版支持，不调用通道', async () => {
+    delete (globalThis as { dscNative?: unknown }).dscNative
+    const { container, calls } = await openFields([
+      { type: 'text', key: 'profileDir', label: 'profile 目录', pick: 'directory' },
+    ])
+    await act(async () => {
+      fireEvent.click(buttonOf(container, '选择目录') as HTMLButtonElement)
+      await Promise.resolve()
+    })
+    expect(noteText(container)).toBe('仅桌面版支持选择文件或目录。')
+    expect(callsOf(calls, 'setSettingValue')).toEqual([])
+  })
+})
+

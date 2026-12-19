@@ -991,6 +991,18 @@ async function pickDirectory(): Promise<string> {
   return resolve(outcome.filePaths[0] ?? '')
 }
 
+/** 弹系统文件选择框、只返回路径（取消给空串）：设置里的路径字段用它挑文件。 */
+async function pickFile(): Promise<string> {
+  if (mainWindow === null) return ''
+  const outcome = await dialog.showOpenDialog(mainWindow, {
+    title: '选择文件',
+    properties: ['openFile'],
+    defaultPath: app.getPath('home'),
+  })
+  if (outcome.canceled || outcome.filePaths.length === 0) return ''
+  return resolve(outcome.filePaths[0] ?? '')
+}
+
 /**
  * 弹系统文件选择框挑一份配置文件（模型端点那一份 YAML）。取消给空串。
  *
@@ -1312,6 +1324,7 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   },
   chooseDirectory: () => chooseDirectory(),
   pickDirectory: () => pickDirectory(),
+  pickFile: () => pickFile(),
   rememberCwd: ([path]) => {
     rememberCwdEntry(String(path))
   },

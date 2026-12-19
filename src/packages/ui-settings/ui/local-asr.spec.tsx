@@ -102,6 +102,7 @@ async function flush(): Promise<void> {
 
 afterEach(() => {
   cleanup()
+  delete (globalThis as { dscNative?: unknown }).dscNative
 })
 
 describe('LocalAsrPanel', () => {
@@ -240,5 +241,46 @@ describe('LocalAsrPanel', () => {
     await flush()
     expect(harness.saves).toContainEqual(['local-asr', 'modelDirectory', ''])
     expect(modelInput.value).toBe('/tmp/models/sensevoice-onnx')
+  })
+
+  test('路径选择按钮打开资源管理器：选中的目录 / 文件直接保存', async () => {
+    const calls: Array<{ op: string; args: unknown[] }> = []
+    ;(globalThis as { dscNative?: unknown }).dscNative = {
+      version: 1,
+      call: (op: string, args: unknown[] = []) => {
+        calls.push({ op, args })
+        if (op === 'pickDirectory') return Promise.resolve('D:\\models\\sensevoice')
+        if (op === 'pickFile') return Promise.resolve('E:\\models\\silero_vad.onnx')
+        return Promise.resolve('')
+      },
+      on: () => () => undefined,
+    }
+    const harness = makeChannel(makeStatus())
+    const { container } = render(
+      <RuntimeProvider channel={harness.channel}>
+        <LocalAsrPanel />
+      </RuntimeProvider>,
+    )
+    await flush()
+    const dirButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === t('settings.ui.chooseDirectory'),
+    )
+    const fileButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === t('settings.ui.chooseFile'),
+    )
+    expect(dirButton).toBeDefined()
+    expect(fileButton).toBeDefined()
+    await act(async () => {
+      dirButton!.click()
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(calls[0]).toEqual({ op: 'pickDirectory', args: [] })
+    expect(harness.saves).toContainEqual(['local-asr', 'modelDirectory', 'D:\\models\\sensevoice'])
+    await act(async () => {
+      fileButton!.click()
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(calls[1]).toEqual({ op: 'pickFile', args: [] })
+    expect(harness.saves).toContainEqual(['local-asr', 'vadModelPath', 'E:\\models\\silero_vad.onnx'])
   })
 })
