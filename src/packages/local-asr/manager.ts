@@ -113,8 +113,8 @@ async function readBoundedBody(response: Response, limit: number): Promise<strin
 
 export class LocalAsrManager {
   private readonly logger: LocalAsrLogger
-  private readonly config: LocalAsrConfig
-  private readonly paths: LocalAsrRuntimePaths
+  private config: LocalAsrConfig
+  private paths: LocalAsrRuntimePaths
   private readonly workerScript: string
   private readonly onChange?: () => void
   private runtime: LocalAsrRuntimePaths | null = null
@@ -290,6 +290,39 @@ export class LocalAsrManager {
     return this.status()
   }
 
+  /**
+   * 更换模型 / VAD 路径或下载源后生效：准备中拒绝修改；否则停掉旧 worker、清掉旧缓存、
+   * 按新配置重新检查磁盘（不自动下载）。由设置分区保存路径后调用。
+   */
+  async reconfigure(config: LocalAsrConfig, paths: LocalAsrRuntimePaths): Promise<void> {
+    if (this.disposed) throw new Error('本地语音识别插件已停用')
+    if (this.status().preparing) {
+      throw new Error('模型正在准备中，请先取消下载或等待完成后再修改路径')
+    }
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = undefined
+    }
+    const task = this.task
+    if (task !== null) {
+      this.task = null
+      if (!task.completed) task.abort.abort(new Error('模型路径已更新'))
+      await task.settled.catch(() => undefined)
+    }
+    await this.tail.catch(() => undefined)
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = undefined
+    }
+    await this.stopWorker(false)
+    if (this.disposed) return
+    this.config = config
+    this.paths = paths
+    this.runtime = null
+    this.state = { phase: 'unprepared' }
+    this.inspect()
+  }
+
   private createTask(kind: PrepareTask['kind']): PrepareTask {
     return {
       kind,
@@ -349,7 +382,7 @@ export class LocalAsrManager {
   transcribe(input: LocalAsrTranscribeRequest, signal?: AbortSignal): Promise<LocalAsrTranscript> {
     if (this.runtime === null || this.disposed) {
       return Promise.reject(
-        new LocalAsrError('unavailable', '本地离线语音识别模型还没准备好：请先到 设置 → 本地语音识别 下载模型'),
+        new LocalAsrError('unavailable', '本地离线语音识别模型还没准备好：请先到 设置 → 语音输入 → 本地语音识别 下载模型'),
       )
     }
     const language: LocalAsrLanguage = input.language ?? 'auto'

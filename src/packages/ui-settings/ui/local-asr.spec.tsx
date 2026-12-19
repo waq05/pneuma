@@ -1,10 +1,10 @@
 /**
- * 设置 → 本地语音识别面板：状态渲染、下载 / 取消按钮、进度显示。
+ * 设置 → 语音输入 → 本地语音识别面板：状态渲染、下载 / 取消按钮、进度显示。
  *
  * @module dsc-ui-settings/ui/local-asr.spec
  */
 import { afterEach, describe, expect, test } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import { createT, type LocalAsrStatusView } from '@dsc/ui'
 import { LocalAsrPanel } from './local-asr'
@@ -30,10 +30,12 @@ function makeStatus(patch: Partial<LocalAsrStatusView> = {}): LocalAsrStatusView
 function makeChannel(initial: LocalAsrStatusView): {
   channel: HostChannel
   calls: string[]
+  saves: Array<[string, string, unknown]>
   setStatus(next: LocalAsrStatusView): void
 } {
   let current = initial
   const calls: string[] = []
+  const saves: Array<[string, string, unknown]> = []
   const channel: HostChannel = {
     getSnapshot: () => null,
     getHello: () => null,
@@ -45,7 +47,7 @@ function makeChannel(initial: LocalAsrStatusView): {
     onLive: () => () => undefined,
     onVoice: () => () => undefined,
     subscribe: () => () => undefined,
-    invoke: (<T,>(method: string, _args?: unknown[]): Promise<T> => {
+    invoke: (<T,>(method: string, args?: unknown[]): Promise<T> => {
       calls.push(method)
       if (method === 'localAsrStatus') return Promise.resolve(current as unknown as T)
       if (method === 'localAsrPrepare') {
@@ -64,6 +66,19 @@ function makeChannel(initial: LocalAsrStatusView): {
         current = makeStatus({ phase: 'cancelled' })
         return Promise.resolve(current as unknown as T)
       }
+      if (method === 'setSettingValue') {
+        const sectionId = String(args?.[0] ?? '')
+        const key = String(args?.[1] ?? '')
+        const value = args?.[2]
+        saves.push([sectionId, key, value])
+        const textValue = typeof value === 'string' && value.trim() !== '' ? value.trim() : ''
+        if (key === 'modelDirectory') {
+          current = { ...current, modelDir: textValue === '' ? '/tmp/models/sensevoice-onnx' : textValue }
+        } else if (key === 'vadModelPath') {
+          current = { ...current, vadPath: textValue === '' ? '/tmp/models/silero/silero_vad.onnx' : textValue }
+        }
+        return Promise.resolve({ ok: true } as T)
+      }
       return Promise.resolve({ ok: true } as T)
     }) as HostChannel['invoke'],
     reconnect: () => undefined,
@@ -72,6 +87,7 @@ function makeChannel(initial: LocalAsrStatusView): {
   return {
     channel,
     calls,
+    saves,
     setStatus: (next) => {
       current = next
     },
@@ -99,7 +115,18 @@ describe('LocalAsrPanel', () => {
     await flush()
     expect(container.textContent).toContain(t('localAsr.download'))
     expect(container.textContent).toContain(t('localAsr.state.unprepared'))
-    expect(container.textContent).toContain('/tmp/models/sensevoice-onnx')
+    const modelInput = container.querySelector(
+      `input[aria-label="${t('localAsr.modelDir.label')}"]`,
+    ) as HTMLInputElement
+    expect(modelInput.value).toBe('/tmp/models/sensevoice-onnx')
+    expect(container.textContent).not.toContain('本地模型是什么')
+    expect(container.textContent).not.toContain('下载源')
+    // 下载 / 刷新两个按钮在同一个横向容器里并排（不是一上一下）
+    const actions = container.querySelector('.local-asr-actions') as HTMLElement
+    expect(actions.style.flexDirection).toBe('row')
+    expect([
+      ...actions.querySelectorAll('button'),
+    ].map((button) => button.textContent)).toEqual([t('localAsr.download'), t('localAsr.refresh')])
 
     const download = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent === t('localAsr.download'),
@@ -178,5 +205,40 @@ describe('LocalAsrPanel', () => {
     expect(container.textContent).toContain(t('localAsr.state.downloading', { resource: 'model.int8.onnx' }))
     expect(container.textContent).toContain('512.0 MB')
     expect(container.textContent).toContain('1024.0 MB')
+  })
+
+  test('模型缓存目录与 VAD 文件可编辑：失焦保存，清空恢复默认路径', async () => {
+    const harness = makeChannel(makeStatus())
+    const { container } = render(
+      <RuntimeProvider channel={harness.channel}>
+        <LocalAsrPanel />
+      </RuntimeProvider>,
+    )
+    await flush()
+    const modelInput = container.querySelector(
+      `input[aria-label="${t('localAsr.modelDir.label')}"]`,
+    ) as HTMLInputElement
+    const vadInput = container.querySelector(
+      `input[aria-label="${t('localAsr.vadPath.label')}"]`,
+    ) as HTMLInputElement
+
+    fireEvent.change(modelInput, { target: { value: 'D:\\models\\sensevoice' } })
+    fireEvent.blur(modelInput)
+    await flush()
+    expect(harness.saves).toContainEqual(['local-asr', 'modelDirectory', 'D:\\models\\sensevoice'])
+    expect(modelInput.value).toBe('D:\\models\\sensevoice')
+    expect(container.textContent).toContain(t('localAsr.pathSaved'))
+
+    fireEvent.change(vadInput, { target: { value: 'E:\\models\\silero_vad.onnx' } })
+    fireEvent.blur(vadInput)
+    await flush()
+    expect(harness.saves).toContainEqual(['local-asr', 'vadModelPath', 'E:\\models\\silero_vad.onnx'])
+    expect(vadInput.value).toBe('E:\\models\\silero_vad.onnx')
+
+    fireEvent.change(modelInput, { target: { value: '' } })
+    fireEvent.blur(modelInput)
+    await flush()
+    expect(harness.saves).toContainEqual(['local-asr', 'modelDirectory', ''])
+    expect(modelInput.value).toBe('/tmp/models/sensevoice-onnx')
   })
 })

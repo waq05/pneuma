@@ -49,8 +49,13 @@ const VOICE_FIELDS: SettingsField[] = [
   { type: 'number', key: 'maxSeconds', label: '单次录音上限（秒）', min: 5, max: 600 },
 ]
 
-function sectionOf(id: string, title: string, fields: SettingsField[]): SettingsSectionView {
-  return { id, title, order: 15, builtin: true, custom: false, fields }
+function sectionOf(
+  id: string,
+  title: string,
+  fields: SettingsField[],
+  patch: Partial<SettingsSectionView> = {},
+): SettingsSectionView {
+  return { id, title, order: 15, builtin: true, custom: false, fields, ...patch }
 }
 
 function makeChannel(sections: SettingsSectionView[], values: Record<string, unknown>): HostChannel {
@@ -66,6 +71,18 @@ function makeChannel(sections: SettingsSectionView[], values: Record<string, unk
     invoke: (<T,>(method: string): Promise<T> => {
       if (method === 'getSettingsSections') return Promise.resolve(sections as unknown as T)
       if (method === 'getSectionValues') return Promise.resolve(values as unknown as T)
+      if (method === 'localAsrStatus') {
+        return Promise.resolve({
+          pluginRunning: true,
+          phase: 'unprepared',
+          ready: false,
+          preparing: false,
+          modelDir: 'C:\\Users\\demo\\.dsc\\models\\sensevoice-onnx',
+          vadPath: 'C:\\Users\\demo\\.dsc\\models\\silero\\silero_vad.onnx',
+          languages: ['auto', 'zh', 'en'],
+          downloadSources: ['https://hf-mirror.com', 'https://huggingface.co'],
+        } as unknown as T)
+      }
       if (method === 'getUiPrefs') return Promise.resolve({ themeMode: 'claude', fontSize: 1, density: 'standard' } as unknown as T)
       return Promise.resolve({ ok: true } as T)
     }) as HostChannel['invoke'],
@@ -145,5 +162,29 @@ describe('设置面板里的语音输入分区', () => {
       ),
     )
     expect(container.textContent).not.toContain(t('voice.test'))
+  })
+
+  test('本地语音识别并进语音输入页：不单占导航，模型面板出现在语音页末尾', async () => {
+    installMedia()
+    const { container } = await openPanel(
+      makeChannel(
+        [
+          sectionOf('voice', '语音输入', VOICE_FIELDS),
+          sectionOf('local-asr', '本地语音识别', [], { order: 16, custom: true, parent: 'voice' }),
+        ],
+        { device: '', model: 'whisper-1', language: 'auto', maxSeconds: 120 },
+      ),
+    )
+    await act(async () => {
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    const names = [...container.querySelectorAll('.settings-nav-item .label')].map((node) => node.textContent ?? '')
+    expect(names).toContain('语音输入')
+    expect(names).not.toContain('本地语音识别')
+    const embedded = container.querySelector('.settings-embedded[data-section="local-asr"]')
+    expect(embedded).not.toBeNull()
+    expect(embedded?.querySelector('.settings-group-title')?.textContent).toBe('本地语音识别')
+    expect(embedded?.textContent).toContain(t('localAsr.state.unprepared'))
+    expect(embedded?.textContent).toContain(t('localAsr.download'))
   })
 })

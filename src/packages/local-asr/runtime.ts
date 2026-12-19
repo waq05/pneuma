@@ -16,6 +16,7 @@ import { pipeline } from 'node:stream/promises'
 import type { LocalAsrStep } from '@pneuma/runtime/contract.js'
 import {
   MANAGED_ASSETS,
+  SENSEVOICE_ASSETS,
   SENSEVOICE_MODEL,
   SENSEVOICE_TOKENS,
   SILERO_VAD,
@@ -213,6 +214,30 @@ export async function downloadAsset(
   }
 }
 
+/** 从多个源依次下载一个资源到目标路径（失败按可重试分类切换下一个源）。 */
+async function downloadFromOrigins(
+  asset: LocalAsrAsset,
+  destination: string,
+  config: LocalAsrConfig,
+  origins: readonly string[],
+  signal: AbortSignal,
+  report: (state: PrepareProgress) => void,
+): Promise<void> {
+  await mkdir(dirname(destination), { recursive: true })
+  const urls = await orderModelSources(asset.url, origins, config.probeTimeoutMs, signal)
+  for (const [index, url] of urls.entries()) {
+    try {
+      await downloadAsset({ ...asset, url }, destination, signal, report)
+      return
+    } catch (error) {
+      const failure = error instanceof LocalAsrDownloadError ? error.download.reason : null
+      const retryable =
+        failure !== null && failure !== 'storage' && failure !== 'unknown' && failure !== 'integrity'
+      if (signal.aborted || !retryable || index === urls.length - 1) throw error
+    }
+  }
+}
+
 /** 下载一个受管资源：按探测顺序逐个源尝试，网络类失败换下一个源。 */
 async function downloadManaged(
   asset: LocalAsrAsset,
@@ -225,19 +250,7 @@ async function downloadManaged(
   const target = assetTarget(asset, config, paths)
   if (!target.managed) return
   if (await matchesAsset(target.path, asset, signal)) return
-  await mkdir(target.directory, { recursive: true })
-  const urls = await orderModelSources(asset.url, origins, config.probeTimeoutMs, signal)
-  for (const [index, url] of urls.entries()) {
-    try {
-      await downloadAsset({ ...asset, url }, target.path, signal, report)
-      return
-    } catch (error) {
-      const failure = error instanceof LocalAsrDownloadError ? error.download.reason : null
-      const retryable =
-        failure !== null && failure !== 'storage' && failure !== 'unknown' && failure !== 'integrity'
-      if (signal.aborted || !retryable || index === urls.length - 1) throw error
-    }
-  }
+  await downloadFromOrigins(asset, target.path, config, origins, signal, report)
 }
 
 /**
@@ -253,16 +266,18 @@ export async function prepareRuntime(
   origins: readonly string[] = config.downloadOrigins,
 ): Promise<LocalAsrRuntimePaths> {
   signal.throwIfAborted()
+  // 自定义路径：已有文件直接信任（保持离线部署跳过哈希校验的口径）；缺失的才下载到该位置。
   if (config.customModelDirectory) {
-    const missing: string[] = []
-    if (!(await fileExists(paths.model))) missing.push(SENSEVOICE_MODEL.name)
-    if (!(await fileExists(paths.tokens))) missing.push(SENSEVOICE_TOKENS.name)
-    if (missing.length > 0) {
-      throw new Error(`自定义模型目录缺少 ${missing.join('、')}：${paths.modelDirectory}`)
+    for (const asset of SENSEVOICE_ASSETS) {
+      const destination = join(paths.modelDirectory, asset.name)
+      if (await fileExists(destination)) continue
+      report({ phase: 'checking', step: asset.step })
+      await downloadFromOrigins(asset, destination, config, origins, signal, report)
     }
   }
   if (config.customVadModelPath && !(await fileExists(paths.vad))) {
-    throw new Error(`自定义 VAD 模型文件不存在：${paths.vad}`)
+    report({ phase: 'checking', step: SILERO_VAD.step })
+    await downloadFromOrigins(SILERO_VAD, paths.vad, config, origins, signal, report)
   }
   for (const asset of MANAGED_ASSETS) {
     const target = assetTarget(asset, config, paths)

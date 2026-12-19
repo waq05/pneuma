@@ -96,7 +96,7 @@
   "option.wakeWordAsr.auto": "Auto (local offline model when ready, otherwise Qwen)",
   "option.wakeWordAsr.local": "Local offline only (SenseVoice, works without network)",
   "option.wakeWordAsr.qwen": "Qwen realtime transcription only (uses DashScope quota)",
-  "field.wakeWordAsr.help": "Local offline requires downloading the model in Settings → Local speech recognition first; auto falls back to Qwen realtime when the local model is not ready, which needs Bailian credentials and a realtime model.",
+  "field.wakeWordAsr.help": "Local offline requires downloading the model in Settings → Voice input → Local speech recognition first; auto falls back to Qwen realtime when the local model is not ready, which needs Bailian credentials and a realtime model.",
   "save.badWakeWordAsr": "Wake word recognition engine must be auto, local or qwen.",
   "field.wakeWordPhrase.placeholder": "e.g. hey skydive / xiao ping xiao ping",
   "save.wakePhraseInvalid": "Wake word must contain at least one letter, number or CJK character (punctuation and spaces do not count)."

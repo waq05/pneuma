@@ -96,7 +96,7 @@
   "option.wakeWordAsr.auto": "自动（本地离线模型就绪时用本地，否则用 Qwen）",
   "option.wakeWordAsr.local": "仅本地离线（SenseVoice，不联网）",
   "option.wakeWordAsr.qwen": "仅 Qwen 实时转写（消耗百炼额度）",
-  "field.wakeWordAsr.help": "本地离线需要先在「设置 → 本地语音识别」下载模型；自动模式在本地模型未就绪时回退到 Qwen 实时转写，需要百炼凭据与实时模型。",
+  "field.wakeWordAsr.help": "本地离线需要先在「设置 → 语音输入 → 本地语音识别」下载模型；自动模式在本地模型未就绪时回退到 Qwen 实时转写，需要百炼凭据与实时模型。",
   "save.badWakeWordAsr": "唤醒词识别引擎只能是 auto / local / qwen。",
   "field.wakeWordPhrase.placeholder": "例如 hey skydive / 小屏小屏 / 你好小助手",
   "save.wakePhraseInvalid": "唤醒词至少需要包含字母、数字或汉字（标点和空格不算）。"

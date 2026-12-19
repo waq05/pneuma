@@ -6791,6 +6791,14 @@ a.user-file-card:hover {
   max-width: 46%;
 }
 
+/* 本地语音识别的操作按钮（下载/取消 + 刷新状态）横着并排，不跟其他设置控件竖向堆叠。 */
+.local-asr-actions {
+  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .setting-select,
 .setting-input {
   min-width: 200px;

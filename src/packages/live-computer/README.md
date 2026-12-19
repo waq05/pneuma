@@ -27,5 +27,5 @@
 - 系统音频 loopback 仅 Windows；不可用时自动退回仅麦克风并在日志提示；本地 TTS 回读使用系统 `speechSynthesis`。
 - 原始帧附件读完即删；实时模式图片帧只经内存/base64 发送，不落盘。
 - 物理键鼠打断只在模型执行动作期间轮询 `GetAsyncKeyState`（约 60ms 间隔）：极短的一次轻点可能漏检；基线时已按住的键与模型注入的键/拖拽鼠标键被忽略。急停仍可走侧栏开关、胶囊停止按钮、胶囊内双击 Esc 或全局快捷键 `Ctrl+Shift+F12`。
-- 唤醒词是默认关闭的可选实现：界面只做本地能量 VAD 分段，识别引擎取决于 `wakeWordAsr`——`local` 需要先在设置 → 本地语音识别下载 local-asr 模型（约 230 MiB，完全离线，首次转写有子进程冷启动延迟）；`qwen` 需要 `DASHSCOPE_API_KEY` 与实时模型可用（占用麦克风、消耗百炼额度）；`auto` 本地模型未就绪时回退 Qwen。local-asr 插件停用且引擎为 `local` 时会明确报错。其它实时 Provider（GLM/OpenAI/Gemini 等）留了 Provider 适配接缝，尚未接适配器。
+- 唤醒词是默认关闭的可选实现：界面只做本地能量 VAD 分段，识别引擎取决于 `wakeWordAsr`——`local` 需要先在「设置 → 语音输入 → 本地语音识别」下载 local-asr 模型（约 230 MiB，完全离线，首次转写有子进程冷启动延迟）；`qwen` 需要 `DASHSCOPE_API_KEY` 与实时模型可用（占用麦克风、消耗百炼额度）；`auto` 本地模型未就绪时回退 Qwen。local-asr 插件停用且引擎为 `local` 时会明确报错。其它实时 Provider（GLM/OpenAI/Gemini 等）留了 Provider 适配接缝，尚未接适配器。
 - 审计里的动作/指令/回复都过 `redact()`，不记录原始画面字节、音频与密钥。

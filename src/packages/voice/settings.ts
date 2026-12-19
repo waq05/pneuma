@@ -67,7 +67,7 @@ export interface VoiceSectionDeps {
   hasDeepSeekKey?: () => boolean
   /**
    * 本地离线语音识别的状态（`local` 通道用来显示一行状态；缺省视为未就绪，
-   * 提醒去 设置 → 本地语音识别 下载模型）。
+   * 提醒在当前页下方的「本地语音识别」下载模型）。
    */
   localAsrStatus?: () => { ready: boolean; problem?: string }
 }

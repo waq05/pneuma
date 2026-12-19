@@ -1,5 +1,6 @@
 /**
- * 设置 → 本地语音识别：SenseVoiceSmall 模型的状态、下载进度与安装 / 取消。
+ * 设置 → 语音输入 → 本地语音识别（宿主分区 `local-asr` 声明 `parent: 'voice'`）：
+ * SenseVoiceSmall 模型的状态、下载进度与安装 / 取消。
  *
  * 数据走三个宿主方法：`localAsrStatus`（每 500ms 轮询）、`localAsrPrepare`（后台开始下载）、
  * `localAsrCancel`。面板只负责画状态与按钮；下载、校验、子进程回收都在宿主插件里。
@@ -7,7 +8,7 @@
  * @module dsc-ui-shell/plugins/settings/local-asr
  */
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { createT, useHostChannel, type LocalAsrStatusView } from '@dsc/ui'
+import { createT, useHostChannel, type LocalAsrStatusView, type SettingsMutation } from '@dsc/ui'
 import { errText as text, humanErrorText } from '@dsc/ui-primitives'
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -47,12 +48,14 @@ function fmtBytes(value: number | undefined): string {
   return `${String(Math.round(value))} B`
 }
 
-/** 本地语音识别设置面板（`SettingsSectionSpec.custom` 的结构化页面）。 */
+/** 本地语音识别设置面板（`SettingsSectionSpec.custom`，嵌入语音输入页末尾）。 */
 export function LocalAsrPanel(): ReactNode {
   const channel = useHostChannel()
   const [status, setStatus] = useState<LocalAsrStatusView | null>(null)
   const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [modelDirDraft, setModelDirDraft] = useState<string | null>(null)
+  const [vadPathDraft, setVadPathDraft] = useState<string | null>(null)
 
   const load = useCallback((): void => {
     void channel
@@ -121,6 +124,46 @@ export function LocalAsrPanel(): ReactNode {
       })
   }
 
+  /** 保存模型缓存目录 / VAD 文件路径；空串由宿主解释为恢复默认路径。 */
+  const savePath = (
+    key: 'modelDirectory' | 'vadModelPath',
+    raw: string,
+    current: string,
+  ): void => {
+    if (busy) return
+    const value = raw.trim()
+    const resetDraft = (): void => {
+      if (key === 'modelDirectory') setModelDirDraft(null)
+      else setVadPathDraft(null)
+    }
+    if (value === current) {
+      resetDraft()
+      return
+    }
+    setNote(null)
+    setBusy(true)
+    void (async () => {
+      try {
+        const result = await channel.invoke<SettingsMutation>('setSettingValue', ['local-asr', key, value])
+        if (!result.ok) {
+          setNote({
+            tone: 'error',
+            text: t('localAsr.opFailed', { message: result.error ?? t('localAsr.unknownReason') }),
+          })
+          return
+        }
+        const next = await channel.invoke<LocalAsrStatusView>('localAsrStatus')
+        setStatus(next)
+        resetDraft()
+        setNote({ tone: 'ok', text: t('localAsr.pathSaved') })
+      } catch (error: unknown) {
+        setNote({ tone: 'error', text: t('localAsr.opFailed', { message: humanErrorText(error).text }) })
+      } finally {
+        setBusy(false)
+      }
+    })()
+  }
+
   if (status === null) {
     return (
       <div className="settings-fields settings-card local-asr">
@@ -153,7 +196,10 @@ export function LocalAsrPanel(): ReactNode {
             <div className="setting-help">{t('localAsr.problem', { problem: status.problem })}</div>
           )}
         </div>
-        <div className="setting-control local-asr-actions">
+        <div
+          className="setting-control local-asr-actions"
+          style={{ alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
+        >
           {preparing ? (
             <button
               type="button"
@@ -211,36 +257,49 @@ export function LocalAsrPanel(): ReactNode {
 
       <div className="setting-row">
         <div className="setting-text">
-          <div className="setting-label">{t('localAsr.what.label')}</div>
-          <div className="setting-help">{t('localAsr.what.help')}</div>
-        </div>
-      </div>
-
-      <div className="setting-row">
-        <div className="setting-text">
           <div className="setting-label">{t('localAsr.modelDir.label')}</div>
-          <div className="setting-help">{status.modelDir}</div>
+          <div className="setting-help">{t('localAsr.modelDir.help')}</div>
+        </div>
+        <div className="setting-control">
+          <input
+            className="setting-input mono"
+            aria-label={t('localAsr.modelDir.label')}
+            value={modelDirDraft ?? status.modelDir}
+            disabled={preparing || !status.pluginRunning}
+            onChange={(event) => {
+              setModelDirDraft(event.target.value)
+            }}
+            onBlur={() => {
+              savePath('modelDirectory', modelDirDraft ?? status.modelDir, status.modelDir)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+            }}
+          />
         </div>
       </div>
 
-      {status.vadPath === undefined ? null : (
-        <div className="setting-row">
-          <div className="setting-text">
-            <div className="setting-label">{t('localAsr.vadPath.label')}</div>
-            <div className="setting-help">{status.vadPath}</div>
-          </div>
-        </div>
-      )}
-
       <div className="setting-row">
         <div className="setting-text">
-          <div className="setting-label">{t('localAsr.sources.label')}</div>
-          <div className="setting-help">
-            {status.downloadSources.length === 0
-              ? t('localAsr.sources.none')
-              : status.downloadSources.join(' · ')}
-          </div>
-          <div className="setting-help">{t('localAsr.sources.help')}</div>
+          <div className="setting-label">{t('localAsr.vadPath.label')}</div>
+          <div className="setting-help">{t('localAsr.vadPath.help')}</div>
+        </div>
+        <div className="setting-control">
+          <input
+            className="setting-input mono"
+            aria-label={t('localAsr.vadPath.label')}
+            value={vadPathDraft ?? status.vadPath ?? ''}
+            disabled={preparing || !status.pluginRunning}
+            onChange={(event) => {
+              setVadPathDraft(event.target.value)
+            }}
+            onBlur={() => {
+              savePath('vadModelPath', vadPathDraft ?? status.vadPath ?? '', status.vadPath ?? '')
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+            }}
+          />
         </div>
       </div>
 

@@ -785,19 +785,7 @@ function SettingsPanel(): ReactNode {
             ) : section === undefined ? (
               <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError === '' ? t('settings.ui.unknownSection') : loadError })}</div>
             ) : section.custom ? (
-              section.id === 'presets' ? (
-                <PresetsGroup />
-              ) : section.id === 'models' ? (
-                <ModelsGroup />
-              ) : section.id === 'usage' ? (
-                <UsageGroup />
-              ) : section.id === 'archive' ? (
-                <ArchiveGroup />
-              ) : section.id === 'local-asr' ? (
-                <LocalAsrPanel />
-              ) : (
-                <NotYetPanel section={section} />
-              )
+              <CustomSection section={section} />
             ) : (
               // 权限那几项（permissionPreset / policy / reviewer）在宿主侧就是普通 select 字段
               // （见 `src/packages/settings/index.ts` 的 general 分区），走这套通用渲染即可，
@@ -1581,19 +1569,46 @@ function GenericFields({
 }
 
 /**
+ * 结构化（`custom`）分区的手画面：单独成页与并进父页时共用同一套映射。
+ * 壳只按分区 id 选已实现的组；未知的 custom 分区画诚实说明。
+ */
+function CustomSection({ section }: { section: SettingsSectionView }): ReactNode {
+  return section.id === 'presets' ? (
+    <PresetsGroup />
+  ) : section.id === 'models' ? (
+    <ModelsGroup />
+  ) : section.id === 'usage' ? (
+    <UsageGroup />
+  ) : section.id === 'archive' ? (
+    <ArchiveGroup />
+  ) : section.id === 'local-asr' ? (
+    <LocalAsrPanel />
+  ) : (
+    <NotYetPanel section={section} />
+  )
+}
+
+/**
  * 并进父页的一个分区（分区的 `parent` 指名）：小标题 + 一句说明 + 它自己的全部控件。
  *
  * 为什么要它：「终端环境」这类只有三两个控件的分区没必要单占一格左导航，但内容不能缩水。
  * 这一块与它单独成页时逐项等价——读、写、按钮动作都按**子分区自己的 id** 走
  * （getSectionValues / setSettingValue / runSettingAction），父页不必知道是哪个插件贡献的，
  * 壳里也没有「终端环境」「tools-default」这类硬编分支。
+ *
+ * 声明式子分区走 `GenericFields`；结构化子分区（如并进语音输入的本地语音识别）走
+ * `CustomSection`，与单独成页时同一块手画面板。
  */
 function EmbeddedSection({ section, onChanged }: { section: SettingsSectionView; onChanged(): void }): ReactNode {
   return (
     <div className="settings-embedded" data-section={section.id}>
       <div className="settings-group-title">{section.title}</div>
       {section.subtitle === undefined ? null : <p className="settings-section-subtitle">{section.subtitle}</p>}
-      <GenericFields section={section} onChanged={onChanged} />
+      {section.custom ? (
+        <CustomSection section={section} />
+      ) : (
+        <GenericFields section={section} onChanged={onChanged} />
+      )}
     </div>
   )
 }

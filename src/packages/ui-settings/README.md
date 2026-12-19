@@ -12,7 +12,7 @@
 
 ## Known Limitations（已知限制）
 
-- 已知的 custom 分区里，本地语音识别（`local-asr`）由 `ui/local-asr.tsx` 手画：轮询模型状态、下载进度、下载 / 取消 / 刷新按钮；未知的 custom 分区只给一句说明（`NotYetPanel`），不假装有界面。
+- 已知的 custom 分区里，本地语音识别（`local-asr`）声明 `parent: 'voice'` 并进「语音输入」页末尾，由 `ui/local-asr.tsx` 手画：轮询模型状态、下载进度、下载 / 取消 / 刷新按钮，以及可编辑的模型缓存目录 / VAD 文件路径；未知的 custom 分区只给一句说明（`NotYetPanel`），不假装有界面。
 - 装技能、装插件是供应链写入口，壳里只说明去哪做（ui/ui.tsx:32-34）。
 - 插件分区是壳造的合成分区，宿主没有（ui/ui.tsx:27-30）。
 - 外观没有宿主分区，被追加在「通用」分区末尾（ui/ui.tsx:19、306-307）。
