@@ -5,8 +5,8 @@
  *
  * @module dsc-tui/app/PreviewOverlay
  */
-import { useRef } from 'react'
-import { Box, Text } from 'ink'
+import { useEffect, useRef } from 'react'
+import { Box, Text, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
 import type { JSX } from 'react'
 import { useClickRegion, type RegisterClick } from './click.js'
@@ -19,6 +19,8 @@ export function PreviewOverlay({
   block,
   loading,
   error,
+  protocolSequence = null,
+  protocolLabel,
   registerClick,
   onClose,
 }: {
@@ -30,10 +32,34 @@ export function PreviewOverlay({
   block: string | null
   loading: boolean
   error: string | null
+  /** 终端图像协议序列（Kitty/iTerm2）；有值时由 effect 直接写终端，不画字符画。 */
+  protocolSequence?: string | null
+  protocolLabel?: string
   registerClick?: RegisterClick
   onClose: () => void
 }): JSX.Element {
+  const { stdout } = useStdout()
   const ref = useRef<DOMElement | null>(null)
+  useEffect(() => {
+    if (protocolSequence === null || protocolSequence === '' || stdout?.isTTY !== true) return undefined
+    const columns = stdout.columns ?? 80
+    const rows = stdout.rows ?? 24
+    const y = Math.max(2, Math.floor((rows - 6) / 2))
+    const x = Math.max(2, Math.floor(columns / 2) - 10)
+    try {
+      stdout.write(`\x1b7\x1b[${String(y)};${String(x)}H${protocolSequence}\x1b8`)
+    } catch {
+      // 协议绘制失败退回占位提示
+    }
+    return () => {
+      try {
+        if (protocolLabel === 'kitty') stdout.write('\x1b_Ga=d,d=A\x1b\\')
+        stdout.write('\x1b[0m')
+      } catch {
+        // 清理失败不挡关闭
+      }
+    }
+  }, [protocolSequence, protocolLabel, stdout])
   useClickRegion(ref, registerClick, (col, row, top, height) => {
     if (row < top || row >= top + height) return false
     onClose()

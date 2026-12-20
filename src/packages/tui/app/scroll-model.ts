@@ -17,6 +17,7 @@
  */
 import type { TranscriptEntry } from '@pneuma/runtime/contract.js'
 import { displayWidth } from './display-width.js'
+import { layoutMarkdown } from './markdown-layout.js'
 
 /** 窗口上下各多渲染几行：滚动时不留白，也不至于把整篇都拉进来。 */
 export const OVERSCAN_LINES = 8
@@ -26,10 +27,16 @@ export class HeightCache {
   private table = new Map<number, number>()
   private width: number | null = null
 
-  /** 换宽度（含首次）就清表：折行变了，旧行数全是错的。 */
-  useWidth(width: number): void {
-    if (this.width === width) return
+  /** 换宽度（含首次）就清表：折行变了，旧行数全是错的。返回是否发生了清理。 */
+  useWidth(width: number): boolean {
+    if (this.width === width) return false
     this.width = width
+    this.table.clear()
+    return true
+  }
+
+  /** 清空全部实测行高（换会话：条目 id 从 1 重排，旧会话的行高不能复用）。 */
+  clear(): void {
     this.table.clear()
   }
 
@@ -67,25 +74,46 @@ export function estimateLines(
 ): number {
   const usable = Math.max(8, width)
   switch (entry.kind) {
-    // 题面：`❯ ` 前缀占两列，前缀与正文同行；前面还留一行空（见 ChatView 的 USER_TOP_GAP）
-    case 'user':
+    // 题面：`❯ ` 前缀占两列（插话多一个 ` ↩`），前缀与正文同行；前面还留一行空
+    // （见 ChatView 的 USER_TOP_GAP）；压缩分隔线与图片行各占一行（与 ChatView 同口径）。
+    case 'user': {
       if (entry.internal === true) return 1
-      return 1 + folded(entry.text, usable, INDENT_DETAIL)
-    // markdown 正文：按原文折行（见上）
+      const prefix = `❯${entry.steering === true ? ' ↩' : ''} `
+      // 空正文仍然画一行前缀（`❯`），不能按 folded 的「空串 0 行」算。
+      const body = Math.max(1, folded(entry.text, usable, displayWidth(prefix)))
+      const compaction = entry.compaction === undefined ? 0 : 1
+      const images = (entry.images?.length ?? 0) > 0 ? 1 : 0
+      return 1 + compaction + body + images
+    }
+    // markdown 正文：与 `MarkdownView` 共用 `layoutMarkdown`（块、折行、空行、链接口径同源；
+    // 默认 links=true，只画链接文字、不补 `(url)`）。
     case 'text':
-      return folded(entry.text, usable)
+      if (entry.text === '') return 0
+      return layoutMarkdown(entry.text, { width: usable }).length
     // 思考块：折叠态 = 标签一行 + **恒定 3 行瀑布**（照 dsh 的 preview ticker：每行硬截到框宽、
     // 不折行，所以行数与宽度、与流到哪一句都无关）；展开态 = 标签一行 + 全文折行
     case 'thinking':
       if (options?.expandThinking === true) {
-        return 1 + folded(entry.text, usable, INDENT_DETAIL)
+        if (entry.text === '') return 1
+        return (
+          1 +
+          layoutMarkdown(entry.text, {
+            width: Math.max(8, usable - INDENT_DETAIL),
+            tone: 'secondary',
+          }).length
+        )
       }
       return entry.text === '' ? 1 : 1 + WATERFALL_ROWS
     // 工具行：**默认折叠成一行**「⚙ 调用 xx 工具 · 状态」（点击才展开参数与结果行）。
     // 展开是用户手动触发的少数情形：估算按折叠态，展开后那一帧量到真值就顶上
     // （行高表每次渲染都重量，见 TranscriptViewport 的量测循环）。
     case 'tool':
-      return 1
+      // 半截参数预览存在时，折叠态 = 标题行 + 预览行（`ToolCard` 同口径，不看状态）。
+      return entry.call.argsText === '' &&
+        entry.call.argsPreview !== undefined &&
+        entry.call.argsPreview !== ''
+        ? 2
+        : 1
     // 子代理卡：标题一行；跑动中再挂一行「当前工具」（有才挂）+ 三行瀑布；失败再挂一行原因
     case 'subagent': {
       const working = entry.sub.state === 'working'
@@ -202,18 +230,53 @@ export function anchorAtRow(
   return null
 }
 
+/**
+ * 锚点落到当前条目表里的下标。
+ *
+ * 先按 id 精确找（条目重排时旧下标也会按 id 纠正）；**找不到时绝不能回尾**：
+ * live 段定稿时负 id 会变成新的正 id、压缩/重放也可能换掉一两条，按旧下标夹回
+ * 「最近的位置」就能让视线停在原处，而不是整屏跳回底部（用户报的「上滑后一直向下
+ * 刷新」就是这里退化成越界行号、被夹成 shift=0）。
+ */
+export function resolveAnchorIndex(
+  entries: readonly TranscriptEntry[],
+  anchor: ScrollAnchor,
+  rows?: readonly number[],
+): number {
+  if (entries.length === 0) return -1
+  if (entries[anchor.index]?.id === anchor.id) return anchor.index
+  // 负 id 是直播尾的复用哨兵（-1）：旧 live 定稿变正 id 后，新 live 又会拿到 -1。
+  // 这时按 id 全局找会绑到新 live 尾、把视线甩走；负 id 只认「旧下标还在原位」，
+  // 位置变了就走下面的旧下标保位。正 id 仍是精确按 id 找。
+  if (anchor.id >= 0) {
+    const byId = entries.findIndex((entry) => entry.id === anchor.id)
+    if (byId !== -1) return byId
+  }
+  // id 消失 / 换号（live 定稿、会话内容替换）：旧下标是唯一还能保住视线的坐标。
+  let index = Math.max(0, Math.min(anchor.index, entries.length - 1))
+  // 旧下标落在越界尾（条目变短）时，优先附近有高度的条目，避免钉在 0 行空条目上。
+  if (rows !== undefined && (rows[index] ?? 0) === 0) {
+    for (let distance = 1; distance < entries.length; distance += 1) {
+      const back = index - distance
+      const forward = index + distance
+      if (back >= 0 && (rows[back] ?? 0) > 0) return back
+      if (forward < entries.length && (rows[forward] ?? 0) > 0) return forward
+    }
+  }
+  return index
+}
+
 /** 锚点 → 行号（内容坐标）。`null`（跟尾）给 `totalLines`，调用方自己夹。 */
 export function rowOfAnchor(
   rows: readonly number[],
   entries: readonly TranscriptEntry[],
   anchor: ScrollAnchor,
 ): number {
-  let index = entries[anchor.index]?.id === anchor.id ? anchor.index : -1
-  if (index === -1) index = entries.findIndex((entry) => entry.id === anchor.id)
-  if (index === -1) return Number.MAX_SAFE_INTEGER
+  const index = resolveAnchorIndex(entries, anchor, rows)
+  if (index === -1) return Math.max(0, rows.reduce((sum, value) => sum + value, 0))
   let walk = 0
   for (let at = 0; at < index; at += 1) walk += rows[at] ?? 0
-  return walk + Math.max(0, Math.min(anchor.offset, (rows[index] ?? 1) - 1))
+  return walk + Math.max(0, Math.min(anchor.offset, Math.max(0, (rows[index] ?? 1) - 1)))
 }
 
 /** 每条的显示行数：量过就用真值，没量过用估算。 */

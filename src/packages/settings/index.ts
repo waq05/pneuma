@@ -410,6 +410,50 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
             label: t('field.reasoningDefaultOpen.label'),
             help: t('field.reasoningDefaultOpen.help'),
           },
+          {
+            type: 'switch',
+            key: 'toolDefaultOpen',
+            label: t('field.toolDefaultOpen.label'),
+            help: t('field.toolDefaultOpen.help'),
+          },
+          {
+            type: 'select',
+            key: 'processFold',
+            label: t('field.processFold.label'),
+            help: t('field.processFold.help'),
+            options: [
+              { value: 'compact', label: t('option.processFold.compact') },
+              { value: 'standard', label: t('option.processFold.standard') },
+              { value: 'detailed', label: t('option.processFold.detailed') },
+              { value: 'verbose', label: t('option.processFold.verbose') },
+            ],
+          },
+          {
+            type: 'select',
+            key: 'collapseTiming',
+            label: t('field.collapseTiming.label'),
+            help: t('field.collapseTiming.help'),
+            options: [
+              { value: 'completion', label: t('option.collapseTiming.completion') },
+              { value: 'next-input', label: t('option.collapseTiming.nextInput') },
+            ],
+          },
+          {
+            type: 'select',
+            key: 'foldedReplies',
+            label: t('field.foldedReplies.label'),
+            help: t('field.foldedReplies.help'),
+            options: [
+              { value: 'all', label: t('option.foldedReplies.all') },
+              { value: 'final', label: t('option.foldedReplies.final') },
+            ],
+          },
+          {
+            type: 'switch',
+            key: 'turnCompleteSound',
+            label: t('field.turnCompleteSound.label'),
+            help: t('field.turnCompleteSound.help'),
+          },
           // 动效总开关与星光场：与桌面端共用 ui.motion，TUI 在会话内即时生效。
           {
             type: 'switch',
@@ -439,6 +483,11 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       values(): Values {
         return {
           reasoningDefaultOpen: prefs.ui.reasoningDefaultOpen,
+          toolDefaultOpen: prefs.ui.toolDefaultOpen,
+          processFold: prefs.ui.processFold,
+          collapseTiming: prefs.ui.collapseTiming,
+          foldedReplies: prefs.ui.foldedReplies,
+          turnCompleteSound: prefs.ui.turnCompleteSound,
           'motion.animations': prefs.ui.motion.animations,
           'motion.starfield': prefs.ui.motion.starfield,
           ...Object.fromEntries(
@@ -455,6 +504,32 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
           return {
             notice: value === true ? t('save.reasoningOpen') : t('save.reasoningClosed'),
           }
+        }
+        if (key === 'toolDefaultOpen' || key === 'turnCompleteSound') {
+          const field = key as 'toolDefaultOpen' | 'turnCompleteSound'
+          savePrefs({ ui: { ...prefs.ui, [field]: value === true } })
+          return {
+            notice: t(`save.${key}`),
+          }
+        }
+        if (key === 'processFold' || key === 'collapseTiming' || key === 'foldedReplies') {
+          const raw = String(value)
+          if (key === 'processFold' && !['compact', 'standard', 'detailed', 'verbose'].includes(raw)) {
+            throw new Error(`无效的过程折叠档位 ${raw}`)
+          }
+          if (key === 'collapseTiming' && raw !== 'completion' && raw !== 'next-input') {
+            throw new Error(`无效的折叠时机 ${raw}`)
+          }
+          if (key === 'foldedReplies' && raw !== 'all' && raw !== 'final') {
+            throw new Error(`无效的回复保留档位 ${raw}`)
+          }
+          savePrefs({
+            ui: {
+              ...prefs.ui,
+              [key]: raw,
+            } as typeof prefs.ui,
+          })
+          return { notice: t('save.generic') }
         }
         if (key === 'motion.animations' || key === 'motion.starfield') {
           const field = key.slice('motion.'.length) as 'animations' | 'starfield'

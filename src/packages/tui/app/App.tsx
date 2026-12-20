@@ -28,6 +28,9 @@
  * @module dsc-tui/app/App
  */
 import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { allowedWorkspaceRoots } from '@pneuma/runtime/core/config.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Box, Text, useInput, useStdout } from 'ink'
@@ -36,6 +39,7 @@ import type { JSX, ReactNode } from 'react'
 import type {
   ArchivedSessionView,
   DscRuntime,
+  ManagedWorktreeView,
   MotionPrefsView,
   SessionSummary,
   SettingsField,
@@ -44,19 +48,26 @@ import type {
   SettingsValues,
   StatusBarPrefsView,
   TranscriptEntry,
+  UiCollapseTiming,
+  UiFoldedReplies,
+  UiProcessFold,
+  UsageStatsView,
 } from '@pneuma/runtime/contract.js'
 import { DEFAULT_MOTION_PREFS, DEFAULT_STATUS_BAR_PREFS, normalizeMotionPrefs, normalizeStatusBarPrefs } from '@pneuma/runtime/contract.js'
 // 命令派发口由宿主注入（依赖方向：终端界面在 tui 包内，不能反过来 import 命令功能包）。
 import type { CommandContext } from '@pneuma/runtime/services/types.js'
-import { AgentsOverlay, buildAgentRows } from './AgentsOverlay.js'
-import { absoluteTop, measuredHeight, useClickRegion, type ClickEntry, type RegisterClick } from './click.js'
-import { ApprovalCard, type ApprovalAction } from './ApprovalCard.js'
-import { AskCard, SKIPPED_ANSWER } from './AskCard.js'
-import { readClipboardImage, type ClipboardResult } from './clipboard-image.js'
+import { AgentsOverlay, buildAgentRows, type AgentsPrompt } from './AgentsOverlay.js'
+import { absoluteLeft, absoluteTop, measuredHeight, measuredWidth, useClickRegion, type ClickEntry, type RegisterClick } from './click.js'
+import { ApprovalCard, APPROVAL_CONTENT_WINDOW, approvalContentHeight, type ApprovalAction } from './ApprovalCard.js'
+import { AskCard, SKIPPED_ANSWER, unansweredQuestions, withAskNote, type AskNotes } from './AskCard.js'
+import { useTick } from './ticker.js'
+import { cleanupClipboardTempFile, readClipboardImage, type ClipboardResult } from './clipboard-image.js'
 import { ChatView } from './ChatView.js'
 import { Composer, PANEL_RESERVE_ROWS, type ComposerAttachment, type DirLister } from './Composer.js'
 import { renderImageBlock, type ImageSource } from './image-blocks.js'
 import { HINT } from './keymap.js'
+import { copyText } from './clipboard.js'
+import { openLink } from './links.js'
 import { ModelPicker } from './ModelPicker.js'
 import { parseMouse } from './mouse.js'
 import { PlanReviewCard, type PlanAction } from './PlanReviewCard.js'
@@ -64,14 +75,16 @@ import { clearPointer, publishPointer } from './pointer.js'
 import { PresetPicker } from './PresetPicker.js'
 import { PreviewOverlay } from './PreviewOverlay.js'
 import { SessionPicker } from './SessionPicker.js'
+import { previewPageOfEntries } from './session-preview.js'
 import { SETTINGS_CHROME, SETTINGS_LIST_TOP, SettingsOverlay } from './SettingsOverlay.js'
 import { SkillsPicker } from './SkillsPicker.js'
 import { TRANSCRIPT_CHROME, TranscriptOverlay } from './TranscriptOverlay.js'
-import { WHEEL_LINES, type TranscriptViewportApi } from './TranscriptViewport.js'
+import type { TranscriptViewportApi } from './TranscriptViewport.js'
 import { useCoalescedSnapshot } from './snapshot-subscribe.js'
 import {
   buildSettingsRows,
   checksSelected,
+  filterSettingsRows,
   focusableRows,
   isFocusableRow,
   settingsWindowStart,
@@ -79,18 +92,65 @@ import {
   type SettingsGroupRef,
   type SettingsRow,
 } from './settings-model.js'
-import { shortId, StatusBar } from './StatusBar.js'
-import { RAIL_WIDTH } from './scroll-model.js'
+import { shortId, StatusBar, type StatusBarLayout } from './StatusBar.js'
+import { StatusCard } from './StatusCard.js'
+import { ActivityLine, type ActivityLineStatus } from './ActivityLine.js'
+import { RAIL_MIN_COLUMNS, RAIL_WIDTH } from './scroll-model.js'
+import { QueueStrip } from './QueueStrip.js'
+import { SearchBar } from './SearchBar.js'
+import { SideAskOverlay, type SideAskState } from './SideAskOverlay.js'
+import { MAX_PROTOCOL_BYTES, detectImageProtocol, resolveImageRenderer } from './image-protocol.js'
+import { decodePngToRgba } from './png-decode.js'
+import { UsageOverlay } from './UsageOverlay.js'
+import { WorktreeOverlay } from './WorktreeOverlay.js'
+import { stepMatch, type SearchMatch } from './transcript-search.js'
+import { createSearchPager } from './transcript-search-pager.js'
 import { TaskStrips } from './TaskStrips.js'
 import { Home } from './Home.js'
 import { KEYS } from './keymap.js'
 import { extractImages, readImageAsDataUrl } from './attach.js'
-import { BORDER, GAP, PAD, PALETTE, STATUS_COLOR, TEXT } from './theme.js'
+import { ACCENT, BORDER, GAP, PAD, PALETTE, STATUS_COLOR, TEXT, activeTheme, applyTheme, setThemeColorLevel } from './theme.js'
+import { detectColorLevel, pointerShapeSequence } from './terminal-enhancements.js'
+import { detectAmbiguousWide } from './text-direction.js'
+import { setAmbiguousWidthMode } from './display-width.js'
+import { listThemes, normalizeThemeName, setCustomThemes, TUI_THEMES } from './theme-presets.js'
+import { parseThemeJson, resolveAutoTheme, serializeTheme } from './theme-io.js'
+import { buildFooterHints } from './footer-hints.js'
+import { createReadingStore, type ReadingStore } from './reading-position.js'
+import type { ScrollAnchor } from './scroll-model.js'
+import {
+  normalizeStatusLineConfig,
+  readStatusLinePrefs,
+  runStatusProvider,
+  STATUS_SEGMENT_ALIASES,
+  statusLinePrefsPatch,
+} from './statusline-config.js'
+import { readTuiPrefs, saveTuiPrefs } from './tui-prefs.js'
+import { buildKeymap } from './keybinding-model.js'
+import { routeKey } from './key-router.js'
+import { reduceCopyMode, startCopyMode, type CopyModeState } from './transcript-vim.js'
+import { KeymapOverlay, keymapRows } from './KeymapOverlay.js'
+import { ThemePicker } from './ThemePicker.js'
+import {
+  bracketedPasteDisable,
+  bracketedPasteEnable,
+  detectCapabilities,
+  focusDisable,
+  focusEnable,
+  mouseDisable,
+  mouseEnable,
+} from './capabilities.js'
+import { notifyTerminal } from './notifications.js'
+import { createTitleRenderer, type TitleController } from './terminal-title.js'
 
 /** 双击 Ctrl+C 的判定窗口。 */
 const EXIT_WINDOW_MS = 2000
 /** 双击 Esc 撤回上一轮的判定窗口（对齐 dsh 的 3 秒）。 */
 const REWIND_WINDOW_MS = 3000
+/** ask 插件默认等用户作答的上限（`src/packages/ask/index.ts` DEFAULT_WAIT_MS = 15 分钟）。 */
+const ASK_DEFAULT_WAIT_MS = 900_000
+/** 稳定的空条目表（避免 `agentEntries ?? []` 每次渲染换引用导致搜索 effect 反复重启）。 */
+const EMPTY_ENTRIES: TranscriptEntry[] = []
 /** 记录表文本列的 `pattern` 校验：正则写坏了按通过处理（最终校验在宿主 save）。 */
 const matchesSettingsPattern = (pattern: string, value: string): boolean => {
   try {
@@ -138,10 +198,13 @@ const workspaceLabel = (cwd: string): string => {
  */
 function TailIndicator({
   hidden,
+  unseen,
   onJump,
   registerClick,
 }: {
   hidden: number
+  /** 阅读期间来了新内容（流式增量 / 新条目）：胶囊显示「新活动」。 */
+  unseen?: boolean
   onJump: () => void
   registerClick: RegisterClick | undefined
 }): JSX.Element {
@@ -155,11 +218,48 @@ function TailIndicator({
     <Box ref={ref} marginTop={-1} paddingRight={RAIL_WIDTH} justifyContent="flex-end">
       <Text backgroundColor={PALETTE.pillBg} color={PALETTE.pillText} bold>
         {HINT.backToBottom}
-        {hidden > 99 ? ` · ${hidden} 条新` : ''}
+        {unseen === true ? ' · 新活动' : hidden > 99 ? ` · ${hidden} 条新` : ''}
         {' '}
       </Text>
     </Box>
   )
+}
+
+/** 读取预览图片协议的原始字节（本地路径 / data URL；超上限返回 null 回退字符画）。 */
+function readPreviewImageBytes(source: ImageSource): Uint8Array | null {
+  try {
+    if (source.path !== undefined) {
+      if (statSync(source.path).size > MAX_PROTOCOL_BYTES) return null
+      return readFileSync(source.path)
+    }
+    if (source.dataUrl !== undefined) {
+      const comma = source.dataUrl.indexOf(',')
+      if (comma < 0) return null
+      const payload = source.dataUrl.slice(comma + 1)
+      // 先按 base64 长度估算，避免超限大字符串先分配巨量 Buffer 再判断。
+      if (payload.length > Math.ceil((MAX_PROTOCOL_BYTES * 4) / 3) + 8) return null
+      const raw = Buffer.from(payload, 'base64')
+      return raw.byteLength > MAX_PROTOCOL_BYTES ? null : raw
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/** 会话阅读位置/书签存档路径（TUI 私有，落在 DSC_HOME）。 */
+function readingFilePath(): string {
+  return join(process.env.DSC_HOME ?? join(homedir(), '.dsc'), 'tui-reading.json')
+}
+
+/** 安装/刷新运行期自定义主题（序列化 JSON 字符串 → 解析成功才登记）。 */
+function installCustomThemes(serialized: readonly string[] | undefined): void {
+  const themes = []
+  for (const text of serialized ?? []) {
+    const result = parseThemeJson(text)
+    if (result.ok) themes.push(result.theme)
+  }
+  setCustomThemes(themes)
 }
 
 export function App({
@@ -167,8 +267,16 @@ export function App({
   clipboardReader,
   imageRenderer,
   tuiNoticeExtras,
+  tuiStatusBarExtras,
+  tuiComposerFooterExtras,
+  tuiToolCardExtras,
+  tuiActivityExtras,
+  tuiTranscriptRowExtras,
   snapshotMs,
   dispatchCommand,
+  rawMode = false,
+  draftsEnabled = false,
+  clipboardCopier,
 }: {
   runtime: DscRuntime
   /** 剪贴板读取（测试注入口；省略用 PowerShell 真实现）。 */
@@ -177,6 +285,12 @@ export function App({
   imageRenderer?: typeof renderImageBlock
   /** 界面插件贡献的通知区扩展块（阶段 6；终端插件装载后传入，测试不传就没有这一块）。 */
   tuiNoticeExtras?: ReactNode
+  /** 插件槽位：状态栏/输入框页脚/工具卡/活动行/转录行扩展（宿主传入；测试不传）。 */
+  tuiStatusBarExtras?: ReactNode
+  tuiComposerFooterExtras?: ReactNode
+  tuiToolCardExtras?: (entry: TranscriptEntry) => ReactNode
+  tuiActivityExtras?: ReactNode
+  tuiTranscriptRowExtras?: (entry: TranscriptEntry) => ReactNode
   /** 快照合并窗口（测试注入口：0 = 直通，用来在同一场里量「不合并会怎样」）。 */
   snapshotMs?: number
   /**
@@ -184,6 +298,12 @@ export function App({
    * 不传（脱开插件跑的探针）= 命令一律不执行，与旧版模块级单例为空时返回 false 一致。
    */
   dispatchCommand?: (input: string, runtime: DscRuntime, ui: CommandContext) => boolean
+  /** inline/raw 转录模式（不进备用屏）：不再捕获鼠标，把原生选区/滚动还给终端。 */
+  rawMode?: boolean
+  /** 会话草稿持久化开关（宿主 index.ts 打开；测试直挂 App 时默认关，避免共享临时 HOME 串草稿）。 */
+  draftsEnabled?: boolean
+  /** 剪贴板注入点（测试用；省略走 clipboard.ts + 平台命令/OSC 52）。 */
+  clipboardCopier?: (text: string) => Promise<{ ok: boolean; method?: string; error?: string }>
 }): JSX.Element {
   // 命令派发：宿主注入了就用它；脱开插件跑的探针没有这一口，命令一律当「不是命令」。
   const dispatch = dispatchCommand ?? ((): boolean => false)
@@ -195,27 +315,69 @@ export function App({
   const question = snapshot.surfaces.pendingQuestion
   const plan = snapshot.surfaces.pendingPlan
   const { stdout } = useStdout()
+  const capabilities = useMemo(
+    () =>
+      detectCapabilities(process.env, {
+        isTTY: stdout?.isTTY === true,
+        ...(stdout?.columns === undefined ? {} : { columns: stdout.columns }),
+        ...(stdout?.rows === undefined ? {} : { rows: stdout.rows }),
+        ...(process.env.DSC_REDUCED_MOTION === '1' || process.argv.includes('--no-motion')
+          ? { reducedMotion: true }
+          : {}),
+      }),
+    [stdout, stdout?.columns, stdout?.rows],
+  )
+  /** 终端焦点（focus tracking 1004 事件更新；通知按失焦条件过滤）。 */
+  const focusedRef = useRef(false)
+  const titleRef = useRef<TitleController | null>(null)
   const [picker, setPicker] = useState(false)
   const [pickerIndex, setPickerIndex] = useState(0)
   const [expandThinking, setExpandThinking] = useState(false)
   /**
-   * 已展开的工具卡（点一行工具卡切换）。持有在 App 而不是卡片自己：卡片滚出窗口切片会
-   * 卸载重挂，状态在 App 里才「展开过的还是展开着」；聊天区与回看浮层也共用同一份。
+   * 工具卡展开覆盖（id → 是否展开；缺省跟 prefs.ui.toolDefaultOpen）。持有在 App 而不是
+   * 卡片自己：卡片滚出窗口切片会卸载重挂，状态在 App 里才「展开过的还是展开着」；
+   * 聊天区与回看浮层也共用同一份。
    */
-  const [expandedTools, setExpandedTools] = useState<ReadonlySet<number>>(new Set())
-  const toggleTool = useCallback((id: number) => {
-    setExpandedTools((previous) => {
-      const next = new Set(previous)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }, [])
+  const [toolOverrides, setToolOverrides] = useState<ReadonlyMap<number, boolean>>(new Map())
+  const [toolDefaultOpen, setToolDefaultOpen] = useState(false)
+  /**
+   * 每块思考的独立展开覆盖（id → 是否展开）：缺省跟全局 `expandThinking`；
+   * 点思考块切换，换会话清空（id 作用域跟着会话走）。
+   */
+  const [thinkingOverrides, setThinkingOverrides] = useState<ReadonlyMap<number, boolean>>(new Map())
+  const toggleThinking = useCallback(
+    (id: number) => {
+      setThinkingOverrides((previous) => {
+        const next = new Map(previous)
+        const open = previous.get(id) ?? expandThinking
+        next.set(id, !open)
+        return next
+      })
+    },
+    [expandThinking],
+  )
+  const toggleTool = useCallback(
+    (id: number) => {
+      setToolOverrides((previous) => {
+        const next = new Map(previous)
+        const open = previous.get(id) ?? toolDefaultOpen
+        next.set(id, !open)
+        return next
+      })
+    },
+    [toolDefaultOpen],
+  )
   // 换会话：条目 id 的作用域跟着换（新会话从头编号、id 会撞），展开集合清掉。
   // 空集合时原样返回同一个引用，挂载那一次不触发多余渲染。
   const sessionKey = snapshot.status.sessionId
+  /** 曾离开过尾部（用于区分「挂载时本来就在尾部」与用户主动滚回底部）。 */
+  const chatWasAwayRef = useRef(false)
   useEffect(() => {
-    setExpandedTools((previous) => (previous.size === 0 ? previous : new Set()))
+    setToolOverrides((previous) => (previous.size === 0 ? previous : new Map()))
+    setThinkingOverrides((previous) => (previous.size === 0 ? previous : new Map()))
+    setQueueEditIndex(null)
+    setCopyMode(null)
+    chatWasAwayRef.current = false
   }, [sessionKey])
   /**
    * 首页（落地页）开关：启动时在，第一次真正落地内容就退场。
@@ -242,6 +404,8 @@ export function App({
   const [notice, setNotice] = useState<string | null>(null)
   /** 审批卡内嵌 diff 的展开态（v 切换；换卡即复位）。 */
   const [approvalExpanded, setApprovalExpanded] = useState(false)
+  /** 审批卡长命令/参数原文的滚动偏移（↑↓/PgUp/PgDn；越界由组件夹紧）。 */
+  const [approvalScroll, setApprovalScroll] = useState(0)
   /** 计划全文的展开态。 */
   const [planExpanded, setPlanExpanded] = useState(false)
   /** 计划卡的「带反馈退回」输入模式：Composer 临时改成反馈输入框。 */
@@ -251,16 +415,32 @@ export function App({
   const [askChecked, setAskChecked] = useState<number[]>([])
   const [askHighlight, setAskHighlight] = useState(0)
   const [askText, setAskText] = useState('')
+  /** 提问卡：每题笔记 / 已记录答案 / 未答确认态 / 笔记编辑态 / 自动解决截止时刻。 */
+  const [askNotes, setAskNotes] = useState<AskNotes>({})
+  const [askAnswers, setAskAnswers] = useState<Record<number, string>>({})
+  const [askConfirming, setAskConfirming] = useState(false)
+  const [askNoteEdit, setAskNoteEdit] = useState(false)
+  const [askDeadlineAt, setAskDeadlineAt] = useState<number | undefined>(undefined)
+  const askTick = useTick(1000, question !== null)
+  void askTick
+  const askNow = Date.now()
   /** 回看浮层（Ctrl+O）与子代理转录：滚动状态在 TranscriptViewport 里（按行），这里只持有手柄。 */
   const [transcriptOpen, setTranscriptOpen] = useState(false)
   const overlayRef = useRef<TranscriptViewportApi | null>(null)
   const peekRef = useRef<TranscriptViewportApi | null>(null)
   /** 上一次 peek 的时刻（跟活节流用）。 */
   const lastPeek = useRef(0)
+  /** 子代理转录请求代际号（快速切换时旧回包不能覆盖新视图）。 */
+  const agentPeekSeqRef = useRef(0)
+  /** 工作树列表请求代际号（旧 reload 不能覆盖新列表）。 */
+  const worktreeRequestRef = useRef(0)
   /** 聊天视口手柄（滚动状态在 TranscriptViewport 里，按行）。 */
   const chatRef = useRef<TranscriptViewportApi | null>(null)
   /** 滚离最新时记下当时的条数（回到底部那颗胶囊的「N 条新」）；null = 贴着最新。 */
   const [chatAwayFrom, setChatAwayFrom] = useState<number | null>(null)
+  /** 阅读期间有新活动（TranscriptViewport 置位，回底清除）。 */
+  const [chatUnseen, setChatUnseen] = useState(false)
+  const handleChatUnseen = useCallback((unseen: boolean) => setChatUnseen(unseen), [])
   /** Composer 补全面板开合（Esc 打断与「关面板」的分流依据）。 */
   const [panelOpen, setPanelOpen] = useState(false)
   /**
@@ -269,29 +449,297 @@ export function App({
    */
   const [draftRows, setDraftRows] = useState(1)
   const draftRowsRef = useRef(1)
+  const [draftHasText, setDraftHasText] = useState(false)
+  /** 用量统计 / 旁问 / 工作树浮层（H5/H6）。 */
+  const [statusOpen, setStatusOpen] = useState(false)
+  const [statusProviderOutputs, setStatusProviderOutputs] = useState<Record<string, string>>({})
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null)
+  const [usageOpen, setUsageOpen] = useState(false)
+  const [usageStats, setUsageStats] = useState<UsageStatsView | null>(null)
+  const [usageLoading, setUsageLoading] = useState(false)
+  const [usageError, setUsageError] = useState<string | null>(null)
+  const usageRequestRef = useRef(0)
+  /** 设置页「用量」跳转用的直通入口（绕开命令文本实现，直接开 UI 浮层）。 */
+  const openUsageRef = useRef<() => void>(() => {})
+  const [sideAsk, setSideAsk] = useState<SideAskState | null>(null)
+  const [worktreeOpen, setWorktreeOpen] = useState(false)
+  const [worktrees, setWorktrees] = useState<ManagedWorktreeView[]>([])
+  const [worktreeIndex, setWorktreeIndex] = useState(0)
+  const [worktreeLoading, setWorktreeLoading] = useState(false)
+  const [worktreeError, setWorktreeError] = useState<string | null>(null)
+  const [worktreeConfirm, setWorktreeConfirm] = useState<string | null>(null)
   /** ---- 0.6.57：双击 Esc 撤回 / 剪贴板贴图 / 子代理浮层 / 图片预览 ---- */
   /** 上一次 Esc 的时刻（撤回的 prime 判定；任何非 Esc 按键清零）。 */
   const lastEsc = useRef(0)
   /** Composer 草稿镜像（撤回要判断输入框是否为空；不进状态避免多余重渲染）。 */
   const draftRef = useRef('')
+  /** Composer 内鼠标选区文本（复制优先级：转录选区 → 输入框选区）。 */
+  const composerSelectionRef = useRef('')
+  /** 外部清 Composer 选区信号（modal 开关 / 开始拖选转录时自增）。 */
+  const [composerSelectionReset, setComposerSelectionReset] = useState(0)
+  const resetComposerSelection = useCallback((): void => {
+    composerSelectionRef.current = ''
+    setComposerSelectionReset((current) => current + 1)
+  }, [])
   /** 外部灌入 Composer 的草稿（token 变化即生效）。 */
   const [composerPreset, setComposerPreset] = useState<{ text: string; token: number }>({ text: '', token: 0 })
+  /** 正在用输入框编辑的排队消息下标（null = 普通输入）。 */
+  const [queueEditIndex, setQueueEditIndex] = useState<number | null>(null)
+  /** 转录搜索（Ctrl+F）：输入态 + 当前匹配下标 + 查询词。 */
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchIndex, setSearchIndex] = useState(0)
+  /** 转录 Vim 复制模式（Alt+V 进入；y 复制、Esc 退出）。 */
+  const [copyMode, setCopyMode] = useState<CopyModeState | null>(null)
+  /** 阅读位置/书签仓库（每会话存档 + heldReading；在 effect 里创建，避免 render 期读盘）。 */
+  const readingStoreRef = useRef<ReadingStore | null>(null)
+  const [readingReady, setReadingReady] = useState(false)
+  /** 阅读位置落盘缓冲：滚动时同步写整文件会卡，250ms 防抖 + 卸载 flush。 */
+  const readingPersistRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; pending: string | null }>({
+    timer: null,
+    pending: null,
+  })
+  const readingPersistEnabledRef = useRef(false)
+  readingPersistEnabledRef.current = stdout?.isTTY === true
+  const flushReadingPersist = useCallback((): void => {
+    const state = readingPersistRef.current
+    if (state.timer !== null) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    const text = state.pending
+    state.pending = null
+    if (text === null || !readingPersistEnabledRef.current) return
+    try {
+      const file = readingFilePath()
+      mkdirSync(join(file, '..'), { recursive: true })
+      writeFileSync(file, text, 'utf8')
+    } catch {
+      // 阅读位置不是关键路径：写不进不影响界面
+    }
+  }, [])
+  const readingKeyRef = useRef('')
+  const restoredReadingKeyRef = useRef('')
+  useEffect(() => {
+    if (readingStoreRef.current !== null) return undefined
+    const file = readingFilePath()
+    const persistToDisk = stdout?.isTTY === true
+    const store = createReadingStore({
+      activeConversationKey: snapshot.status.sessionId ?? undefined,
+      ...(persistToDisk
+        ? {
+            load: () => {
+              try {
+                return readFileSync(file, 'utf8')
+              } catch {
+                return null
+              }
+            },
+            persist: (state) => {
+              const pending = readingPersistRef.current
+              pending.pending = JSON.stringify(state)
+              if (pending.timer === null) {
+                pending.timer = setTimeout(() => {
+                  pending.timer = null
+                  flushReadingPersist()
+                }, 250)
+                ;(pending.timer as { unref?: () => void }).unref?.()
+              }
+            },
+          }
+        : {}),
+    })
+    readingStoreRef.current = store
+    setReadingReady(true)
+    return () => {
+      flushReadingPersist()
+    }
+  }, [flushReadingPersist, stdout])
+  /** TUI 私有偏好（主题/滚轮/自动复制/键位覆盖）。 */
+  const [tuiPrefs, setTuiPrefs] = useState(() => {
+    const prefs = readTuiPrefs()
+    installCustomThemes(prefs.customThemes)
+    return prefs
+  })
+  // BiDi 隔离由本地偏好控制（标题/通知/链接净化时读取该环境开关）
+  useEffect(() => {
+    if (tuiPrefs.bidiIsolation === true) process.env.NUMA_BIDI_ISOLATE = '1'
+  }, [tuiPrefs.bidiIsolation])
+  const [vimMode, setVimMode] = useState(() => tuiPrefs.vimMode === true)
+  const [themeName, setThemeName] = useState(() => {
+    // 配色级别与宽字符口径在首次 applyTheme 前按当前终端环境设定（只在这里设一次，
+    // 不在每次 render 里重复改模块全局状态）。
+    setThemeColorLevel(detectColorLevel(process.env))
+    setAmbiguousWidthMode(detectAmbiguousWide(process.env))
+    const saved = tuiPrefs.theme
+    if (tuiPrefs.themeAuto === true) return applyTheme(resolveAutoTheme({ env: process.env }).id).id
+    if (saved !== undefined) return applyTheme(saved).id
+    return activeTheme()
+  })
+  const [statusLineConfig, setStatusLineConfig] = useState(() => readStatusLinePrefs(tuiPrefs))
+  /** 自定义 provider 输出（定期/配置变化时刷新；失败保持空段）。 */
+  const providerSignature = JSON.stringify(statusLineConfig.customProviders)
+  useEffect(() => {
+    const providers = statusLineConfig.customProviders
+    if (providers.length === 0) {
+      setStatusProviderOutputs({})
+      return undefined
+    }
+    let cancelled = false
+    const activeChildren = new Set<ReturnType<typeof spawn>>()
+    const killChild = (child: ReturnType<typeof spawn>): void => {
+      if (child.killed) return
+      try {
+        child.kill()
+      } catch {
+        // 已退出
+      }
+      const hard = setTimeout(() => {
+        try {
+          if (!child.killed) child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }, 500)
+      hard.unref?.()
+    }
+    const runner = (context: {
+      command: string
+      args: readonly string[]
+      shell: boolean
+      timeoutMs: number
+      maxBytes: number
+    }): Promise<string> =>
+      new Promise((resolve, reject) => {
+        let child: ReturnType<typeof spawn>
+        try {
+          child = spawn(context.command, [...context.args], {
+            shell: context.shell,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          })
+        } catch (cause) {
+          reject(cause instanceof Error ? cause : new Error(String(cause)))
+          return
+        }
+        activeChildren.add(child)
+        let out = ''
+        let bytes = 0
+        let settled = false
+        const finish = (fn: () => void): void => {
+          if (settled) return
+          settled = true
+          activeChildren.delete(child)
+          fn()
+        }
+        const timer = setTimeout(() => {
+          killChild(child)
+          finish(() => reject(new Error(`${context.command} 超时（${String(context.timeoutMs)}ms）`)))
+        }, Math.max(1, context.timeoutMs))
+        timer.unref?.()
+        child.stdout?.on('data', (chunk: Buffer | string) => {
+          if (settled) return
+          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+          bytes += Buffer.byteLength(text)
+          if (bytes > context.maxBytes) {
+            // 超字节上限：立刻终止子进程，别让它继续跑/占资源。
+            clearTimeout(timer)
+            killChild(child)
+            finish(() => resolve(out))
+            return
+          }
+          out += text
+        })
+        child.on('error', (cause) => {
+          clearTimeout(timer)
+          finish(() => reject(cause))
+        })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          finish(() => {
+            if (code === 0) resolve(out)
+            else reject(new Error(`${context.command} 退出码 ${String(code)}`))
+          })
+        })
+      })
+    const refresh = (): void => {
+      if (cancelled) return
+      void Promise.all(
+        providers.map((provider) =>
+          runStatusProvider(provider, { runner })
+            .then((result) => ({ id: provider.id, text: result.text }))
+            .catch(() => ({ id: provider.id, text: '' })),
+        ),
+      ).then((results) => {
+        if (cancelled) return
+        const next: Record<string, string> = {}
+        for (const result of results) if (result.text !== '') next[result.id] = result.text
+        setStatusProviderOutputs(next)
+      })
+    }
+    refresh()
+    const timer = setInterval(refresh, 5000)
+    ;(timer as { unref?: () => void }).unref?.()
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      for (const child of [...activeChildren]) {
+        activeChildren.delete(child)
+        killChild(child)
+      }
+    }
+    // 只按 provider 列表内容重启（颜色/顺序变化不该让 provider 重新拉起）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerSignature])
+  useEffect(() => {
+    if (snapshot.status.turnState === 'idle') setTurnStartedAt(null)
+    else setTurnStartedAt((current) => current ?? Date.now())
+  }, [snapshot.status.turnState])
+  const [themeRevision, setThemeRevision] = useState(0)
+  const [themePicker, setThemePicker] = useState(false)
+  const [themeIndex, setThemeIndex] = useState(0)
+  const themeOriginal = useRef<string>(activeTheme())
+  const [keymapOpen, setKeymapOpen] = useState(false)
+  const [keymapIndex, setKeymapIndex] = useState(0)
+  const [keymapTitle, setKeymapTitle] = useState('快捷键指南')
+  const [wheelLines, setWheelLines] = useState(() => tuiPrefs.mouseScrollSpeed ?? 3)
+  const [copyOnSelect, setCopyOnSelect] = useState(tuiPrefs.copyOnSelect === true)
+  const copyOnSelectRef = useRef(copyOnSelect)
+  copyOnSelectRef.current = copyOnSelect
   /** 剪贴板贴图暂存的附件芯片。 */
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const attachmentSeq = useRef(0)
+  const attachmentsRef = useRef<ComposerAttachment[]>([])
+  attachmentsRef.current = attachments
+  useEffect(
+    () => () => {
+      for (const att of attachmentsRef.current) cleanupClipboardTempFile(att.path)
+      attachmentsRef.current = []
+    },
+    [],
+  )
+  /** 剪贴板读取防重入（多平台读取可能 8s 超时，期间再按粘贴不叠请求）。 */
+  const pastePending = useRef(false)
+  /** 上一次发出的 OSC 22 指针形状（去重）。 */
+  const lastPointerShape = useRef<'hand' | 'default' | 'text' | null>(null)
   /** 子代理浮层：名单 / 某个代理的只读转录（null = 关闭）。 */
   const [agentView, setAgentView] = useState<
     { mode: 'list' } | { mode: 'transcript'; file: string; title: string } | null
   >(null)
   const [agentEntries, setAgentEntries] = useState<TranscriptEntry[] | null>(null)
   const [agentIndex, setAgentIndex] = useState(0)
+  /** 子代理名单里的传话输入 / 移除确认态（null = 普通列表）。 */
+  const [agentPrompt, setAgentPrompt] = useState<AgentsPrompt | null>(null)
   /** 图片预览浮层（半块真彩；block 由 effect 现算）。 */
   const [preview, setPreview] = useState<{ title: string; sources: ImageSource[]; index: number } | null>(null)
   const [previewBlock, setPreviewBlock] = useState<string | null>(null)
+  const [previewProtocol, setPreviewProtocol] = useState<{ sequence: string; label: string } | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   // ---- 会话选择器：页 / 筛选 / 改名 / 删除确认 ----
   const [pickerPage, setPickerPage] = useState<'active' | 'archived'>('active')
+  /** 会话选择器右侧预览滚动偏移（行）；切选中/切层时归零。 */
+  const [pickerPreviewScroll, setPickerPreviewScroll] = useState(0)
   const [archivedList, setArchivedList] = useState<ArchivedSessionView[]>([])
   const [pickerQuery, setPickerQuery] = useState('')
   const [pickerBuffer, setPickerBuffer] = useState<string | null>(null)
@@ -332,9 +780,17 @@ export function App({
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroupRef | null>(null)
   /** 当前展开的分区页（0.6.64 两级导航：null = 根页只列分区名；组子页在分区页之下）。 */
   const [settingsSection, setSettingsSection] = useState<string | null>(null)
+  /** `/settings <词>` 的过滤词（空 = 正常导航）。 */
+  const [settingsQuery, setSettingsQuery] = useState('')
   /** 状态栏段显隐（0.6.62）：启动读一次 prefs，设置页改动后就地更新。 */
   const [statusBarPrefs, setStatusBarPrefs] = useState<StatusBarPrefsView>(DEFAULT_STATUS_BAR_PREFS)
   const [motionPrefs, setMotionPrefs] = useState<MotionPrefsView>(DEFAULT_MOTION_PREFS)
+  /** 过程折叠/收起时机/收起后保留回复（共享 UiPrefsView；TUI 消费其中可行的档位）。 */
+  const [processFold, setProcessFold] = useState<UiProcessFold>('standard')
+  const [collapseTiming, setCollapseTiming] = useState<UiCollapseTiming>('completion')
+  const [foldedReplies, setFoldedReplies] = useState<UiFoldedReplies>('all')
+  /** 回合结束提示音（共享开关；关掉后不再写 BEL）。 */
+  const [turnCompleteSound, setTurnCompleteSound] = useState(true)
   const [effortIgnition, setEffortIgnition] = useState<{ seq: number; style: number; startedAt: number } | null>(null)
   const lastEffortRef = useRef<string | undefined>(undefined)
   // 档位切到 max 时播一次点火（与桌面 effort-ignition 同语义）；首帧不播，不打扰恢复的会话。
@@ -351,6 +807,17 @@ export function App({
   const lastCtrlC = useRef(0)
   /** 可切换模型列表：进程内静态，取一次即可。 */
   const models = useMemo(() => runtime.listModels(), [runtime])
+  /** `$` 技能提及候选（runtime.listSkills 投影；老 mock 没有这个方法时按空）。 */
+  const skillMentions = useMemo(() => {
+    try {
+      if (typeof runtime.listSkills !== 'function') return []
+      return runtime.listSkills().map((skill) => ({ name: skill.name, description: skill.description }))
+    } catch {
+      return []
+    }
+  }, [runtime])
+  const keymap = useMemo(() => buildKeymap(tuiPrefs.keybindingOverrides ?? {}), [tuiPrefs])
+  const keymapList = useMemo(() => keymapRows(keymap), [keymap])
   // 多根 @ 补全：第一个是会话 cwd，其余来自配置的 workspaceRoots（宿主侧那份清单，
   // 界面不自己拼路径）。配置改动要重开会话才生效，与 `workspaceRoots` 的读取时机一致。
   const mentionRoots = useMemo(
@@ -375,6 +842,10 @@ export function App({
   }, [])
   /** 拖动会话开在哪个区上（按下时命中、且它认拖动）；没在拖 = null（见 `dispatchMouseDrag`）。 */
   const dragTarget = useRef<ClickEntry | null>(null)
+  /** 正在拖选文本的视口（按下开、松手关）；不是选区状态本身（选区在视口里）。 */
+  const selectingViewport = useRef<TranscriptViewportApi | null>(null)
+  /** 双击/三击判定（时间窗 + 同一格）。 */
+  const lastClick = useRef<{ col: number; row: number; at: number; count: number }>({ col: -1, row: -1, at: 0, count: 0 })
 
   const askQuestions = question?.questions ?? (question !== null ? [question] : [])
   const currentQuestion = askQuestions[askIndex]
@@ -430,14 +901,30 @@ export function App({
     const current = snapshot.status.turnState
     const wasActive = previousTurn.current !== 'idle'
     previousTurn.current = current
-    if (wasActive && current === 'idle') {
+    if (wasActive && current === 'idle' && turnCompleteSound) {
       try {
-        stdout?.write('\x07')
+        if (stdout !== undefined) {
+          const method =
+            (tuiPrefs.notificationMethod as 'auto' | 'osc9' | 'osc777' | 'bel' | 'off' | undefined) ?? 'auto'
+          const condition =
+            tuiPrefs.notificationCondition === 'always' || tuiPrefs.notificationCondition === 'unfocused'
+              ? tuiPrefs.notificationCondition
+              : 'unfocused'
+          notifyTerminal(stdout, {
+            title: 'Numa',
+            body: '回合完成',
+            method,
+            condition,
+            event: 'turn-complete',
+            focused: focusedRef.current,
+            capabilities,
+          })
+        }
       } catch {
         // 管道里写不进去就算了，提示音是锦上添花
       }
     }
-  }, [snapshot.status.turnState, stdout])
+  }, [snapshot.status.turnState, stdout, turnCompleteSound, tuiPrefs, capabilities])
 
   // 设置里的「思考块默认展开」是初值（0.6.61）：启动读一次，Ctrl+T 仍是会话内
   // 的临时开关。旧测试的 runtime mock 没有这个方法——缺了就静默跳过。
@@ -445,11 +932,118 @@ export function App({
     if (typeof runtime.getUiPrefs !== 'function') return
     const prefs = runtime.getUiPrefs()
     if (prefs.reasoningDefaultOpen === true) setExpandThinking(true)
+    setToolDefaultOpen(prefs.toolDefaultOpen === true)
+    if (prefs.processFold === 'compact' || prefs.processFold === 'detailed' || prefs.processFold === 'verbose') {
+      setProcessFold(prefs.processFold)
+    }
+    if (prefs.collapseTiming === 'next-input') setCollapseTiming('next-input')
+    if (prefs.foldedReplies === 'final') setFoldedReplies('final')
+    if (prefs.turnCompleteSound === false) setTurnCompleteSound(false)
     // 状态栏段显隐（0.6.62）：缺键归一（老 mock / 老宿主）后装填。
     setStatusBarPrefs(normalizeStatusBarPrefs(prefs.statusBar))
     // 动效偏好与桌面共用 ui.motion：老宿主缺键时归一为全开。
     setMotionPrefs(normalizeMotionPrefs(prefs.motion))
   }, [runtime])
+
+  // 终端标题：Numa · 会话名；运行中 spinner、等审批/提问/计划时 Action Required。
+  useEffect(() => {
+    if (stdout === undefined || stdout.isTTY !== true || tuiPrefs.terminalTitle === false) return undefined
+    const controller = createTitleRenderer({ writer: stdout })
+    titleRef.current = controller
+    return () => {
+      controller.dispose()
+      titleRef.current = null
+      try {
+        stdout.write('\x1b]2;\x07')
+      } catch {
+        // 恢复标题失败不挡退出
+      }
+    }
+  }, [stdout, tuiPrefs.terminalTitle])
+  const titleSession = snapshot.sessions.find(
+    (session) => session.id === snapshot.status.sessionPath || session.id === snapshot.status.sessionId,
+  )
+  const sessionTitle =
+    titleSession?.title ??
+    (snapshot.status.sessionId === null || snapshot.status.sessionId === ''
+      ? '新会话'
+      : shortId(snapshot.status.sessionId))
+  const titleWaiting = approval !== null || question !== null || plan !== null
+  const titleRunning = snapshot.status.turnState === 'thinking' || snapshot.status.turnState === 'working'
+  useEffect(() => {
+    const controller = titleRef.current
+    if (controller === null || tuiPrefs.terminalTitle === false) return
+    controller.setTitle({
+      appName: 'Numa',
+      sessionTitle,
+      state: titleWaiting ? 'action-required' : titleRunning ? 'running' : 'idle',
+      actionRequired: titleWaiting,
+      spinnerFrame: 0,
+    })
+  }, [sessionTitle, titleWaiting, titleRunning, snapshot.status.sessionId, tuiPrefs.terminalTitle])
+  useEffect(() => {
+    if (!titleRunning || titleWaiting || stdout?.isTTY !== true || tuiPrefs.terminalTitle === false) return undefined
+    let frame = 0
+    const timer = setInterval(() => {
+      frame += 1
+      titleRef.current?.setTitle({
+        appName: 'Numa',
+        sessionTitle,
+        state: 'running',
+        spinnerFrame: frame,
+      })
+    }, 120)
+    ;(timer as { unref?: () => void }).unref?.()
+    return () => clearInterval(timer)
+  }, [titleRunning, titleWaiting, sessionTitle, stdout, tuiPrefs.terminalTitle])
+
+  // 审批 / 提问 / 计划挂起时按配置通知（默认失焦时发；测试假终端无 OSC 能力时退 BEL）。
+  const notifiedApproval = useRef<string | null>(null)
+  useEffect(() => {
+    if (approval === null || stdout === undefined || notifiedApproval.current === approval.id) return
+    notifiedApproval.current = approval.id
+    notifyTerminal(stdout, {
+      title: 'Numa',
+      body: `等待审批：${approval.meaning ?? approval.toolName}`,
+      method: (tuiPrefs.notificationMethod as 'auto' | 'osc9' | 'osc777' | 'bel' | 'off' | undefined) ?? 'auto',
+      condition: tuiPrefs.notificationCondition === 'always' ? 'always' : 'unfocused',
+      event: 'approvals',
+      focused: focusedRef.current,
+      capabilities,
+    })
+  }, [approval, stdout, tuiPrefs, capabilities])
+  const notifiedQuestion = useRef<string | null>(null)
+  useEffect(() => {
+    if (question === null || stdout === undefined || notifiedQuestion.current === question.id) return
+    notifiedQuestion.current = question.id
+    notifyTerminal(stdout, {
+      title: 'Numa',
+      body: `等待回答：${question.question}`,
+      method: (tuiPrefs.notificationMethod as 'auto' | 'osc9' | 'osc777' | 'bel' | 'off' | undefined) ?? 'auto',
+      condition: tuiPrefs.notificationCondition === 'always' ? 'always' : 'unfocused',
+      event: 'questions',
+      focused: focusedRef.current,
+      capabilities,
+    })
+  }, [question, stdout, tuiPrefs, capabilities])
+  const notifiedPlan = useRef<string | null>(null)
+  useEffect(() => {
+    if (plan === null || stdout === undefined || notifiedPlan.current === plan.file) return
+    notifiedPlan.current = plan.file
+    notifyTerminal(stdout, {
+      title: 'Numa',
+      body: `计划待评审：${plan.title}`,
+      method: (tuiPrefs.notificationMethod as 'auto' | 'osc9' | 'osc777' | 'bel' | 'off' | undefined) ?? 'auto',
+      condition: tuiPrefs.notificationCondition === 'always' ? 'always' : 'unfocused',
+      event: 'approvals',
+      focused: focusedRef.current,
+      capabilities,
+    })
+  }, [plan, stdout, tuiPrefs, capabilities])
+
+  /** 动效总闸：设置开关 × 系统 reduced-motion / 屏幕阅读器。 */
+  const animationsActive = motionPrefs.animations && !capabilities.reducedMotion && !capabilities.screenReader
+  const starfieldActive = motionPrefs.starfield && animationsActive
 
   // 鼠标跟踪全时开启：1000 点击/滚轮、1002 按住拖动、1003 纯移动（悬停）。
   //
@@ -458,16 +1052,65 @@ export function App({
   // 才选——1000 已经如此，这里只是把运动事件也接过来）。偏移量没有别的用处：指针位置只
   // 喂给 `pointer` 那个小 store，且只在指针位于右侧刻度列时才通知（见 pointer.ts）。
   useEffect(() => {
-    stdout?.write('\x1b[?1000;1002;1003;1006h')
+    const isTTY = stdout?.isTTY === true
+    try {
+      // 鼠标保持「全时开启」旧行为（测试/旧终端依赖）；括弧粘贴、focus 与 Kitty 键盘增强
+      // 只在真 TTY 且能力探测支持时开启，避免往管道/重定向输出里灌协议序列。
+      const enter =
+        (rawMode ? '' : mouseEnable('all')) +
+        (isTTY && !rawMode ? bracketedPasteEnable() + focusEnable() : '') +
+        (isTTY && capabilities.supportsKittyKeyboard ? '\x1b[>1u' : '') +
+        (isTTY ? '\x1b[?25h' : '')
+      stdout?.write(enter)
+    } catch {
+      // 写不进忽略
+    }
     return () => {
       try {
-        stdout?.write('\x1b[?1000;1002;1003;1006l')
+        const leave =
+          mouseDisable() +
+          (isTTY ? bracketedPasteDisable() + focusDisable() : '') +
+          (isTTY && capabilities.supportsKittyKeyboard ? '\x1b[<u' : '') +
+          '\x1b[0 q' +
+          '\x1b[?25h' +
+          (isTTY ? '\x1b]22;default\x07' : '')
+        stdout?.write(leave)
+        lastPointerShape.current = null
         clearPointer()
       } catch {
         // 卸载收尾时写不进就放弃，别让退出路径再抛错
       }
     }
-  }, [stdout])
+  }, [stdout, capabilities, rawMode])
+
+  /** 排队消息动作（与 runtime editQueued/removeQueued/steerQueued 同源）。 */
+  const editQueuedAt = useCallback(
+    (index: number) => {
+      const item = (snapshot.queued ?? []).find((entry) => entry.index === index)
+      if (item === undefined) return
+      setQueueEditIndex(index)
+      setComposerPreset({ text: item.text, token: Date.now() })
+      setNotice('编辑排队消息：Enter 保存，Esc 取消')
+    },
+    [snapshot.queued],
+  )
+  const removeQueuedAt = useCallback(
+    (index: number) => {
+      const removed = runtime.removeQueued(index)
+      if (removed === false) setNotice('撤回失败：这条排队消息已经不在了')
+      if (queueEditIndex === index) setQueueEditIndex(null)
+    },
+    [runtime, queueEditIndex],
+  )
+  const steerQueuedAt = useCallback(
+    (index: number) => {
+      const steered = runtime.steerQueued(index)
+      if (steered === false) setNotice('插话失败：这条排队消息已经不在了')
+      else setNotice('已请求把这句排队消息插到当前回合')
+      if (queueEditIndex === index) setQueueEditIndex(null)
+    },
+    [runtime, queueEditIndex],
+  )
 
   /** Composer 草稿镜像（双击 Esc 撤回判断输入框是否为空）+ 行数镜像（首页留版面）。 */
   const handleDraftChange = useCallback((text: string) => {
@@ -477,6 +1120,10 @@ export function App({
       draftRowsRef.current = rows
       setDraftRows(rows)
     }
+    setDraftHasText((current) => {
+      const next = text !== ''
+      return current === next ? current : next
+    })
   }, [])
 
   // notice 8 秒自动过期：提示盒常驻会挡住后续操作语义（用户反馈：命令提示
@@ -492,6 +1139,7 @@ export function App({
   useEffect(() => {
     if (preview === null) {
       setPreviewBlock(null)
+      setPreviewProtocol(null)
       setPreviewError(null)
       setPreviewLoading(false)
       return
@@ -501,8 +1149,54 @@ export function App({
     let cancelled = false
     setPreviewLoading(true)
     setPreviewError(null)
+    setPreviewProtocol(null)
+    const maxCols = Math.max(10, (stdout?.columns ?? 80) - 4)
+    const maxRows = Math.max(4, (stdout?.rows ?? 24) - 10)
+    // 优先无损图像协议（Kitty / iTerm2）；用户注入 imageRenderer / 能力不足 / Sixel 退回半块字符。
+    if (imageRenderer === undefined) {
+      const preference = tuiPrefs.imageProtocol ?? 'auto'
+      const protocol =
+        preference === 'auto' ? detectImageProtocol(process.env, capabilities) : preference
+      if (protocol === 'kitty' || protocol === 'iterm2' || protocol === 'sixel') {
+        try {
+          const renderer = resolveImageRenderer(protocol, { capabilities })
+          const bytes = readPreviewImageBytes(source)
+          if (!renderer.fallback && bytes !== null) {
+            let sequence: string | null = null
+            if (protocol === 'sixel') {
+              const png = decodePngToRgba(bytes)
+              if (png !== null) {
+                sequence = renderer.encode(png.rgba, {
+                  pixelWidth: png.width,
+                  pixelHeight: png.height,
+                })
+              }
+            } else {
+              const name = source.path?.split(/[\/]/).pop() ?? 'image.png'
+              sequence = renderer.encode(bytes, {
+                columns: maxCols,
+                rows: maxRows,
+                name,
+                width: 'auto',
+                height: 'auto',
+              })
+            }
+            if (sequence !== null) {
+              setPreviewProtocol({ sequence, label: protocol })
+              setPreviewBlock(null)
+              setPreviewLoading(false)
+              return () => {
+                cancelled = true
+              }
+            }
+          }
+        } catch {
+          // 协议编码失败回落半块字符画
+        }
+      }
+    }
     const render = imageRenderer ?? renderImageBlock
-    render(source, Math.max(10, (stdout?.columns ?? 80) - 4), Math.max(4, (stdout?.rows ?? 24) - 10))
+    render(source, maxCols, maxRows)
       .then((block) => {
         if (cancelled) return
         setPreviewBlock(block)
@@ -517,10 +1211,13 @@ export function App({
     return () => {
       cancelled = true
     }
-  }, [preview, imageRenderer, stdout])
+  }, [preview, imageRenderer, stdout, capabilities, tuiPrefs.imageProtocol])
 
   // 卡片换人（或消失）时复位对应的本地状态。
-  useEffect(() => setApprovalExpanded(false), [approval?.id])
+  useEffect(() => {
+    setApprovalExpanded(false)
+    setApprovalScroll(0)
+  }, [approval?.id])
   useEffect(() => {
     setPlanExpanded(false)
     setPlanFeedback(false)
@@ -530,6 +1227,12 @@ export function App({
     setAskChecked([])
     setAskHighlight(0)
     setAskText('')
+    setAskNotes({})
+    setAskAnswers({})
+    setAskConfirming(false)
+    setAskNoteEdit(false)
+    // 与 ask 插件默认 waitMs 对齐（900s）；到期由宿主自动解决（request_user_input 超时）。
+    setAskDeadlineAt(Date.now() + ASK_DEFAULT_WAIT_MS)
   }, [question?.id])
 
   /** 提问卡推进到下一题（最后一题交出后服务收卡，本地进度直接归零）。 */
@@ -537,28 +1240,71 @@ export function App({
     setAskChecked([])
     setAskHighlight(0)
     setAskText('')
+    setAskConfirming(false)
+    setAskNoteEdit(false)
     setAskIndex((current) => (current + 1 < askQuestions.length ? current + 1 : 0))
   }
 
-  /** 交出当前题的答案：有自由文本用文本，否则按勾选（多选）或高亮（单选）。 */
-  const submitAsk = (raw: string): void => {
-    if (question === null || currentQuestion === undefined) return
+  /** 答案与本题笔记合流（与 AskCard.composeAskResult 的 `答案（备注：note）` 口径一致）。 */
+  const withAskNoteAnswer = (index: number, answer: string): string => {
+    const note = (askNotes[index] ?? '').trim()
+    if (note === '') return answer
+    if (answer === '' || answer === note) return note
+    return `${answer}（备注：${note}）`
+  }
+
+  /** 记录当前题答案并提交给运行时。 */
+  const recordAskAnswer = (answer: string): void => {
+    const composed = withAskNoteAnswer(askIndex, answer)
+    setAskAnswers((current) => ({ ...current, [askIndex]: composed }))
+    runtime.answerQuestion(composed)
+    advanceAsk()
+  }
+
+  /** 跳过当前题（Esc/未答确认）。 */
+  const skipCurrentAsk = (): void => {
+    const composed = withAskNoteAnswer(askIndex, SKIPPED_ANSWER)
+    setAskAnswers((current) => ({ ...current, [askIndex]: composed }))
+    runtime.answerQuestion(composed)
+    advanceAsk()
+  }
+
+  /** 交出当前题的答案：有自由文本用文本，否则按勾选（多选）或高亮（单选）；返回是否真的交出了答案。 */
+  const submitAsk = (raw: string): boolean => {
+    if (question === null || currentQuestion === undefined) return false
+    const note = (askNotes[askIndex] ?? '').trim()
     let answer = raw.trim()
     if (answer === '') {
       if (currentQuestion.multiSelect) {
         const labels = askChecked
           .map((position) => currentQuestion.options[position]?.label)
           .filter((label): label is string => label !== undefined)
-        if (labels.length === 0) return
-        answer = labels.join('、')
+        if (labels.length > 0) answer = labels.join('、')
       } else {
         const option = currentQuestion.options[askHighlight]
-        if (option === undefined) return
-        answer = option.label
+        if (option !== undefined) answer = option.label
+      }
+      if (answer === '') {
+        if (note !== '') {
+          recordAskAnswer(note)
+          return true
+        }
+        return false
       }
     }
-    runtime.answerQuestion(answer)
-    advanceAsk()
+    recordAskAnswer(answer)
+    return true
+  }
+
+  const switchAskPage = (nextIndex: number): void => {
+    if (askQuestions.length === 0) return
+    const wrapped = ((nextIndex % askQuestions.length) + askQuestions.length) % askQuestions.length
+    setAskIndex(wrapped)
+    setAskChecked([])
+    setAskHighlight(0)
+    setAskText('')
+    setAskConfirming(false)
+    setAskNoteEdit(false)
   }
 
   // ---- 会话选择器的数据整形：置顶优先、最近一轮在前，输入即筛选 ----
@@ -639,6 +1385,83 @@ export function App({
   const columns = stdout?.columns ?? 100
   /** 状态栏行数（去掉 context 进度条后固定一行）：正文、浮层视口、刻度居中高度都按它算。 */
   const statusbarLines = 1
+
+  /** 搜索作用范围：回看/子代理转录打开时搜浮层里的条目，否则搜主会话。 */
+  const overlayEntries: TranscriptEntry[] | null = transcriptOpen
+    ? snapshot.entries
+    : agentView !== null && agentView.mode === 'transcript'
+      ? (agentEntries ?? EMPTY_ENTRIES)
+      : null
+  const searchEntries = overlayEntries ?? snapshot.entries
+  const searchWidth =
+    overlayEntries !== null
+      ? Math.max(20, columns - PAD.page * 2 - 10)
+      : Math.max(20, columns - PAD.page * 2 - (columns >= RAIL_MIN_COLUMNS ? RAIL_WIDTH : 0))
+  /** 搜索分页结果（先节流 30ms 再按页增量扫描，避免长会话每个按键卡一帧）。 */
+  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([])
+  useEffect(() => {
+    if (!searchOpen || searchQuery.trim() === '') setSearchMatches([])
+  }, [searchOpen, searchQuery])
+  useEffect(() => {
+    if (!searchOpen || searchQuery.trim() === '') return undefined
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const pager = createSearchPager({
+      entries: searchEntries,
+      width: searchWidth,
+      query: searchQuery,
+      pageSize: 60,
+      visualOptions: { showAffordance: true },
+      expandThinking,
+      thinkingOverrides,
+      toolOverrides,
+      toolDefaultOpen,
+    })
+    const step = (): void => {
+      if (cancelled) return
+      const result = pager.loadNextPage()
+      setSearchMatches(pager.getMatches())
+      if (!result.done) timer = setTimeout(step, 0)
+    }
+    timer = setTimeout(step, 30)
+    return () => {
+      cancelled = true
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [searchOpen, searchQuery, searchEntries, searchWidth, expandThinking, thinkingOverrides, toolOverrides, toolDefaultOpen])
+  const activeMatch =
+    searchOpen && searchMatches.length > 0
+      ? searchMatches[Math.max(0, Math.min(searchIndex, searchMatches.length - 1))]
+      : undefined
+  const searchHighlight =
+    activeMatch === undefined
+      ? null
+      : { entryId: activeMatch.entryId, line: activeMatch.line, col: activeMatch.col, length: activeMatch.length }
+  /** 当前搜索命中变化时把对应条目行滚到视口顶（回看/子代理/聊天各自的手柄）。 */
+  useEffect(() => {
+    if (!searchOpen || activeMatch === undefined) return
+    const viewport = transcriptOpen
+      ? overlayRef.current
+      : agentView !== null && agentView.mode === 'transcript'
+        ? peekRef.current
+        : chatRef.current
+    viewport?.scrollToEntryLine(activeMatch.entryId, activeMatch.line)
+  }, [searchOpen, activeMatch?.entryId, activeMatch?.line, activeMatch?.col, transcriptOpen, agentView])
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
+    setSearchQuery('')
+    setSearchIndex(0)
+  }, [])
+  const stepSearch = useCallback(
+    (direction: 1 | -1) => {
+      if (searchMatches.length === 0) return
+      setSearchIndex((current) =>
+        stepMatch(Math.min(current, searchMatches.length - 1), searchMatches.length, direction, true),
+      )
+    },
+    [searchMatches.length],
+  )
+
   /** 回看 / 子代理转录浮层的视口行数（帧内扣掉状态栏与浮层框架）。翻页步长问视口要。 */
   const overlayViewportLines = Math.max(1, frameRows - statusbarLines - TRANSCRIPT_CHROME)
   /** 当前层的行数（工作区层 = 工作区数，会话层 = 会话数）；窗口切片与点击映射都按它算。 */
@@ -666,9 +1489,16 @@ export function App({
 
   // ---- 设置页（/settings）的行模型与窗口切片（几何与 SettingsOverlay 共表）----
   // values 也进来一份：`rows` 字段（记录表）的行数由它决定，行模型不自己存值。
-  const settingsRows = useMemo(
+  const allSettingsRows = useMemo(
     () => buildSettingsRows(settingsSections, settingsSection, settingsGroup, settingsValues),
     [settingsSections, settingsSection, settingsGroup, settingsValues],
+  )
+  const settingsRows = useMemo(
+    () =>
+      settingsQuery.trim() === ''
+        ? allSettingsRows
+        : filterSettingsRows(allSettingsRows, settingsSections, settingsQuery),
+    [allSettingsRows, settingsSections, settingsQuery],
   )
   const settingsFocusables = useMemo(
     () => focusableRows(settingsRows, settingsSections),
@@ -687,7 +1517,48 @@ export function App({
   /** 聊天区贴着最新 / 离开最新的切换（回到底部胶囊的数据源）。 */
   const handleChatAtTail = useCallback((atTail: boolean) => {
     setChatAwayFrom(atTail ? null : entriesLenRef.current)
+    if (!atTail) {
+      chatWasAwayRef.current = true
+      return
+    }
+    if (!chatWasAwayRef.current) return
+    chatWasAwayRef.current = false
+    const key = readingKeyRef.current
+    // 用户主动回到底部：清掉该会话旧阅读位置 + heldReading，下次切回会话应跟尾而不是跳回旧滚动位。
+    if (key !== '') readingStoreRef.current?.clearPosition(key)
   }, [])
+
+  /** 视口阅读锚点变化（null = 跟尾）：非 tail 时按住阅读位置并落盘。 */
+  const handleReadingAnchorChange = useCallback((anchor: ScrollAnchor | null) => {
+    if (anchor === null) return
+    const key = readingKeyRef.current
+    if (key === '') return
+    readingStoreRef.current?.holdPosition(key, {
+      anchor: { entryId: anchor.id, line: anchor.offset },
+    })
+  }, [])
+
+  /** 会话切换/条目载入后恢复已保存的阅读位置（每个会话只恢复一次）。 */
+  const sessionKeyNow = snapshot.status.sessionId ?? snapshot.status.sessionPath ?? ''
+  readingKeyRef.current = sessionKeyNow
+  useEffect(() => {
+    if (!readingReady) return
+    if (sessionKeyNow === '' || snapshot.entries.length === 0) return
+    if (restoredReadingKeyRef.current === sessionKeyNow) return
+    const store = readingStoreRef.current
+    if (store === null) return
+    const position = store.restorePosition(sessionKeyNow)
+    store.resetOnConversationChange(sessionKeyNow)
+    restoredReadingKeyRef.current = sessionKeyNow
+    if (position === null) return
+    const index = snapshot.entries.findIndex((entry) => entry.id === position.anchor.entryId)
+    if (index < 0) return
+    chatRef.current?.setAnchor({
+      id: position.anchor.entryId,
+      index,
+      offset: Math.max(0, position.anchor.line),
+    })
+  }, [sessionKeyNow, snapshot.entries, readingReady])
 
   /** 归档页的数据加载（Tab 切页时拉一次；动作之后刷新也走这里）。 */
   const reloadArchived = useCallback((): void => {
@@ -726,18 +1597,33 @@ export function App({
       )
   }
 
-  /** 打开当前选中会话（Enter 与「点击已选中行」共用）：归档页先恢复回活动区再打开。 */
+  /** 打开当前选中会话（Enter 与「点击已选中行」共用）：归档页先恢复回活动区，成功后再打开。 */
   const openSelectedSession = (): void => {
     const selected = pickerList[pickerIndex]
     if (selected === undefined) return
     setPicker(false)
     chatRef.current?.toTail()
     if (pickerPage === 'archived') {
-      pickerAction(() => runtime.restoreSessions([selected.id]))
-      void runtime.openSession(selected.id)
-    } else {
-      void runtime.openSession(selected.id)
+      const targetId = selected.id
+      void (async () => {
+        try {
+          const restored = await runtime.restoreSessions([targetId])
+          if (restored.ok === false) {
+            setNotice(restored.error ?? '恢复归档会话失败')
+            reloadArchived()
+            return
+          }
+          reloadArchived()
+          await Promise.resolve(runtime.openSession(targetId))
+        } catch (cause) {
+          setNotice(cause instanceof Error ? cause.message : String(cause))
+        }
+      })()
+      return
     }
+    void Promise.resolve(runtime.openSession(selected.id)).catch((cause: unknown) =>
+      setNotice(cause instanceof Error ? cause.message : String(cause)),
+    )
   }
 
   /** 应用当前选中的模型（Enter 与「点击已选中项」共用）。 */
@@ -788,6 +1674,20 @@ export function App({
         setSettingsNotice({ ok: true, text: mutation.notice ?? '已保存' })
         // 思考块默认展开除了新会话语义，当前会话也当场跟着切
         if (sectionId === 'tui' && key === 'reasoningDefaultOpen') setExpandThinking(value === true)
+        if (sectionId === 'tui' && key === 'toolDefaultOpen') setToolDefaultOpen(value === true)
+        if (sectionId === 'tui' && key === 'processFold') {
+          const next = String(value)
+          if (next === 'compact' || next === 'standard' || next === 'detailed' || next === 'verbose') {
+            setProcessFold(next)
+          }
+        }
+        if (sectionId === 'tui' && key === 'collapseTiming') {
+          setCollapseTiming(value === 'next-input' ? 'next-input' : 'completion')
+        }
+        if (sectionId === 'tui' && key === 'foldedReplies') {
+          setFoldedReplies(value === 'final' ? 'final' : 'all')
+        }
+        if (sectionId === 'tui' && key === 'turnCompleteSound') setTurnCompleteSound(value === true)
         // 状态栏段开关（0.6.62）：就地改 state，关页即见（静默保存，无回执）
         if (sectionId === 'tui' && key.startsWith('statusBar.')) {
           setStatusBarPrefs((current) => ({ ...current, [key.slice('statusBar.'.length)]: value === true }))
@@ -822,19 +1722,47 @@ export function App({
 
   /** info.copyable 行的复制：/copy 同款（win32 clip / darwin pbcopy / linux wl-copy）。 */
   const copyInfoText = (text: string): void => {
-    const command =
-      process.platform === 'darwin' ? 'pbcopy' : process.platform === 'win32' ? 'clip' : 'wl-copy'
-    try {
-      const child = spawn(command, [], { stdio: ['pipe', 'ignore', 'ignore'] })
-      child.on('error', () => setSettingsNotice({ ok: false, text: `复制失败：找不到 ${command} 命令` }))
-      child.stdin?.end(text)
-      setSettingsNotice({ ok: true, text: `已复制：${text}` })
-    } catch (error) {
-      setSettingsNotice({
-        ok: false,
-        text: `复制失败：${error instanceof Error ? error.message : String(error)}`,
+    const writeStdout =
+      stdout === undefined
+        ? undefined
+        : (data: string) => {
+            stdout.write(data)
+          }
+    const runner = (command: string, args: string[], input: string) =>
+      new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        try {
+          const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+          child.on('error', (error) => resolve({ ok: false, error: error.message }))
+          child.on('close', (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: `${command} 退出码 ${String(code)}` }))
+          child.stdin?.end(input)
+        } catch (error) {
+          resolve({ ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
       })
-    }
+    const copied =
+      clipboardCopier !== undefined
+        ? clipboardCopier(text)
+        : copyText(text, {
+            ...(writeStdout === undefined ? {} : { writeStdout }),
+            runner,
+          }).then((result) => ({ ok: result.ok, method: result.method, error: result.error }))
+    void copied
+      .then((result) => {
+        if (result.ok) {
+          setSettingsNotice({
+            ok: true,
+            text: `已复制：${text}${result.method === 'osc52' ? ' · OSC 52' : ''}`,
+          })
+        } else {
+          setSettingsNotice({ ok: false, text: `复制失败：${result.error ?? '剪贴板不可用'}` })
+        }
+      })
+      .catch((error: unknown) =>
+        setSettingsNotice({
+          ok: false,
+          text: `复制失败：${error instanceof Error ? error.message : String(error)}`,
+        }),
+      )
   }
 
   /** 行 → 字段解析（结构行或下标越界返回 null）。 */
@@ -921,12 +1849,7 @@ export function App({
         setModelQuery('')
       } else if (row.jump === 'usage') {
         setSettingsOpen(false)
-        dispatch('/usage', runtime, {
-          openPicker: openSessionPicker,
-          openModels: () => {},
-          openAgents,
-          notice: setNotice,
-        })
+        openUsageRef.current()
       }
       return
     }
@@ -1065,6 +1988,7 @@ export function App({
         await runtime.openSession(fork.path)
         setComposerPreset((current) => ({ text: last, token: current.token + 1 }))
         chatRef.current?.toTail()
+        for (const att of attachmentsRef.current) cleanupClipboardTempFile(att.path)
         setAttachments([])
         return '已撤回上一轮，原话已放回输入框（原会话保留在 /resume）'
       })
@@ -1077,6 +2001,11 @@ export function App({
   // ---- 0.6.57：剪贴板贴图与附件芯片 ----
   /** Ctrl+V：剪贴板里是图就挂芯片（提交时读成 data URL），是文本就并入草稿。 */
   const handlePaste = (): void => {
+    if (pastePending.current) {
+      setNotice('剪贴板读取中，请稍候再试…')
+      return
+    }
+    pastePending.current = true
     const read = clipboardReader ?? readClipboardImage
     void read()
       .then((result) => {
@@ -1104,10 +2033,15 @@ export function App({
         setNotice('剪贴板里没有图片（文字粘贴交给终端，Ctrl+V 只接图）')
       })
       .catch(() => setNotice('剪贴板读取失败'))
+      .finally(() => {
+        pastePending.current = false
+      })
   }
 
   /** 摘下一枚附件芯片。 */
   const removeAttachment = (id: number): void => {
+    const removed = attachmentsRef.current.find((att) => att.id === id)
+    if (removed !== undefined) cleanupClipboardTempFile(removed.path)
     setAttachments((current) => current.filter((att) => att.id !== id))
   }
 
@@ -1131,13 +2065,19 @@ export function App({
   /** 打开某个代理/后台会话的只读转录（peek 不改文件）。 */
   const openAgentTranscript = useCallback(
     (file: string, title: string) => {
+      const seq = agentPeekSeqRef.current + 1
+      agentPeekSeqRef.current = seq
       setAgentView({ mode: 'transcript', file, title })
       setAgentEntries(null)
       lastPeek.current = Date.now()
       void runtime
         .peekTranscript(file)
-        .then((entries) => setAgentEntries(entries))
-        .catch(() => setAgentEntries([]))
+        .then((entries) => {
+          if (agentPeekSeqRef.current === seq) setAgentEntries(entries)
+        })
+        .catch(() => {
+          if (agentPeekSeqRef.current === seq) setAgentEntries([])
+        })
     },
     [runtime],
   )
@@ -1151,6 +2091,7 @@ export function App({
   useEffect(() => {
     if (agentView === null || agentView.mode !== 'transcript') return
     const file = agentView.file
+    const seq = agentPeekSeqRef.current
     let cancelled = false
     const wait = Math.max(0, PEEK_REFRESH_MS - (Date.now() - lastPeek.current))
     const timer = setTimeout(() => {
@@ -1159,10 +2100,10 @@ export function App({
       void runtime
         .peekTranscript(file)
         .then((entries) => {
-          if (!cancelled) setAgentEntries(entries)
+          if (!cancelled && agentPeekSeqRef.current === seq) setAgentEntries(entries)
         })
         .catch(() => {
-          if (!cancelled) setAgentEntries([])
+          if (!cancelled && agentPeekSeqRef.current === seq) setAgentEntries([])
         })
     }, wait)
     return () => {
@@ -1170,6 +2111,10 @@ export function App({
       clearTimeout(timer)
     }
   }, [agentView, snapshot, runtime])
+
+  useEffect(() => {
+    setAgentPrompt(null)
+  }, [agentView !== null, agentView?.mode, agentIndex])
 
   /** 子代理卡点击：打开它的只读转录。引用要稳定——`Entry` 是 memo 的，内联箭头会让它每帧重渲染。 */
   const handleOpenAgent = useCallback(
@@ -1183,8 +2128,126 @@ export function App({
     setAgentIndex(0)
   }, [])
 
-  /** 打开设置页（/settings 命令入口）：同步拿分区表，值表逐分区异步装填。 */
-  const openSettings = useCallback(() => {
+  /** 当前正在接收鼠标/键盘转录操作的视口（回看/子代理转录优先，否则聊天区）。 */
+  const activeTranscriptViewport = useCallback((): TranscriptViewportApi | null => {
+    if (transcriptOpen) return overlayRef.current
+    if (agentView !== null && agentView.mode === 'transcript') return peekRef.current
+    return chatRef.current
+  }, [transcriptOpen, agentView])
+
+  /** 复制当前选区（Ctrl+C / Ctrl+Shift+C / Cmd+C / 右键）；无选区返回 false 交给原键位。 */
+  const copySelectionText = useCallback((): boolean => {
+    const viewport = activeTranscriptViewport()
+    const transcriptText = viewport?.getSelectionText() ?? ''
+    const text = transcriptText !== '' ? transcriptText : composerSelectionRef.current
+    if (text === '') return false
+    const writeStdout =
+      stdout === undefined
+        ? undefined
+        : (data: string) => {
+            stdout.write(data)
+          }
+    const runner = (command: string, args: string[], input: string) =>
+      new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        try {
+          const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+          child.on('error', (error) => resolve({ ok: false, error: error.message }))
+          child.on('close', (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: `${command} 退出码 ${String(code)}` }))
+          child.stdin?.end(input)
+        } catch (error) {
+          resolve({ ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      })
+    const copied =
+      clipboardCopier !== undefined
+        ? clipboardCopier(text)
+        : copyText(text, {
+            ...(writeStdout === undefined ? {} : { writeStdout }),
+            runner,
+            ...(capabilities.isTmux ? { tmux: true } : {}),
+          }).then((result) => ({ ok: result.ok, method: result.method, error: result.error }))
+    void copied
+      .then((result) => {
+        if (result.ok) setNotice(`已复制选中文本（${String(text.length)} 字符${result.method === 'osc52' ? ' · OSC 52' : ''}）`)
+        else setNotice(`复制失败：${result.error ?? '剪贴板不可用'}`)
+      })
+      .catch((error: unknown) => setNotice(`复制失败：${error instanceof Error ? error.message : String(error)}`))
+    return true
+  }, [activeTranscriptViewport, stdout, clipboardCopier, capabilities.isTmux])
+
+  /** 主题选择器（/theme）：实时预览；Esc 还原到打开前的主题；Enter 落盘。 */
+  const previewTheme = useCallback((index: number) => {
+    const themes = listThemes()
+    if (themes.length === 0) return
+    const safe = ((index % themes.length) + themes.length) % themes.length
+    const theme = themes[safe]!
+    applyTheme(theme.id)
+    setThemeName(theme.id)
+    setThemeIndex(safe)
+    setThemeRevision((current) => current + 1)
+  }, [])
+  const openThemePicker = useCallback(() => {
+    const themes = listThemes()
+    const current = themes.findIndex((theme) => theme.id === activeTheme())
+    themeOriginal.current = activeTheme()
+    setThemeIndex(current < 0 ? 0 : current)
+    setThemePicker(true)
+  }, [])
+  const cancelThemePicker = useCallback(() => {
+    applyTheme(themeOriginal.current)
+    setThemeName(activeTheme())
+    setThemeRevision((current) => current + 1)
+    setThemePicker(false)
+  }, [])
+  const commitThemePicker = useCallback(() => {
+    const themes = listThemes()
+    const theme = themes[Math.max(0, Math.min(themeIndex, themes.length - 1))]
+    if (theme === undefined) return
+    applyTheme(theme.id)
+    setThemeName(theme.id)
+    setThemeRevision((current) => current + 1)
+    saveTuiPrefs({ theme: theme.id, themeAuto: false })
+    setTuiPrefs((current) => ({ ...current, theme: theme.id, themeAuto: false }))
+    setThemePicker(false)
+    setHomeOpen(false)
+    setNotice(`主题已切换：${theme.label}（${theme.id}）`)
+  }, [themeIndex])
+  /** 键位表 / 快捷键指南（? 与 /keymap 共用）。 */
+  const openKeymap = useCallback((title: string) => {
+    setKeymapTitle(title)
+    setKeymapIndex(0)
+    setKeymapOpen(true)
+  }, [])
+
+  /** 打开链接（Markdown 点击）：安全过滤后交给系统 opener；失败上 notice。 */
+  const openExternalLink = useCallback((url: string) => {
+    const result = openLink(url, {
+      opener: (target, info) => {
+        // 平台 opener 由 links.ts 统一构造（Windows 走 rundll32，不过 cmd /c start，避免
+        // URL 查询串里的 & | 被 shell 解析成额外命令）。
+        if (info.command === null) {
+          return { ok: false, error: `当前平台不支持打开链接：${target}` }
+        }
+        try {
+          const child = spawn(info.command.command, [...info.command.args], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+          child.on('error', () => setNotice(`打开链接失败：${target}`))
+          child.unref()
+          return true
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      },
+    })
+    if (!result.ok) setNotice(`打开链接失败：${result.error ?? '不支持的链接'}`)
+    else setNotice(`已打开链接：${result.url ?? url}`)
+  }, [])
+
+  /** 打开设置页（/settings [搜索词] 命令入口）：同步拿分区表，值表逐分区异步装填。 */
+  const openSettings = useCallback((query = '') => {
     const sections = runtime.getSettingsSections()
     setSettingsSections(sections)
     setSettingsValues({})
@@ -1193,6 +2256,7 @@ export function App({
     setSettingsNotice(null)
     setSettingsGroup(null)
     setSettingsSection(null)
+    setSettingsQuery(query.trim())
     setSettingsOpen(true)
     for (const section of sections) {
       void runtime
@@ -1207,6 +2271,136 @@ export function App({
     }
   }, [runtime])
 
+  /** 拉用量统计（/usage 与 /status 共用；代际号防关闭重开后的慢回包覆盖新结果）。 */
+  const loadUsageStats = useCallback(() => {
+    setUsageLoading(true)
+    setUsageError(null)
+    const requestId = usageRequestRef.current + 1
+    usageRequestRef.current = requestId
+    const read = (runtime as { usageStats?: () => Promise<UsageStatsView> }).usageStats
+    if (typeof read !== 'function') {
+      setUsageLoading(false)
+      setUsageError('当前宿主不支持用量统计')
+      return
+    }
+    void read
+      .call(runtime)
+      .then((stats) => {
+        if (usageRequestRef.current !== requestId) return
+        setUsageStats(stats)
+        setUsageLoading(false)
+      })
+      .catch((cause: unknown) => {
+        if (usageRequestRef.current !== requestId) return
+        setUsageLoading(false)
+        setUsageError(cause instanceof Error ? cause.message : String(cause))
+      })
+  }, [runtime])
+
+  /** `/usage`：拉用量统计并打开富卡片（浮层由 usageOpen 状态控制）。 */
+  const openUsage = useCallback(() => {
+    setUsageOpen(true)
+    loadUsageStats()
+  }, [loadUsageStats])
+  openUsageRef.current = openUsage
+
+  /** `/side <问题>`：发起只读旁问；Esc 可取消进行中的请求。 */
+  const startSideAsk = useCallback(
+    (question: string, quote = '') => {
+      const ask = (runtime as {
+        sideAsk?: (
+          question: string,
+          quote: string,
+          requestId: string,
+          provider: string,
+          model: string,
+        ) => Promise<{ text: string; model: string; ms: number; stopped: boolean }>
+      }).sideAsk
+      if (typeof ask !== 'function') {
+        setNotice('当前宿主不支持旁问（sideAsk）')
+        return
+      }
+      const requestId = `side-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
+      setSideAsk({ question, quote, phase: 'loading', requestId })
+      void ask
+        .call(runtime, question, quote, requestId, snapshot.status.provider ?? '', snapshot.status.model)
+        .then((result) => {
+          setSideAsk((current) =>
+            current !== null && current.requestId === requestId
+              ? { ...current, phase: 'done', result }
+              : current,
+          )
+        })
+        .catch((cause: unknown) => {
+          setSideAsk((current) =>
+            current !== null && current.requestId === requestId
+              ? {
+                  ...current,
+                  phase: 'error',
+                  error: cause instanceof Error ? cause.message : String(cause),
+                }
+              : current,
+          )
+        })
+    },
+    [runtime, snapshot.status.provider, snapshot.status.model],
+  )
+
+  useEffect(() => {
+    setPickerPreviewScroll(0)
+  }, [pickerIndex, pickerWorkspace, pickerPage, picker])
+
+  /** 拉取当前仓库的工作树列表（工作树浮层打开/刷新用）。 */
+  const reloadWorktrees = useCallback(
+    (repo: string) => {
+      const list = (runtime as {
+        listWorktrees?: (input: { repo: string }) => Promise<ManagedWorktreeView[]>
+      }).listWorktrees
+      if (typeof list !== 'function') {
+        setWorktrees([])
+        setWorktreeError('当前宿主不支持工作树管理')
+        return
+      }
+      setWorktreeLoading(true)
+      setWorktreeError(null)
+      const requestId = worktreeRequestRef.current + 1
+      worktreeRequestRef.current = requestId
+      void list
+        .call(runtime, { repo })
+        .then((rows) => {
+          if (worktreeRequestRef.current !== requestId) return
+          setWorktrees(rows)
+          setWorktreeIndex((current) => Math.max(0, Math.min(current, Math.max(0, rows.length - 1))))
+          setWorktreeLoading(false)
+        })
+        .catch((cause: unknown) => {
+          if (worktreeRequestRef.current !== requestId) return
+          setWorktrees([])
+          setWorktreeLoading(false)
+          setWorktreeError(cause instanceof Error ? cause.message : String(cause))
+        })
+    },
+    [runtime],
+  )
+
+  const openWorktreeOverlay = useCallback(() => {
+    setWorktreeOpen(true)
+    setWorktreeIndex(0)
+    setWorktreeConfirm(null)
+    setWorktreeError(null)
+    reloadWorktrees(snapshot.status.cwd ?? '')
+  }, [reloadWorktrees, snapshot.status.cwd])
+
+  /** 会话选择器右侧预览加载器（按页读 peekTranscript 并投影为预览行）。 */
+  const sessionPreviewLoader = useCallback(
+    async (session: { id: string }, page: number) => {
+      if (typeof runtime.peekTranscript !== 'function') return { lines: [], hasMore: false }
+      const entries = await runtime.peekTranscript(session.id)
+      return previewPageOfEntries(entries, page)
+    },
+    [runtime],
+  )
+
   /** 打开会话选择器（/resume 命令、输入框 ⌸ 按钮、点击入口共用一条通道）。 */
   const openSessionPicker = useCallback(() => {
     setPicker(true)
@@ -1214,6 +2408,7 @@ export function App({
     setPickerQuery('')
     setPickerPage('active')
     setPickerWorkspace(null)
+    setPickerPreviewScroll(0)
     void runtime.refreshSessions()
   }, [runtime])
 
@@ -1264,8 +2459,7 @@ export function App({
     }
     const chosen = currentQuestion.options[option]
     if (chosen === undefined) return
-    runtime.answerQuestion(chosen.label)
-    advanceAsk()
+    recordAskAnswer(chosen.label)
   }
 
   /**
@@ -1279,8 +2473,20 @@ export function App({
    * 身上（见 `dragTarget`）——按住划 = 一连串跳到那一行，且只有从那个区上按下去的才认。
    */
   function dispatchMouseClick(col: number, row: number): ClickEntry | null {
+    const tryRegions = (): ClickEntry | null => {
+      for (const entry of clickRegions.current) {
+        const top = absoluteTop(entry.node.current)
+        const height = measuredHeight(entry.node.current)
+        if (top === null || height === null) continue
+        if (entry.hit(col - 1, row - 1, top, height)) return entry
+      }
+      return null
+    }
     if (picker) {
       if (pickerBuffer !== null) return null // 改名输入态不响应鼠标
+      // 预览「加载更多」等选择器内部点击区优先于列表行映射。
+      const region = tryRegions()
+      if (region !== null) return region
       // 列表行从「顶边框+标题+筛选行」之后起排（改名行再往下顺延一行）。
       const listTop = 3 + (pickerBuffer !== null ? 1 : 0)
       const row0 = row - 1 - listTop
@@ -1295,26 +2501,10 @@ export function App({
       else openSelectedSession()
       return null
     }
-    if (modelPicker) {
-      const row0 = row - 1 - 3
-      if (row0 < 0 || row0 >= modelList.length) return null
-      if (row0 === modelIndex) applyModel()
-      else setModelIndex(row0)
-      return null
-    }
-    if (presetPicker) {
-      const row0 = row - 1 - 3
-      if (row0 < 0 || row0 >= presetList.length) return null
-      if (row0 === presetIndex) applyPreset()
-      else setPresetIndex(row0)
-      return null
-    }
-    if (skillsPicker) {
-      const row0 = row - 1 - 3
-      if (row0 < 0 || row0 >= skillsList.length) return null
-      if (row0 === skillsIndex) applySkill()
-      else setSkillsIndex(row0)
-      return null
+    if (modelPicker || presetPicker || skillsPicker) {
+      // 迁移到 ListSelection 后的列表行/筛选/分页命中都在组件注册的点击区里；
+      // 这里不再用固定 row - 4 映射原始列表下标（长列表滚动/筛选时会错行）。
+      return tryRegions()
     }
     if (settingsOpen) {
       if (settingsEdit !== null) return null // 草稿由键盘独占（对齐 dsh 的编辑态）
@@ -1368,12 +2558,21 @@ export function App({
       return
     }
     const top = absoluteTop(entry.node.current)
+    const left = absoluteLeft(entry.node.current)
+    const width = measuredWidth(entry.node.current)
     const height = measuredHeight(entry.node.current)
-    if (top === null || height === null) return
-    entry.hit(col - 1, row - 1, top, height)
+    if (top === null || height === null || left === null || width === null) return
+    if (col - 1 < left || col - 1 >= left + width) return
+    if (entry.dragMove !== undefined) entry.dragMove(col - 1, row - 1, top, height)
+    else entry.hit(col - 1, row - 1, top, height)
   }
 
   useInput((input, key) => {
+    // 终端焦点事件（DECSET 1004）：`ESC [ I` 聚焦、`ESC [ O` 失焦（Ink 剥掉前导 ESC）。
+    if (input === '[I' || input === '\x1b[I' || input === '[O' || input === '\x1b[O') {
+      focusedRef.current = input.endsWith('I')
+      return
+    }
     // SGR 鼠标事件最顶层拦截：滚轮按状态路由，左键点击派发给命中区，纯移动喂刻度列的悬停。
     // `parseMouse` 收**一包多条**（终端会把连着发生的事件攒一包发；旧锚定正则碰上就整包掉进
     // 键盘路径，最坏被读成 Esc）。
@@ -1388,6 +2587,24 @@ export function App({
         if ((event.button & 64) !== 0) {
           // 滚轮：64 上 / 65 下，一步一条（浮层/聊天同款颗粒度）。
           const step = kind === 0 ? -1 : 1
+          // 命中区可声明消费滚轮（输入框滚轮浏览草稿等），优先于全局滚动。
+          let wheelConsumed = false
+          for (const entry of clickRegions.current) {
+            if (entry.wheel === undefined) continue
+            const top = absoluteTop(entry.node.current)
+            const left = absoluteLeft(entry.node.current)
+            const width = measuredWidth(entry.node.current)
+            const height = measuredHeight(entry.node.current)
+            if (top === null || left === null || width === null || height === null) continue
+            const c = col - 1
+            const r = row - 1
+            if (r < top || r >= top + height || c < left || c >= left + width) continue
+            if (entry.wheel(c, r, top, height, step)) {
+              wheelConsumed = true
+              break
+            }
+          }
+          if (wheelConsumed) continue
           if (picker) {
             setPickerIndex((current) => Math.max(0, Math.min(current + step, pickerRowCount - 1)))
           } else if (modelPicker) {
@@ -1400,39 +2617,91 @@ export function App({
             if (agentView.mode === 'list') {
               setAgentIndex((current) => Math.max(0, Math.min(current + step, agentRows.length - 1)))
             } else {
-              peekRef.current?.scrollLines(-step * WHEEL_LINES)
+              peekRef.current?.scrollLines(-step * wheelLines)
             }
           } else if (transcriptOpen) {
-            overlayRef.current?.scrollLines(-step * WHEEL_LINES)
+            overlayRef.current?.scrollLines(-step * wheelLines)
           } else if (settingsOpen) {
             // 设置页滚轮 = 移动焦点（dsh 同语义），窗口随焦点跟随
             setSettingsIndex((current) =>
               Math.max(0, Math.min(current + step, Math.max(0, settingsFocusables.length - 1))),
             )
           } else {
-            chatRef.current?.scrollLines(-step * WHEEL_LINES)
+            chatRef.current?.scrollLines(-step * wheelLines)
           }
           continue
         }
         if (moving && kind === 3) {
-          // 纯移动（1003）：只发布给刻度列的悬停用；指针在别处时 store 连通知都不发。
-          // 「没有按键的移动」顺带说明没人按着——陈旧的拖动会话到此为止。
+          // 纯移动（1003）：发布给刻度列悬停，并按命中区包围盒发 OSC 22 指针形状。
           dragTarget.current = null
           publishPointer(col, row, columns)
+          if (tuiPrefs.pointerShape !== false && stdout?.isTTY === true) {
+            const c = col - 1
+            const r = row - 1
+            let shape: 'hand' | 'default' | 'text' = 'default'
+            for (const entry of clickRegions.current) {
+              const top = absoluteTop(entry.node.current)
+              const left = absoluteLeft(entry.node.current)
+              const width = measuredWidth(entry.node.current)
+              const height = measuredHeight(entry.node.current)
+              if (top === null || left === null || width === null || height === null) continue
+              if (r >= top && r < top + height && c >= left && c < left + width) {
+                shape = entry.pointer ?? 'hand'
+                break
+              }
+            }
+            if (shape !== lastPointerShape.current) {
+              lastPointerShape.current = shape
+              const sequence = pointerShapeSequence(shape, {
+                enabled: true,
+                caps: { supportsOsc22: capabilities.supportsOsc22, isTTY: true, isScreen: false },
+              })
+              if (sequence !== '') {
+                try {
+                  stdout.write(sequence)
+                } catch {
+                  // 指针形状失败不影响界面
+                }
+              }
+            }
+          }
           continue
         }
         // 按住左键划过（1002）：只喂「按下时开在刻度列上的那个会话」，正文里划过
         // 不再误触任何滚动（用户报障：左键点/拖任意位置都像在点滚动条）。指针位置照发，
         // 读数条因此跟着手走（dsh 同观感）。
         const dragging = moving && kind === 0
+        if (kind === 2) {
+          // 右键：有选区就复制（macOS/终端右键语义）；没选区时按偏好粘贴。
+          if (event.press) {
+            if (!copySelectionText() && tuiPrefs.rightClickPaste !== false && !modal) handlePaste()
+          }
+          continue
+        }
+        if (kind === 1) {
+          // 中键：粘贴（X11 主选区约定；终端里同样读剪贴板）。
+          if (event.press && tuiPrefs.middleClickPaste !== false && !modal) handlePaste()
+          continue
+        }
         if (kind !== 0) continue
         if (dragging) {
           publishPointer(col, row, columns)
+          if (selectingViewport.current !== null) {
+            selectingViewport.current.dragSelection(col, row)
+            continue
+          }
           dispatchMouseDrag(col, row)
           continue
         }
         if (!event.press) {
-          // 松手（0;x;ym）：拖动会话结束
+          // 松手（0;x;ym）：拖动/选区会话结束
+          if (selectingViewport.current !== null) {
+            const viewport = selectingViewport.current
+            selectingViewport.current = null
+            viewport.endSelection()
+            if (copyOnSelectRef.current && viewport.hasSelection()) copySelectionText()
+            continue
+          }
           dragTarget.current = null
           continue
         }
@@ -1440,17 +2709,152 @@ export function App({
         // 按下：派发点击，并「就手」把拖动会话开给认拖动的区（按住划 = 一连串跳到那一行）
         const consumed = dispatchMouseClick(col, row)
         dragTarget.current = consumed !== null && consumed.drag === true ? consumed : null
+        if (consumed === null && !picker && !modelPicker && !presetPicker && !skillsPicker && !settingsOpen && preview === null && !(agentView !== null && agentView.mode === 'list') && !searchOpen) {
+          const now = Date.now()
+          const previous = lastClick.current
+          const count = previous.col === col && previous.row === row && now - previous.at < 450
+            ? Math.min(3, previous.count + 1)
+            : 1
+          lastClick.current = { col, row, at: now, count }
+          const viewport =
+            transcriptOpen
+              ? overlayRef.current
+              : agentView !== null && agentView.mode === 'transcript'
+                ? peekRef.current
+                : chatRef.current
+          if (viewport !== null && viewport.beginSelection(col, row, count as 1 | 2 | 3)) {
+            selectingViewport.current = viewport
+            // 开始转录拖选：清掉输入框选区（避免之后 Ctrl+C 复制到旧输入框选区）。
+            resetComposerSelection()
+          }
+        }
       }
       return
     }
+    // 停止第一个后台作业/终端（默认 Alt+K；/worktree 等浮层 opened 时不触发）。
+    if (
+      !modal &&
+      routeKey(keymap, 'chat', input, key) === 'background.stop'
+    ) {
+      const first = (snapshot.surfaces.backgroundWorks ?? [])[0]
+      if (first !== undefined) {
+        const stop = (runtime as { stopBackground?: (id: string) => Promise<string> }).stopBackground
+        if (typeof stop === 'function') {
+          void stop
+            .call(runtime, first.id)
+            .then((reply) => setNotice(reply === '' ? `已停止后台 ${first.id}` : reply))
+            .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+        } else setNotice('当前宿主不支持停止后台作业')
+      } else setNotice('当前没有运行中的后台作业')
+      return
+    }
+    // Vim 复制模式：独占按键（Composer 此时 disabled）；y 复制当前选区、Esc 退出。
+    if (copyMode !== null) {
+      const viewport = activeTranscriptViewport()
+      const lines = viewport?.selectableLines() ?? []
+      const chatCopyAction = routeKey(keymap, 'chat', input, key)
+      if (chatCopyAction === 'global.interrupt' && copySelectionText()) {
+        setCopyMode(null)
+        return
+      }
+      const outcome = reduceCopyMode(copyMode, { input, ...key }, lines)
+      if (outcome.action === 'copy') {
+        const copied = copySelectionText()
+        if (!copied) setNotice('没有选中内容')
+        viewport?.clearSelection()
+        setCopyMode(null)
+        return
+      }
+      if (outcome.action === 'exit') {
+        viewport?.clearSelection()
+        setCopyMode(null)
+        return
+      }
+      if (outcome.state.selection !== null) viewport?.setSelection(outcome.state.selection)
+      setCopyMode(outcome.state)
+      return
+    }
+    // 搜索输入态：独占按键（Composer 此时 disabled）。
+    if (searchOpen) {
+      if (key.escape) {
+        closeSearch()
+        return
+      }
+      if (key.return) {
+        stepSearch(key.shift ? -1 : 1)
+        return
+      }
+      if (key.downArrow) {
+        stepSearch(1)
+        return
+      }
+      if (key.upArrow) {
+        stepSearch(-1)
+        return
+      }
+      if (key.backspace || key.delete) {
+        setSearchQuery((current) => current.slice(0, -1))
+        setSearchIndex(0)
+        return
+      }
+      if (!key.ctrl && !key.meta) {
+        const printable = input.replace(/[\r\n\t]+/g, '')
+        if (printable !== '') {
+          setSearchQuery((current) => current + printable)
+          setSearchIndex(0)
+        }
+      }
+      return
+    }
+    // 主题选择器：↑↓ 实时预览、Enter 保存、Esc 还原关闭。
+    if (themePicker) {
+      const total = listThemes().length
+      if (key.escape) cancelThemePicker()
+      else if (key.return) commitThemePicker()
+      else if (key.upArrow) previewTheme(themeIndex - 1)
+      else if (key.downArrow) previewTheme(themeIndex + 1)
+      else if (key.home) previewTheme(0)
+      else if (key.end) previewTheme(Math.max(0, total - 1))
+      return
+    }
+    // 键位表 / 快捷键指南：↑↓ 滚动、Esc 关闭。
+    if (keymapOpen) {
+      if (key.escape || input === 'q' || input === 'Q') setKeymapOpen(false)
+      else if (key.upArrow || input === 'k') setKeymapIndex((current) => Math.max(0, current - 1))
+      else if (key.downArrow || input === 'j')
+        setKeymapIndex((current) => Math.min(Math.max(0, keymapList.length - 1), current + 1))
+      else if (key.pageUp) setKeymapIndex((current) => Math.max(0, current - 10))
+      else if (key.pageDown)
+        setKeymapIndex((current) => Math.min(Math.max(0, keymapList.length - 1), current + 10))
+      else if (key.return) setKeymapOpen(false)
+      return
+    }
+    // 排队消息快捷键（默认 Alt+E/X/S；走 keymap 覆盖）：只在主界面生效。
+    const queueAction = !modal ? routeKey(keymap, 'chat', input, key) : null
+    if (queueAction === 'queue.edit' || queueAction === 'queue.remove' || queueAction === 'queue.steer') {
+      const first = (snapshot.queued ?? [])[0]
+      if (first !== undefined) {
+        if (queueAction === 'queue.edit') editQueuedAt(first.index)
+        else if (queueAction === 'queue.remove') removeQueuedAt(first.index)
+        else steerQueuedAt(first.index)
+        return
+      }
+    }
     // 任何非 Esc 按键都取消「再按一次 Esc」的 prime 态（对齐 codex 的 backtrack）。
     if (!key.escape) lastEsc.current = 0
-    // Ctrl+V 贴图：终端把粘贴限定成文本，纯图片剪贴板不发任何字节——按键层自己接。
-    if (key.ctrl && input === 'v' && !modal) {
+    const composerAction = routeKey(keymap, 'composer', input, key)
+    // Ctrl+V 贴图（可由 composer.paste 覆盖）：终端把粘贴限定成文本，纯图片剪贴板不发任何字节。
+    if (composerAction === 'composer.paste' && !modal) {
       handlePaste()
       return
     }
-    if (key.ctrl && input === 'c') {
+    // 有选区时复制优先（Ctrl+C / Ctrl+Shift+C / Cmd+C）；没有选区才走打断/退出。
+    const copyChord =
+      (key.ctrl && input === 'c' && key.shift) ||
+      (key.ctrl && input === 'c' && !key.shift) ||
+      (key.meta && input.toLowerCase() === 'c')
+    if (copyChord && copySelectionText()) return
+    if (routeKey(keymap, 'chat', input, key) === 'global.interrupt') {
       const now = Date.now()
       if (now - lastCtrlC.current < EXIT_WINDOW_MS) {
         runtime.exit()
@@ -1461,28 +2865,155 @@ export function App({
       else setNotice('再按一次 Ctrl+C 退出')
       return
     }
+    if (statusOpen) {
+      if (key.escape || input === 'q') setStatusOpen(false)
+      return
+    }
+    if (worktreeOpen) {
+      if (worktreeConfirm !== null) {
+        if (input === 'y' || input === 'Y') {
+          const target = worktrees.find((row) => row.path === worktreeConfirm)
+          setWorktreeConfirm(null)
+          const remove = (runtime as {
+            removeWorktree?: (input: { path: string; force?: boolean }) => Promise<void>
+          }).removeWorktree
+          if (target === undefined) {
+            setNotice('这个工作树已不在列表里，请重新打开 /worktree')
+            return
+          }
+          if (typeof remove !== 'function') {
+            setNotice('当前宿主不支持删除工作树')
+            return
+          }
+          void remove
+            .call(runtime, { path: target.path, ...(target.dirty ? { force: true } : {}) })
+            .then(() => {
+              setNotice(`已删除工作树：${target.name}`)
+              reloadWorktrees(snapshot.status.cwd ?? '')
+            })
+            .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+        } else if (key.escape) {
+          setWorktreeConfirm(null)
+        }
+        return
+      }
+      if (key.escape || input === 'q') setWorktreeOpen(false)
+      else if (key.upArrow) setWorktreeIndex((current) => Math.max(0, current - 1))
+      else if (key.downArrow) setWorktreeIndex((current) => Math.min(Math.max(0, worktrees.length - 1), current + 1))
+      else if (key.return) {
+        const target = worktrees[worktreeIndex]
+        if (target !== undefined) {
+          const session = target.sessions[0]
+          if (session !== undefined) {
+            setWorktreeOpen(false)
+            void Promise.resolve(runtime.openSession(session)).catch((cause: unknown) =>
+              setNotice(cause instanceof Error ? cause.message : String(cause)),
+            )
+          } else setNotice('这个工作树里还没有会话（可用 /worktree new 新建）')
+        }
+      } else if (input === 'd' || input === 'D') {
+        const target = worktrees[worktreeIndex]
+        if (target !== undefined) {
+          if (target.sessions.length > 0) setNotice('有会话正在使用这个工作树，先切走/归档会话再删')
+          else if (target.missing) setNotice('目录已经缺失，无法删除（宿主会在回收时清理）')
+          else setWorktreeConfirm(target.path)
+        }
+      }
+      return
+    }
+    if (usageOpen) {
+      if (key.escape || input === 'q') setUsageOpen(false)
+      return
+    }
+    if (sideAsk !== null) {
+      if (key.escape) {
+        if (sideAsk.phase === 'loading') {
+          const cancel = (runtime as { sideAskCancel?: (requestId: string) => Promise<boolean> }).sideAskCancel
+          if (typeof cancel === 'function') void cancel.call(runtime, sideAsk.requestId).catch(() => false)
+        }
+        setSideAsk(null)
+      }
+      return
+    }
     if (approval !== null) {
-      if (input === 'y' || input === 'Y') runtime.answerApproval('allow-once')
-      else if (input === 'a' || input === 'A') {
+      const approvalWidth = Math.max(16, columns - PAD.page * 2 - 2 - PAD.inline * 2)
+      const approvalMaxScroll =
+        approval.diff === undefined
+          ? Math.max(0, approvalContentHeight(approval, approvalWidth) - APPROVAL_CONTENT_WINDOW)
+          : 0
+      if (key.upArrow) {
+        setApprovalScroll((current) => Math.max(0, current - 1))
+        return
+      }
+      if (key.downArrow) {
+        setApprovalScroll((current) => Math.min(approvalMaxScroll, current + 1))
+        return
+      }
+      if (key.pageUp) {
+        setApprovalScroll((current) => Math.max(0, current - APPROVAL_CONTENT_WINDOW))
+        return
+      }
+      if (key.pageDown) {
+        setApprovalScroll((current) => Math.min(approvalMaxScroll, current + APPROVAL_CONTENT_WINDOW))
+        return
+      }
+      const approvalAction = routeKey(keymap, 'approval', input, key)
+      if (approvalAction === 'approval.approve') runtime.answerApproval('allow-once')
+      else if (approvalAction === 'approval.allowSession') {
         if (approval.scopes.includes('session')) runtime.answerApproval('allow-session')
-      } else if (input === 'p' || input === 'P') {
+      } else if (approvalAction === 'approval.allowAlways') {
         if (approval.scopes.includes('always')) runtime.answerApproval('allow-always')
-      } else if (input === 'n' || input === 'N' || key.escape) runtime.answerApproval('reject')
-      else if ((input === 'v' || input === 'V') && approval.diff !== undefined)
+      } else if (approvalAction === 'approval.reject') runtime.answerApproval('reject')
+      else if (approvalAction === 'approval.toggleDiff' && approval.diff !== undefined)
         setApprovalExpanded((current) => !current)
       return
     }
     if (question !== null) {
       const optionCount = currentQuestion?.options.length ?? 0
+      if (key.tab) {
+        switchAskPage(askIndex + (key.shift ? -1 : 1))
+        return
+      }
+      if (key.ctrl && input.toLowerCase() === 'e') {
+        setAskNoteEdit((current) => !current)
+        return
+      }
+      if (askNoteEdit) {
+        if (key.escape || key.return) {
+          setAskNoteEdit(false)
+          return
+        }
+        if (key.backspace || key.delete) {
+          setAskNotes((current) => withAskNote(current, askIndex, (current[askIndex] ?? '').slice(0, -1)))
+          return
+        }
+        if (!key.ctrl && !key.meta) {
+          const printable = input.replace(/[\r\n]+/g, '')
+          if (printable !== '') {
+            setAskNotes((current) => withAskNote(current, askIndex, (current[askIndex] ?? '') + printable))
+          }
+        }
+        return
+      }
       if (key.upArrow) {
         setAskHighlight((current) => Math.max(0, current - 1))
       } else if (key.downArrow) {
-        setAskHighlight((current) => Math.min(optionCount - 1, current + 1))
+        setAskHighlight((current) => Math.max(0, Math.min(optionCount - 1, current + 1)))
       } else if (key.escape) {
-        runtime.answerQuestion(SKIPPED_ANSWER)
-        advanceAsk()
+        if (askConfirming) setAskConfirming(false)
+        else skipCurrentAsk()
       } else if (key.return) {
-        submitAsk(askText)
+        if (askConfirming) {
+          setAskConfirming(false)
+          const answered = submitAsk(askText)
+          if (!answered) skipCurrentAsk()
+        } else {
+          const answered = submitAsk(askText)
+          if (!answered) {
+            setAskConfirming(true)
+            setNotice('当前题未作答：再按一次 Enter 跳过并提交，Esc 取消')
+          }
+        }
       } else if (key.backspace || key.delete) {
         setAskText((current) => current.slice(0, -1))
       } else if (input === ' ' && optionCount > 0 && currentQuestion !== undefined) {
@@ -1495,10 +3026,7 @@ export function App({
           )
         } else {
           const option = currentQuestion.options[askHighlight]
-          if (option !== undefined) {
-            runtime.answerQuestion(option.label)
-            advanceAsk()
-          }
+          if (option !== undefined) recordAskAnswer(option.label)
         }
       } else if (!key.ctrl && !key.meta && !key.tab) {
         const printable = input.replace(/[\r\n]+/g, '')
@@ -1536,32 +3064,120 @@ export function App({
     // 子代理浮层：名单（Enter/点击看转录）与转录（回看浮层同款滚动）两种形态。
     if (agentView !== null) {
       if (agentView.mode === 'list') {
+        if (agentPrompt !== null) {
+          if (agentPrompt.mode === 'confirm-remove') {
+            if (input === 'y' || input === 'Y') {
+              const remove = (runtime as { removeTeammate?: (name: string) => Promise<string> }).removeTeammate
+              const target = agentPrompt.target
+              setAgentPrompt(null)
+              if (typeof remove === 'function') {
+                void remove
+                  .call(runtime, target)
+                  .then((message) => setNotice(message === '' ? `已移除队友 ${target}` : message))
+                  .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+              } else setNotice('当前宿主不支持移除队友')
+            } else if (key.escape) setAgentPrompt(null)
+            return
+          }
+          if (key.escape) {
+            setAgentPrompt(null)
+            return
+          }
+          if (key.return) {
+            const text = agentPrompt.text.trim()
+            const target = agentPrompt.target
+            setAgentPrompt(null)
+            if (text === '') {
+              setNotice('传话内容不能为空')
+              return
+            }
+            const message = (runtime as { messageTeammate?: (name: string, body: string) => Promise<string> }).messageTeammate
+            if (typeof message === 'function') {
+              void message
+                .call(runtime, target, text)
+                .then((reply) => setNotice(reply === '' ? `已给 ${target} 传话` : reply))
+                .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+            } else setNotice('当前宿主不支持给队友传话')
+            return
+          }
+          if (key.backspace || key.delete) {
+            setAgentPrompt({ ...agentPrompt, text: agentPrompt.text.slice(0, -1) })
+            return
+          }
+          if (!key.ctrl && !key.meta) {
+            const printable = input.replace(/[\r\n]+/g, '')
+            if (printable !== '') setAgentPrompt({ ...agentPrompt, text: agentPrompt.text + printable })
+          }
+          return
+        }
         if (key.escape) setAgentView(null)
         else if (key.return) {
           const row = agentRows[agentIndex]
           if (row !== undefined) openAgentTranscript(row.file, row.title)
         } else if (key.upArrow) setAgentIndex((current) => Math.max(0, current - 1))
         else if (key.downArrow)
-          setAgentIndex((current) => Math.min(agentRows.length - 1, current + 1))
+          setAgentIndex((current) => Math.max(0, Math.min(agentRows.length - 1, current + 1)))
+        else if (input === 's' || input === 'S') {
+          const row = agentRows[agentIndex]
+          if (row?.kind === 'teammate') {
+            const stop = (runtime as { stopTeammate?: (name: string) => Promise<string> }).stopTeammate
+            if (typeof stop === 'function') {
+              void stop
+                .call(runtime, row.key)
+                .then((reply) => setNotice(reply === '' ? `已请求停止 ${row.key}` : reply))
+                .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+            } else setNotice('当前宿主不支持停止队友')
+          } else if (row !== undefined) setNotice('后台会话请在会话列表里停止')
+        } else if (input === 'm' || input === 'M') {
+          const row = agentRows[agentIndex]
+          if (row?.kind === 'teammate') setAgentPrompt({ mode: 'message', target: row.key, text: '' })
+          else if (row !== undefined) setNotice('只能给队友传话（后台会话进水输入框切换查看）')
+        } else if (input === 'r' || input === 'R') {
+          const row = agentRows[agentIndex]
+          if (row?.kind === 'teammate') setAgentPrompt({ mode: 'confirm-remove', target: row.key, text: '' })
+          else if (row !== undefined) setNotice('只能移除队友')
+        }
         return
       }
-      if (key.escape || input === 'q' || (key.ctrl && input === 'o')) setAgentView(null)
-      else if (key.upArrow || input === 'k') peekRef.current?.scrollLines(1)
-      else if (key.downArrow || input === 'j') peekRef.current?.scrollLines(-1)
-      else if (key.pageUp) peekRef.current?.scrollLines(peekRef.current.page())
-      else if (key.pageDown) peekRef.current?.scrollLines(-peekRef.current.page())
-      else if (input === '[') peekRef.current?.jumpTurn('up')
-      else if (input === ']') peekRef.current?.jumpTurn('down')
+      const agentAction = routeKey(keymap, 'overlay', input, key)
+      if (agentAction === 'overlay.search') {
+        setSearchOpen(true)
+        setSearchQuery('')
+        setSearchIndex(0)
+        return
+      }
+      if (key.escape && peekRef.current?.hasSelection() === true) {
+        peekRef.current.clearSelection()
+        return
+      }
+      if (agentAction === 'overlay.close' || routeKey(keymap, 'chat', input, key) === 'global.transcript') setAgentView(null)
+      else if (agentAction === 'overlay.scrollUp') peekRef.current?.scrollLines(1)
+      else if (agentAction === 'overlay.scrollDown') peekRef.current?.scrollLines(-1)
+      else if (agentAction === 'overlay.pageUp') peekRef.current?.scrollLines(peekRef.current.page())
+      else if (agentAction === 'overlay.pageDown') peekRef.current?.scrollLines(-peekRef.current.page())
+      else if (agentAction === 'overlay.prevTurn') peekRef.current?.jumpTurn('up')
+      else if (agentAction === 'overlay.nextTurn') peekRef.current?.jumpTurn('down')
       return
     }
     if (transcriptOpen) {
-      if (key.escape || input === 'q' || (key.ctrl && input === 'o')) setTranscriptOpen(false)
-      else if (key.upArrow || input === 'k') overlayRef.current?.scrollLines(1)
-      else if (key.downArrow || input === 'j') overlayRef.current?.scrollLines(-1)
-      else if (key.pageUp) overlayRef.current?.scrollLines(overlayRef.current.page())
-      else if (key.pageDown) overlayRef.current?.scrollLines(-overlayRef.current.page())
-      else if (input === '[') overlayRef.current?.jumpTurn('up')
-      else if (input === ']') overlayRef.current?.jumpTurn('down')
+      const overlayAction = routeKey(keymap, 'overlay', input, key)
+      if (overlayAction === 'overlay.search') {
+        setSearchOpen(true)
+        setSearchQuery('')
+        setSearchIndex(0)
+        return
+      }
+      if (key.escape && overlayRef.current?.hasSelection() === true) {
+        overlayRef.current.clearSelection()
+        return
+      }
+      if (overlayAction === 'overlay.close' || routeKey(keymap, 'chat', input, key) === 'global.transcript') setTranscriptOpen(false)
+      else if (overlayAction === 'overlay.scrollUp') overlayRef.current?.scrollLines(1)
+      else if (overlayAction === 'overlay.scrollDown') overlayRef.current?.scrollLines(-1)
+      else if (overlayAction === 'overlay.pageUp') overlayRef.current?.scrollLines(overlayRef.current.page())
+      else if (overlayAction === 'overlay.pageDown') overlayRef.current?.scrollLines(-overlayRef.current.page())
+      else if (overlayAction === 'overlay.prevTurn') overlayRef.current?.jumpTurn('up')
+      else if (overlayAction === 'overlay.nextTurn') overlayRef.current?.jumpTurn('down')
       return
     }
     if (picker) {
@@ -1605,7 +3221,15 @@ export function App({
         return
       }
       if (key.downArrow) {
-        setPickerIndex((current) => Math.min(pickerRowCount - 1, current + 1))
+        setPickerIndex((current) => Math.max(0, Math.min(pickerRowCount - 1, current + 1)))
+        return
+      }
+      if (key.pageUp) {
+        setPickerPreviewScroll((current) => Math.max(0, current - 10))
+        return
+      }
+      if (key.pageDown) {
+        setPickerPreviewScroll((current) => current + 10)
         return
       }
       if (key.ctrl) {
@@ -1665,7 +3289,7 @@ export function App({
         applyModel()
       } else if (key.upArrow) setModelIndex((current) => Math.max(0, current - 1))
       else if (key.downArrow)
-        setModelIndex((current) => Math.min(modelList.length - 1, current + 1))
+        setModelIndex((current) => Math.max(0, Math.min(modelList.length - 1, current + 1)))
       else if (key.backspace || key.delete) {
         setModelQuery((current) => current.slice(0, -1))
         setModelIndex(0)
@@ -1684,7 +3308,7 @@ export function App({
       else if (key.return) applyPreset()
       else if (key.upArrow) setPresetIndex((current) => Math.max(0, current - 1))
       else if (key.downArrow)
-        setPresetIndex((current) => Math.min(presetList.length - 1, current + 1))
+        setPresetIndex((current) => Math.max(0, Math.min(presetList.length - 1, current + 1)))
       else if (key.backspace || key.delete) {
         setPresetQuery((current) => current.slice(0, -1))
         setPresetIndex(0)
@@ -1703,7 +3327,7 @@ export function App({
       else if (key.return) applySkill()
       else if (key.upArrow) setSkillsIndex((current) => Math.max(0, current - 1))
       else if (key.downArrow)
-        setSkillsIndex((current) => Math.min(skillsList.length - 1, current + 1))
+        setSkillsIndex((current) => Math.max(0, Math.min(skillsList.length - 1, current + 1)))
       else if (key.backspace || key.delete) {
         setSkillsQuery((current) => current.slice(0, -1))
         setSkillsIndex(0)
@@ -1776,12 +3400,62 @@ export function App({
         return
       }
       if (key.downArrow) {
-        setSettingsIndex(Math.min(settingsFocusables.length - 1, at + 1))
+        setSettingsIndex(Math.max(0, Math.min(settingsFocusables.length - 1, at + 1)))
         return
       }
       if (key.return || key.rightArrow) activateSettingsRow(settingsRows[focusRow], 1)
       else if (key.leftArrow) activateSettingsRow(settingsRows[focusRow], -1)
       return
+    }
+    // Ctrl+Home / Ctrl+End（codex 同款；键位可由 chat.scrollTop/chat.scrollBottom 覆盖）：
+    // 到顶 / 回底。Ctrl+End 在有非空草稿时仍回底——它不改输入框光标。
+    const chatAction = routeKey(keymap, 'chat', input, key)
+    if (chatAction === 'chat.scrollTop') {
+      chatRef.current?.toTop()
+      return
+    }
+    if (chatAction === 'chat.scrollBottom') {
+      chatRef.current?.toTail()
+      return
+    }
+    // Shift+方向键 / Home / End 扩展转录选区（草稿为空或已有选区时；否则留给输入框）。
+    if (
+      !panelOpen &&
+      (chatAction === 'chat.selectLeft' ||
+        chatAction === 'chat.selectRight' ||
+        chatAction === 'chat.selectUp' ||
+        chatAction === 'chat.selectDown' ||
+        chatAction === 'chat.selectLineStart' ||
+        chatAction === 'chat.selectLineEnd')
+    ) {
+      const viewport = activeTranscriptViewport()
+      const hasSelection = viewport?.hasSelection() === true
+      if (viewport !== null && (draftRef.current === '' || hasSelection)) {
+        const direction =
+          chatAction === 'chat.selectLeft'
+            ? 'left'
+            : chatAction === 'chat.selectRight'
+              ? 'right'
+              : chatAction === 'chat.selectUp'
+                ? 'up'
+                : chatAction === 'chat.selectDown'
+                  ? 'down'
+                  : chatAction === 'chat.selectLineStart'
+                    ? 'lineStart'
+                    : 'lineEnd'
+        if (viewport.extendSelection(direction)) return
+      }
+    }
+    if (chatAction === 'chat.copyMode' && !modal && !panelOpen) {
+      const viewport = activeTranscriptViewport()
+      const lines = viewport?.selectableLines() ?? []
+      if (viewport !== null && lines.length > 0) {
+        const state = startCopyMode(lines, viewport.getSelection())
+        setCopyMode(state)
+        if (state.selection !== null) viewport.setSelection(state.selection)
+        setNotice(state.message)
+        return
+      }
     }
     // 回到底部 pill 可见且输入为空时：Enter/End 跳回最新（codex/dsh 同语义；
     // 输入非空时 End 仍归 Composer 的光标移动）。
@@ -1794,7 +3468,85 @@ export function App({
     // Esc（对齐 codex）：回合跑着 = 打断；空闲且输入框为空 = prime 撤回——双击
     // Esc 把上一轮撤掉、原话放回输入框（dsh 同款 3 秒窗口）。补全面板开着时
     // Esc 只关面板。
-    if (key.escape && !panelOpen) {
+    if (composerAction === 'composer.toggleVim' && !modal) {
+      setVimMode((current) => {
+        const next = !current
+        setTuiPrefs((prefs) => ({ ...prefs, vimMode: next }))
+        saveTuiPrefs({ vimMode: next })
+        setNotice(`Vim 模式已${next ? '开启' : '关闭'}`)
+        return next
+      })
+      return
+    }
+    if (chatAction === 'chat.toggleBookmark' && !modal && !panelOpen) {
+      const key = readingKeyRef.current
+      if (key !== '') {
+        const anchor = chatRef.current?.getAnchor() ?? null
+        const fallback = snapshot.entries[snapshot.entries.length - 1]
+        const entryId = anchor?.id ?? fallback?.id ?? 0
+        const line = anchor?.offset ?? 0
+        const label = anchor === null ? '会话末尾' : `条目 #${String(entryId)} 第 ${String(line + 1)} 行`
+        const bookmark = readingStoreRef.current?.toggleBookmark(key, {
+          entryId,
+          entryAnchor: `${String(entryId)}:${String(line)}`,
+          line,
+          label,
+        })
+        if (bookmark === null || bookmark === undefined) {
+          setNotice(`已删除书签（${label}）`)
+        } else {
+          setNotice(`已添加书签 #${bookmark.id}（${label}）；Alt+P / Alt+N 跳转`)
+        }
+      }
+      return
+    }
+    if ((chatAction === 'chat.prevBookmark' || chatAction === 'chat.nextBookmark') && !modal && !panelOpen) {
+      const key = readingKeyRef.current
+      if (key !== '') {
+        const list = [...(readingStoreRef.current?.listBookmarks(key) ?? [])].sort(
+          (a, b) => a.entryId - b.entryId || a.line - b.line,
+        )
+        if (list.length === 0) {
+          setNotice('当前会话还没有书签（Alt+B 添加当前位置）')
+          return
+        }
+        const current = chatRef.current?.getAnchor() ?? null
+        const curId = current?.id ?? snapshot.entries[snapshot.entries.length - 1]?.id ?? 0
+        const curLine = current?.offset ?? 0
+        const forward = chatAction === 'chat.nextBookmark'
+        let target = forward
+          ? list.find((bookmark) => bookmark.entryId > curId || (bookmark.entryId === curId && bookmark.line > curLine))
+          : [...list]
+              .reverse()
+              .find((bookmark) => bookmark.entryId < curId || (bookmark.entryId === curId && bookmark.line < curLine))
+        if (target === undefined) target = forward ? list[0] : list[list.length - 1]
+        if (target !== undefined) {
+          chatRef.current?.scrollToEntryLine(target.entryId, target.line)
+          setNotice(`跳到书签 #${target.id}（${target.label || `${String(target.entryId)}:${String(target.line + 1)}`}）`)
+        }
+      }
+      return
+    }
+    const escapePressed =
+      chatAction === 'chat.escape' ||
+      composerAction === 'composer.cancel' ||
+      key.escape
+    if (escapePressed && !panelOpen && activeTranscriptViewport()?.hasSelection() === true) {
+      activeTranscriptViewport()?.clearSelection()
+      return
+    }
+    if (escapePressed && queueEditIndex !== null && !panelOpen) {
+      setQueueEditIndex(null)
+      setComposerPreset({ text: '', token: Date.now() })
+      setNotice('已取消编辑排队消息')
+      return
+    }
+    if (escapePressed && !panelOpen && !(vimMode && draftRef.current !== '')) {
+      // 回看模式（离开了尾部）下 Esc 先回底；回到底部后再按才进入打断 / 双击撤回。
+      if (draftRef.current === '' && chatAwayFrom !== null) {
+        chatRef.current?.toTail()
+        return
+      }
       if (snapshot.status.turnState !== 'idle') {
         runtime.interrupt()
         return
@@ -1812,19 +3564,27 @@ export function App({
       return
     }
     // 聊天回看（对齐 codex 的 PgUp/PgDn；滚轮同义，↑↓ 留给输入框历史）。
-    if (key.pageUp) {
+    if (chatAction === 'chat.pageUp') {
       chatRef.current?.scrollLines(chatRef.current.page())
       return
     }
-    if (key.pageDown) {
+    if (chatAction === 'chat.pageDown') {
       chatRef.current?.scrollLines(-chatRef.current.page())
       return
     }
-    if (key.ctrl && input === 't') {
+    if (chatAction === 'chat.search') {
+      setSearchOpen(true)
+      setSearchQuery('')
+      setSearchIndex(0)
+      return
+    }
+    if (chatAction === 'global.toggleThinking') {
+      // 全局开关：把每块的临时覆盖清掉，所有思考块一起切（否则部分块不跟全局走）。
+      setThinkingOverrides((previous) => (previous.size === 0 ? previous : new Map()))
       setExpandThinking((current) => !current)
       return
     }
-    if (key.ctrl && input === 'o') {
+    if (chatAction === 'global.transcript') {
       setTranscriptOpen(true)
       return
     }
@@ -1832,10 +3592,521 @@ export function App({
 
   const handleSubmit = (text: string): void => {
     setNotice(null)
+    if (text.trim() === '/copy' && copySelectionText()) return
+    if (queueEditIndex !== null) {
+      const index = queueEditIndex
+      setQueueEditIndex(null)
+      if (text.trim() === '') {
+        setNotice('排队消息不能是空的（Esc 取消编辑）')
+        return
+      }
+      const edited = runtime.editQueued(index, text)
+      setNotice(edited === false ? '保存失败：这条排队消息已经不在了' : '已更新排队消息')
+      return
+    }
     chatRef.current?.toTail()
     if (planFeedback) {
       setPlanFeedback(false)
       if (text !== '') runtime.answerPlan('rejected', text)
+      return
+    }
+    if (text.trim() === '/theme' || text.trim().startsWith('/theme ')) {
+      const arg = text.trim().slice('/theme'.length).trim()
+      if (arg === '') {
+        openThemePicker()
+        return
+      }
+      if (arg === 'auto') {
+        const detected = resolveAutoTheme({ env: process.env })
+        applyTheme(detected.id)
+        setThemeName(detected.id)
+        setThemeRevision((current) => current + 1)
+        saveTuiPrefs({ theme: detected.id, themeAuto: true })
+        setTuiPrefs((current) => ({ ...current, theme: detected.id, themeAuto: true }))
+        setHomeOpen(false)
+        setNotice(`已按终端背景自动选择主题：${detected.label}（${detected.id}）`)
+        return
+      }
+      if (arg.startsWith('import ')) {
+        const rawPath = arg.slice('import '.length).trim().replace(/^["']|["']$/g, '')
+        if (rawPath === '') {
+          setNotice('用法：/theme import <主题.json>')
+          return
+        }
+        try {
+          if (statSync(rawPath).size > 64 * 1024) {
+            setNotice('主题文件过大（上限 64KB）')
+            return
+          }
+          const parsed = parseThemeJson(readFileSync(rawPath, 'utf8'))
+          if (!parsed.ok) {
+            setNotice(`主题导入失败：${parsed.error}`)
+            return
+          }
+          // 与内置主题 id 冲突：显式写了内置 id 报错；缺 id 被回落成内置 id 时自动改名，
+          // 避免「提示已导入并切换」，实际 setCustomThemes 拒绝覆盖内置后仍应用内置主题。
+          let imported = parsed.theme
+          if (TUI_THEMES.some((theme) => theme.id === imported.id)) {
+            let explicitId = false
+            try {
+              const rawJson: unknown = JSON.parse(readFileSync(rawPath, 'utf8'))
+              explicitId =
+                typeof rawJson === 'object' &&
+                rawJson !== null &&
+                typeof (rawJson as Record<string, unknown>)['id'] === 'string' &&
+                ((rawJson as Record<string, unknown>)['id'] as string).trim() !== ''
+            } catch {
+              explicitId = false
+            }
+            if (explicitId) {
+              setNotice(`主题导入失败：id「${imported.id}」与内置主题冲突，请在 JSON 中换一个自定义 id`)
+              return
+            }
+            imported = { ...imported, id: `custom-${Date.now().toString(36)}` }
+          }
+          const serialized = serializeTheme(imported)
+          const nextThemes = [
+            ...(tuiPrefs.customThemes ?? []).filter((entry) => {
+              const check = parseThemeJson(entry)
+              return !check.ok || check.theme.id !== imported.id
+            }),
+            serialized,
+          ].slice(-16)
+          installCustomThemes(nextThemes)
+          saveTuiPrefs({ customThemes: nextThemes, theme: imported.id, themeAuto: false })
+          setTuiPrefs((current) => ({
+            ...current,
+            customThemes: nextThemes,
+            theme: imported.id,
+            themeAuto: false,
+          }))
+          applyTheme(imported.id)
+          setThemeName(imported.id)
+          setThemeRevision((current) => current + 1)
+          setHomeOpen(false)
+          setNotice(`已导入并切换主题：${imported.label}（${imported.id}）`)
+        } catch (cause) {
+          setNotice(`主题导入失败：${cause instanceof Error ? cause.message : String(cause)}`)
+        }
+        return
+      }
+      if (arg.startsWith('export ')) {
+        const exportMatch = /^export\s+(\S+)\s+(.+)$/.exec(arg)
+        const targetName = exportMatch?.[1] ?? ''
+        const targetPath = (exportMatch?.[2] ?? '').trim().replace(/^["']|["']$/g, '')
+        if (targetName === '' || targetPath === '') {
+          setNotice('用法：/theme export <主题id> <输出文件>')
+          return
+        }
+        const found = listThemes().find((theme) => theme.id === normalizeThemeName(targetName))
+        if (found === undefined) {
+          setNotice(`没有主题「${targetName}」`)
+          return
+        }
+        try {
+          writeFileSync(targetPath, serializeTheme(found), 'utf8')
+          setNotice(`已导出主题 ${found.id} → ${targetPath}`)
+        } catch (cause) {
+          setNotice(`主题导出失败：${cause instanceof Error ? cause.message : String(cause)}`)
+        }
+        return
+      }
+      const id = normalizeThemeName(arg)
+      const found = listThemes().find((theme) => theme.id === id)
+      if (found === undefined) {
+        setNotice(`没有主题「${arg}」；可用：${listThemes().map((theme) => theme.id).join(' / ')}`)
+        return
+      }
+      applyTheme(found.id)
+      setThemeName(found.id)
+      setThemeRevision((current) => current + 1)
+      saveTuiPrefs({ theme: found.id, themeAuto: false })
+      setTuiPrefs((current) => ({ ...current, theme: found.id, themeAuto: false }))
+      setHomeOpen(false)
+      setNotice(`主题已切换：${found.label}（${found.id}）`)
+      return
+    }
+    if (text.trim() === '/keymap') {
+      openKeymap('键位表（/keymap）')
+      return
+    }
+    if (text.trim().startsWith('/keymap ')) {
+      const rest = text.trim().slice('/keymap'.length).trim()
+      const overrides = { ...(tuiPrefs.keybindingOverrides ?? {}) }
+      if (rest === 'reset' || rest === 'reset all') {
+        setTuiPrefs((current) => ({ ...current, keybindingOverrides: undefined }))
+        saveTuiPrefs({ keybindingOverrides: {} })
+        setNotice('键位覆盖已清空（恢复默认键位）')
+        return
+      }
+      if (rest.startsWith('reset ')) {
+        const id = rest.slice('reset '.length).trim()
+        if (!(id in overrides)) {
+          setNotice(`动作 ${id} 没有覆盖项`)
+          return
+        }
+        delete overrides[id]
+        const nextOverrides = Object.keys(overrides).length === 0 ? undefined : overrides
+        setTuiPrefs((current) => ({ ...current, keybindingOverrides: nextOverrides }))
+        saveTuiPrefs({ keybindingOverrides: overrides })
+        setNotice(`已恢复 ${id} 的默认键位`)
+        return
+      }
+      if (rest.startsWith('set ')) {
+        const parts = rest.slice('set '.length).trim().split(/\s+/)
+        const id = parts[0] ?? ''
+        const combo = parts.slice(1).join(' ').trim()
+        if (id === '' || combo === '') {
+          setNotice('用法：/keymap set <动作id> <组合键> | /keymap reset [动作id|all]')
+          return
+        }
+        const candidate = { ...overrides, [id]: combo }
+        const built = buildKeymap(candidate)
+        const related = built.warnings.filter(
+          (warning) => warning.actionId === id || warning.actionIds?.includes(id) === true,
+        )
+        if (related.length > 0) {
+          setNotice(`键位设置失败：${related[0]?.message ?? '非法组合'}（动作 id 可用 /keymap 查看）`)
+          return
+        }
+        setTuiPrefs((current) => ({ ...current, keybindingOverrides: candidate }))
+        saveTuiPrefs({ keybindingOverrides: candidate })
+        setNotice(`已把 ${id} 绑定为 ${combo}（立即生效）`)
+        return
+      }
+      setNotice('用法：/keymap set <动作id> <组合键> | /keymap reset [动作id|all]')
+      return
+    }
+    if (text.trim() === '/statusline' || text.trim().startsWith('/statusline ')) {
+      const arg = text.trim().slice('/statusline'.length).trim()
+      if (arg === '') {
+        setHomeOpen(false)
+        openSettings('状态栏')
+        return
+      }
+      const saveConfig = (next: ReturnType<typeof normalizeStatusLineConfig>, message: string): void => {
+        setStatusLineConfig(next)
+        const patch = statusLinePrefsPatch(next)
+        saveTuiPrefs(patch)
+        setTuiPrefs((current) => ({ ...current, ...patch }))
+        setNotice(message)
+      }
+      if (arg === 'list') {
+        setNotice(`状态栏顺序：${statusLineConfig.order.join(' · ')}；隐藏：${statusLineConfig.hidden.join('、') || '无'}`)
+        return
+      }
+      if (arg === 'reset') {
+        saveConfig(normalizeStatusLineConfig(), '状态栏配置已重置为默认')
+        return
+      }
+      if (arg.startsWith('order ')) {
+        const order = arg.slice('order '.length).split(/[\s,]+/).filter((part) => part !== '')
+        const next = normalizeStatusLineConfig({ ...statusLineConfig, order })
+        saveConfig(next, `状态栏顺序已更新：${next.order.join(' · ')}`)
+        return
+      }
+      if (arg.startsWith('hide ') || arg.startsWith('show ')) {
+        const hide = arg.startsWith('hide ')
+        const rawIds = arg.slice(hide ? 'hide '.length : 'show '.length).split(/[\s,]+/).filter((part) => part !== '')
+        // 归一别名与大小写（context/CTX → ctx、queue → queued），否则 prefPatch 查不到基础段、
+        // visibleHidden 又按原始 id 过滤，导致「隐藏了但没生效」。
+        const ids = rawIds.map((rawId) => {
+          const lower = rawId.toLowerCase()
+          return STATUS_SEGMENT_ALIASES[lower] ?? lower
+        })
+        const hidden = hide
+          ? [...new Set([...statusLineConfig.hidden, ...ids])]
+          : statusLineConfig.hidden.filter((id) => !ids.includes(id))
+        const next = normalizeStatusLineConfig({ ...statusLineConfig, hidden })
+        // 与设置页共享的状态栏段开关同步（基础段才在 statusBarPrefs 里）
+        const prefPatch: Record<string, boolean> = {}
+        for (const id of ids) {
+          if (id in statusBarPrefs) prefPatch[id] = !hide
+        }
+        if (Object.keys(prefPatch).length > 0) {
+          setStatusBarPrefs((current) => ({ ...current, ...prefPatch }))
+          if (typeof runtime.setSettingValue === 'function') {
+            for (const [id, visible] of Object.entries(prefPatch)) {
+              void runtime.setSettingValue('tui', `statusBar.${id}`, visible).catch(() => undefined)
+            }
+          }
+        }
+        saveConfig(next, `${hide ? '已隐藏' : '已显示'}：${ids.join('、')}`)
+        return
+      }
+      if (arg.startsWith('color ')) {
+        const match = /^color\s+(\S+)\s+(#[0-9a-fA-F]{3,6}|clear)$/.exec(arg)
+        if (match === null) {
+          setNotice('用法：/statusline color <段> <#rrggbb|clear>')
+          return
+        }
+        const id = match[1]!
+        const value = match[2]!
+        const colors = { ...statusLineConfig.colors }
+        if (value === 'clear') delete colors[id]
+        else colors[id] = value
+        const next = normalizeStatusLineConfig({ ...statusLineConfig, colors })
+        saveConfig(next, value === 'clear' ? `已清除 ${id} 颜色` : `已设置 ${id} 颜色 ${value}`)
+        return
+      }
+      if (arg.startsWith('provider ')) {
+        const rest = arg.slice('provider '.length).trim()
+        if (rest.startsWith('remove ')) {
+          const id = rest.slice('remove '.length).trim()
+          const next = normalizeStatusLineConfig({
+            ...statusLineConfig,
+            customProviders: statusLineConfig.customProviders.filter((provider) => provider.id !== id),
+          })
+          saveConfig(next, `已移除状态栏 provider：${id}`)
+          return
+        }
+        if (rest.startsWith('add ')) {
+          const tokens = rest.slice('add '.length).trim().split(/\s+/)
+          const id = (tokens[0] ?? '').toLowerCase()
+          const command = tokens[1] ?? ''
+          const args = tokens.slice(2)
+          if (id === '' || command === '') {
+            setNotice('用法：/statusline provider add <id> <命令> [参数...]')
+            return
+          }
+          if (statusLineConfig.customProviders.some((provider) => provider.id === id)) {
+            setNotice(`provider id「${id}」已存在（先 /statusline provider remove ${id}）`)
+            return
+          }
+          const next = normalizeStatusLineConfig({
+            ...statusLineConfig,
+            customProviders: [...statusLineConfig.customProviders, { id, command, args }],
+          })
+          if (!next.customProviders.some((provider) => provider.id === id)) {
+            setNotice('provider id 非法（小写字母开头，仅 a-z0-9_-，最多 24 字符）')
+            return
+          }
+          saveConfig(next, `已添加状态栏 provider：${id}`)
+          return
+        }
+        setNotice('用法：/statusline provider add <id> <命令> [参数...] | remove <id>')
+        return
+      }
+      setNotice('用法：/statusline [list|reset|order a,b,c|hide a,b|show a,b|color <段> <#hex|clear>|provider add/remove]')
+      return
+    }
+    const trimmed = text.trim()
+    if (trimmed === '/status') {
+      setStatusOpen(true)
+      loadUsageStats()
+      return
+    }
+    if (trimmed === '/usage') {
+      openUsage()
+      return
+    }
+    if (trimmed === '/side' || trimmed.startsWith('/side ')) {
+      const question = trimmed.slice('/side'.length).trim()
+      if (question === '') setNotice('用法：/side <问题>（只读一次性问答，不落盘）')
+      else startSideAsk(question)
+      return
+    }
+    if (
+      trimmed === '/worktree' ||
+      trimmed === '/worktrees' ||
+      trimmed.startsWith('/worktree ') ||
+      trimmed.startsWith('/worktrees ')
+    ) {
+      const rest = trimmed.replace(/^\/worktrees?\s*/, '')
+      if (rest === '' || rest === 'ls' || rest === 'list') {
+        openWorktreeOverlay()
+        return
+      }
+      if (rest.startsWith('new ')) {
+        const parts = rest.slice('new '.length).trim().split(/\s+/)
+        const refToken = parts[0] ?? ''
+        const task = parts.slice(1).join(' ').trim()
+        if (task === '') {
+          setNotice('用法：/worktree new <ref|-> <首条消息>（ref 用 - 表示当前 HEAD）')
+          return
+        }
+        const create = (runtime as {
+          createWorktreeSession?: (input: {
+            repo: string
+            ref?: string
+            text: string
+          }) => Promise<{ sessionPath: string }>
+        }).createWorktreeSession
+        if (typeof create !== 'function') {
+          setNotice('当前宿主不支持工作树')
+          return
+        }
+        void create
+          .call(runtime, {
+            repo: snapshot.status.cwd ?? '',
+            ...(refToken === '-' || refToken === '' ? {} : { ref: refToken }),
+            text: task,
+          })
+          .then(() => setNotice('已在工作树里新建会话并发送首条消息'))
+          .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+        return
+      }
+      setNotice('用法：/worktree [new <ref|-> <消息>] 或直接 /worktree 打开管理浮层')
+      return
+    }
+    if (trimmed === '/title' || trimmed.startsWith('/title ')) {
+      const arg = trimmed.slice('/title'.length).trim().toLowerCase()
+      const next = arg === 'on' ? true : arg === 'off' ? false : tuiPrefs.terminalTitle !== false
+      if (arg === '' || arg === 'status') {
+        setNotice(`终端标题：${next ? '开' : '关'}（/title on|off 切换）`)
+      } else if (arg === 'on' || arg === 'off') {
+        setTuiPrefs((current) => ({ ...current, terminalTitle: next }))
+        saveTuiPrefs({ terminalTitle: next })
+        setNotice(`终端标题已${next ? '开启' : '关闭'}`)
+      } else setNotice('用法：/title [on|off]')
+      return
+    }
+    if (trimmed === '/fold' || trimmed.startsWith('/fold ')) {
+      const arg = trimmed.slice('/fold'.length).trim().toLowerCase()
+      const next = arg === '' ? processFold === 'verbose' ? 'standard' : 'verbose' : arg === 'off' ? 'verbose' : 'standard'
+      setProcessFold(next)
+      if (next === 'verbose') setFoldedReplies('all')
+      setNotice(`过程折叠：${next === 'verbose' ? '已展开（verbose）' : '历史轮折叠（standard）'}`)
+      return
+    }
+    if (trimmed === '/bidi' || trimmed.startsWith('/bidi ')) {
+      const arg = trimmed.slice('/bidi'.length).trim().toLowerCase()
+      const next = arg === 'on' ? true : arg === 'off' ? false : tuiPrefs.bidiIsolation === true
+      if (arg === 'on' || arg === 'off') {
+        if (next) process.env.NUMA_BIDI_ISOLATE = '1'
+        else delete process.env.NUMA_BIDI_ISOLATE
+        setTuiPrefs((current) => ({ ...current, bidiIsolation: next }))
+        saveTuiPrefs({ bidiIsolation: next })
+      }
+      setNotice(`BiDi 隔离：${next ? '开' : '关'}（/bidi on|off 切换）`)
+      return
+    }
+    if (trimmed === '/mouse' || trimmed.startsWith('/mouse ')) {
+      const parts = trimmed.split(/\s+/)
+      const which = (parts[1] ?? '').toLowerCase()
+      const value = (parts[2] ?? '').toLowerCase()
+      if ((which === 'right' || which === 'middle' || which === 'selection') && (value === 'on' || value === 'off')) {
+        const enabled = value === 'on'
+        const patch =
+          which === 'right'
+            ? { rightClickPaste: enabled }
+            : which === 'middle'
+              ? { middleClickPaste: enabled }
+              : { mouseSelection: enabled }
+        setTuiPrefs((current) => ({ ...current, ...patch }))
+        saveTuiPrefs(patch)
+        const label = which === 'right' ? '右键粘贴' : which === 'middle' ? '中键粘贴' : '输入框鼠标选区'
+        setNotice(`${label}已${enabled ? '开启' : '关闭'}`)
+      } else {
+        setNotice(
+          `鼠标：输入框选区 ${tuiPrefs.mouseSelection === false ? '关' : '开'} · 右键粘贴 ${tuiPrefs.rightClickPaste === false ? '关' : '开'} · 中键粘贴 ${tuiPrefs.middleClickPaste === false ? '关' : '开'}（/mouse selection|right|middle on|off）`,
+        )
+      }
+      return
+    }
+    if (trimmed === '/copyonselect' || trimmed.startsWith('/copyonselect ')) {
+      const arg = trimmed.slice('/copyonselect'.length).trim().toLowerCase()
+      const current = copyOnSelect
+      const next = arg === 'on' ? true : arg === 'off' ? false : current
+      if (arg === 'on' || arg === 'off') {
+        setCopyOnSelect(next)
+        copyOnSelectRef.current = next
+        setTuiPrefs((state) => ({ ...state, copyOnSelect: next }))
+        saveTuiPrefs({ copyOnSelect: next })
+      }
+      setNotice(`拖选后自动复制：${next ? '开' : '关'}（/copyonselect on|off 切换）`)
+      return
+    }
+    if (trimmed === '/scroll' || trimmed.startsWith('/scroll ')) {
+      const arg = trimmed.slice('/scroll'.length).trim()
+      if (arg === '') {
+        setNotice(`滚轮每格行数：${wheelLines}（/scroll <1-10> 设置）`)
+        return
+      }
+      const parsed = Number.parseInt(arg, 10)
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 10) {
+        setNotice('用法：/scroll <1-10>')
+        return
+      }
+      setWheelLines(parsed)
+      setTuiPrefs((state) => ({ ...state, mouseScrollSpeed: parsed }))
+      saveTuiPrefs({ mouseScrollSpeed: parsed })
+      setNotice(`滚轮每格行数：${parsed}`)
+      return
+    }
+    if (trimmed === '/notify' || trimmed.startsWith('/notify ')) {
+      const parts = trimmed.split(/\s+/)
+      const method = (parts[1] ?? '').toLowerCase()
+      const condition = (parts[2] ?? '').toLowerCase()
+      const methods = ['auto', 'osc9', 'osc777', 'bel', 'off']
+      if (method === '') {
+        setNotice(
+          `通知：${tuiPrefs.notificationMethod ?? 'auto'} · ${tuiPrefs.notificationCondition ?? 'unfocused'}（/notify <auto|osc9|osc777|bel|off> [always|unfocused]）`,
+        )
+        return
+      }
+      if (!methods.includes(method) || (condition !== '' && condition !== 'always' && condition !== 'unfocused')) {
+        setNotice('用法：/notify <auto|osc9|osc777|bel|off> [always|unfocused]')
+        return
+      }
+      const patch = {
+        notificationMethod: method,
+        ...(condition === '' ? {} : { notificationCondition: condition }),
+      }
+      setTuiPrefs((state) => ({ ...state, ...patch }))
+      saveTuiPrefs(patch)
+      setNotice(
+        `通知：${method}${condition === '' ? '' : ` · ${condition}`}`,
+      )
+      return
+    }
+    if (trimmed === '/image' || trimmed.startsWith('/image ')) {
+      const arg = trimmed.slice('/image'.length).trim().toLowerCase()
+      const protocols = ['auto', 'kitty', 'sixel', 'iterm2', 'halfblock']
+      if (arg === '') {
+        setNotice(`图片预览协议：${tuiPrefs.imageProtocol ?? 'auto'}（/image <auto|kitty|sixel|iterm2|halfblock>）`)
+        return
+      }
+      if (!protocols.includes(arg)) {
+        setNotice('用法：/image <auto|kitty|sixel|iterm2|halfblock>')
+        return
+      }
+      const next = arg as 'auto' | 'kitty' | 'sixel' | 'iterm2' | 'halfblock'
+      setTuiPrefs((state) => ({ ...state, imageProtocol: next }))
+      saveTuiPrefs({ imageProtocol: next })
+      setNotice(`图片预览协议：${next}`)
+      return
+    }
+    if (trimmed === '/pointer' || trimmed.startsWith('/pointer ')) {
+      const arg = trimmed.slice('/pointer'.length).trim().toLowerCase()
+      const current = tuiPrefs.pointerShape !== false
+      const next = arg === 'on' ? true : arg === 'off' ? false : current
+      if (arg === 'on' || arg === 'off') {
+        setTuiPrefs((state) => ({ ...state, pointerShape: next }))
+        saveTuiPrefs({ pointerShape: next })
+        if (!next && stdout?.isTTY === true && lastPointerShape.current !== 'default') {
+          lastPointerShape.current = 'default'
+          try {
+            stdout.write('\x1b]22;default\x07')
+          } catch {
+            // 终端不支持时忽略
+          }
+        }
+      }
+      setNotice(`OSC 22 指针形状：${next ? '开' : '关'}（/pointer on|off 切换）`)
+      return
+    }
+    if (trimmed === '/vim' || trimmed.startsWith('/vim ')) {
+      const arg = trimmed.slice('/vim'.length).trim().toLowerCase()
+      if (arg === '' || arg === 'status') {
+        setNotice(`Vim 模式：${vimMode ? '开' : '关'}（/vim on|off 切换，Alt+M 快捷切换）`)
+      } else if (arg === 'on' || arg === 'off') {
+        const next = arg === 'on'
+        setVimMode(next)
+        setTuiPrefs((current) => ({ ...current, vimMode: next }))
+        saveTuiPrefs({ vimMode: next })
+        setNotice(`Vim 模式已${next ? '开启' : '关闭'}`)
+      } else setNotice('用法：/vim [on|off]')
       return
     }
     if (text.startsWith('/')) {
@@ -1870,6 +4141,7 @@ export function App({
         },
         toggleThinking: (visible) => {
           const next = visible ?? !expandThinking
+          setThinkingOverrides((previous) => (previous.size === 0 ? previous : new Map()))
           setExpandThinking(next)
           setNotice(next ? '思考块已展开（Ctrl+T 随时切换）' : '思考块已折叠（Ctrl+T 随时切换）')
         },
@@ -1877,9 +4149,9 @@ export function App({
           overlayOpened = true
           openAgents()
         },
-        openSettings: () => {
+        openSettings: (query) => {
           overlayOpened = true
-          openSettings()
+          openSettings(query ?? '')
         },
         notice: setNotice,
       })
@@ -1896,6 +4168,9 @@ export function App({
         fromChips.push(readImageAsDataUrl(att.path))
       } catch {
         failedChips.push(att.name)
+      } finally {
+        // 芯片已消费成 data URL，临时 PNG 留在系统 temp 只会越攒越多。
+        cleanupClipboardTempFile(att.path)
       }
     }
     setAttachments([])
@@ -1909,6 +4184,14 @@ export function App({
   }
 
   const modal =
+    searchOpen ||
+    copyMode !== null ||
+    statusOpen ||
+    worktreeOpen ||
+    usageOpen ||
+    sideAsk !== null ||
+    themePicker ||
+    keymapOpen ||
     approval !== null ||
     question !== null ||
     picker ||
@@ -1921,10 +4204,154 @@ export function App({
     agentView !== null ||
     (plan !== null && !planFeedback)
 
+  /** modal 开合时清一次输入框选区（浮层打开期间的 Ctrl+C 不该复制被遮住的旧选区）。 */
+  const wasModalRef = useRef(false)
+  useEffect(() => {
+    if (wasModalRef.current === modal) return
+    wasModalRef.current = modal
+    resetComposerSelection()
+  }, [modal, resetComposerSelection])
+
   /** 子代理转录的条数（标题用；切片与滚动都在 TranscriptViewport 里按行算）。 */
   const agentTotal = agentEntries?.length ?? 0
   /** 对话页输入框宽度：整幅内容宽（与 ChatView 的 maxWidth 同口径）。 */
   const chatComposerWidth = Math.max(20, columns - PAD.page * 2)
+  /** 选择器/浮层整宽（ListSelection 的宽度与点击列原点必须同一口径）。 */
+  const pickerOverlayWidth = Math.max(24, columns - PAD.page * 2)
+  /** 工作树列表可用行数：帧行数 − 状态栏 − 外框上下 2 行 − 标题 1 行 − 提示 1 行。 */
+  const worktreeViewportLines = Math.max(1, frameRows - statusbarLines - 4)
+  /** `/status` 富卡片视图（本轮用量取最后一条带 usage 的条目）。 */
+  const statusCardView = useMemo(() => {
+    let turnUsage: { inputTokens: number; outputTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null = null
+    for (let index = snapshot.entries.length - 1; index >= 0; index -= 1) {
+      const entry = snapshot.entries[index]
+      if (entry !== undefined && 'usage' in entry && entry.usage !== undefined) {
+        turnUsage = entry.usage
+        break
+      }
+    }
+    return {
+      status: snapshot.status,
+      surfaces: snapshot.surfaces,
+      sessionTitle,
+      turnUsage,
+      usageStats,
+      queue: { queued: (snapshot.queued ?? []).length, notices: (snapshot.notices ?? []).length },
+      backgroundWorks: snapshot.surfaces.backgroundWorks ?? [],
+    }
+  }, [snapshot.status, snapshot.surfaces, snapshot.entries, snapshot.queued, snapshot.notices, sessionTitle, usageStats])
+
+  /** 通用直播活动行：回合跑动/等审批/等回答/计划评审/压缩中/后台作业时显示。 */
+  const activityStatus: ActivityLineStatus | null =
+    approval !== null
+      ? 'approval'
+      : question !== null
+        ? 'question'
+        : plan !== null
+          ? 'plan'
+          : snapshot.status.turnState === 'thinking'
+            ? 'thinking'
+            : snapshot.status.turnState === 'working'
+              ? 'working'
+              : snapshot.status.compactingSince !== undefined
+                ? 'working'
+                : (snapshot.surfaces.backgroundWorks ?? []).length > 0 && snapshot.status.turnState === 'idle'
+                  ? 'idle'
+                  : null
+  const activityTitle =
+    approval !== null
+      ? `等待审批：${approval.toolName}`
+      : question !== null
+        ? '等待回答模型提问'
+        : plan !== null
+          ? '等待评审计划'
+          : snapshot.status.compactingSince !== undefined
+            ? '正在压缩上下文'
+            : snapshot.status.turnState === 'thinking'
+              ? '思考中'
+              : snapshot.status.turnState === 'working'
+                ? '执行中'
+                : '后台作业'
+  const activityDetails = useMemo(() => {
+    if (activityStatus === null || activityStatus === 'idle') return []
+    const lines: string[] = []
+    for (let index = snapshot.entries.length - 1; index >= 0 && lines.length < 3; index -= 1) {
+      const entry = snapshot.entries[index]
+      if (entry === undefined) continue
+      let text = ''
+      if (entry.kind === 'text' || entry.kind === 'thinking' || entry.kind === 'system') text = entry.text
+      else if (entry.kind === 'tool') text = `${entry.call.name} · ${entry.call.status}`
+      if (text.trim() === '') continue
+      const tail = text.trim().split('\n').slice(-2)
+      for (const line of tail.reverse()) {
+        if (line.trim() !== '') lines.unshift(line.trim())
+        if (lines.length >= 3) break
+      }
+    }
+    return lines
+  }, [activityStatus, snapshot.entries])
+
+  /** 状态栏布局覆盖：顺序/隐藏/颜色来自 statusline-config，provider 输出由上面的 effect 刷新。 */
+  const statusBarLayout = useMemo<StatusBarLayout>(() => {
+    const providers = statusLineConfig.customProviders.map((provider) => ({
+      id: provider.id,
+      render: () => statusProviderOutputs[provider.id] ?? '',
+      priority: 10,
+      intervalMs: 5000,
+    }))
+    const [first, ...rest] = providers
+    const visibleHidden = statusLineConfig.hidden.filter((id) => {
+      if (!(id in statusBarPrefs)) return true
+      return statusBarPrefs[id as keyof StatusBarPrefsView] !== true
+    })
+    return {
+      order: [...statusLineConfig.order],
+      hidden: visibleHidden,
+      colors: { ...statusLineConfig.colors },
+      ...(first === undefined ? {} : { provider: first }),
+      ...(rest.length === 0 ? {} : { providers: rest }),
+    }
+  }, [statusLineConfig, statusProviderOutputs, statusBarPrefs])
+
+  /** 动态页脚提示（优先级模型；空闲普通输入时不出现，避免无谓占行）。 */
+  const footerHintText = useMemo(() => {
+    if (modal) return undefined
+    const percent =
+      snapshot.status.contextWindow > 0
+        ? Math.round((snapshot.status.contextUsed / snapshot.status.contextWindow) * 100)
+        : undefined
+    const editorAvailable = Boolean(process.env.VISUAL ?? process.env.EDITOR)
+    const result = buildFooterHints(
+      {
+        mode: 'normal',
+        isRunning: snapshot.status.turnState !== 'idle',
+        queueCount: (snapshot.queued ?? []).length,
+        newlineHint: draftRows > 1,
+        externalEditorAvailable: editorAvailable && (draftHasText || vimMode),
+        vimMode: null,
+        goal: snapshot.surfaces.goal?.objective,
+        contextPercent: percent !== undefined && percent >= 80 ? percent : undefined,
+        backgroundWorks: (snapshot.surfaces.backgroundWorks ?? []).length,
+        keymap,
+      },
+      Math.max(20, columns - PAD.page * 2),
+    )
+    return result.lines.length === 0 ? undefined : result.lines.join('\n')
+  }, [
+    modal,
+    snapshot.status.turnState,
+    snapshot.status.contextWindow,
+    snapshot.status.contextUsed,
+    snapshot.queued,
+    draftRows,
+    draftHasText,
+    vimMode,
+    snapshot.surfaces.goal?.objective,
+    snapshot.surfaces.backgroundWorks,
+    keymap,
+    columns,
+  ])
+
   /**
    * 输入框：对话页整幅、首页居中定宽——两处只差宽度与占位文案，其余 props 同源
    * （补全面板、附件芯片、会话按钮、快捷键全走同一份）。
@@ -1941,45 +4368,140 @@ export function App({
       onPanelOpenChange={setPanelOpen}
       onDraftChange={handleDraftChange}
       preset={composerPreset}
+      {...(draftsEnabled ? { draftKey: snapshot.status.sessionId ?? 'unsaved' } : {})}
+      skills={skillMentions}
       attachments={attachments}
       onRemoveAttachment={removeAttachment}
       onPreviewAttachment={previewAttachment}
       onOpenSessions={openSessionPicker}
+      onHelp={() => openKeymap('快捷键指南（?）')}
+      vimMode={vimMode}
+      keymap={keymap}
+      onNotice={setNotice}
+      onSelectionChange={(text) => {
+        composerSelectionRef.current = text
+      }}
+      selectionResetKey={composerSelectionReset}
+      mouseSelection={tuiPrefs.mouseSelection !== false}
+      {...(footerHintText === undefined ? {} : { footerHint: footerHintText })}
+      footerExtras={tuiComposerFooterExtras}
       working={snapshot.status.turnState !== 'idle'}
-      animations={motionPrefs.animations}
+      animations={animationsActive}
       ignition={effortIgnition}
       registerClick={registerClick}
       onSubmit={handleSubmit}
     />
   )
 
+  const searchBarNode =
+    searchOpen ? (
+      <SearchBar
+        query={searchQuery}
+        index={searchMatches.length === 0 ? 0 : Math.min(searchIndex, searchMatches.length - 1)}
+        total={searchMatches.length}
+        {...(activeMatch === undefined ? {} : { preview: activeMatch.text })}
+        columns={columns}
+      />
+    ) : undefined
+
   return (
     <Box height={frameRows} width="100%" flexDirection="column" overflow="hidden" paddingX={PAD.page}>
-      {preview !== null ? (
+      {statusOpen ? (
+        <Box flexDirection="column" alignItems="center" gap={GAP.tight}>
+          <StatusCard view={statusCardView} width={Math.max(24, columns - PAD.page * 2)} />
+          <Text {...TEXT.secondary}>Esc 关闭 · /usage 看用量统计</Text>
+        </Box>
+      ) : worktreeOpen ? (
+        <WorktreeOverlay
+          repo={snapshot.status.cwd ?? ''}
+          rows={worktrees}
+          index={worktreeIndex}
+          loading={worktreeLoading}
+          error={worktreeError}
+          confirmRemove={worktreeConfirm}
+          viewportLines={worktreeViewportLines}
+          registerClick={registerClick}
+          onRowClick={(index) => {
+            if (index !== worktreeIndex) {
+              setWorktreeIndex(index)
+              return
+            }
+            const target = worktrees[index]
+            if (target === undefined) return
+            const session = target.sessions[0]
+            if (session !== undefined) {
+              setWorktreeOpen(false)
+              void Promise.resolve(runtime.openSession(session)).catch((cause: unknown) =>
+                setNotice(cause instanceof Error ? cause.message : String(cause)),
+              )
+            } else setNotice('这个工作树里还没有会话（可用 /worktree new 新建）')
+          }}
+        />
+      ) : usageOpen ? (
+        <UsageOverlay
+          stats={usageStats}
+          loading={usageLoading}
+          error={usageError}
+          width={columns}
+        />
+      ) : sideAsk !== null ? (
+        <SideAskOverlay state={sideAsk} width={columns} />
+      ) : themePicker ? (
+        <ThemePicker themes={listThemes()} index={themeIndex} activeId={themeName} previewing />
+      ) : keymapOpen ? (
+        <KeymapOverlay
+          rows={keymapList}
+          warnings={keymap.warnings}
+          start={Math.max(0, keymapIndex - 10)}
+          index={keymapIndex}
+          title={keymapTitle}
+        />
+      ) : preview !== null ? (
         <PreviewOverlay
           title={preview.title}
           index={preview.index}
           total={preview.sources.length}
           block={previewBlock}
+          protocolSequence={previewProtocol?.sequence ?? null}
+          {...(previewProtocol === null ? {} : { protocolLabel: previewProtocol.label })}
           loading={previewLoading}
           error={previewError}
           registerClick={registerClick}
           onClose={() => setPreview(null)}
         />
       ) : agentView !== null && agentView.mode === 'list' ? (
-        <AgentsOverlay rows={agentRows} index={agentIndex} />
+        <AgentsOverlay
+          rows={agentRows}
+          index={agentIndex}
+          prompt={agentPrompt}
+          registerClick={registerClick}
+          onOpenAgent={(index, row) => {
+            setAgentIndex(index)
+            openAgentTranscript(row.file, row.title)
+          }}
+        />
       ) : agentView !== null && agentView.mode === 'transcript' ? (
         <TranscriptOverlay
           ref={peekRef}
-          entries={agentEntries ?? []}
+          entries={agentEntries ?? EMPTY_ENTRIES}
           total={agentTotal}
           title={agentView.title}
           columns={columns}
           viewportLines={overlayViewportLines}
           hint={PEEK_HINT}
           registerClick={registerClick}
-          expandedTools={expandedTools}
+          toolOverrides={toolOverrides}
+          toolDefaultOpen={toolDefaultOpen}
           onToggleTool={toggleTool}
+          thinkingOverrides={thinkingOverrides}
+          expandThinking={expandThinking}
+          onToggleThinking={toggleThinking}
+          {...(searchBarNode === undefined ? {} : { searchBar: searchBarNode })}
+          searchHighlight={searchHighlight}
+          themeRevision={themeRevision}
+          onOpenLink={openExternalLink}
+          toolCardExtras={tuiToolCardExtras}
+          rowExtras={tuiTranscriptRowExtras}
         />
       ) : picker ? (
         <SessionPicker
@@ -1996,6 +4518,11 @@ export function App({
           armed={pickerArmed}
           loading={snapshot.sessionsLoading}
           sessionStates={snapshot.sessionStates}
+          {...(typeof runtime.peekTranscript === 'function'
+            ? { previewLoader: sessionPreviewLoader, previewScroll: pickerPreviewScroll }
+            : {})}
+          columns={columns}
+          registerClick={registerClick}
         />
       ) : transcriptOpen ? (
         <TranscriptOverlay
@@ -2005,11 +4532,29 @@ export function App({
           columns={columns}
           viewportLines={overlayViewportLines}
           registerClick={registerClick}
-          expandedTools={expandedTools}
+          toolOverrides={toolOverrides}
+          toolDefaultOpen={toolDefaultOpen}
           onToggleTool={toggleTool}
+          thinkingOverrides={thinkingOverrides}
+          expandThinking={expandThinking}
+          onToggleThinking={toggleThinking}
+          {...(searchBarNode === undefined ? {} : { searchBar: searchBarNode })}
+          searchHighlight={searchHighlight}
+          themeRevision={themeRevision}
+          onOpenLink={openExternalLink}
+          toolCardExtras={tuiToolCardExtras}
+          rowExtras={tuiTranscriptRowExtras}
         />
       ) : modelPicker ? (
-        <ModelPicker models={modelList} index={modelIndex} query={modelQuery} />
+        <ModelPicker
+          models={modelList}
+          index={modelIndex}
+          query={modelQuery}
+          width={pickerOverlayWidth}
+          registerClick={registerClick}
+          onHighlight={setModelIndex}
+          onSelect={() => applyModel()}
+        />
       ) : presetPicker && presetSurface !== null ? (
         <PresetPicker
           presets={presetList}
@@ -2017,9 +4562,21 @@ export function App({
           defaultName={presetSurface.defaultName}
           index={presetIndex}
           query={presetQuery}
+          width={pickerOverlayWidth}
+          registerClick={registerClick}
+          onHighlight={setPresetIndex}
+          onSelect={() => applyPreset()}
         />
       ) : skillsPicker ? (
-        <SkillsPicker skills={skillsList} index={skillsIndex} query={skillsQuery} />
+        <SkillsPicker
+          skills={skillsList}
+          index={skillsIndex}
+          query={skillsQuery}
+          width={pickerOverlayWidth}
+          registerClick={registerClick}
+          onHighlight={setSkillsIndex}
+          onSelect={() => applySkill()}
+        />
       ) : settingsOpen ? (
         <SettingsOverlay
           sections={settingsSections}
@@ -2042,8 +4599,8 @@ export function App({
           surfaces={snapshot.surfaces}
           cwd={snapshot.status.cwd}
           tips={HOME_TIPS}
-          animations={motionPrefs.animations}
-          starfield={motionPrefs.starfield}
+          animations={animationsActive}
+          starfield={starfieldActive}
           // 输入框之外的高度都要算进版面：补全面板 8 行、多行草稿每行 1、附件芯片 1 行。
           // 漏算的后果不是显示不全，而是 ink 的 flex 把带边框的输入盒压扁（边框与文字挤一行）。
           reserveRows={(panelOpen ? PANEL_RESERVE_ROWS : 0) + (draftRows - 1) + (attachments.length > 0 ? 1 : 0)}
@@ -2058,8 +4615,9 @@ export function App({
               conversationKey={snapshot.status.sessionId ?? undefined}
               turnState={snapshot.status.turnState}
               compactingSince={snapshot.status.compactingSince}
+              searchActive={searchOpen || searchQuery.trim() !== ''}
               expandThinking={expandThinking}
-              animations={motionPrefs.animations}
+              animations={animationsActive}
               empty={snapshot.entries.length === 0}
               maxWidth={Math.max(20, columns - PAD.page * 2)}
               columns={columns}
@@ -2068,11 +4626,24 @@ export function App({
               railCenterLines={Math.max(1, frameRows - statusbarLines)}
               viewportRef={chatRef}
               onAtTailChange={handleChatAtTail}
-              expandedTools={expandedTools}
+              onUnseenActivityChange={handleChatUnseen}
+              onAnchorChange={handleReadingAnchorChange}
+              toolOverrides={toolOverrides}
+              toolDefaultOpen={toolDefaultOpen}
               onToggleTool={toggleTool}
+              thinkingOverrides={thinkingOverrides}
+              onToggleThinking={toggleThinking}
+              processFold={processFold}
+              collapseTiming={collapseTiming}
+              foldedReplies={foldedReplies}
               onPreviewImages={handlePreviewImages}
               onOpenAgent={handleOpenAgent}
               onPickTurn={(turn) => chatRef.current?.jumpToTurn(turn)}
+              searchHighlight={searchHighlight}
+              themeRevision={themeRevision}
+              onOpenLink={openExternalLink}
+              toolCardExtras={tuiToolCardExtras}
+              rowExtras={tuiTranscriptRowExtras}
               registerClick={registerClick}
             />
           </Box>
@@ -2082,6 +4653,8 @@ export function App({
               <ApprovalCard
                 request={approval}
                 expanded={approvalExpanded}
+                scrollOffset={approvalScroll}
+                width={Math.max(16, columns - PAD.page * 2 - 2 - PAD.inline * 2)}
                 onAction={handleApprovalAction}
                 registerClick={registerClick}
               />
@@ -2093,6 +4666,15 @@ export function App({
                 checked={askChecked}
                 highlight={askHighlight}
                 text={askText}
+                notes={askNotes}
+                onChange={setAskNotes}
+                activeQuestion={askIndex}
+                onActiveQuestionChange={switchAskPage}
+                deadlineAt={askDeadlineAt}
+                now={askNow}
+                confirming={askConfirming}
+                answers={askAnswers}
+                unanswered={unansweredQuestions(question, askAnswers).length}
                 onOptionClick={handleAskOption}
                 registerClick={registerClick}
               />
@@ -2115,32 +4697,67 @@ export function App({
             ) : null}
             {/* 界面插件贡献的块（阶段 6）：与 notice 同一区的动态行，出现才占行，不动固定帧的行数数学。 */}
             {tuiNoticeExtras}
+            {searchBarNode}
+            <QueueStrip
+              queued={snapshot.queued ?? []}
+              notices={snapshot.notices ?? []}
+              columns={columns}
+              onEdit={editQueuedAt}
+              onRemove={removeQueuedAt}
+              onSteer={steerQueuedAt}
+              registerClick={registerClick}
+            />
+            {activityStatus === null ? null : (
+              <ActivityLine
+                title={activityTitle}
+                details={activityDetails}
+                {...(snapshot.status.compactingSince !== undefined
+                  ? { startedAt: snapshot.status.compactingSince }
+                  : turnStartedAt === null
+                    ? {}
+                    : { startedAt: turnStartedAt })}
+                status={activityStatus}
+                backgroundWorks={snapshot.surfaces.backgroundWorks ?? []}
+                animations={animationsActive}
+                width={chatComposerWidth}
+                onInterrupt={() => runtime.interrupt()}
+                extras={tuiActivityExtras}
+                onFocusBackground={(id) => {
+                  const read = (runtime as {
+                    readBackground?: (id: string) => Promise<{ text: string; droppedChars?: number }>
+                  }).readBackground
+                  if (typeof read !== 'function') {
+                    setNotice('当前宿主不支持读取后台输出')
+                    return
+                  }
+                  void read
+                    .call(runtime, id)
+                    .then((view) =>
+                      setNotice(
+                        `后台 ${id} 输出：${view.text.replace(/\s+/g, ' ').trim().slice(-160) || '(空)'}`,
+                      ),
+                    )
+                    .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
+                }}
+                registerClick={registerClick}
+              />
+            )}
             {chatAwayFrom !== null ? (
               <TailIndicator
                 hidden={Math.max(0, snapshot.entries.length - chatAwayFrom)}
+                unseen={chatUnseen}
                 onJump={() => chatRef.current?.toTail()}
                 registerClick={registerClick}
               />
             ) : null}
-            <Composer
-              disabled={modal}
-              width={chatComposerWidth}
-              models={models}
-              placeholder={planFeedback ? '反馈原话（Enter 退回计划，Esc 取消）' : undefined}
-              completionsEnabled={!planFeedback}
-              lister={dockLister}
-              roots={mentionRoots}
-              onPanelOpenChange={setPanelOpen}
-              onDraftChange={handleDraftChange}
-              preset={composerPreset}
-              attachments={attachments}
-              onRemoveAttachment={removeAttachment}
-              onPreviewAttachment={previewAttachment}
-              onOpenSessions={openSessionPicker}
-              working={snapshot.status.turnState !== 'idle'}
-              registerClick={registerClick}
-              onSubmit={handleSubmit}
-            />
+            {renderComposer(
+              chatComposerWidth,
+              planFeedback
+                ? '反馈原话（Enter 退回计划，Esc 取消）'
+                : queueEditIndex !== null
+                  ? '编辑排队消息（Enter 保存，Esc 取消）'
+                  : undefined,
+            )}
           </Box>
         </>
       )}
@@ -2152,6 +4769,8 @@ export function App({
             subagents={snapshot.subagents ?? []}
             queued={(snapshot.queued ?? []).length + (snapshot.notices ?? []).length}
             config={statusBarPrefs}
+            layout={statusBarLayout}
+            extras={tuiStatusBarExtras}
             onOpenAgent={handleOpenAgent}
             registerClick={registerClick}
           />

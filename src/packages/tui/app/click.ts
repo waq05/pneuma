@@ -82,6 +82,23 @@ export interface ClickEntry {
    * （拖 = 一连串跳到该行），其余区一律不派发拖动——划过去误触比「拖不动」讨厌。
    */
   drag?: boolean
+  /**
+   * 悬停时请求的指针形状（OSC 22）：默认 hand（可点区域），纯文本/不可点区域 default。
+   * App 的 1003 移动事件按命中区现量后发 `pointerShapeSequence`。
+   */
+  pointer?: 'hand' | 'default' | 'text'
+  /** 按住拖动经过该区时的回调（返回 true 消费）；缺省退回 hit。 */
+  dragMove?: (col: number, row: number, top: number, height: number) => boolean
+  /** 滚轮落在该区时的回调（delta：-1 上 / +1 下）；返回 true 消费，不再交给聊天滚动。 */
+  wheel?: (col: number, row: number, top: number, height: number, delta: number) => boolean
+}
+
+/** useClickRegion 的可选行为开关。 */
+export interface ClickRegionOptions {
+  drag?: boolean
+  pointer?: 'hand' | 'default' | 'text'
+  dragMove?: (col: number, row: number, top: number, height: number) => boolean
+  wheel?: (col: number, row: number, top: number, height: number, delta: number) => boolean
 }
 
 /** App 侧的注册表：组件渲染后登记，卸载/重渲染时自动注销。 */
@@ -98,11 +115,18 @@ export function useClickRegion(
   ref: RefObject<DOMElement | null>,
   register: RegisterClick | undefined,
   hit: ClickEntry['hit'] | undefined,
-  options?: { drag?: boolean },
+  options?: ClickRegionOptions,
 ): void {
   const hitRef = useRef(hit)
   hitRef.current = hit
+  const dragMoveRef = useRef(options?.dragMove)
+  dragMoveRef.current = options?.dragMove
+  const wheelRef = useRef(options?.wheel)
+  wheelRef.current = options?.wheel
   const drag = options?.drag === true
+  const pointer = options?.pointer ?? 'hand'
+  const hasDragMove = options?.dragMove !== undefined
+  const hasWheel = options?.wheel !== undefined
   const active = register !== undefined && hit !== undefined
   useEffect(() => {
     if (!active) return
@@ -110,6 +134,16 @@ export function useClickRegion(
       node: ref,
       hit: (col, row, top, height) => hitRef.current?.(col, row, top, height) ?? false,
       ...(drag ? { drag: true } : {}),
+      pointer,
+      ...(hasDragMove
+        ? { dragMove: (col: number, row: number, top: number, height: number) => dragMoveRef.current?.(col, row, top, height) ?? false }
+        : {}),
+      ...(hasWheel
+        ? {
+            wheel: (col: number, row: number, top: number, height: number, delta: number) =>
+              wheelRef.current?.(col, row, top, height, delta) ?? false,
+          }
+        : {}),
     })
-  }, [active, register, ref, drag])
+  }, [active, register, ref, drag, pointer, hasDragMove, hasWheel])
 }

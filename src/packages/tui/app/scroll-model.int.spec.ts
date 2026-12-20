@@ -28,6 +28,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import type { TranscriptEntry } from '../../../contract.js'
+import { layoutMarkdown } from './markdown-layout.js'
 import {
   HeightCache,
   OVERSCAN_LINES,
@@ -40,6 +41,7 @@ import {
   railEligible,
   railGeometry,
   railHitRow,
+  resolveAnchorIndex,
   rowOfAnchor,
   shiftForTurn,
   turnJumpTarget,
@@ -111,6 +113,14 @@ describe('① estimateLines：没量过的条目按折叠态实际画几行', ()
 
   test('换行符各自计数', () => {
     expect(estimateLines(textEntry(1, '一行\n二行\n三行'), 40)).toBe(3)
+  })
+
+  test('含链接的正文按 MarkdownView 默认 links:true 估算（只画链接文字、不补 (url)）', () => {
+    const source = `看[数据来源](https://example.com/${'a'.repeat(72)})即知`
+    const expected = layoutMarkdown(source, { width: 32 }).length
+    expect(estimateLines(textEntry(1, source), 32)).toBe(expected)
+    // 样例确实能区分口径：links:false 会补长 URL 把折行数撑开。
+    expect(layoutMarkdown(source, { width: 32, links: false }).length).toBeGreaterThan(expected)
   })
 
   test('工具卡恒按折叠态估 1 行（旧口径 4 行 / 更早 16 行）', () => {
@@ -343,10 +353,54 @@ describe('②b 锚点 ⇄ 行号的往返（修「连滚弹回底部」的机制
     expect(rowOfAnchor(rows, entries, { id: 5, index: 0, offset: 1 })).toBe(9)
   })
 
-  test('条目没了（切会话/压缩）→ 给出一个越界行号，调用方夹回尾部', () => {
+  test('条目没了（live 定稿换号 / 压缩）→ 按旧下标保住最近位置，不弹回尾部', () => {
     const entries = makeEntries(10)
     const rows = entries.map(() => 2)
-    expect(rowOfAnchor(rows, entries, { id: 999, index: 0, offset: 0 })).toBeGreaterThan(1000)
+    // id 消失：旧下标是唯一还能维持视线的坐标（旧版返回 MAX_SAFE_INTEGER 会被夹成 shift=0 回尾）
+    expect(rowOfAnchor(rows, entries, { id: 999, index: 0, offset: 1 })).toBe(1)
+    expect(rowOfAnchor(rows, entries, { id: 999, index: 4, offset: 1 })).toBe(9)
+    // 下标越界（条目变短）夹到最后一个
+    expect(rowOfAnchor(rows, entries, { id: 999, index: 99, offset: 0 })).toBe(18)
+  })
+
+  test('live 负 id 定稿迁移：同一位置的条目换成新正 id 后视口顶不跳', () => {
+    const before: TranscriptEntry[] = [
+      textEntry(1, '旧一'),
+      textEntry(2, '旧二'),
+      { kind: 'thinking', id: -1, text: '流式思考' },
+    ]
+    const after: TranscriptEntry[] = [
+      textEntry(1, '旧一'),
+      textEntry(2, '旧二'),
+      { kind: 'thinking', id: 3, text: '流式思考' },
+      textEntry(4, '新正文'),
+    ]
+    const rowsBefore = [2, 2, 2]
+    const rowsAfter = [2, 2, 2, 2]
+    const anchor = anchorAtRow(rowsBefore, before, 4, 10)!
+    expect(anchor.id).toBe(-1)
+    expect(rowOfAnchor(rowsAfter, after, anchor)).toBe(4)
+  })
+
+  test('live -1 定稿后新 live 又复用 -1：旧锚点仍停在原下标条目，不绑到新 live 尾', () => {
+    const before: TranscriptEntry[] = [
+      textEntry(1, '旧一'),
+      textEntry(2, '旧二'),
+      { kind: 'thinking', id: -1, text: '流式思考' },
+    ]
+    const after: TranscriptEntry[] = [
+      textEntry(1, '旧一'),
+      textEntry(2, '旧二'),
+      { kind: 'thinking', id: 3, text: '流式思考（定稿）' },
+      { kind: 'text', id: -1, text: '新的直播尾' },
+    ]
+    const rowsBefore = [2, 2, 2]
+    const rowsAfter = [2, 2, 2, 2]
+    const anchor = anchorAtRow(rowsBefore, before, 4, 10)!
+    expect(anchor).toEqual({ id: -1, index: 2, offset: 0 })
+    // 修前按 id 全局找会命中 index 3 的新 live（row=6），视线被甩回尾部。
+    expect(resolveAnchorIndex(after, anchor, rowsAfter)).toBe(2)
+    expect(rowOfAnchor(rowsAfter, after, anchor)).toBe(4)
   })
 
   test('行高表按 id 存真值', () => {

@@ -1,0 +1,420 @@
+/**
+ * 链接解析、OSC 8 合成与打开命令构造。
+ *
+ * 安全口径：
+ * - `sanitizeLinkUrl` 拒绝控制字符、超过 8 KiB 的目的地、以及除
+ *   `http/https/mailto/file/agent` 之外的 scheme；相对路径与 Windows 盘符路径放行；
+ * - OSC 8 只对净化后的 URL 生成，危险 URL 返回空串/原文本；OSC 8 序列不参与显示宽度；
+ * - `openLink` 不直接 spawn 任何进程：没有注入 `opener` 时只返回构造好的命令与目标，
+ *   本地文件（`document`）解码 `file://` 后传路径，网页链接传 URL。
+ *
+ * @module dsc-tui/app/links
+ */
+import { displayWidth } from './display-width.js'
+
+/** URL 目的地上限（UTF-8 字节）。 */
+export const MAX_LINK_URL_BYTES = 8 * 1024
+
+export type LinkKind = 'link' | 'document' | 'agent'
+
+export interface UrlMatch {
+  /** 净化后的 URL。 */
+  url: string
+  /** 在输入文本中的 UTF-16 起始偏移（含）。 */
+  start: number
+  /** 在输入文本中的 UTF-16 结束偏移（不含）。 */
+  end: number
+}
+
+export interface LinkInfo {
+  url: string
+  kind: LinkKind
+}
+
+/** 带可选链接元数据的文本片段；拼接起来就是显示文本。 */
+export interface LinkSpan {
+  text: string
+  link?: LinkInfo
+}
+
+export interface LinkHit {
+  span: LinkSpan
+  url: string
+  kind: LinkKind
+  /** 链接在整行显示坐标中的起始列（0 基）。 */
+  startCol: number
+  /** 链接在整行显示坐标中的结束列（不含）。 */
+  endCol: number
+}
+
+export interface OpenCommand {
+  command: string
+  args: string[]
+  /** 实际传给命令的目标：URL 原样，本地文件为解码后的路径。 */
+  target: string
+  kind: LinkKind
+}
+
+export type LinkOpenerResult = boolean | void | { ok?: boolean; error?: string }
+
+export type LinkOpener = (target: string, info: OpenLinkInfo) => LinkOpenerResult
+
+export interface OpenLinkInfo {
+  url: string
+  kind: LinkKind
+  target: string
+  command: OpenCommand | null
+}
+
+export interface OpenLinkDeps {
+  /** 默认 `process.platform`。 */
+  platform?: string
+  /** 注入的打开器；不传则只做校验与命令构造，不执行。 */
+  opener?: LinkOpener
+}
+
+export interface OpenLinkResult {
+  ok: boolean
+  url: string | null
+  kind: LinkKind | null
+  target?: string
+  command?: OpenCommand | null
+  error?: string
+}
+
+const ALLOWED_SCHEMES = new Set(['http', 'https', 'mailto', 'file', 'agent'])
+const CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/
+const BARE_URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`]+/gi
+const MARKDOWN_LINK_PATTERN =
+  /\[([^\]\n]+)\]\(\s*((?:<[^<>\n]+>)|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
+const OSC8_PATTERN = /\x1b\]8;[^;\x07\x1b\x9c]*;[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+/**
+ * 净化并校验链接目的地；不合法返回 `null`。
+ *
+ * - 去首尾空白；空串、含 C0/C1 控制字符、UTF-8 超过 8 KiB 的拒绝；
+ * - 放行 `http/https/mailto/file/agent` 与相对路径、Windows 盘符路径；
+ * - 其余 scheme（`javascript:`、`data:`、`vbscript:` 等）一律拒绝。
+ */
+export function sanitizeLinkUrl(url: string): string | null {
+  if (typeof url !== 'string') return null
+  const trimmed = url.trim()
+  if (trimmed === '') return null
+  if (CONTROL_PATTERN.test(trimmed)) return null
+  if (Buffer.byteLength(trimmed, 'utf8') > MAX_LINK_URL_BYTES) return null
+  if (WINDOWS_DRIVE_PATH.test(trimmed)) return trimmed
+
+  const schemeMatch = /^([^/?#]*):/.exec(trimmed)
+  if (schemeMatch !== null) {
+    const rawScheme = schemeMatch[1] ?? ''
+    // 冒号前的部分必须是合法 scheme 名；带空白/零宽字符的混淆写法一律拒绝。
+    if (!/^[A-Za-z][A-Za-z0-9+.-]*$/.test(rawScheme)) return null
+    const scheme = rawScheme.toLowerCase()
+    if (!ALLOWED_SCHEMES.has(scheme)) return null
+    return trimmed
+  }
+  return trimmed
+}
+
+/** 判断链接类别：网页类、本地文档/路径、子代理链接；非法 URL 返回 `null`。 */
+export function linkKind(url: string): LinkKind | null {
+  const safe = sanitizeLinkUrl(url)
+  if (safe === null) return null
+  if (WINDOWS_DRIVE_PATH.test(safe)) return 'document'
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(safe)?.[1]?.toLowerCase()
+  if (scheme === undefined) return 'document'
+  if (scheme === 'agent') return 'agent'
+  if (scheme === 'file') return 'document'
+  if (scheme === 'http' || scheme === 'https' || scheme === 'mailto') return 'link'
+  return null
+}
+
+function trimUrlCandidate(raw: string): string {
+  let url = raw
+  while (url.length > 0) {
+    const last = url[url.length - 1] ?? ''
+    if ('.,;:!?'.includes(last)) {
+      url = url.slice(0, -1)
+      continue
+    }
+    if (last === ')' || last === ']' || last === '}') {
+      const open = last === ')' ? '(' : last === ']' ? '[' : '{'
+      let opens = 0
+      let closes = 0
+      for (const char of url) {
+        if (char === open) opens += 1
+        else if (char === last) closes += 1
+      }
+      if (closes > opens) {
+        url = url.slice(0, -1)
+        continue
+      }
+    }
+    break
+  }
+  return url
+}
+
+/** 提取文本中的裸 http(s) URL（自动剥掉句末标点与不配对的右括号）。 */
+export function extractUrls(text: string): UrlMatch[] {
+  if (typeof text !== 'string' || text === '') return []
+  const matches: UrlMatch[] = []
+  for (const match of text.matchAll(BARE_URL_PATTERN)) {
+    const raw = match[0]
+    const candidate = trimUrlCandidate(raw)
+    const safe = sanitizeLinkUrl(candidate)
+    if (safe === null) continue
+    const start = match.index ?? 0
+    matches.push({ url: safe, start, end: start + safe.length })
+  }
+  return matches
+}
+
+interface LinkCandidate {
+  start: number
+  end: number
+  display: string
+  link: LinkInfo
+}
+
+interface Range {
+  start: number
+  end: number
+}
+
+function overlapsAny(start: number, end: number, ranges: readonly Range[]): boolean {
+  for (const range of ranges) {
+    if (start < range.end && end > range.start) return true
+  }
+  return false
+}
+
+/**
+ * 把一段文本切成带链接元数据的 spans。
+ *
+ * 支持两种写法：
+ * - 裸 `http(s)://...` URL；
+ * - Markdown `[文本](目标)`，输出只保留 `文本` 作为链接 span 的显示文本，目标放进
+ *   `link.url`（目标被拒绝时保留原始 Markdown 文本，不生成链接）。
+ *
+ * 输出的 `spans.map((span) => span.text).join('')` 是去掉了合法 Markdown 链接语法的显示文本。
+ */
+export function linkifyText(text: string): LinkSpan[] {
+  if (typeof text !== 'string' || text === '') return []
+
+  const candidates: LinkCandidate[] = []
+  const blocked: Range[] = []
+
+  for (const match of text.matchAll(MARKDOWN_LINK_PATTERN)) {
+    const start = match.index ?? 0
+    const end = start + match[0].length
+    const imagePrefix = start > 0 && text[start - 1] === '!'
+    if (imagePrefix) {
+      blocked.push({ start: start - 1, end })
+      continue
+    }
+    const label = match[1] ?? ''
+    let target = match[2] ?? ''
+    if (target.startsWith('<') && target.endsWith('>')) target = target.slice(1, -1)
+    const safe = sanitizeLinkUrl(target)
+    const kind = safe === null ? null : linkKind(safe)
+    if (safe === null || kind === null) {
+      blocked.push({ start, end })
+      continue
+    }
+    candidates.push({
+      start,
+      end,
+      display: label,
+      link: { url: safe, kind },
+    })
+  }
+
+  const markdownRanges: Range[] = candidates.map((candidate) => ({
+    start: candidate.start,
+    end: candidate.end,
+  }))
+  const allBlocked = [...blocked, ...markdownRanges]
+
+  for (const match of text.matchAll(BARE_URL_PATTERN)) {
+    const rawStart = match.index ?? 0
+    const rawEnd = rawStart + match[0].length
+    if (overlapsAny(rawStart, rawEnd, allBlocked)) continue
+    const candidate = trimUrlCandidate(match[0])
+    const safe = sanitizeLinkUrl(candidate)
+    const kind = safe === null ? null : linkKind(safe)
+    if (safe === null || kind === null) continue
+    candidates.push({
+      start: rawStart,
+      end: rawStart + candidate.length,
+      display: safe,
+      link: { url: safe, kind },
+    })
+  }
+
+  candidates.sort((left, right) => left.start - right.start)
+
+  const spans: LinkSpan[] = []
+  let cursor = 0
+  for (const candidate of candidates) {
+    if (candidate.start < cursor) continue
+    if (candidate.start > cursor) spans.push({ text: text.slice(cursor, candidate.start) })
+    spans.push({ text: candidate.display, link: candidate.link })
+    cursor = candidate.end
+  }
+  if (cursor < text.length) spans.push({ text: text.slice(cursor) })
+  return spans
+}
+
+/** 生成 OSC 8 开始序列；URL 非法/含控制符时返回空串。 */
+export function osc8Open(url: string): string {
+  const safe = sanitizeLinkUrl(url)
+  if (safe === null) return ''
+  return `\x1b]8;;${safe}\x07`
+}
+
+/** 生成 OSC 8 关闭序列。 */
+export function osc8Close(): string {
+  return '\x1b]8;;\x07'
+}
+
+/** 用 OSC 8 包裹文本；URL 非法时原样返回文本。 */
+export function wrapOsc8(text: string, url: string): string {
+  const open = osc8Open(url)
+  if (open === '') return text
+  return `${open}${text}${osc8Close()}`
+}
+
+/** 去掉文本中的 OSC 8 序列（支持 BEL、ST 与 C1 ST 终止符）。 */
+export function stripOsc8(text: string): string {
+  return text.replace(OSC8_PATTERN, '')
+}
+
+/**
+ * 按显示列命中链接 span。
+ *
+ * 逐 span 累加 `displayWidth(stripOsc8(span.text))`，OSC 8 序列不占宽度；命中返回
+ * 链接区间与元数据，未命中返回 `null`。
+ */
+export function findLinkAt(spans: readonly LinkSpan[], col: number): LinkHit | null {
+  if (!Number.isFinite(col) || col < 0) return null
+  let cursor = 0
+  for (const span of spans) {
+    if (col < cursor) return null
+    const width = displayWidth(stripOsc8(span.text))
+    const endCol = cursor + width
+    if (span.link !== undefined && col >= cursor && col < endCol) {
+      return {
+        span,
+        url: span.link.url,
+        kind: span.link.kind,
+        startCol: cursor,
+        endCol,
+      }
+    }
+    cursor = endCol
+  }
+  return null
+}
+
+function fileUrlToPath(url: string, platform: string): string {
+  let rest = url.slice('file:'.length)
+  if (rest.startsWith('//')) {
+    rest = rest.slice(2)
+    if (/^[A-Za-z]:[\\/]/.test(rest)) {
+      rest = `/${rest}`
+    } else {
+      const slash = rest.indexOf('/')
+      if (slash > 0) rest = rest.slice(slash)
+      else if (slash < 0) rest = ''
+    }
+  }
+  if (platform.toLowerCase() === 'win32') {
+    if (/^\/[A-Za-z]:/.test(rest)) rest = rest.slice(1)
+    rest = rest.replace(/\//g, '\\')
+  }
+  try {
+    return decodeURIComponent(rest)
+  } catch {
+    return rest
+  }
+}
+
+function openTargetFor(safeUrl: string, kind: LinkKind, platform: string): string {
+  if (kind === 'document' && /^file:/i.test(safeUrl)) {
+    return fileUrlToPath(safeUrl, platform)
+  }
+  return safeUrl
+}
+
+/**
+ * 构造打开命令，不执行。
+ *
+ * darwin 用 `open`，win32 用 `rundll32.exe url.dll,FileProtocolHandler <target>`（不经
+ * cmd/shell 解析，target 里的 `&`、`|` 等元字符只作为单个参数传递），其余平台用
+ * `xdg-open`；本地文档（含 `file://` URL）会先解码成文件路径。
+ */
+export function openCommandFor(url: string, platform: string = process.platform): OpenCommand | null {
+  const safe = sanitizeLinkUrl(url)
+  const kind = safe === null ? null : linkKind(safe)
+  if (safe === null || kind === null) return null
+  const target = openTargetFor(safe, kind, platform)
+  const p = platform.toLowerCase()
+  if (p === 'darwin') return { command: 'open', args: [target], target, kind }
+  if (p === 'win32') {
+    return { command: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', target], target, kind }
+  }
+  return { command: 'xdg-open', args: [target], target, kind }
+}
+
+/**
+ * 安全打开链接：校验 URL、解析目标、调用注入的 opener。
+ *
+ * 没有 opener 时不执行任何操作，只返回已构造的 `command` / `target` 供调用方自行执行。
+ */
+export function openLink(url: string, deps: OpenLinkDeps = {}): OpenLinkResult {
+  const safe = sanitizeLinkUrl(url)
+  const kind = safe === null ? null : linkKind(safe)
+  if (safe === null || kind === null) {
+    return { ok: false, url: null, kind: null, error: 'invalid or unsupported link url' }
+  }
+  const platform = deps.platform ?? process.platform
+  const command = openCommandFor(safe, platform)
+  const target = command?.target ?? safe
+  const info: OpenLinkInfo = { url: safe, kind, target, command }
+  if (deps.opener === undefined) {
+    return { ok: false, url: safe, kind, target, command, error: 'no opener provided' }
+  }
+  try {
+    const result = deps.opener(target, info)
+    if (result === false) {
+      return { ok: false, url: safe, kind, target, command, error: 'opener returned false' }
+    }
+    if (result !== undefined && result !== null && typeof result === 'object' && result.ok === false) {
+      return {
+        ok: false,
+        url: safe,
+        kind,
+        target,
+        command,
+        error: result.error ?? 'opener failed',
+      }
+    }
+    return { ok: true, url: safe, kind, target, command }
+  } catch (error) {
+    return {
+      ok: false,
+      url: safe,
+      kind,
+      target,
+      command,
+      error: `opener failed: ${errorMessage(error)}`,
+    }
+  }
+}

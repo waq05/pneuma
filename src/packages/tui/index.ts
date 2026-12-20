@@ -19,6 +19,7 @@ import React from 'react'
 import { render, type Instance } from 'ink'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { App } from './app/App.js'
+import { shouldUseRawBackend, startRawBackend } from './app/raw-backend.js'
 import { SlotRegistry } from '@pneuma/ui-core/slots.js'
 import { SlotOutlet } from '@pneuma/ui-core/slots-ink.js'
 import { loadTuiPlugins } from '@pneuma/ui-core/tui-plugins.js'
@@ -29,6 +30,8 @@ import type { CommandService } from '@pneuma/runtime/services/types.js'
 
 const ENTER_ALT = '\x1b[?1049h\x1b[2J\x1b[H'
 const LEAVE_ALT = '\x1b[?1049l'
+/** 退出/崩溃兜底：关鼠标、括弧粘贴、focus、Kitty 键盘增强、复位光标形状、显示光标并复位指针。 */
+const RESTORE_TERMINAL = '\x1b[?1000;1002;1003;1006l\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[0 q\x1b[?25h\x1b]22;default\x07'
 const GOODBYE = 'Pneuma 已退出，会话已保存（/resume 可继续）。'
 
 export const tuiPlugin: Plugin.Object = {
@@ -40,7 +43,45 @@ export const tuiPlugin: Plugin.Object = {
   apply(ctx) {
     const runtime = ctx.ui
     const stdout = process.stdout
-    const altScreen = stdout.isTTY === true
+    // 转录模式（P2）：alternate = 默认备用屏；inline / raw = 不进备用屏（DSC_TUI_INLINE=1 / DSC_TUI_RAW=1），
+    // 把终端 scrollback / 原生选区还给终端；界面仍走 Ink 固定帧，后续可换非全屏后端。
+    const transcriptMode =
+      process.env.DSC_TUI_RAW === '1' ? 'raw' : process.env.DSC_TUI_INLINE === '1' ? 'inline' : 'alternate'
+    // inline / raw 在真终端上走非 Ink 的 scrollback 后端：保留终端原生 scrollback / 选区复制 /
+    // 搜索，不切备用屏、不开鼠标上报；产物逐条追加、退出后仍在。非 TTY / 测试仍走原 Ink 路径。
+    if (shouldUseRawBackend(process.env, stdout.isTTY === true)) {
+      const offInteractiveRaw = ctx.provide('interactive', { kind: 'tui' as const, reachable: () => true })
+      const backend = startRawBackend({
+        runtime,
+        stdin: process.stdin,
+        stdout: process.stdout,
+        dispatchCommand: (input, target, ui) =>
+          (ctx.get('commands') as CommandService | undefined)?.run(input, target, ui) ?? false,
+        env: process.env,
+      })
+      let rawDisposed = false
+      let onProcessExit: (() => void) | undefined
+      const rawTeardown = (goodbye: boolean): void => {
+        if (rawDisposed) return
+        rawDisposed = true
+        if (onProcessExit !== undefined) process.removeListener('exit', onProcessExit)
+        offInteractiveRaw()
+        backend.dispose()
+        if (goodbye) stdout.write(`${GOODBYE}
+`)
+      }
+      onProcessExit = (): void => {
+        try {
+          rawTeardown(false)
+        } catch {
+          // 进程退出兜底不能再抛错
+        }
+      }
+      process.on('exit', onProcessExit)
+      ctx.on('dsc/exit', () => rawTeardown(true))
+      return () => rawTeardown(false)
+    }
+    const altScreen = stdout.isTTY === true && transcriptMode === 'alternate'
     if (altScreen) stdout.write(ENTER_ALT)
     // 有人在看：审批插件据此弹人工审批卡；没有这个登记时它按「无人应答」立刻拒掉，不白等超时。
     const offInteractive = ctx.provide('interactive', { kind: 'tui' as const, reachable: () => true })
@@ -48,6 +89,11 @@ export const tuiPlugin: Plugin.Object = {
     // ── 界面插件（阶段 6）：槽位注册表 + tui 平台的 bundle ─────────────────────
     const registry = new SlotRegistry<InkComponent>()
     registry.declare(TUI_SLOTS.noticeExtensions, 'list')
+    registry.declare(TUI_SLOTS.statusBarExtensions, 'list')
+    registry.declare(TUI_SLOTS.composerFooterExtensions, 'list')
+    registry.declare(TUI_SLOTS.toolCardExtensions, 'list')
+    registry.declare(TUI_SLOTS.activityLineExtensions, 'list')
+    registry.declare(TUI_SLOTS.transcriptRowExtensions, 'list')
     const load = loadTuiPlugins({
       registry,
       runtime,
@@ -63,12 +109,32 @@ export const tuiPlugin: Plugin.Object = {
       slots: registry,
       slot: TUI_SLOTS.noticeExtensions,
     })
+    const renderSlot = (slot: string, owner?: Record<string, unknown>) =>
+      React.createElement(SlotOutlet, {
+        slots: registry,
+        slot,
+        ...(owner === undefined ? {} : { owner }),
+      })
+    const tuiStatusBarExtras = renderSlot(TUI_SLOTS.statusBarExtensions)
+    const tuiComposerFooterExtras = renderSlot(TUI_SLOTS.composerFooterExtensions)
+    const tuiActivityExtras = renderSlot(TUI_SLOTS.activityLineExtensions)
+    const tuiToolCardExtras = (entry: { id: number; call?: unknown }) =>
+      renderSlot(TUI_SLOTS.toolCardExtensions, { entry })
+    const tuiTranscriptRowExtras = (entry: { id: number }) =>
+      renderSlot(TUI_SLOTS.transcriptRowExtensions, { entry })
 
     // exitOnCtrlC=false：Ctrl+C 交给 App（一次打断 / 双击退出）。
     const instance: Instance = render(
       React.createElement(App, {
         runtime,
         tuiNoticeExtras,
+        tuiStatusBarExtras,
+        tuiComposerFooterExtras,
+        tuiToolCardExtras,
+        tuiActivityExtras,
+        tuiTranscriptRowExtras,
+        rawMode: transcriptMode !== 'alternate',
+        draftsEnabled: true,
         // 每次派发时现查，不缓存：命令插件可能后装、也可能被热替换成一个新实例。
         dispatchCommand: (input, target, ui) =>
           (ctx.get('commands') as CommandService | undefined)?.run(input, target, ui) ?? false,
@@ -77,7 +143,7 @@ export const tuiPlugin: Plugin.Object = {
     )
 
     const leaveAlt = (): void => {
-      if (altScreen) stdout.write(LEAVE_ALT)
+      if (altScreen) stdout.write(RESTORE_TERMINAL + LEAVE_ALT)
     }
     // 正常退出路径专用的告别（崩溃兜底走 process 'exit'，那里只还原屏幕）
     const leaveAltWithGoodbye = (): void => {

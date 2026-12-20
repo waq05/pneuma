@@ -8,13 +8,14 @@
  * @module dsc-tui/app/PlanReviewCard
  */
 import { useRef } from 'react'
-import { Box, Text } from 'ink'
+import { Box, Text, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
 import type { JSX } from 'react'
 import type { PlanView } from '@pneuma/runtime/contract.js'
 import { ACCENT, BORDER, GAP, PAD, STATUS_COLOR, TEXT } from './theme.js'
 import { absoluteLeft, useClickRegion, type RegisterClick } from './click.js'
 import { displayWidth } from './display-width.js'
+import { MarkdownView } from './MarkdownView.js'
 
 /** 折叠时保留的正文行数。 */
 const PREVIEW_LINES = 12
@@ -34,6 +35,7 @@ export function PlanReviewCard({
   feedbacking,
   onAction,
   registerClick,
+  width,
 }: {
   plan: PlanView
   expanded: boolean
@@ -41,8 +43,12 @@ export function PlanReviewCard({
   /** 鼠标点中页脚按钮 / 折叠标记行时派发；缺省即无鼠标行为。 */
   onAction?: (action: PlanAction | 'toggle') => void
   registerClick?: RegisterClick
+  /** 计划正文可用列数；省略按终端列数扣掉卡片边框与页边距。 */
+  width?: number
 }): JSX.Element {
   const rootRef = useRef<DOMElement | null>(null)
+  const { stdout } = useStdout()
+  const contentWidth = Math.max(20, width ?? (stdout?.columns ?? 100) - 14)
   const lines = plan.text.split('\n')
   const folded = !expanded && lines.length > PREVIEW_LINES + 1
   const shown = folded ? lines.slice(0, PREVIEW_LINES) : lines
@@ -56,10 +62,10 @@ export function PlanReviewCard({
   })
 
   useClickRegion(rootRef, registerClick, onAction === undefined ? undefined : (col, row, top, height) => {
-    // 几何点击时现量：页脚在底边框上第一行（反馈输入态没有页脚）；
-    // 折叠标记行在页脚之上（feedbacking 时就是最末内容行）。
+    // 几何点击时现量：页脚与反馈提示都占最后一条内容行（底边框上一行）；
+    // 折叠标记紧挨在它上面（feedbacking 时反馈行在底，标记行仍在倒数第二行）。
     const footerRow = feedbacking ? null : top + height - 2
-    const markerRow = folded ? top + height - 2 - (feedbacking ? 0 : 1) : null
+    const markerRow = folded ? top + height - 3 : null
     if (markerRow !== null && row === markerRow) {
       onAction('toggle')
       return true
@@ -87,12 +93,9 @@ export function PlanReviewCard({
         ☐ 计划评审：{plan.title}
       </Text>
       <Text {...TEXT.secondary} wrap="truncate-end">计划文件：{plan.file}</Text>
+      {/* 计划正文按 Markdown 渲染（标题/列表/代码块/链接与对话页同一条布局管线）。 */}
       <Box flexDirection="column" gap={GAP.none}>
-        {shown.map((line, position) => (
-          <Text key={position} {...TEXT.body} wrap="truncate-end">
-            {line === '' ? ' ' : line}
-          </Text>
-        ))}
+        <MarkdownView source={shown.join('\n')} width={contentWidth} />
       </Box>
       {folded ? (
         <Text {...TEXT.secondary}>… 共 {lines.length} 行，v 或点击本行展开/收起全文</Text>

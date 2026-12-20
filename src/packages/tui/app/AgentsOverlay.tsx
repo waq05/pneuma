@@ -8,10 +8,13 @@
  *
  * @module dsc-tui/app/AgentsOverlay
  */
+import { useRef } from 'react'
 import { Box, Text } from 'ink'
+import type { DOMElement } from 'ink'
 import type { JSX } from 'react'
 import type { RuntimeSnapshot, TeammateView } from '@pneuma/runtime/contract.js'
 import { PickerFrame } from './PickerFrame.js'
+import { measuredSpan, useClickRegion, type RegisterClick } from './click.js'
 import { MARK, STATUS_COLOR, TEXT } from './theme.js'
 
 /** 队友状态的词与颜色。 */
@@ -78,14 +81,45 @@ export function buildAgentRows(
   return rows
 }
 
+export interface AgentsPrompt {
+  mode: 'message' | 'confirm-remove'
+  target: string
+  text: string
+}
+
 export function AgentsOverlay({
   rows,
   index,
+  prompt = null,
+  onOpenAgent,
+  registerClick,
 }: {
   rows: AgentRow[]
   index: number
+  /** 传话输入态 / 移除确认态（App 持有键盘路由；省略 = 普通列表）。 */
+  prompt?: AgentsPrompt | null
+  /** 鼠标点中某行时派发（index 为 rows 下标；传话/确认态下不触发）。 */
+  onOpenAgent?: (index: number, row: AgentRow) => void
+  registerClick?: RegisterClick
 }): JSX.Element {
   const safeIndex = Math.max(0, Math.min(index, rows.length - 1))
+  const listRef = useRef<DOMElement | null>(null)
+  useClickRegion(
+    listRef,
+    registerClick,
+    onOpenAgent === undefined || prompt !== null
+      ? undefined
+      : (col, row, top, height) => {
+          if (row < top || row >= top + height) return false
+          const position = row - top
+          const target = rows[position]
+          if (target === undefined || onOpenAgent === undefined) return false
+          const span = measuredSpan(listRef.current)
+          if (span === null || col < span.left || col >= span.left + span.width) return false
+          onOpenAgent(position, target)
+          return true
+        },
+  )
   return (
     <PickerFrame>
         <Text {...TEXT.label} color={STATUS_COLOR.pending} wrap="truncate-end">
@@ -96,23 +130,37 @@ export function AgentsOverlay({
             当前没有在跑的子代理；派活（智能体团队 / subagent 工具）之后这里能看到它们。
           </Text>
         ) : null}
-        {rows.map((row, position) => {
-          const selected = position === safeIndex
-          return (
-            <Text key={`${row.kind}:${row.key}`} wrap="truncate-end">
-              <Text color={selected ? STATUS_COLOR.pending : undefined}>{selected ? MARK.selected : MARK.idle}</Text>
-              <Text {...TEXT.body}>{row.title}</Text>
-              <Text {...TEXT.label} color={row.stateColor}>
-                {' '}
-                · {row.stateText}
+        <Box ref={listRef} flexDirection="column">
+          {rows.map((row, position) => {
+            const selected = position === safeIndex
+            return (
+              <Text key={`${row.kind}:${row.key}`} wrap="truncate-end">
+                <Text color={selected ? STATUS_COLOR.pending : undefined}>{selected ? MARK.selected : MARK.idle}</Text>
+                <Text {...TEXT.body}>{row.title}</Text>
+                <Text {...TEXT.label} color={row.stateColor}>
+                  {' '}
+                  · {row.stateText}
+                </Text>
+                <Text {...TEXT.secondary}> {row.detail}</Text>
               </Text>
-              <Text {...TEXT.secondary}> {row.detail}</Text>
-            </Text>
-          )
-        })}
-        <Text {...TEXT.secondary} wrap="truncate-end">
-          Enter 或点击查看转录 · Esc 关闭
-        </Text>
+            )
+          })}
+        </Box>
+        {prompt !== null ? (
+          <Text
+            {...TEXT.label}
+            color={prompt.mode === 'confirm-remove' ? STATUS_COLOR.waiting : STATUS_COLOR.pending}
+            wrap="truncate-end"
+          >
+            {prompt.mode === 'message'
+              ? `给 ${prompt.target} 传话：${prompt.text}▌（Enter 发送 · Esc 取消）`
+              : `移除队友 ${prompt.target}？按 y 确认 · Esc 取消`}
+          </Text>
+        ) : (
+          <Text {...TEXT.secondary} wrap="truncate-end">
+            Enter 或点击查看转录 · s 停止 · m 传话 · r 移除（仅队友） · Esc 关闭
+          </Text>
+        )}
     </PickerFrame>
   )
 }

@@ -1,3 +1,5 @@
+import { cellWidth } from './text-direction.js'
+
 /**
  * 终端显示宽度（全仓库唯一一份）。
  *
@@ -12,7 +14,15 @@
  */
 
 /** 与终端一致的显示宽度：CJK/全角/emoji 记 2 列，其余记 1 列。 */
+let ambiguousWide = false
+
+/** 运行期配置 East Asian Ambiguous 宽度（`NUMA_AMBIGUOUS_WIDTH` 等；缺省 false 保持旧口径）。 */
+export function setAmbiguousWidthMode(enabled: boolean): void {
+  ambiguousWide = enabled === true
+}
+
 export function displayWidth(text: string): number {
+  if (ambiguousWide) return cellWidth(text, { ambiguousWide: true })
   let width = 0
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0
