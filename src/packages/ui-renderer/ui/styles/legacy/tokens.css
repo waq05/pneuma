@@ -222,9 +222,9 @@
   --dsc-r-card: 10px;
   /* 输入容器是全局唯一放宽的一档：比卡片圆，但远不到胶囊。 */
   --dsc-r-composer: 8px;
-  /* 输入区外层玻璃壳与内层输入卡（styles.css 的 .composer-shell 段）。 */
-  --dsc-r-composer-shell: 22px;
-  --dsc-r-composer-inner: 16px;
+  /* 浮动顶栏玻璃卡与输入区玻璃卡（styles.css 的 .topbar / .composer-shell 段）。 */
+  --dsc-r-topbar: 18px;
+  --dsc-r-composer-shell: 24px;
   --dsc-r-pill: 999px;
 
   /* ── 字号阶梯（可被 --dsc-font-scale 整体缩放）── */
@@ -309,6 +309,9 @@
   --dsc-page-inset: clamp(20px, 4vw, 64px);
   --dsc-page-max: 1200px;
   --dsc-titlebar-h: 36px;
+  /* 浮动顶栏玻璃卡的盒高（1px 边 + 3px 上内距 + 28px 标题行 + 28px 页签行 + 2px 下内距
+     + 1px 边）；`.thread-zone` 用它上提，正文就能滚到玻璃卡后面。 */
+  --dsc-topbar-h: 63px;
   --dsc-titlebar-btn: 24px;
   --dsc-titlebar-icon: 13.9px;
   --dsc-ctl: 24px;
@@ -354,24 +357,24 @@
     0 36px 48px -28px color-mix(in srgb, #000 0%, transparent);
   --dsc-shadow-composer: 0 1px 2px color-mix(in srgb, #000 5%, transparent);
 
-  /* ── 液体玻璃（只服务 Composer 外壳与浮层菜单，不铺全屏/侧栏/正文）──
-     三层：外层壳 `--dsc-glass-outer`、内层输入卡 `--dsc-glass-inner`、浮层菜单
-     `--dsc-glass-popover`；边缘分两档：外壳主轮廓 `--dsc-glass-rim-strong` 比内层与菜单
-     的 `--dsc-glass-edge` 亮一截（对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
-     座舱磨砂幕布 `--dsc-glass-dock` 盖在输入区下方，让滚过去的正文先被糊开再淡出；
+  /* ── 液体玻璃（只服务输入卡、浮动顶栏与浮层菜单，不铺全屏/侧栏/正文）──
+     输入卡与顶栏共用**单层**玻璃面 `--dsc-glass-card`（深色 40% / 浅色 50% / Claude 48%），
+     不再外层叠内层把不透明度叠到 90% 以上；浮层菜单用较实的 `--dsc-glass-popover`。
+     边缘分两档：主轮廓 `--dsc-glass-rim-strong` 比菜单的 `--dsc-glass-edge` 亮一截
+     （对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
+     输入卡上方那条渐隐带 `--dsc-glass-dock` 只盖在卡片外侧的 40px 里，让滚过去的正文
+     先淡出；卡片后方的正文交给卡片自己的 backdrop-filter 糊开（不再叠第二层幕布）。
      模糊半径与饱和度三主题共用，浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
-  --dsc-glass-blur: 24px;
+  --dsc-glass-blur: 20px;
   --dsc-glass-blur-pop: 24px;
-  --dsc-glass-blur-dock: 16px;
   --dsc-glass-saturate: 1.6;
-  --dsc-glass-outer: color-mix(in srgb, #2c2c2e 72%, transparent);
-  --dsc-glass-inner: color-mix(in srgb, #232324 68%, transparent);
+  --dsc-glass-card: color-mix(in srgb, #232324 40%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);
   --dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
-  --dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 78%, transparent);
+  --dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 88%, transparent);
   /* 贴边 1px 2px + 中距扩散 + 超软环境影，三层叠出悬浮厚度而不是一圈黑晕。 */
   --dsc-glass-shadow:
     0 1px 2px rgb(0 0 0 / 35%),
@@ -468,9 +471,8 @@
   /* 输入容器：与卡片同为纯白，靠描边与外层玻璃壳分层，不再从页面底色里混。 */
   --dsc-composer-fill: #ffffff;
 
-  /* 浅色玻璃：白底上的透光壳，边缘用墨色细线收住，高光用白色提亮。 */
-  --dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);
-  --dsc-glass-inner: color-mix(in srgb, #fff 82%, transparent);
+  /* 浅色玻璃：白底上的透光卡，边缘用墨色细线收住，高光用白色提亮。 */
+  --dsc-glass-card: color-mix(in srgb, #fff 50%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);
   --dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
@@ -580,9 +582,8 @@
   --dsc-bg-raised: #ffffff;
   --dsc-composer-fill: #ffffff;
 
-  /* Claude 玻璃：外层白、内层暖米白（Ivory #faf9f5），边缘用 Slate 细线。 */
-  --dsc-glass-outer: color-mix(in srgb, #fff 72%, transparent);
-  --dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);
+  /* Claude 玻璃：暖米白透光卡，边缘用 Slate 细线。 */
+  --dsc-glass-card: color-mix(in srgb, #faf9f5 48%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);
   --dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);

@@ -145,12 +145,12 @@ console.log('[2] 输入框那颗钮的接线')
       !/\.composer-shell \{[^}]*overflow: hidden/.test(shellCss),
   )
   check(
-    '输入框嵌在壳里（内缩 6px + 内层圆角令牌）',
-    /\.composer-shell > \.composer \{[^}]*border-radius: var\(--dsc-r-composer-inner\);[^}]*margin: 0 6px 6px;/.test(shellCss),
+    '输入卡单层（内层 .composer 不再有独立圆角/描边/外边距）',
+    /\.composer-shell > \.composer \{[^}]*background: transparent;[^}]*border: 0;[^}]*box-shadow: none;[^}]*margin: 0;/.test(shellCss),
   )
   check(
-    '分支行内距与高度（8px 10px 6px / 最小 36px / 间距 6px）',
-    /\.composer-git \{[^}]*gap: 6px;[^}]*min-height: 36px;[^}]*padding: 8px 10px 6px;/.test(shellCss),
+    '分支行内距与高度（5px 10px 2px / 最小 34px / 间距 6px）',
+    /\.composer-git \{[^}]*gap: 6px;[^}]*min-height: 34px;[^}]*padding: 5px 10px 2px;/.test(shellCss),
   )
   check(
     '分支钮与工作树开关去边框（ghost：透明底 + border: 0）',
