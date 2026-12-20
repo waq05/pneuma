@@ -3647,6 +3647,35 @@ span.tc-web-link {
   outline-offset: 2px;
 }
 
+/* 头行里的文件 chip（对齐 ZCode 的 ReadFileChip）：文件类型图标 + basename，完整路径留在
+   悬停提示里；检索结果列表里的 .tc-path-btn 不带这一档，仍显示相对路径（展开体要看层级）。 */
+.tc-path-btn.tc-file-chip {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.tc-path-btn.tc-file-chip:hover {
+  text-decoration: none;
+}
+
+.tc-path-btn.tc-file-chip:hover .tc-file-chip-name {
+  text-decoration: underline;
+}
+
+.tc-file-chip-icon {
+  flex: none;
+}
+
+.tc-file-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tc-warn {
   color: var(--dsc-yellow);
   font-size: var(--dsc-fs-ui);
@@ -10966,21 +10995,27 @@ body.resizing iframe {
   flex: none;
 }
 
-/* 首列（固定 --proc-gutter）：思考行只有一个星标，工具行是「状态点 + 图标」两个东西，
-   但两者都必须占满同一格、文字落在同一条竖线上（§15 的对齐口径）。
-   以前星标 12 + gap 8 = 20，工具是 6 + 8 + 12 + 8 = 34，两行文字差 13px。 */
+/* 首列（固定 --proc-gutter）：思考行只有一枚星标，工具行是「状态点 + 图标」，
+   组头只有类别图标；三类都占同一格，文字落在同一条竖线上（§15 的对齐口径）。
+   单图标的那两行右对齐到图标列（gutter 的 10–22px），与工具行「点 + 图标」里的
+   图标（6 + 4 = 10 起）同一条竖线；以前靠左对齐，星标压在状态点上方、差 10px。 */
 .think-leading,
 .tool-leading {
   align-items: center;
   display: inline-flex;
   flex: none;
-  justify-content: flex-start;
   width: var(--proc-gutter);
 }
 
 /* 工具行首列内部：状态点 6 + 4 + 图标 12 = 22，正好填满 --proc-gutter。 */
 .tool-leading {
   gap: 4px;
+  justify-content: flex-start;
+}
+
+/* 思考行只有一枚 12px 星标：右对齐到图标列，与工具图标同一条竖线。 */
+.think-leading {
+  justify-content: flex-end;
 }
 
 /* 标题：字号沿用思考自己的 --dsc-fs-ui（12px）。为什么不跟工具名一样用 11px 等宽——
@@ -12128,8 +12163,9 @@ body.resizing iframe {
   align-items: center;
   display: inline-flex;
   flex: none;
-  /* 固定首列：组头图标与组内行的图标落在同一竖线上，文字才对得齐（§15 的「一条轴」）。 */
-  justify-content: flex-start;
+  /* 固定首列：组头图标与组内行的图标落在同一竖线（图标列，gutter 的 10–22px），
+     文字才对得齐（§15 的「一条轴」）。 */
+  justify-content: flex-end;
   width: var(--proc-gutter);
 }
 

@@ -480,11 +480,26 @@ describe('tool-card：路径、参数与结果尾巴的口径', () => {
     expect(file.getAttribute('data-tc-source')).toBe('file')
     expect(file.getAttribute('data-tc-open')).toBe('D:/w/src/a.ts')
     expect(file.textContent).toBe('src/a.ts')
+    expect(file.getAttribute('data-tc-chip')).toBeNull()
 
     const withPatch = render(
       <PathButton absPath="D:/w/src/a.ts" cwd="D:/w" patch={{ path: 'D:/w/src/a.ts' } as never} onClick={vi.fn()} />,
     )
     expect(withPatch.container.querySelector('button')?.getAttribute('data-tc-source')).toBe('patch')
+  })
+
+  test('PathButton 的 chip 档（对齐 ZCode ReadFileChip）：只显示 basename + 文件图标，完整路径留在提示里', () => {
+    const view = render(
+      <PathButton absPath="D:/w/desktop/tsconfig.node.json" cwd="D:/w" chip onClick={vi.fn()} />,
+    )
+    const button = view.container.querySelector('button') as HTMLButtonElement
+    expect(button.getAttribute('data-tc-chip')).toBe('1')
+    expect(button.classList.contains('tc-file-chip')).toBe(true)
+    expect(button.querySelector('.tc-file-chip-icon')).not.toBeNull()
+    expect(button.querySelector('.tc-file-chip-name')?.textContent).toBe('tsconfig.node.json')
+    expect(button.textContent).toBe('tsconfig.node.json')
+    expect(button.getAttribute('title')).toContain('D:/w/desktop/tsconfig.node.json')
+    expect(button.getAttribute('data-tc-open')).toBe('D:/w/desktop/tsconfig.node.json')
   })
 
   test('toolDetailArgs：解析不出 / 不是对象给空表；omit 剔除；多行值标记', () => {

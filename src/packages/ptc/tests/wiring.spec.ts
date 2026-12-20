@@ -170,6 +170,12 @@ describe('注册与正常路径', () => {
     expect(harness.tools[0]!.description).toContain('await sdk.<工具名>')
     expect(harness.tools[0]!.description).toContain('最多调 200 次工具')
     expect(harness.tools[0]!.description).toContain('最多跑 300 秒')
+    // 可选 description 参数（对齐 ZCode 的 node-repl title）：界面收起行优先显示它。
+    const props = (
+      harness.tools[0] as unknown as { parameters: { properties: Record<string, object> } }
+    ).parameters.properties
+    expect(props['description']).toBeDefined()
+    expect(props['code']).toBeDefined()
   })
 
   test('脚本里批量调工具：守卫链、父子卡片、遮红、调用清单、改动清单都到位', async () => {

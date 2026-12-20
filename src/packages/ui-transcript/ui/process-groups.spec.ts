@@ -520,6 +520,13 @@ describe('准备中：组头从半截 JSON 里读参数前缀（2026-11-18 新�
     expect(liveToolDetail('bash', '{"command":"pnpm bu')).toBe('bash')
   })
 
+  test('命令类 description 进组头实时详情：不再露命令原文（准备中 / 运行中同一口径）', () => {
+    expect(liveToolDetail('bash', '{"command":"pnpm build","description":"检查桌面端类型"}')).toBe('检查桌面端类型')
+    expect(preparingToolDetail('{"description":"检查桌面端类型","command":"pnpm bu')).toBe('检查桌面端类型')
+    // 半截参数里命令写在前面、说明还在后面：只要 description 的字符串已闭合就取它。
+    expect(preparingToolDetail('{"command":"pnpm bu","description":"检查桌')).toBe('检查桌')
+  })
+
   test('组头：准备中的详情来自 argsPreview', () => {
     const entries: TranscriptEntry[] = [
       entry('user', { text: '跑一下' }),

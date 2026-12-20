@@ -381,6 +381,14 @@ export const ptcPlugin: Plugin.Object = {
             type: 'string',
             description: '一段 JavaScript 的函数体。用 sdk.<工具名>(参数) 调工具，return 要交回的内容。',
           },
+          // 对齐 ZCode 的 node-repl `title`：模型写一句用户可读的短说明，界面收起行直接显示它；
+          // 可选，没写时回退 code 第一行注释（见 ui-primitives/tool-summary.ts）。
+          description: {
+            type: 'string',
+            description:
+              '一句话说明这段脚本要做什么（界面拿它当收起行标题）：用中文动宾短语，' +
+              '不要带实现术语或贴代码原文；也可以把同款说明写在 code 第一行注释里。',
+          },
         },
         required: ['code'],
         additionalProperties: false,

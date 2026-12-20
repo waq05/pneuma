@@ -124,8 +124,8 @@ export function ThinkRow({
           toggle()
         }}
       >
-        {/* 首列固定宽度（--proc-gutter）：星标与工具行的「点 + 图标」占同一格，
-            两行文字才落在同一条竖线上（见 docs/ui-design.md §15）。 */}
+        {/* 首列固定宽度（--proc-gutter）：星标占工具行「状态点 + 图标」里的图标那一列
+            （右对齐到 10–22px），与工具图标落在同一条竖线上（见 docs/ui-design.md §15）。 */}
         <span className="think-leading" aria-hidden="true">
           <IconSpark size={12} className="think-star" />
         </span>

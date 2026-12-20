@@ -30,7 +30,7 @@ import { isUtf8 } from 'node:buffer'
 import type { ToolEntry } from '../../core/tools.js'
 import { scrubChildEnv } from '../../core/secrets.js'
 import { readShellChoice, resolveShellExecutable } from '../../core/terminal-env.js'
-import { killTree, trackBackgroundChild, untrackBackgroundChild } from './bash.js'
+import { COMMAND_DESCRIPTION_PROPERTY, killTree, trackBackgroundChild, untrackBackgroundChild } from './bash.js'
 
 /** 单条命令的墙钟上限（与 dsh 的 persistent-pwsh 默认值一致）。 */
 export const PERSISTENT_TIMEOUT_MS = 300_000
@@ -254,6 +254,7 @@ export function createPersistentShellTool(table: PersistentShellTable, budgets: 
       type: 'object',
       properties: {
         command: { type: 'string', description: '要执行的命令；多行脚本整段执行' },
+        description: COMMAND_DESCRIPTION_PROPERTY,
       },
       required: ['command'],
       additionalProperties: false,

@@ -73,6 +73,9 @@ describe('persistent-shell：纯函数与工具转发', () => {
     chooseShell(shellChoice)
     const table = new shell.PersistentShellTable()
     const tool = shell.createPersistentShellTool(table, { timeoutMs: 20_000 }, isWin ? 'PowerShell' : 'sh')
+    // 与 bash 同款：schema 带可选 description，供界面收起行当短说明（对齐 ZCode 的 Bash）。
+    const props = (tool.parameters as { properties: Record<string, object> }).properties
+    expect(props['description']).toBeDefined()
     try {
       await expect(tool.run!({ command: '   ' }, ctxOf())).rejects.toThrow('command 不能为空')
       const command = isWin ? 'Write-Output hello-w14' : 'echo hello-w14'

@@ -14,7 +14,7 @@
  */
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { createT, type ChangedFileView } from '@dsc/ui'
-import { displayPathOf } from '@dsc/ui-primitives'
+import { FileIcon, baseNameOf, displayPathOf } from '@dsc/ui-primitives'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../../locale/ui.zh.json'
 import en from '../../locale/ui.en.json'
@@ -30,6 +30,11 @@ export interface PathButtonProps {
   cwd: string
   /** 带上它就开补丁视图（edit / write）；缺省开文件当前内容。 */
   patch?: ChangedFileView | null
+  /**
+   * 文件 chip 形态（对齐 ZCode 的 ReadFileChip）：文件类型图标 + basename，完整路径只进
+   * 悬停提示。头行用这一档（收起行短）；检索结果列表不传，仍显示相对路径。
+   */
+  chip?: boolean
   /** 点击（调用方自己决定挡不挡冒泡）。 */
   onClick: (event: MouseEvent<HTMLButtonElement>) => void
   /** 按键（调用方自己决定挡不挡冒泡）。 */
@@ -39,22 +44,31 @@ export interface PathButtonProps {
 /**
  * 一条可点的路径。
  *
- * 显示形态走 `displayPathOf`（工作目录内→相对路径），与头行其余文字的字体、字号、行高一致；
- * 悬停才加下划线，静息与纯文本无差别（`views.css` 的 `.tc-path-btn`）。
+ * 显示形态：普通档走 `displayPathOf`（工作目录内→相对路径），与头行其余文字的字体、
+ * 字号、行高一致；`chip` 档只显示 basename 并带文件类型图标（ZCode 同款）。悬停才加
+ * 下划线，静息与纯文本无差别（`views.css` 的 `.tc-path-btn` / `.tc-file-chip`）。
  */
-export function PathButton({ absPath, cwd, patch = null, onClick, onKeyDown }: PathButtonProps): ReactNode {
+export function PathButton({ absPath, cwd, patch = null, chip = false, onClick, onKeyDown }: PathButtonProps): ReactNode {
   const opensPatch = patch !== null
   return (
     <button
       type="button"
-      className="tc-path tc-path-btn"
+      className={`tc-path tc-path-btn${chip ? ' tc-file-chip' : ''}`}
       data-tc-open={absPath}
       data-tc-source={opensPatch ? 'patch' : 'file'}
+      data-tc-chip={chip ? '1' : undefined}
       title={opensPatch ? t('transcript.tool.openPatchTip', { path: absPath }) : t('transcript.tool.openFileTip', { path: absPath })}
       onClick={onClick}
       onKeyDown={onKeyDown}
     >
-      {displayPathOf(absPath, cwd)}
+      {chip ? (
+        <>
+          <FileIcon name={absPath} size={13} className="tc-file-chip-icon" />
+          <span className="tc-file-chip-name">{baseNameOf(absPath)}</span>
+        </>
+      ) : (
+        displayPathOf(absPath, cwd)
+      )}
     </button>
   )
 }
