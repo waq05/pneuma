@@ -23,9 +23,13 @@ import type { SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import {
   CONFIG_KEY,
   DEEPSEEK_CREDENTIAL,
+  VOICE_RESOURCE_ID_MAX,
+  VOICE_SECRET_MAX,
   normalizeMaxSeconds,
+  normalizeResourceId,
   normalizeVoiceDevice,
   normalizeVoiceLanguage,
+  normalizeVoiceSecret,
   type VoiceConfig,
   type VoiceLangSetting,
 } from './config.js'
@@ -61,6 +65,11 @@ export interface VoiceSectionDeps {
    * 免得注入方漏传时把活着的通道标成没配）。
    */
   hasDeepSeekKey?: () => boolean
+  /**
+   * 本地离线语音识别的状态（`local` 通道用来显示一行状态；缺省视为未就绪，
+   * 提醒在当前页下方的「本地语音识别」下载模型）。
+   */
+  localAsrStatus?: () => { ready: boolean; problem?: string }
 }
 
 /** 语言下拉的显示名（写死分支而不是拼 key：界面文案闸只认静态 `t('…')` 调用）。 */
@@ -101,12 +110,14 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
         options: [
           { value: 'deepseek', label: t('option.channel.deepseek') },
           { value: 'openai', label: t('option.channel.openai') },
+          { value: 'volcengine', label: t('option.channel.volcengine') },
+          { value: 'local', label: t('option.channel.local') },
         ],
         help: t('field.channel.help'),
       },
     ]
-    // 两条通道要填的东西不一样：DeepSeek 只借聊天那份 key，OpenAI 兼容才要模型名。
-    // 字段按当前通道增减，用户不会对着一个「填了也没用」的输入框发呆。
+    // 三条通道要填的东西不一样：DeepSeek 只借聊天那份 key；OpenAI 兼容要模型名；
+    // 火山实时要凭据 + 资源 id。字段按当前通道增减，用户不会对着「填了也没用」的输入框发呆。
     if (config.channel === 'openai') {
       fields.push({
         type: 'text',
@@ -114,6 +125,51 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
         label: t('field.model.label'),
         placeholder: t('field.model.placeholder'),
         help: t('field.model.help'),
+      })
+    } else if (config.channel === 'volcengine') {
+      fields.push(
+        {
+          type: 'text',
+          key: 'appId',
+          label: t('field.appId.label'),
+          placeholder: t('field.appId.placeholder'),
+          help: t('field.appId.help'),
+          mono: true,
+        },
+        {
+          type: 'text',
+          key: 'accessToken',
+          label: t('field.accessToken.label'),
+          help: t('field.accessToken.help'),
+          mono: true,
+        },
+        {
+          type: 'text',
+          key: 'apiKey',
+          label: t('field.apiKey.label'),
+          help: t('field.apiKey.help'),
+          mono: true,
+        },
+        {
+          type: 'text',
+          key: 'resourceId',
+          label: t('field.resourceId.label'),
+          placeholder: 'volc.bigasr.sauc.duration',
+          help: t('field.resourceId.help'),
+          mono: true,
+        },
+      )
+    } else if (config.channel === 'local') {
+      const local = deps.localAsrStatus?.() ?? { ready: false, problem: '尚未下载本地语音识别模型' }
+      fields.push({
+        type: 'info',
+        label: t('field.localAsr.label'),
+        text: local.ready
+          ? t('field.localAsr.ready')
+          : t('field.localAsr.missing', {
+              problem: local.problem ?? t('field.localAsr.noProblem'),
+            }),
+        alert: !local.ready,
       })
     } else {
       fields.push({
@@ -160,16 +216,34 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
       channel: config.channel,
       device: config.device,
       model: config.model,
+      appId: config.appId,
+      accessToken: config.accessToken,
+      apiKey: config.apiKey,
+      resourceId: config.resourceId,
       language: config.language,
       maxSeconds: config.maxSeconds,
     }
   }
 
-  /** 保存通道：只认两条，认不出的当场拒（静默回落会让人以为切成功了）。 */
+  /** 保存通道：只认四条，认不出的当场拒（静默回落会让人以为切成功了）。 */
   const saveChannel = (value: unknown): string | void => {
     const raw = typeof value === 'string' ? value.trim() : ''
-    if (raw !== 'deepseek' && raw !== 'openai') return t('save.badChannel')
+    if (raw !== 'deepseek' && raw !== 'openai' && raw !== 'volcengine' && raw !== 'local') return t('save.badChannel')
     saveConfig({ channel: raw })
+  }
+
+  /** 保存凭据字段：空串是合法值（清除 / 改用另一种凭据），超长当场拒。 */
+  const saveSecret = (key: 'appId' | 'accessToken' | 'apiKey') => (value: unknown): string | void => {
+    const textValue = typeof value === 'string' ? value.trim() : ''
+    if (textValue.length > VOICE_SECRET_MAX) return t('save.tooLong', { max: VOICE_SECRET_MAX })
+    saveConfig({ [key]: normalizeVoiceSecret(textValue) })
+  }
+
+  /** 保存资源 id：空串 = 回落缺省值，超长当场拒。 */
+  const saveResourceId = (value: unknown): string | void => {
+    const textValue = typeof value === 'string' ? value.trim() : ''
+    if (textValue.length > VOICE_RESOURCE_ID_MAX) return t('save.tooLong', { max: VOICE_RESOURCE_ID_MAX })
+    saveConfig({ resourceId: normalizeResourceId(textValue) })
   }
 
   /** 保存模型名：空串不算合法值（那会让界面画着麦克风钮却永远发不出请求）。 */
@@ -220,6 +294,14 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
           return
         case 'model':
           return saveModel(value)
+        case 'appId':
+          return saveSecret('appId')(value)
+        case 'accessToken':
+          return saveSecret('accessToken')(value)
+        case 'apiKey':
+          return saveSecret('apiKey')(value)
+        case 'resourceId':
+          return saveResourceId(value)
         case 'language':
           return saveLanguage(value)
         case 'maxSeconds':

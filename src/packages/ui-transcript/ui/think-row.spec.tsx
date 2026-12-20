@@ -1,40 +1,28 @@
 /**
  * 思考行（`rows/think-row.tsx`）的渲染段（ui 层，真渲染）。
  *
- * 来源（缺口清单 B33 / B34）：
- * - `scripts/ui-transcript-render-test.mjs` 第 [3]③：直播尾不再强制展开——0.6.67 的
- *   「思考完毕闪屏折叠」报障。原探针钉的是 `useFoldState(storeKey, !live && prefs.reasoningOpen)`
- *   这行源码文本；这里把同一件事行为化：**同一份设置（reasoningOpen=true）下，定稿行摊开、
- *   直播行收起起步**。参考实现（dsh 的 ReasoningRow）的口径是推理行永远收起起步，
- *   直播的「还活着」由扫光 / 摘要 / 小圈承载——这三样也一并钉住。
- * - `scripts/ui-fold-prefs-test.mjs` 第 [5] 思考半：默认展开跟随设置（设置一改已画出的
- *   定稿行跟着翻）、手动存档优先、思考行初值不拿 live 当展开理由。
- * - 「直播的摘要取最新一个写完段落的首行」（旧版 ThinkingBlock 的教训）也在这里真渲染验。
- *
- * 原探针（ui-fold-prefs [6]）钉的「设置变化经 shell.uiprefs 事件同步进壳」在
- * `ui.tsx` 的下发链路里，那条要渲整棵 TranscriptFlow（见 flow 渲染段的报告）。
+ * 2026-12-20 对齐 ZCode 的 Reasoning（`defaultOpen=false`）之后的口径：
+ * - **跑动中、定稿、老会话重开一律收起起步**；只有同一进程里用户手点过的存档会读回；
+ * - 桌面端不再消费 `FoldPrefs.reasoningOpen`（设置页的下拉已删除），所以这里不再有
+ *   「设置一翻、已画出的行跟着翻」的用例——取而代之的是「prefs 怎么变都不自动展开」；
+ * - 收起态正文不进 DOM；点击 / 键盘 Enter / Space 开合、手动存档优先于默认收起；
+ * - 直播的「还活着」仍由扫光 / 摘要 / 小圈承载；
+ * - 展开区正文仍优先画 `transcript.reasoning.body` 槽给的 `body`。
  *
  * @module dsc-ui-transcript/ui/think-row.spec
  */
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { TranscriptEntry } from '@dsc/ui'
 import { FOLD_PREFS, FoldPrefsContext, type FoldPrefs } from './shared.js'
-import { clearFold, hasFold, writeFold } from './fold-state.js'
+import { clearFold, hasFold, readFold, writeFold } from './fold-state.js'
 import { ThinkRow } from './rows/think-row.js'
-
-/** ThinkRow 展开时会 new ResizeObserver（jsdom 没有）：量高逻辑在这层测试里不重要，给个空桩。 */
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-vi.stubGlobal('ResizeObserver', ResizeObserverStub)
 
 afterEach(() => {
   cleanup()
   clearFold('trspec:manual-open')
   clearFold('trspec:manual')
+  clearFold('trspec:manual-remount')
 })
 
 let seq = 0
@@ -43,97 +31,84 @@ const think = (text: string): Extract<TranscriptEntry, { kind: 'thinking' }> =>
 
 const prefsOf = (over: Partial<FoldPrefs> = {}): FoldPrefs => ({ ...FOLD_PREFS, ...over })
 
-describe('直播收起起步、定稿才认设置档（B33 [3]③）', () => {
-  test('reasoningOpen=true 时定稿行默认摊开', () => {
-    const { container } = render(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: true })}>
-        <ThinkRow entry={think('定稿的思考')} live={false} />
-      </FoldPrefsContext.Provider>,
-    )
+describe('默认收起：跑动中 / 定稿 / 历史重开都不自动摊开', () => {
+  test('定稿行默认收起：行头 aria-expanded=false，展开体不在 DOM 里', () => {
+    const { container } = render(<ThinkRow entry={think('定稿的思考')} live={false} />)
     const head = container.querySelector('.think-head') as HTMLElement
-    expect(head.getAttribute('aria-expanded')).toBe('true')
-    expect(container.querySelector('.think-body')).toBeTruthy()
-    expect((container.querySelector('.think-block') as HTMLElement).classList.contains('open')).toBe(true)
+    expect(head.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('.think-body')).toBeNull()
+    expect((container.querySelector('.think-block') as HTMLElement).classList.contains('open')).toBe(false)
   })
 
-  test('同一份设置下直播行仍收起起步（0.6.67「思考完毕闪屏折叠」的行为面）', () => {
+  test('直播行同样收起起步（0.6.67「思考完毕闪屏折叠」的行为面）', () => {
     const { container } = render(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: true })}>
+      <FoldPrefsContext.Provider value={prefsOf()}>
         <ThinkRow entry={think('还在直播的思考')} live={true} />
       </FoldPrefsContext.Provider>,
     )
     expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('false')
-    // 展开区是有条件渲染的：收起时正文不在 DOM 里（点箭头只转方向的旧病就是少这个条件）。
     expect(container.querySelector('.think-body')).toBeNull()
   })
 
-  test('手动存档优先于直播收起（用户点开过的直播行重挂仍摊着）', () => {
+  test('prefs 变化不会让没有手动存档的行自动展开（桌面不再有 reasoningOpen 开关）', () => {
+    const entry = think('不受 prefs 影响的定稿行')
+    const { container, rerender } = render(
+      <FoldPrefsContext.Provider value={prefsOf()}>
+        <ThinkRow entry={entry} live={false} />
+      </FoldPrefsContext.Provider>,
+    )
+    expect(container.querySelector('.think-body')).toBeNull()
+    rerender(
+      <FoldPrefsContext.Provider value={prefsOf({ policy: { ...FOLD_PREFS.policy, reasoningPreview: false } })}>
+        <ThinkRow entry={entry} live={false} />
+      </FoldPrefsContext.Provider>,
+    )
+    expect(container.querySelector('.think-body')).toBeNull()
+    expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  test('手动存档优先于默认收起（用户点开过的直播行重挂仍摊着）', () => {
     writeFold('trspec:manual-open', true)
     const { container } = render(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: false })}>
+      <FoldPrefsContext.Provider value={prefsOf()}>
         <ThinkRow entry={think('点开过的直播思考')} live={true} storeKey="trspec:manual-open" />
       </FoldPrefsContext.Provider>,
     )
     expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('true')
-  })
-
-  test('设置一改、已经画出来的定稿行跟着翻；手动调过的不动', () => {
-    const entry = think('跟设置的定稿行')
-    const { container, rerender } = render(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: true })}>
-        <ThinkRow entry={entry} live={false} />
-      </FoldPrefsContext.Provider>,
-    )
-    expect(container.querySelector('.think-body')).toBeTruthy()
-    rerender(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: false })}>
-        <ThinkRow entry={entry} live={false} />
-      </FoldPrefsContext.Provider>,
-    )
-    // 设置翻到收起：没有手动存档的行跟着收。
-    expect(container.querySelector('.think-body')).toBeNull()
-    // 手动点开（这次点击写进存档）之后，设置再翻回 true 也不动这一行——
-    // 「设置一拨老行纹丝不动」的报障反过来也是这条：手动选择不能被设置翻掉。
-    fireEvent.click(container.querySelector('.think-head') as HTMLElement)
-    expect(hasFold('trspec:manual')).toBe(false) // 没给 storeKey 的行不存档，只活在本挂载里
-    rerender(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: true })}>
-        <ThinkRow entry={entry} live={false} />
-      </FoldPrefsContext.Provider>,
-    )
-    // 上面那行没给存档键，设置翻回 true 它跟着重新摊开（对照组）。
     expect(container.querySelector('.think-body')).toBeTruthy()
   })
 
-  test('带存档键的行：手动点过的选择不被设置翻动，重挂读回', () => {
+  test('带存档键的行：手动点开写存档，重挂读回；手动收起也写存档', () => {
     const entry = think('手动优先的定稿行')
-    const { container, rerender, unmount } = render(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: false })}>
-        <ThinkRow entry={entry} live={false} storeKey="trspec:manual" />
+    const { container, unmount } = render(
+      <FoldPrefsContext.Provider value={prefsOf()}>
+        <ThinkRow entry={entry} live={false} storeKey="trspec:manual-remount" />
       </FoldPrefsContext.Provider>,
     )
     // 出厂口径收起；用户点开 → 写存档。
     fireEvent.click(container.querySelector('.think-head') as HTMLElement)
-    expect(hasFold('trspec:manual')).toBe(true)
+    expect(hasFold('trspec:manual-remount')).toBe(true)
     expect(container.querySelector('.think-body')).toBeTruthy()
-    // 设置翻到「默认展开」：手动调过的不动（它已经是开的，不受影响）。
-    // 再手动收起：存档 false 也算手动，设置再翻也翻不动。
-    fireEvent.click(container.querySelector('.think-head') as HTMLElement)
-    expect(hasFold('trspec:manual')).toBe(true)
-    rerender(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: true })}>
-        <ThinkRow entry={entry} live={false} storeKey="trspec:manual" />
-      </FoldPrefsContext.Provider>,
-    )
-    expect(container.querySelector('.think-body')).toBeNull()
-    // 重挂（换会话再切回来那种）：读回的是手动值（收起）。
+    // 重挂（换会话再切回来那种）：读回的是手动展开。
     unmount()
     const again = render(
-      <FoldPrefsContext.Provider value={prefsOf({ reasoningOpen: true })}>
-        <ThinkRow entry={entry} live={false} storeKey="trspec:manual" />
+      <FoldPrefsContext.Provider value={prefsOf()}>
+        <ThinkRow entry={entry} live={false} storeKey="trspec:manual-remount" />
       </FoldPrefsContext.Provider>,
     )
+    expect(again.container.querySelector('.think-body')).toBeTruthy()
+    fireEvent.click(again.container.querySelector('.think-head') as HTMLElement)
     expect(again.container.querySelector('.think-body')).toBeNull()
+    expect(hasFold('trspec:manual-remount')).toBe(true)
+    // 手动收起写的是 false（不是只把键留在那里）：到处兜底 true 也必须读回 false。
+    expect(readFold('trspec:manual-remount', true)).toBe(false)
+    again.unmount()
+    const third = render(
+      <FoldPrefsContext.Provider value={prefsOf()}>
+        <ThinkRow entry={entry} live={false} storeKey="trspec:manual-remount" />
+      </FoldPrefsContext.Provider>,
+    )
+    expect(third.container.querySelector('.think-body')).toBeNull()
   })
 })
 

@@ -129,9 +129,9 @@ console.log('[1] 桌面基准：这批改动一条都不许漏到桌面')
   check('数据属性 data-rail 的真源没换（还是 sidebarCollapsed）', app.includes("data-rail={sidebarCollapsed ? '1' : '0'}"))
   check('桌面档的两颗页签还在（对话 / 轨迹，带 role=tablist）', /<nav className="tabs" role="tablist"/.test(tabsNav) && tabsNav.includes('轨迹'))
   check('桌面档的轨迹页签仍是 aria-selected 驱动', tabsNav.includes('aria-selected={threadView === \'trace\'}'))
-  // 插件那边一个字没动：打开组与页脚「设置」都还在（只是手机上被 CSS 藏起来）。
+  // 插件那边：打开组与用户菜单里的「设置」都还在（只是手机上被 CSS 藏起来）。
   check('`.ws-open` 那组仍在插件里渲染（打开组没删）', sessions.includes('ws-open-main') && sessions.includes('ws-open-caret'))
-  check('侧栏页脚那颗「设置」也还在（手机上才藏）', sessions.includes('className="row row-btn"') && sessions.includes("'shell.settings.open'"))
+  check('用户菜单里的「设置」也还在（手机上才藏）', sessions.includes('sidebar-user-menu-item') && sessions.includes("'shell.settings.open'"))
   check('桌面档不渲染遮罩（遮罩的条件里有 narrow）', app.includes('{narrow && !sidebarCollapsed ? ('))
   check('桌面档不渲染那两颗钮（整组在 narrow 分支里）', topbarNav.includes('topbar-nav-btn') && !outside860.includes('.topbar-nav-btn'))
 }
@@ -226,15 +226,15 @@ console.log('[7] 手机上收掉的：在资源管理器中打开 / 设置')
   check('`.ws-open` 在 860 档藏掉（手机没有原生桥，点了只弹错）', block860 !== null && /\.ws-open \{\s*\n\s*display: none/.test(block860))
   // 2026-10-25 反转：设置页改成一页式（全屏 + 横向标签条 + 每条设置上下两段），入口一并放回来。
   // 这条断言从「藏掉」改成「不许再藏」——留着旧断言会把已经修好的入口当成回归。
-  check('页脚「设置 / 搜索」在 860 档不再藏（设置已是一页式，能看了）', block860 !== null && !/\.sidebar-footer \.row-btn/.test(block860))
-  check('整份样式表里没有「页脚按钮藏掉」这条了（不是挪到别处）', !hasRule(styles, '.sidebar-footer .row-btn'))
+  check('用户菜单「设置」在 860 档不再藏（设置已是一页式，能看了）', block860 !== null && !/\.sidebar-user-menu-item/.test(block860))
+  check('整份样式表里没有「用户菜单藏掉」这条了（不是挪到别处）', !hasRule(styles, '.sidebar-user-menu-item'))
   check('手机档换成藏键位提示（没有 Ctrl，写着占半行）', block560 !== null && /\.row-kbd \{\s*\n\s*display: none/.test(block560))
   // 2026-10-26 第二轮：旁问的鼠标入口搬到右侧栏「开始」页，左侧栏不再有这颗——
   // 那条 `@media (max-width: 860px)` 里的藏匿规则随之删掉（右侧栏在手机档整块不给，
   // 入口跟着右侧栏一起消失，不需要额外规则）。
   check('`@media 860` 里不再有旁问的藏匿规则（入口跟着右侧栏一起消失）', block860 !== null && !/\.ask-entry/.test(block860))
   check('整份样式表里也没有挂着这颗的死规则', !hasRule(styles, '.ask-entry'))
-  check('`.ws-open` 仍只在 860 档里藏（桌面照旧看得见）', !hasRule(outside860, '.ws-open'))
+  check('`.ws-open` 仍只在 860 档里藏（桌面照旧看得见）', block860 !== null && /\.ws-open \{\s*\n\s*display: none/.test(block860) && !/\.ws-open \{[^}]*display:\s*none/.test(outside860))
 
   // ── 设置面板的一页式那一档（≤640）──
   const block640 = mediaBlock(styles, 640, '.settings-nav {')
@@ -245,8 +245,8 @@ console.log('[7] 手机上收掉的：在资源管理器中打开 / 设置')
   check('正文列在手机上不再收 720（否则窄屏左右各贴一条空白）', block640 !== null && /\.settings-body:not\(\.settings-body-fill\) > \* \{[\s\S]*?max-width: none;/.test(block640))
   // 对账（防「藏了个不存在的东西」的僵尸规则）：两个选择器在 legacy 里真的还挂着规则。
   check('对账：`.ws-open` 在 legacy 里确实有规则', hasRule(views, '.ws-open'))
-  check('对账：`.sidebar-footer .row-btn` 在 legacy 里确实有规则', hasRule(views, '.sidebar-footer .row-btn'))
-  check('对账：两处都真的由插件渲染出来（不是死类名）', sessions.includes('ws-open') && sessions.includes('row row-btn'))
+  check('对账：`.sidebar-user-menu-item` 在 legacy 里确实有规则', hasRule(views, '.sidebar-user-menu-item'))
+  check('对账：两处都真的由插件渲染出来（不是死类名）', sessions.includes('ws-open') && sessions.includes('sidebar-user-menu-item'))
 }
 
 // ── [7] 输入框高度 ───────────────────────────────────────────────────────────
@@ -408,10 +408,10 @@ console.log('[12] 负向自证：这些扫描器不是空转的')
   const outsideCheck = (css) => {
     const b = mediaBlock(css, 860, '.sidebar:not(.rail)')
     const rest = b === null ? css : css.replace(b, '')
-    return hasRule(rest, '.ws-open')
+    return /\.ws-open \{[^}]*display:\s*none/.test(rest)
   }
   check('负向：把 `.ws-open { display: none }` 挪到 860 块外，会被「只藏在手机档」抓到', outsideCheck('@media (max-width: 860px) {\n  .sidebar:not(.rail) {\n    z-index: 40;\n  }\n}\n.ws-open {\n  display: none;\n}'))
-  check('负向：真源码上同一台检查器给假（桌面档没被藏）', outsideCheck(styles) === false)
+  check('负向：真源码上同一台检查器给假（桌面档没被藏）', outsideCheck(styles) === false && outsideCheck('@media (max-width: 860px) {\n  .sidebar:not(.rail) {\n    z-index: 40;\n  }\n  .ws-open {\n    display: none;\n  }\n}\n.ws-open {\n  background: transparent;\n}\n') === false)
 
   const guardOf = (text) => text.includes('target.closest(') && text.includes("'button, textarea, input, .model-pop, .pop-mask'")
   check('负向：守卫里漏掉 `button`（点按钮会去抢焦点、把刚开的菜单收掉）会被抓到', guardOf("target.closest('textarea, .model-pop')") === false)

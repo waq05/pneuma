@@ -113,7 +113,7 @@ export async function testConnection(
   } catch (error) {
     // 超时与「端点回了错」是两种毛病，得分开说：超时是我们自己按停的，不是它拒了谁
     const message = controller.signal.aborted
-      ? `超时：${String(Math.round(timeoutMs / 1000))} 秒没等到结果`
+      ? `请求超时：${String(Math.round(timeoutMs / 1000))} 秒内未收到响应`
       : `连接失败：${errText(error)}`
     return { ok: false, ms: Date.now() - started, reply: '', error: message }
   } finally {

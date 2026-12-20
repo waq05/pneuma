@@ -1,11 +1,11 @@
 {
   "section.title": "任务清单",
-  "section.subtitle": "未完成任务的节流提醒",
-  "field.enabled.label": "每过若干轮提醒一次未完成任务",
-  "field.enabled.help": "开启后，距上次更新任务清单超过设定轮数、且清单里还有未完成项时，往请求末尾补一条提醒。默认开（长任务里模型最容易忘掉这一步）。",
-  "field.everyRounds.label": "每隔几轮提醒一次",
-  "field.everyRounds.help": "一轮 = 一次模型请求。数值越小提醒越勤、token 花得越多；只在上面那条开着时生效。",
-  "save.notNumber": "这里要填一个数字",
+  "section.subtitle": "未完成任务的周期性提醒",
+  "field.enabled.label": "启用未完成任务提醒",
+  "field.enabled.help": "开启后，当任务清单超过设定轮数未更新且仍有未完成项时，会在请求末尾追加提醒。默认开启。",
+  "field.everyRounds.label": "提醒间隔（轮）",
+  "field.everyRounds.help": "一轮指一次模型请求。数值越小提醒越频繁，token 消耗越高；仅在提醒开启时生效。",
+  "save.notNumber": "请输入数字",
   "save.outOfRange": "间隔要在 1 到 100 之间",
-  "save.unknownKey": "这个分区没有这项：{key}"
+  "save.unknownKey": "未知的设置项：{key}。"
 }

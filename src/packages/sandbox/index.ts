@@ -1139,7 +1139,7 @@ export const sandboxPlugin: Plugin.Object = {
        */
       setMode(next: SandboxMode): void {
         if (!(SANDBOX_MODES as readonly string[]).includes(next)) {
-          throw new Error(`沙箱档位只能是 ${SANDBOX_MODES.join(' / ')}，收到「${next}」`)
+          throw new Error(`沙箱档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${next}」`)
         }
         writePermissions(ctx.session.current(), { sandbox: next })
         ctx.emit('dsc/changed')
@@ -1151,7 +1151,7 @@ export const sandboxPlugin: Plugin.Object = {
        */
       setDefaultMode(next: SandboxMode): void {
         if (!(SANDBOX_MODES as readonly string[]).includes(next)) {
-          throw new Error(`沙箱档位只能是 ${SANDBOX_MODES.join(' / ')}，收到「${next}」`)
+          throw new Error(`沙箱档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${next}」`)
         }
         writePluginConfig(SANDBOX_CONFIG_KEY, { mode: next })
         ctx.emit('dsc/changed')

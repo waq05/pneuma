@@ -1,11 +1,15 @@
 /**
  * 转写配置归一（`config.yaml` 的 `voice:` 段 + `plugins.json` 里设置页写的那一份）。
  *
- * ## 两条通道，两套「配好了」的判据
+ * ## 四条通道，四套「配好了」的判据
  *
  * - `deepseek`：只要有 `DEEPSEEK_API_KEY` 就能用——密钥与端点都借聊天那份配置，
  *   用户不需要为语音再填一遍。所以**什么都没配也是有 key 就能用的**。
  * - `openai`：需要用户显式写 `voice:` 段（端点 + 模型名）。
+ * - `volcengine`（实时流式）：需要 App ID + Access Token，或新版控制台的单个 API Key；
+ *   资源 id 有缺省值。
+ * - `local`（离线）：不需要任何凭据，只要求 local-asr 插件已就绪（模型下载并校验过；
+ *   由 voice 插件的 `usable` 查服务状态）。
  *
  * 因此「配置文件里写了没」与「此刻能不能用」是两件事，分开两个函数：
  * {@link readVoiceConfig} 只回答前者，{@link voiceReady} 回答后者。
@@ -13,7 +17,10 @@
  * @module @pneuma/voice/config
  */
 import { readConfig } from '@pneuma/runtime/core/config.js'
-import type { VoiceChannel } from '@pneuma/runtime/core/voice.js'
+import {
+  VOICE_VOLCENGINE_RESOURCE_ID,
+  type VoiceChannel,
+} from '@pneuma/runtime/core/voice.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 
 /** 插件在条目树里的键：设置页保存的配置挂在这个文件名下。 */
@@ -37,14 +44,29 @@ export type VoiceLangSetting = 'auto' | 'zh' | 'en'
 /** 设备名的长度上限：脏值不该无限长（设置页与 plugins.json 都只是字符串）。 */
 export const VOICE_DEVICE_MAX = 120
 
+/** 火山凭据字段的长度上限：App ID / Access Token / API Key 都比这短，截断防脏值。 */
+export const VOICE_SECRET_MAX = 4096
+
+/** 资源 id 的长度上限（`volc.bigasr.sauc.duration` 这类固定标识）。 */
+export const VOICE_RESOURCE_ID_MAX = 200
+
 /** 归一后的整份配置。 */
 export interface VoiceConfig {
-  /** 走哪条通道：`deepseek`（缺省，DeepSeek 官方）/ `openai`（OpenAI 兼容）。 */
+  /** 走哪条通道：`deepseek`（缺省，DeepSeek 官方批量）/ `openai`（OpenAI 兼容批量）/
+   * `volcengine`（火山引擎实时流式，边录边出字）/ `local`（本地离线 SenseVoice 批量）。 */
   channel: VoiceChannel
   /** `openai` 通道用哪个端点（`config.yaml` 里 providers 的键）；空串 = 默认端点。 */
   provider: string
   /** `openai` 通道的转写模型名（端点那侧的实现名，例如 `whisper-1`）。 */
   model: string
+  /** 火山旧版控制台的 APP ID（`X-Api-App-Key`）；新版控制台只用 `apiKey` 时留空。 */
+  appId: string
+  /** 火山旧版控制台的 Access Token（`X-Api-Access-Key`）。 */
+  accessToken: string
+  /** 火山新版控制台的单个 API Key（`X-Api-Key`）；填了它就不看 appId / accessToken。 */
+  apiKey: string
+  /** 火山资源 id（按时长 / 并发计费或 2.0 模型）；空串用缺省 `volc.bigasr.sauc.duration`。 */
+  resourceId: string
   /** 识别语言。 */
   language: VoiceLangSetting
   /** 单次录音上限（秒）：到点自动停止，不报错。 */
@@ -74,6 +96,10 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
   channel: 'deepseek',
   provider: '',
   model: 'whisper-1',
+  appId: '',
+  accessToken: '',
+  apiKey: '',
+  resourceId: VOICE_VOLCENGINE_RESOURCE_ID,
   language: 'auto',
   maxSeconds: 120,
   device: '',
@@ -82,7 +108,20 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
 
 /** 通道归一：认不出的值（含旧配置里没有这个字段）一律回落 `deepseek`。 */
 export function normalizeChannel(value: unknown): VoiceChannel {
-  return value === 'openai' ? 'openai' : 'deepseek'
+  if (value === 'openai' || value === 'volcengine' || value === 'local') return value
+  return 'deepseek'
+}
+
+/** 凭据类字段归一：非字符串当空串；去掉首尾空白并截到长度上限。 */
+export function normalizeVoiceSecret(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return value.trim().slice(0, VOICE_SECRET_MAX)
+}
+
+/** 资源 id 归一：空 / 非字符串回落缺省值，避免把空串发成非法 header。 */
+export function normalizeResourceId(value: unknown): string {
+  if (typeof value !== 'string' || value.trim() === '') return VOICE_VOLCENGINE_RESOURCE_ID
+  return value.trim().slice(0, VOICE_RESOURCE_ID_MAX)
 }
 
 /** 语言归一：认不出的值退回 auto（不因为一个错值让整个功能不可用）。 */
@@ -129,6 +168,10 @@ export function readVoiceConfig(passed?: unknown, explicit?: boolean): VoiceConf
     channel: normalizeChannel(record.channel),
     provider: text(record.provider, DEFAULT_VOICE_CONFIG.provider),
     model,
+    appId: normalizeVoiceSecret(record.appId),
+    accessToken: normalizeVoiceSecret(record.accessToken),
+    apiKey: normalizeVoiceSecret(record.apiKey),
+    resourceId: normalizeResourceId(record.resourceId),
     language: normalizeVoiceLanguage(record.language),
     maxSeconds: normalizeMaxSeconds(record.maxSeconds),
     device: normalizeVoiceDevice(record.device),
@@ -165,17 +208,31 @@ export function resolveVoiceConfig(passed?: unknown): VoiceConfig {
 }
 
 /**
- * 配置算不算「能发请求」。
+ * 火山通道的凭据齐不齐：新版控制台给 `apiKey`，旧版给 `appId` + `accessToken`。
+ *
+ * 单独一个函数：`voiceReady`、插件的 `usable` 与设置页的状态行都按同一条判据，
+ * 免得出现「设置页说能用、点下去报没凭据」。
+ */
+export function volcengineAuthReady(config: VoiceConfig): boolean {
+  if (config.apiKey !== '') return true
+  return config.appId !== '' && config.accessToken !== ''
+}
+
+/** 配置算不算「能发请求」。
  *
  * 比 `configured` 严一档，也是界面画不画麦克风钮的唯一判据：
  *   - `deepseek`：拿到 `DEEPSEEK_API_KEY` 就算可用（端点有兜底）；
- *   - `openai`：写过配置、模型名非空，并且真能解析出端点（缺密钥时由调用方再判一道）。
+ *   - `openai`：写过配置、模型名非空，并且真能解析出端点（缺密钥时由调用方再判一道）；
+ *   - `volcengine`：拿到凭据（`apiKey` 或 `appId` + `accessToken`）即可，端点与资源 id 有缺省；
+ *   - `local`：只要 local-asr 插件就绪即可（服务状态由 voice 插件的 `usable` 另判）。
  *
  * @param config - 归一后的配置
  * @param hasCredential - 凭据查询（生产传 `resolveCredentialRef`，测试传替身）
  */
 export function voiceReady(config: VoiceConfig, hasCredential: (name: string) => boolean): boolean {
   if (config.channel === 'deepseek') return hasCredential(DEEPSEEK_CREDENTIAL)
+  if (config.channel === 'volcengine') return volcengineAuthReady(config)
+  if (config.channel === 'local') return true
   return config.configured && config.model.trim() !== ''
 }
 

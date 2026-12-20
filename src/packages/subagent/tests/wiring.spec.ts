@@ -642,13 +642,13 @@ describe('设置分区', () => {
 
   test('保存非法值返回人话错误，且不改当前配置', () => {
     const harness = fakeCtx()
-    expect(String(harness.section.save('approval', 'always'))).toContain('不认识的值')
+    expect(String(harness.section.save('approval', 'always'))).toContain('无效的值')
     // defaultModel 已从界面移除：写它按未知键处理，不再做「端点/模型」格式校验
-    expect(String(harness.section.save('defaultModel', 'deepseek-chat'))).toContain('没有这项')
+    expect(String(harness.section.save('defaultModel', 'deepseek-chat'))).toContain('未知的设置项')
     // 授权模型：开关开着但一个都没勾 → 失败；清单空着、开关关着时本身可以保存
     expect(String(harness.section.save('allowModelSelection', true))).toContain('至少选择一个模型')
     expect(harness.section.save('allowedModels', [])).toBeUndefined()
-    expect(String(harness.section.save('nope', 1))).toContain('没有这项')
+    expect(String(harness.section.save('nope', 1))).toContain('未知的设置项')
     expect(harness.section.values()).toMatchObject({
       approval: 'forbid',
       allowModelSelection: false,
@@ -663,9 +663,9 @@ describe('设置分区', () => {
 
     // 按角色轮次：出厂默认打底（pm=48），只认 0..200 的整数。
     expect(values()['roleTurns.pm']).toBe(48)
-    expect(String(save('roleTurns.no-such-role', '3'))).toContain('没有这项')
-    expect(String(save('roleTurns.pm', 'abc'))).toContain('轮次要填')
-    expect(String(save('roleTurns.pm', '-1'))).toContain('轮次要填')
+    expect(String(save('roleTurns.no-such-role', '3'))).toContain('未知的设置项')
+    expect(String(save('roleTurns.pm', 'abc'))).toContain('轮次必须是')
+    expect(String(save('roleTurns.pm', '-1'))).toContain('轮次必须是')
     expect(save('roleTurns.pm', '12')).toBeUndefined()
     expect(values()['roleTurns.pm']).toBe(12)
     // 0 = 不限，也是合法值。
@@ -703,7 +703,7 @@ describe('设置分区', () => {
 
     const teamTask = harness.tools.find((tool) => tool.name === 'team_task') as CapturedTool
     await teamTask.run({ action: 'create', subject: '看一眼' }, { sessionId: harness.session.meta.id })
-    expect(String(harness.section.action('clear-board'))).toContain('去掉 1 条')
+    expect(String(harness.section.action('clear-board'))).toContain('移除 1 条')
 
     expect(() => harness.section.action('no-such-button')).toThrow(/没有这个按钮/)
   })

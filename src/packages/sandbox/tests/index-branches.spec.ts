@@ -361,7 +361,7 @@ describe('守卫与提示段的残部分支', () => {
     const text = booted.facts[0]!.fn(booted.session)
 
     expect(text).toContain('⚠ 沙箱配置有问题（已按默认值兜底）')
-    expect(text).toContain('档位只能是')
+    expect(text).toContain('档位必须是')
     expect(text).toContain('网络开关要 true/false')
   })
 
@@ -458,7 +458,7 @@ describe('/sandbox 报告与设置分区的残部分支', () => {
       await flush()
 
       // 642-646：直接给「不适用」，不调 doctor（假 doctor 会被记成 partial 明细）
-      const tierText = fieldText(booted, (field) => field.label === '网络第二级（提权布防）')
+      const tierText = fieldText(booted, (field) => field.label === '网络第二级（提权配置）')
       expect(tierText).toBe('')
 
       // 817：没有 setup / uninstall / doctor 三个按钮
@@ -471,8 +471,8 @@ describe('/sandbox 报告与设置分区的残部分支', () => {
       expect(runCommand(booted, 'sandbox')).not.toContain('网络第二级')
 
       // 1009 / 1016：平台闸
-      expect(await booted.section.action('setup')).toContain('只适用于 Windows')
-      expect(await booted.section.action('uninstall')).toContain('只适用于 Windows')
+      expect(await booted.section.action('setup')).toContain('仅适用于 Windows')
+      expect(await booted.section.action('uninstall')).toContain('仅适用于 Windows')
     })
   })
 
@@ -484,7 +484,7 @@ describe('/sandbox 报告与设置分区的残部分支', () => {
       const booted = boot()
       await flush()
 
-      const text = fieldText(booted, (field) => field.label === '网络第二级（提权布防）')
+      const text = fieldText(booted, (field) => field.label === '网络第二级（提权配置）')
       expect(text).toContain('体检失败：doctor 抛了个字符串')
     })
   })

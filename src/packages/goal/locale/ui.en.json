@@ -1,10 +1,10 @@
 {
   "section.title": "Session goal",
-  "section.subtitle": "Round budget for pushing on after a clean turn ends",
-  "field.defaultMaxRounds.label": "Rounds a new goal gets by default",
-  "field.defaultMaxRounds.help": "One automatic continuation counts as one round. The “Add rounds” button on the goal bar adds to this number; 256 is a hard cap you cannot change.",
-  "field.extendRoundsBy.label": "Rounds each “Add rounds” click adds",
-  "field.extendRoundsBy.help": "When the budget runs out the user decides whether to go on; each click extends it by this many rounds.",
-  "save.notNumber": "Enter a number here.",
-  "save.unknownKey": "This section has no such setting: {key}"
+  "section.subtitle": "Round budget for automatic continuation after a turn completes normally",
+  "field.defaultMaxRounds.label": "Default round limit for new goals",
+  "field.defaultMaxRounds.help": "One automatic continuation counts as one round. Range 1–256, default 24. “Raise limit” on the goal bar adds to the current limit; 256 is a hard cap and cannot be changed.",
+  "field.extendRoundsBy.label": "Rounds added per extension",
+  "field.extendRoundsBy.help": "When the budget is exhausted, the user decides whether to continue; each click of “Raise limit” adds this many rounds (1–64, default 8).",
+  "save.notNumber": "Enter a number",
+  "save.unknownKey": "Unknown setting: {key}."
 }

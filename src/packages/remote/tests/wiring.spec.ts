@@ -1035,7 +1035,7 @@ describe('remotePlugin.apply：设置分区与生命周期', () => {
     await waitForHttp(`http://127.0.0.1:${port}/`)
 
     expect(await section.action!('revoke-all')).toContain('本来就没有')
-    expect(await section.action!('revoke-device:missing')).toContain('已经不在了')
+    expect(await section.action!('revoke-device:missing')).toContain('已不存在')
 
     const issued = (await section.action!('regenerate-code')) as { data: { code: string } }
     await pairViaHttp({ url: `http://127.0.0.1:${port}` } as RemoteCase, issued.data.code, '客厅手机')
@@ -1059,8 +1059,8 @@ describe('remotePlugin.apply：设置分区与生命周期', () => {
     const section = harness.section()
 
     const off = String(await section.action!('test-push'))
-    expect(off).toContain('浏览器推送：没开')
-    expect(off).toContain('通知 Webhook：没配')
+    expect(off).toContain('浏览器推送：未开启')
+    expect(off).toContain('通知 Webhook：未配置')
 
     harness.setPrefs({ remote: { ...harness.prefs.remote, notifyWebhook: receiver.url } })
     const on = String(await section.action!('test-push'))

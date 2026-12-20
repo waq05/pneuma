@@ -71,10 +71,16 @@ export interface DscCoreConfig {
    * 那边才是这套配置的唯一读者——core 不该为了一个插件把判据也复制一份。
    */
   voice?: {
+    channel?: string
     provider?: string
     model?: string
     language?: string
     maxSeconds?: number
+    device?: string
+    appId?: string
+    accessToken?: string
+    apiKey?: string
+    resourceId?: string
   }
 }
 
@@ -488,9 +494,10 @@ export function readConfig(): DscCoreConfig {
 }
 
 /**
- * `voice:` 段的原文搬运：只认四个已知键、类型不对就当没写。
+ * `voice:` 段的原文搬运：认得的键逐字搬过来、类型不对就当没写。
  *
- * 不做语言白名单与秒数夹取——那是 `packages/voice/config.ts` 的事，它才是唯一读者。
+ * 不做通道白名单、语言白名单与秒数夹取——那是 `packages/voice/config.ts` 的事，
+ * 它才是唯一读者。
  */
 function voiceSectionOf(raw: unknown): DscCoreConfig['voice'] {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -498,12 +505,10 @@ function voiceSectionOf(raw: unknown): DscCoreConfig['voice'] {
   const text = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
   const out: NonNullable<DscCoreConfig['voice']> = {}
-  const provider = text(record.provider)
-  const model = text(record.model)
-  const language = text(record.language)
-  if (provider !== undefined) out.provider = provider
-  if (model !== undefined) out.model = model
-  if (language !== undefined) out.language = language
+  for (const key of ['channel', 'provider', 'model', 'language', 'device', 'appId', 'accessToken', 'apiKey', 'resourceId'] as const) {
+    const value = text(record[key])
+    if (value !== undefined) out[key] = value
+  }
   if (typeof record.maxSeconds === 'number' && Number.isFinite(record.maxSeconds)) out.maxSeconds = record.maxSeconds
   return Object.keys(out).length === 0 ? undefined : out
 }

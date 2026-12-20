@@ -196,11 +196,38 @@ export const UI_METHODS = [
   'createWorktreeSession',
   'listWorktrees',
   'removeWorktree',
-  // 语音输入：录完把音频交给宿主转写、放弃时撤掉。
+  // 语音输入：批量转写 / 取消 + 实时流式（开始 / 送块 / 结束）。
   // 手机远控暂不放行（`REMOTE_SHELL_METHODS` 不加）：手机上的录音链路这一版没有验收过，
   // 放上去等于把没测过的路径交给最难排查的一端。
   'voiceTranscribe',
+  'voiceStart',
+  'voiceAudio',
+  'voiceFinish',
   'voiceCancel',
+  // 本地离线语音识别（local-asr 插件）：状态轮询 / 下载模型 / 取消下载。
+  // 模型下载是用户亲手点的设置页动作；不涉及凭据、命令执行或会话数据。
+  'localAsrStatus',
+  'localAsrPrepare',
+  'localAsrCancel',
+  // 实时看屏操作（live-computer 插件默认关着）：开会话 / 急停 / 状态 / 每轮送帧规划 /
+  // 确认敏感动作。帧字节走附件口，这里只传引用；远程壳不放行（REMOTE 清单不加）。
+  'liveStart',
+  'liveStop',
+  'liveStatus',
+  'liveStep',
+  'liveConfirm',
+  'liveRealtimeStart',
+  'liveRealtimeAudio',
+  'liveRealtimeImage',
+  'liveRealtimeText',
+  'liveSetContext',
+  'liveSetPlannerHold',
+  'liveSetPreference',
+  'liveRealtimeStop',
+  'liveWakeStart',
+  'liveWakeAudio',
+  'liveWakeCommit',
+  'liveWakeStop',
 ] as const satisfies readonly InvokableMethod[]
 
 /** 界面通道认得的方法名。 */
@@ -297,6 +324,11 @@ const MAX_PREF_JSON = 32000
 /** 取消票据（旁问 requestId）的长度上限：它是壳自己发的 uuid，不需要更长。 */
 const MAX_TICKET = 64
 /**
+ * 实时语音一个音频块的 JSON 上限：100ms 的 16kHz 单声道 PCM16 是 3200 字节，
+ * base64 后约 4.3KB，加上 requestId 与 JSON 外壳留足 16KB 余量。
+ */
+const MAX_VOICE_AUDIO_JSON = 16_384
+/**
  * 工单 id 的长度上限：正常是 32 位十六进制，`/sa` 命令还允许前缀。
  * 200 与 `MAX_NAME` 同档，够宽松也不至于让一次调用塞进一整段文本。
  */
@@ -315,6 +347,8 @@ const MAX_PUBLISH_JSON = MAX_TEXT + MAX_NAME + MAX_PATH
 const MAX_WORKTREE_CREATE_JSON = MAX_TEXT + 8 * 1024
 /** 列 / 删工作树的入参：一个绝对路径 + 两个可选字段，不需要消息那么大的额度。 */
 const MAX_WORKTREE_QUERY_JSON = MAX_PATH + 512
+/** 实时看屏一帧请求：一句指令（普通消息上限）+ 帧引用 + 物理屏幕矩形 + 余量。 */
+const MAX_LIVE_STEP_JSON = MAX_TEXT + MAX_PATH + 1024
 
 /** 枚举取值直接绑到契约的类型上：契约改了而这里没跟上，编译期就报错。 */
 const EFFORT_LEVELS = ['default', 'off', 'low', 'high', 'max'] as const satisfies readonly EffortLevel[]
@@ -500,8 +534,47 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   // 转写：`{ audioRef, language?, requestId }`。音频本体早就走附件口落盘了，这里只有一个
   // 短引用 + 两个短串，所以按 MAX_TICKET_JSON 这一档收。
   voiceTranscribe: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 实时开始：`{ requestId, language? }`，只有两个短串。
+  voiceStart: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 实时送块：`{ requestId, chunk }`，chunk 是 100ms PCM 的 base64（约 4.3KB）。
+  voiceAudio: [{ shape: { kind: 'json', maxBytes: MAX_VOICE_AUDIO_JSON } }],
+  // 实时结束：一张票据（uuid）。
+  voiceFinish: [{ shape: { kind: 'string', max: MAX_TICKET } }],
   // 取消：一张票据（uuid），长度与旁问的 requestId 同档。
   voiceCancel: [{ shape: { kind: 'string', max: MAX_TICKET } }],
+  // ── 本地离线语音识别 ──────────────────────────────────────────────────────
+  // 状态：只读；准备：可选 `{ downloadSource? }` 一个短对象；取消：无实参。
+  localAsrStatus: [],
+  localAsrPrepare: [{ shape: { kind: 'json', maxBytes: 1024 }, optional: true }],
+  localAsrCancel: [],
+  // ── 实时看屏操作 ──────────────────────────────────────────────────────────
+  // 开会话：`{ allowlist?, disabledActions?, durationMinutes? }`（可省略整个对象）。
+  liveStart: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true }],
+  liveStop: [],
+  liveStatus: [],
+  // 送一帧规划：`{ instruction, frameRef, observe?, screen }`。指令正文按普通消息上限收；
+  // 帧字节本身走附件口（`POST /api/attachments`），这里只有一个短引用与坐标矩形。
+  liveStep: [{ shape: { kind: 'json', maxBytes: MAX_LIVE_STEP_JSON } }],
+  // 确认 / 拒绝：`{ token, approve, reason? }`（短票据 + 可选一句话）。
+  liveConfirm: [{ shape: { kind: 'json', maxBytes: MAX_TICKET_JSON } }],
+  // 实时链路：开会话（可省略）、送 PCM 音频块（base64，约 100ms/块）、送 JPEG 画面（base64，
+  // 单帧 ≤ 256KB，按 400KB JSON 上限收）、发文字（≤ 32KB JSON）、停止。
+  liveRealtimeStart: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true }],
+  liveRealtimeAudio: [{ shape: { kind: 'json', maxBytes: MAX_VOICE_AUDIO_JSON } }],
+  liveRealtimeImage: [{ shape: { kind: 'json', maxBytes: 400 * 1024 } }],
+  liveRealtimeText: [{ shape: { kind: 'json', maxBytes: 32 * 1024 } }],
+  // 会话上下文：`{ text }`（≤8k 字符，JSON 上限 16KB）。
+  liveSetContext: [{ shape: { kind: 'json', maxBytes: 16 * 1024 } }],
+  // Planner Hold：`{ hold }`。
+  liveSetPlannerHold: [{ shape: { kind: 'json', maxBytes: 1024 } }],
+  // 运行偏好：`{ key: 'systemAudio'|'readback', value }`。
+  liveSetPreference: [{ shape: { kind: 'json', maxBytes: 1024 } }],
+  liveRealtimeStop: [],
+  // 唤醒词监听：开始 / 送一块人声片段音频（与实时音频同一上限）/ 提交转写 / 停止。
+  liveWakeStart: [],
+  liveWakeAudio: [{ shape: { kind: 'json', maxBytes: MAX_VOICE_AUDIO_JSON } }],
+  liveWakeCommit: [],
+  liveWakeStop: [],
 }
 
 /** 校验结果：过了一条新实参数组（尾部空值已去掉），没过给一句能读的错。 */

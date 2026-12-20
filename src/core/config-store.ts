@@ -186,29 +186,29 @@ function capsOf(model: ProviderModelView): Required<Pick<ProviderModelView, 'thi
  */
 export function validateDraft(draft: ProviderDraft): void {
   if (!NAME_PATTERN.test(draft.name)) {
-    throw new Error(`端点名「${draft.name}」非法：用小写字母、数字、下划线或短横线，以字母或数字开头`)
+    throw new Error(`端点名「${draft.name}」不合法：只能包含小写字母、数字、下划线或短横线，并以字母或数字开头。`)
   }
   if (!/^https?:\/\/\S+$/.test(draft.baseUrl.trim())) {
-    throw new Error(`baseUrl「${draft.baseUrl}」非法：需要完整的 http(s) 地址，中间不能有空格`)
+    throw new Error(`baseUrl「${draft.baseUrl}」不合法：需要完整的 http(s) 地址，且不能包含空格。`)
   }
-  if (draft.models.length === 0) throw new Error('至少填一个模型（模型 id 是请求里发的名字）')
+  if (draft.models.length === 0) throw new Error('至少需要一个模型（模型 id 是请求中发送的名称）。')
   for (const model of draft.models) {
-    if (model.id.trim() === '') throw new Error('有模型的 id 是空的')
+    if (model.id.trim() === '') throw new Error('模型 id 不能为空。')
     if (!Number.isFinite(model.contextWindow) || model.contextWindow <= 0) {
-      throw new Error(`模型 ${model.id} 的上下文窗口要是正整数（不知道就填 128000）`)
+      throw new Error(`模型 ${model.id} 的上下文窗口必须为正整数（未知可填 128000）。`)
     }
     const caps = capsOf(model)
     if (!THINKING_PARAMS.includes(caps.thinkingParam)) {
-      throw new Error(`模型 ${model.id} 的思考档位字段「${caps.thinkingParam}」不认识`)
+      throw new Error(`模型 ${model.id} 的思考档位字段「${caps.thinkingParam}」不受支持。`)
     }
     for (const level of caps.thinkingLevels) {
-      if (!THINKING_LEVELS.includes(level)) throw new Error(`模型 ${model.id} 的思考档位「${level}」不认识`)
+      if (!THINKING_LEVELS.includes(level)) throw new Error(`模型 ${model.id} 的思考档位「${level}」不受支持。`)
     }
     if (caps.thinkingParam !== 'none' && caps.thinkingLevels.length === 0) {
-      throw new Error(`模型 ${model.id} 没勾任何思考档位：要么勾一档，要么把档位字段选成「不发思考字段」`)
+      throw new Error(`模型 ${model.id} 未勾选任何思考档位：请至少选择一档，或将档位字段设为「不发思考字段」。`)
     }
     for (const modality of caps.modalities) {
-      if (!MODALITIES.includes(modality)) throw new Error(`模型 ${model.id} 的输入类型「${modality}」不认识`)
+      if (!MODALITIES.includes(modality)) throw new Error(`模型 ${model.id} 的输入类型「${modality}」不受支持。`)
     }
   }
 }
@@ -248,7 +248,7 @@ export function upsertProvider(oldName: string | null, draft: ProviderDraft): st
   const doc = readConfigDoc()
   const name = draft.name.trim()
   if (oldName !== null && oldName !== name && doc.providers[name] !== undefined) {
-    throw new Error(`端点 ${name} 已存在，先改个名字或删除旧的`)
+    throw new Error(`端点 ${name} 已存在，请更改名称或先删除原端点。`)
   }
   const existing = oldName === null ? undefined : doc.providers[oldName]
   const keyRef = existing?.apiKeyEnv ?? `${name.toUpperCase()}_API_KEY`
@@ -271,7 +271,7 @@ export function upsertProvider(oldName: string | null, draft: ProviderDraft): st
 /** 删除端点；默认端点被删时把 default 改指第一个可用端点。 */
 export function deleteProvider(name: string): void {
   const doc = readConfigDoc()
-  if (doc.providers[name] === undefined) throw new Error(`没有名为 ${name} 的端点`)
+  if (doc.providers[name] === undefined) throw new Error(`端点不存在：${name}`)
   delete doc.providers[name]
   const first = Object.keys(doc.providers)[0]
   if (doc.default?.provider === name) {
@@ -286,9 +286,9 @@ export function deleteProvider(name: string): void {
 /** 写默认端点/模型。 */
 export function writeDefaultModel(provider: string, model: string): void {
   const doc = readConfigDoc()
-  if (doc.providers[provider] === undefined) throw new Error(`没有名为 ${provider} 的端点`)
+  if (doc.providers[provider] === undefined) throw new Error(`端点不存在：${provider}`)
   if (!toModelViews(doc.providers[provider].models).some((entry) => entry.id === model)) {
-    throw new Error(`端点 ${provider} 没有模型 ${model}`)
+    throw new Error(`端点 ${provider} 中不存在模型 ${model}。`)
   }
   doc.default = { provider, model }
   writeConfigDoc(doc)
@@ -307,7 +307,7 @@ export function writeTemperature(temperature: number | null): void {
  * @returns 给用户看的一句结果说明。
  */
 export function writeProviderKey(ref: string, apiKey: string | null): string {
-  if (ref === '') throw new Error('该端点没有声明 apiKeyEnv，无法定位 key 名')
+  if (ref === '') throw new Error('该端点未声明 apiKeyEnv，无法定位密钥名。')
   if (apiKey === null) {
     writeCredentialRef(ref, null)
     return keyAvailable(ref)
@@ -315,7 +315,7 @@ export function writeProviderKey(ref: string, apiKey: string | null): string {
       : `已清除 ${ref}`
   }
   const value = apiKey.trim()
-  if (value === '') throw new Error('API key 是空的')
+  if (value === '') throw new Error('API key 不能为空。')
   writeCredentialRef(ref, value)
   process.env[ref] = value
   return `已写入 ${ref}（${CREDENTIALS_FILE}）`

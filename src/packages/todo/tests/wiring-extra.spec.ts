@@ -438,13 +438,13 @@ test('设置保存：开关收布尔与字符串真值，越界/非数字/未知
   expect(save('enabled', 'false')).toBeUndefined()
   expect(readPluginConfig().enabled).toBe(false)
 
-  expect(save('everyRounds', 'abc')).toBe('这里要填一个数字')
+  expect(save('everyRounds', 'abc')).toBe('请输入数字')
   expect(save('everyRounds', 0)).toBe('间隔要在 1 到 100 之间')
   expect(save('everyRounds', 101)).toBe('间隔要在 1 到 100 之间')
   expect(save('everyRounds', 3.6)).toBeUndefined()
   expect(readPluginConfig().everyRounds).toBe(4)
 
-  expect(String(save('nope', 1))).toContain('这个分区没有这项：nope')
+  expect(String(save('nope', 1))).toContain('未知的设置项：nope')
 })
 
 test('/todo：没有清单时说一句，有清单时回显；clear 清空并广播', async () => {

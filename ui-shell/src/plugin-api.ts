@@ -322,7 +322,7 @@ export type { DockReview, DockTabBodyProps, DockTabKindMeta } from '@dsc/ui-dock
 export { setShellPage, useShellPage } from '@dsc/ui-runtime'
 
 /** 槽名常量表也从这里转出去：插件写 `SLOT.header` 比手打字符串不容易错。 */
-export { SLOT, type ShellSlot } from '@dsc/ui-slots'
+export { SIDEBAR_USER_ACTION_SLOT, SLOT, type ShellSlot } from '@dsc/ui-slots'
 export { subscribePage, shellPage } from '@dsc/ui-runtime'
 
 /**
@@ -524,6 +524,7 @@ export {
   VOICE_WORKLET_PATH,
   classifyCapture,
   classifyGetUserMediaError,
+  voiceWaveLevel,
 } from '@dsc/ui-core'
 // 宿主视图类型原样转出去：插件按它们写渲染，宿主改字段时插件这边编不过（而不是线上画空）。
 export type {
@@ -606,7 +607,13 @@ export type {
   UsageStatsView,
   UserFileAttachment,
   VizCardView,
+  LocalAsrLanguage,
+  LocalAsrPhase,
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  LocalAsrStep,
   VoiceSurface,
+  VoiceStreamEvent,
   VoiceTranscribeInput,
   VoiceTranscribeView,
   WorktreeCreationView,

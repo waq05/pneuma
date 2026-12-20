@@ -29,7 +29,30 @@ import type {
   ManagedWorktreeView,
   RemoveWorktreeInput,
 } from '../contract/worktree.js'
-import type { VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
+import type { VoiceAudioInput, VoiceStartInput, VoiceStreamEvent, VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
+import type {
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  LocalAsrTranscribeRequest,
+  LocalAsrTranscript,
+} from '../contract/local-asr.js'
+import type {
+  LiveConfirmInput,
+  LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeEvent,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
+  LiveStartInput,
+  LiveStatusView,
+  LiveStepInput,
+  LiveStepResult,
+  LiveSurface,
+  RealtimeModelProvider,
+} from '../contract/live.js'
 import type { CoreEvent } from '../core/events.js'
 import type { SkillDefinition, SkillSummary } from '../core/skills.js'
 import type { DscPrefs } from '../core/prefs.js'
@@ -1413,8 +1436,72 @@ export interface GitService {
  */
 export interface VoiceService {
   transcribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView>
-  /** 撤掉一次正在进行的转写；票据不认识（已结束）返回 false。 */
+  /** 开始一次实时流式识别（火山通道）；结果经 `dsc/voice-event` 推回界面。 */
+  startRealtime(input: VoiceStartInput): Promise<void>
+  /** 送一个实时音频块（base64 PCM16LE 16kHz 单声道）；连接未就绪时由实现排队。 */
+  sendRealtime(input: VoiceAudioInput): Promise<void>
+  /** 结束实时识别，等最终结果经 `dsc/voice-event` 的 `final` 回来。 */
+  finishRealtime(requestId: string): Promise<void>
+  /** 撤掉一次正在进行的转写 / 实时识别；票据不认识（已结束）返回 false。 */
   cancel(requestId: string): boolean
+}
+
+// ── local-asr ────────────────────────────────────────────────────────────────
+
+/**
+ * 本地离线语音识别（local-asr 插件提供）。
+ *
+ * 模型按需下载到 `~/.dsc/models/`，推理在独立子进程里用 sherpa-onnx CPU 完成；
+ * voice 插件的 `local` 通道与 live-computer 的本地唤醒词都走这里。
+ */
+export interface LocalAsrService {
+  /** 当前准备 / 运行状态（同步，面板轮询它看进度）。 */
+  status(): LocalAsrStatusView
+  /** 开始后台准备模型（下载 + 校验）；立即返回状态，进度经 status() 读。 */
+  prepare(input?: LocalAsrPrepareInput): Promise<LocalAsrStatusView>
+  /** 取消正在进行的准备（幂等）。 */
+  cancel(): Promise<LocalAsrStatusView>
+  /** 模型已校验，可以直接转写（worker 可以在空闲后被回收，下次转写自动拉起）。 */
+  ready(): boolean
+  /** 转写一段 16kHz 单声道 16 位 PCM WAV；空文本原样返回，由调用方决定是否报「没听清」。 */
+  transcribe(input: LocalAsrTranscribeRequest, signal?: AbortSignal): Promise<LocalAsrTranscript>
+  /** 收掉 worker 与队列（插件卸载时调）。 */
+  dispose(): Promise<void>
+}
+
+// ── live-computer ────────────────────────────────────────────────────────────
+
+/**
+ * 实时看屏操作（live-computer 插件提供）。
+ *
+ * 界面负责连续采集、叠加层绘制与用户交互；宿主负责模型规划、安全判定与 koffi
+ * 原生输入。`registerProvider` 是真实时模型适配器的接缝：首版注册表为空，走内置
+ * 回退规划器。
+ */
+export interface LiveComputerService {
+  start(input?: LiveStartInput): Promise<LiveStatusView>
+  stop(): Promise<LiveStatusView>
+  status(): LiveStatusView
+  step(input: LiveStepInput): Promise<LiveStepResult>
+  confirm(input: LiveConfirmInput): Promise<LiveStepResult>
+  registerProvider(provider: RealtimeModelProvider): () => void
+  /** 开实时链路（provider 适配器在宿主侧；事件经 `dsc/live-event` 推回界面）。 */
+  realtimeStart(input?: LiveRealtimeStartInput): Promise<LiveStatusView>
+  realtimeAudio(input: LiveRealtimeAudioInput): Promise<void>
+  realtimeImage(input: LiveRealtimeImageInput): Promise<void>
+  realtimeText(input: LiveRealtimeTextInput): Promise<void>
+  setContext(input: LiveContextInput): Promise<LiveStatusView>
+  setPlannerHold(input: LivePlannerHoldInput): Promise<LiveStatusView>
+  setPreference(input: LivePreferenceInput): Promise<LiveStatusView>
+  realtimeStop(): Promise<LiveStatusView>
+  /** 开唤醒词监听（空闲时按 wakeWordAsr 用本地离线 SenseVoice 或 Qwen 实时转写识别口令；命中后广播 wake-detected）。 */
+  wakeStart(): Promise<LiveStatusView>
+  /** 送一块唤醒词监听音频（PCM16 16k 单声道 base64，只送 VAD 判定的人声片段）。 */
+  wakeAudio(input: LiveRealtimeAudioInput): Promise<void>
+  /** 提交当前人声片段，让服务端完成转写并回填转录事件。 */
+  wakeCommit(): Promise<void>
+  /** 停止唤醒词监听（幂等）。 */
+  wakeStop(): Promise<LiveStatusView>
 }
 
 // ── worktree ─────────────────────────────────────────────────────────────────
@@ -1873,6 +1960,10 @@ declare module '@deepseek-ai/cordis' {
     worktree?: WorktreeService
     /** 语音识别（voice 插件提供；插件被停用时不存在，读它要用 `ctx.get('voice')`）。 */
     voice?: VoiceService
+    /** 本地离线语音识别（local-asr 插件提供；插件被停用时不存在，读它要用 `ctx.get('localAsr')`）。 */
+    localAsr?: LocalAsrService
+    /** 实时看屏操作（live-computer 插件提供；默认关着，读它要用 `ctx.get('liveComputer')`）。 */
+    liveComputer?: LiveComputerService
     /**
      * 后台作业与终端会话的收口（tools-default 提供；它停用时不存在，读它要用 `ctx.get`）。
      */
@@ -1988,6 +2079,16 @@ declare module '@deepseek-ai/cordis' {
      * done 为真表示这条旁问的流已经收尾（界面据此收起「正在回答」）。
      */
     'dsc/side-ask-chunk'(payload: { id: string; delta: string; done?: boolean }): void
+    /**
+     * 实时语音识别的中间 / 最终 / 失败事件（voice 插件发出，界面经 SSE `event: voice` 收）。
+     * 按 `requestId` 对齐；`partial` 是完整文本快照、`final` 是最终文本。
+     */
+    'dsc/voice-event'(payload: VoiceStreamEvent): void
+    /**
+     * 实时看屏的统一内部事件（live-computer 插件发出，界面经 SSE `event: live` 收）：
+     * 文本字幕 / 音频块 / 标注 / 确认 / 连接状态。
+     */
+    'dsc/live-event'(payload: LiveRealtimeEvent): void
     'dsc/compacted'(): void
     /**
      * 压缩开始 / 结束（compact 插件发出，0.7.2）：界面据此在消息流尾部画活动行。

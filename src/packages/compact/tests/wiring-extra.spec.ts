@@ -233,8 +233,8 @@ test('配置夹取：磁盘上九个越界值全被夹回区间，非数字回�
 test('设置保存：九个键都落盘，非数字/未知键给失败文案', () => {
   const harness = mount()
   const save = harness.section.save as (key: string, value: unknown) => string | void
-  expect(save('keepRecent', 'abc')).toBe('这里要填一个数字')
-  expect(String(save('nope', 1))).toContain('这个分区没有这项：nope')
+  expect(save('keepRecent', 'abc')).toBe('请输入数字')
+  expect(String(save('nope', 1))).toContain('未知的设置项：nope')
 
   const cases: Array<[string, number, number]> = [
     ['keepRecent', 1, 5],

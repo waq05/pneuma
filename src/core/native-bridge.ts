@@ -77,6 +77,7 @@ export const NATIVE_OPS = [
   'setThemeSource',
   'chooseDirectory',
   'pickDirectory',
+  'pickFile',
   'rememberCwd',
   'switchCwd',
   'recentCwds',
@@ -213,6 +214,24 @@ export const NATIVE_OPS = [
    * 接着 `applyUpdate`。新界面不用它——它没有「稍后安装」这一步。
    */
   'installUpdate',
+  /**
+   * 实时看屏的透明叠加层：`[action, payload?]`。`action` 钉死在五个枚举上
+   * （show / hide / clear / draw / banner），payload 是绘制指令 / 横幅参数（json，≤ 512KB）。
+   * 叠加层窗口由桌面主进程建（跨虚拟桌面、点击穿透、用 koffi 设 WDA_EXCLUDEFROMCAPTURE
+   * 不让自己被采集到）；这里只允许主窗口的文档发绘制指令，递不进任意窗口操作。
+   */
+  'liveOverlay',
+  /**
+   * 实时看屏的胶囊窗口：`[action, payload?]`。`action` 钉死在 show / hide / update 三档；
+   * `update` 的 payload 是胶囊状态 JSON（≤64KB，界面已翻译好文案）。窗口由桌面主进程建
+   * （主屏顶部置顶、可拖动、可聚焦、排除采集），一切都只作用于主进程自建的胶囊窗口。
+   */
+  'liveCapsule',
+  /**
+   * 显示器信息（无实参）：主屏/全部屏的 DIP bounds、scaleFactor、虚拟桌面并集与
+   * 当前叠加层窗口的局部原点。界面拿它把采集帧的归一化坐标换算成叠加层 canvas 坐标。
+   */
+  'liveDisplayInfo',
 ] as const
 
 /** 桥能推给页面的事件（订阅入口按它白名单，别的名字直接拒）。 */
@@ -248,6 +267,17 @@ export const NATIVE_EVENTS = [
    * 订阅方每次进度回调都要重判一遍状态。
    */
   'update-progress',
+  /**
+   * 实时看屏的紧急停止请求：桌面主进程注册全局快捷键（Ctrl+Shift+F12）或叠加层收到停止
+   * 信号时推给主窗口，界面据此停止采集、调 `liveStop` 并收起叠加层。
+   */
+  'live-stop-requested',
+  /**
+   * 实时看屏胶囊里的用户动作：`{ action, text?, ... }`。动作白名单由桌面主进程校验
+   * （submit / observe / stop / confirm / reject / mic-toggle / overlay-toggle / expand /
+   * collapse / settings / clear / context），再转发给主窗口的界面控制器。
+   */
+  'live-capsule-action',
   /**
    * 宿主请壳开一张浏览器页签并聚焦：`{ id, url }`。
    *
@@ -361,6 +391,13 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
    */
   pickDirectory: [],
   /**
+   * 弹系统文件选择框，只返回路径、不碰其他状态（取消给空串）。
+   *
+   * 设置里的文件路径字段（ffmpeg、VAD 模型、浏览器可执行文件等）用它打开资源管理器挑文件，
+   * 挑完仍由对应设置分区自己的 save 校验与落盘。过滤条件由主进程定死，页面递不进来。
+   */
+  pickFile: [],
+  /**
    * 记一笔「最近用过的工作区」（写 desktop.json 的 recentCwds / lastCwd）。
    *
    * 谁调它：界面在某个目录里开了会话时（含「添加工作区」选的目录）。宿主管会话、
@@ -473,6 +510,18 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   applyUpdate: [],
   /** 就地更新（下载 + 安装 + 退出）：无实参。 */
   installUpdate: [],
+  /** 实时看屏叠加层：`[action, payload?]`；action 是五个枚举之一（含 banner）。 */
+  liveOverlay: [
+    { shape: { kind: 'enum', values: ['show', 'hide', 'clear', 'draw', 'banner'] } },
+    { shape: { kind: 'json', maxBytes: 512 * 1024 }, optional: true },
+  ],
+  /** 实时看屏胶囊：`[action, payload?]`；action 是三个枚举之一（show / hide / update）。 */
+  liveCapsule: [
+    { shape: { kind: 'enum', values: ['show', 'hide', 'update'] } },
+    { shape: { kind: 'json', maxBytes: 64 * 1024 }, optional: true },
+  ],
+  /** 显示器信息（无实参）：主屏/全部屏的 DIP bounds 与缩放系数。 */
+  liveDisplayInfo: [],
 }
 
 /** 一次桥调用的校验结果：过了就带收窄后的操作名与实参，没过给一句能读的错。 */

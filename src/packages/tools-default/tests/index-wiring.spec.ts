@@ -274,8 +274,8 @@ describe('工具预算：装配配置与磁盘配置的夹取', () => {
     const section = sectionOf(harness, 'tools-default')
     const save = section.save as (key: string, value: unknown) => string | void
 
-    expect(save('bashTimeoutMs', 'abc')).toBe('这里要填一个数字')
-    expect(String(save('nope', 1))).toContain('这个分区没有这项：nope')
+    expect(save('bashTimeoutMs', 'abc')).toBe('请输入数字')
+    expect(String(save('nope', 1))).toContain('未知的设置项：nope')
 
     const toolsBefore = harness.tools.length
     save('bashTimeoutMs', 1)
@@ -316,10 +316,10 @@ describe('终端环境分区', () => {
     expect(section.values()).toEqual({ bashShell: 'auto' })
 
     const save = section.save as (key: string, value: unknown) => string | SettingsMutationOk | void
-    expect(String(save('nope', 'x'))).toContain('这个分区没有这项：nope')
-    expect(String(save('bashShell', 'nope'))).toBe('不认识的终端：nope')
+    expect(String(save('nope', 'x'))).toContain('未知的设置项：nope')
+    expect(String(save('bashShell', 'nope'))).toBe('不支持的终端：nope')
     const ok = save('bashShell', 'auto') as SettingsMutationOk
-    expect(ok.notice).toContain('已切到')
+    expect(ok.notice).toContain('已切换到')
     expect(String(section.action?.('redetect'))).toContain('重新检测完成')
     expect(() => section.action?.('nope')).toThrow('不认识的按钮：nope')
   }, 30_000)
@@ -334,7 +334,7 @@ describe('终端环境分区', () => {
     )
     if (hit === undefined) return
     const save = section.save as (key: string, value: unknown) => string | SettingsMutationOk | void
-    expect(String(save('bashShell', hit.value))).toContain('没检测到')
+    expect(String(save('bashShell', hit.value))).toContain('未在本机检测到')
   }, 30_000)
 })
 

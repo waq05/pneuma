@@ -60,9 +60,7 @@ interface Appearance {
   collapseTiming: UiPrefsView['collapseTiming']
   /** 收起后还显示哪些助手回复：全部，还是只留这一轮的最终回答。 */
   foldedReplies: UiPrefsView['foldedReplies']
-  /** 定稿的思考行默认展开吗。 */
-  reasoningOpen: boolean
-  /** 工具卡默认展开吗。 */
+  /** 工具卡默认展开吗（思考行固定默认收起，不设默认展开项）。 */
   toolOpen: boolean
   /** 一轮结束（完成 / 失败 / 停下来等人）响一声提示音吗。 */
   turnCompleteSound: boolean
@@ -98,7 +96,6 @@ function normalizePrefs(prefs: Partial<UiPrefsView> | null | undefined): Appeara
     // 兜底口径与宿主一致：时机回落 completion，收起后回落 all（不是 final）。
     collapseTiming: prefs?.collapseTiming === 'next-input' ? 'next-input' : 'completion',
     foldedReplies: prefs?.foldedReplies === 'final' ? 'final' : 'all',
-    reasoningOpen: prefs?.reasoningDefaultOpen === true,
     toolOpen: prefs?.toolDefaultOpen === true,
     // 任务提醒三项：兜底口径与宿主（core/prefs.ts）一致——两个开关默认开、音色回落 1；
     // 音色只认有限的数字，坏值（NaN / Infinity / 字符串）一律回落 1。
@@ -477,26 +474,6 @@ export function InteractionPage(): ReactNode {
                 ]}
                 onPick={(next) => {
                   change({ foldedReplies: next })
-                }}
-              />
-            </div>
-          </SearchRow>
-          <SearchRow id="interaction:reasoning" className="setting-row">
-            <div className="setting-text">
-              <div className="setting-label">{t('settings.ui.reasoning.label')}</div>
-              <div className="setting-help">{t('settings.ui.reasoning.help')}</div>
-            </div>
-            <div className="setting-control">
-              <Select
-                className="setting-select"
-                ariaLabel={t('settings.ui.reasoning.aria')}
-                value={appearance.reasoningOpen ? 'open' : 'folded'}
-                options={[
-                  { value: 'folded', label: t('settings.ui.option.folded') },
-                  { value: 'open', label: t('settings.ui.option.open') },
-                ]}
-                onPick={(next) => {
-                  change({ reasoningDefaultOpen: next === 'open' })
                 }}
               />
             </div>

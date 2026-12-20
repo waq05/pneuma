@@ -7,16 +7,13 @@
  * - `turnEndNotice`：轮尾标记是正常收尾（reason 非 aborted / error）时继续往前扫（turn-notify.ts:114）；
  * - `RoundFoot` 的复制：剪贴板拒绝时不许给假反馈，`.catch` 吞掉（foot.tsx:89）；
  * - `SearchBody` 的命中文件路径：点一下开预览页签（search-view.tsx:97）；
- * - `ThinkRow` 长思考展开后收起入口只有行头本身（吸附快捷栏 2026-12-02 已删）。
- *
- * `SearchBody` 那条要 `expandedContentHeight > 400`：jsdom 不做布局，用「子树恒报 500 高」的假盒模型撑过阈值。
+ * - `ThinkRow` 长思考展开后收起入口只有行头本身（吸附快捷栏已删）。
  *
  * @module dsc-ui-transcript/ui/w14c-misc-exits.spec
  */
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { ToolCallView, TranscriptEntry } from '@dsc/ui'
-import { FOLD_PREFS, FoldPrefsContext, type FoldPrefs } from './shared.js'
 import { liveActivity } from './activity.js'
 import { liveToolDetail } from './process-groups.js'
 import { turnEndNotice } from './turn-notify.js'
@@ -41,25 +38,6 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'clipboard')
   document.body.innerHTML = ''
 })
-
-/** 在测试期间把整棵 DOM 报成 500 高（撑过吸附栏阈值），结束后还原。 */
-function withTallBoxes(run: () => Promise<void> | void): Promise<void> | void {
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
-  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 500 })
-  const restore = (): void => {
-    if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
-    else Object.defineProperty(HTMLElement.prototype, 'scrollHeight', descriptor)
-  }
-  try {
-    const result = run()
-    if (result instanceof Promise) return result.finally(restore)
-    restore()
-    return result
-  } catch (error) {
-    restore()
-    throw error
-  }
-}
 
 let seq = 0
 const rowOf = (entry: Partial<TranscriptEntry>): Row => ({ entry: { id: (seq += 1), ...entry } }) as unknown as Row
@@ -145,26 +123,22 @@ describe('SearchBody 的命中文件路径', () => {
 // ── think-row.tsx:212 ──────────────────────────────────────────────────────
 
 describe('ThinkRow 展开后的收起入口', () => {
-  test('长思考展开：只有一条折叠行头，没有第二条状态行，点行头能合上', async () => {
-    const prefs: FoldPrefs = { ...FOLD_PREFS, reasoningOpen: true }
-    await withTallBoxes(async () => {
-      const entry = { kind: 'thinking', id: (seq += 1), text: '一段很长的思考\n第二行' } as unknown as Extract<
-        TranscriptEntry,
-        { kind: 'thinking' }
-      >
-      const { container } = render(
-        <FoldPrefsContext.Provider value={prefs}>
-          <ThinkRow entry={entry} live={false} />
-        </FoldPrefsContext.Provider>,
-      )
-      await waitFor(() => expect(container.querySelector('.think-body')).not.toBeNull())
-      // 吸附快捷栏删掉之后：行头只有一条，没有第二条「思考 · 已完成」状态行与「收起」按钮。
-      expect(container.querySelectorAll('.think-head')).toHaveLength(1)
-      expect(container.querySelector('.think-bar')).toBeNull()
-      expect(container.querySelector('.think-collapse')).toBeNull()
-      // 收起入口只剩行头本身：点一下就把正文摘掉。
-      fireEvent.click(container.querySelector('.think-head') as HTMLElement)
-      await waitFor(() => expect(container.querySelector('.think-body')).toBeNull())
-    })
+  test('长思考展开：只有一条折叠行头，没有第二条状态行，点行头能合上', () => {
+    const entry = { kind: 'thinking', id: (seq += 1), text: '一段很长的思考\n第二行' } as unknown as Extract<
+      TranscriptEntry,
+      { kind: 'thinking' }
+    >
+    const { container } = render(<ThinkRow entry={entry} live={false} />)
+    // 默认收起；点行头展开（jsdom 没有 WAAPI，折叠体同步切换）。
+    expect(container.querySelector('.think-body')).toBeNull()
+    fireEvent.click(container.querySelector('.think-head') as HTMLElement)
+    expect(container.querySelector('.think-body')).not.toBeNull()
+    // 吸附快捷栏删掉之后：行头只有一条，没有第二条「思考 · 已完成」状态行与「收起」按钮。
+    expect(container.querySelectorAll('.think-head')).toHaveLength(1)
+    expect(container.querySelector('.think-bar')).toBeNull()
+    expect(container.querySelector('.think-collapse')).toBeNull()
+    // 收起入口只剩行头本身：点一下就把正文摘掉。
+    fireEvent.click(container.querySelector('.think-head') as HTMLElement)
+    expect(container.querySelector('.think-body')).toBeNull()
   })
 })

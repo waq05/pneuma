@@ -63,6 +63,7 @@ export function buildMediaViewSection(deps: SettingsDeps): SettingsSectionSpec {
       placeholder: t('field.ffmpegPath.placeholder'),
       help: t('field.ffmpegPath.help'),
       mono: true,
+      pick: 'file',
     },
     // 抽帧数量是主旋钮（留首屏）；帧宽默认值够用，收进「高级」。
     numberFieldOf('frameCount', t('field.frameCount.label'), t('field.frameCount.help'), false),

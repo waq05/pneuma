@@ -198,7 +198,7 @@ describe('动作面', () => {
     const section = harness.sections[0]
     if (section === undefined) throw new Error('没有注册 remote 设置分区')
     const text = String(await section.action('test-push'))
-    expect(text).toContain('浏览器推送：没开')
+    expect(text).toContain('浏览器推送：未开启')
   })
 
   test('开了推送但一台设备都没订阅：回执说没有订阅', async () => {

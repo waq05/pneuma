@@ -38,6 +38,7 @@ import { HtmlBlock } from './html-block'
 import { IconCheck, IconCopy, IconWrapLines } from './icons'
 import { MermaidView } from './mermaid-view'
 import { joinPath } from './paths'
+import { toastErr } from './toast'
 import { VizBlock } from './viz-block'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
@@ -452,6 +453,60 @@ function plainLines(code: string): ReactNode[] {
 const STREAM_HIGHLIGHT_IDLE_MS = 120
 
 /**
+ * 老式复制兜底：临时 textarea + `execCommand('copy')`。
+ *
+ * 只在前面的 Clipboard API 不可用（非安全上下文，如手机远程的 http 页面）或被拒
+ * （Electron 权限闸）时走这里。先记下当前选区与焦点，收尾还原——复制不该顺手把
+ * 用户选中了半天的正文弄丢。
+ */
+function copyViaSelection(text: string): boolean {
+  if (typeof document === 'undefined' || document.body === null) return false
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const selection = document.getSelection()
+  const ranges = selection === null ? [] : Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index))
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  // 不能 display:none（选不中），也不能留在视口里（会闪一下）；固定定位挪到屏外。
+  area.style.position = 'fixed'
+  area.style.top = '0'
+  area.style.left = '-9999px'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  try {
+    area.select()
+    return typeof document.execCommand === 'function' && document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    area.remove()
+    const current = document.getSelection()
+    if (current !== null) {
+      current.removeAllRanges()
+      for (const range of ranges) current.addRange(range)
+    }
+    active?.focus()
+  }
+}
+
+/**
+ * 写文本进剪贴板：优先 Clipboard API，不可用或被拒时退回老式复制。
+ * @returns 是否成功；失败交给调用方给回执，不再静默
+ */
+async function writeClipboardText(text: string): Promise<boolean> {
+  try {
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+    if (clipboard !== undefined && typeof clipboard.writeText === 'function') {
+      await clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // 非安全上下文 / Electron 权限未放行会 reject，落到下面的兜底再试一次。
+  }
+  return copyViaSelection(text)
+}
+
+/**
  * 一个围栏代码块。
  *
  * 高亮是异步的（语法按需装载），所以有「纯文本先顶着」这一态；两态共用同一套元素
@@ -506,15 +561,16 @@ function CodeBlock({ code, lang, streaming }: { code: string; lang: string; stre
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
   }, [])
   const copy = (): void => {
-    // 非安全上下文（http 打开的面板）里剪贴板会被挡：失败就当没点，别把异常抛到界面。
-    void navigator.clipboard
-      .writeText(code)
-      .then(() => {
-        setCopied(true)
-        if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-        copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
-      })
-      .catch(() => {})
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    void writeClipboardText(code).then((ok) => {
+      if (!ok) {
+        setCopied(false)
+        toastErr(t('primitives.code.copyFailed'))
+        return
+      }
+      setCopied(true)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+    })
   }
   return (
     <div className={wrap ? 'file-code-body file-code-body--wrap' : 'file-code-body'}>

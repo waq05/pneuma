@@ -569,15 +569,25 @@ console.log('[10] 右上角的层序与「更多打开方式」的收起时机')
   check('只在点到组外时收起（组内点击不误关）', groupSrc.includes('groupRef.current?.contains(event.target) === true'))
   check('不再用遮罩接点击（遮罩会吞掉顶栏其他按钮）', !groupSrc.includes('className="menu-backdrop"'))
 
-  // 彩色图标：顶栏主钮 + 菜单四条 + 侧栏工作区行，同一套（icons-workspace.tsx）。
-  for (const name of ['IconTerminalColor', 'IconFolderOpenColor', 'IconVSCodeColor', 'IconCopyColor']) {
-    check(`菜单项用彩色图标 ${name}`, groupSrc.includes(`<${name} size={15} />`))
+  // 视觉收敛：顶栏主钮与菜单四条统一用线性图标；彩色文件夹只留给侧栏当前工作区。
+  for (const name of ['IconTerminal', 'IconFolderOpen', 'IconCode', 'IconCopy']) {
+    check(`菜单项用线性图标 ${name}`, groupSrc.includes(`<${name} size={15} />`))
   }
-  check('主钮换成彩色文件夹（16px）', groupSrc.includes('<IconFolderOpenColor size={16} />'))
-  check('负向：主钮不再用线性文件夹', !groupSrc.includes('<IconFolderOpen size={16} />'))
+  check('主钮用线性文件夹（16px）', groupSrc.includes('<IconFolderOpen size={16} />'))
+  check('负向：主钮不再用彩色文件夹', !groupSrc.includes('<IconFolderOpenColor size={16} />'))
+  const activeIconBlock = sessions.slice(
+    sessions.indexOf('className="folder-icon"'),
+    sessions.indexOf('className="folder-chevron"'),
+  )
   check(
-    '侧栏工作区行同一套（开 / 合两态）',
-    sessions.includes('{expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />}'),
+    '侧栏只给当前工作区上色（group.cwd === activeCwd + 开/合两态）',
+    activeIconBlock.includes('group.cwd === activeCwd ?') &&
+      activeIconBlock.includes('<IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />'),
+  )
+  check(
+    '其余工作区用线性文件夹 IconFolder / IconFolderOpen',
+    activeIconBlock.includes('<IconFolderOpen size={15} />') &&
+      activeIconBlock.includes('<IconFolder size={15} />'),
   )
   check('彩色图标自成一模块并从基元库转出（@dsc/ui 经 export * 拿得到）', barrel.includes("export * from './icons-workspace'") && primitives.includes('export function IconFolderColor'))
   check(

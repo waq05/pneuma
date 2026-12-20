@@ -15,7 +15,7 @@
  *      liveDetail / reasoningPreview 逐格生效）。
  *
  * 与旧界面已知的差异（都是「功能还没有」而不是「样式对不上」）：
- *   - 吸附快捷栏未搬（工具卡的 tc-bar 吸附已单独实现，长会话的跨轮跳转由右侧
+ *   - 吸附快捷栏不再保留（思考行与工具卡都靠行头开合，长会话的跨轮跳转由右侧
  *     刻度条 JumpRail 负责，见 jump-rail.tsx）；
  *   - 分页与它的滚动保持比旧壳细一档：口径跟 dsh 对齐成条目数（≥50 条且 ≥2 轮地板、
  *     ≤500 条封顶，边界仍对齐轮起点，见 paging.ts）；「加载更早」放页时照 dsh 的
@@ -31,7 +31,7 @@
  * @module dsc-ui-shell/plugins/transcript
  */
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { IconSpark, createT, defineUiPlugin, getHostNative, toastErr, toastOk, useActions, useHostChannel, useHostSelector, useService, ACTIONS_SERVICE, type ActionsHandle, type ApprovalRequestView, type AskUserView, type HostSnapshot, type PlanView, type SlotComponentProps, type TranscriptEntry } from '@dsc/ui'
+import { IconSpark, createT, defineUiPlugin, getHostNative, toastErr, toastOk, useActions, useHostChannel, useHostSelector, useService, ACTIONS_SERVICE, type ActionsHandle, type ApprovalRequestView, type AskUserView, type HostSnapshot, type PlanView, type SessionSummary, type SlotComponentProps, type TranscriptEntry } from '@dsc/ui'
 import { buildRoundFolds, processFoldPolicy, useFoldMemory, type ProcessFold } from './round-fold'
 import { liveActivity, turnStartedAt } from './timing'
 import { internalLabel, splitRounds } from './rounds'
@@ -77,6 +77,18 @@ const NOTICE_TITLES: Readonly<Record<string, string>> = {
   'transcript.notify.plan': t('transcript.notify.plan'),
 }
 
+/**
+ * 当前会话在会话清单里显示的标题（完成通知的粗体标题用它）。
+ *
+ * 按 `SessionSummary.id`（jsonl 绝对路径）精确匹配；清单里还没这一条、或标题尚未生成时
+ * 给空串，调用方回落到状态文案（「任务完成」）。
+ */
+function titleOfSession(sessions: readonly SessionSummary[], path: string | null): string {
+  if (path === null) return ''
+  const found = sessions.find((session) => session.id === path)
+  return found?.title?.trim() ?? ''
+}
+
 // 本插件对外交出去的那几样仍从 `ui.tsx` 出（槽名、服务形状、行/渲染形状）：
 // 拆分只改文件位置，不动对外面。
 export type { FoldPrefs, ToolEntry } from './shared'
@@ -106,7 +118,7 @@ export default defineUiPlugin({
     //   - `transcript.node`（节点级）：一条条目归谁画，dsh 的 conversation.chat.node 等价物；
     //   - `transcript.toolview`：单条工具调用归谁画（内置工具卡也在链上，只是兜底位）；
     //   - `transcript.reasoning.body`：思考行的**正文区**单独开一条，因为想换的只是正文排版
-    //     （纯文本 → markdown），而行头、摘要、吸附栏、折叠交互仍归内置 ThinkRow——
+    //     （纯文本 → markdown），而行头、摘要、折叠交互仍归内置 ThinkRow——
     //     接一条 body 槽不必把整套折叠逻辑重写一遍。
     ui.slots.register(
       'shell.main',
@@ -172,6 +184,9 @@ function TranscriptFlow({
   const compactingSince = useHostSelector(readCompactingSince)
   const sessionPath = useHostSelector(readSessionPath)
   const sessionId = useHostSelector(readSessionId)
+  // 会话清单在首屏「接着上次做」与完成通知标题两处都用：挂在效应前，通知里按
+  // sessionPath 找当前会话的标题（对齐 Codex 把会话名当通知粗体标题）。
+  const sessions = useHostSelector(readSessions)
   const cwd = useHostSelector(readCwd) ?? ''
   // 挂着的「等人的卡」（审批 → 计划 → 提问）：通知用，界面本身由 ui-prompt 画。
   const waitingCard = useHostSelector(readWaitingCard, sameWaitingCard)
@@ -236,7 +251,7 @@ function TranscriptFlow({
             // （跑完立刻收起 / 收起后正文照留）。
             collapseTiming: value['collapseTiming'] === 'next-input' ? 'next-input' : 'completion',
             foldedReplies: value['foldedReplies'] === 'final' ? 'final' : 'all',
-            reasoningOpen: value['reasoningDefaultOpen'] === true,
+            // 思考行固定默认收起（对齐 ZCode）；旧配置里的 reasoningDefaultOpen 桌面不再消费。
             toolOpen: value['toolDefaultOpen'] === true,
           })
           const variant = value['turnCompleteSoundVariant']
@@ -260,6 +275,8 @@ function TranscriptFlow({
   const prevState = useRef<string>(turnState)
   const behaviorRef = useRef(behavior)
   behaviorRef.current = behavior
+  const sessionsRef = useRef(sessions)
+  sessionsRef.current = sessions
   const sessionRef = useRef(sessionPath)
   useEffect(() => {
     const was = prevState.current
@@ -276,7 +293,11 @@ function TranscriptFlow({
     const background = document.hidden || !document.hasFocus()
     const native = getHostNative()
     if (background && behaviorNow.notify && native.available) {
-      const title = NOTICE_TITLES[notice.titleKey] ?? t(notice.titleKey)
+      const statusTitle = NOTICE_TITLES[notice.titleKey] ?? t(notice.titleKey)
+      // 完成通知对齐 Codex 的层级：粗体标题用会话标题（用户问题 / 自动生成的标题），
+      // 失败 / 超长这类需要强调结局的仍用状态标题，别把「任务失败」藏进正文。
+      const title =
+        notice.kind === 'done' ? titleOfSession(sessionsRef.current, sessionPath) || statusTitle : statusTitle
       void native
         .invoke('notify', [{ title, body: notice.body }])
         .catch(() => undefined)
@@ -615,7 +636,6 @@ function TranscriptFlow({
 
   // 首屏的「接着上次做」：最近七天内改过、且有标题的那条会话（排除当前这条）。
   // 为什么按七天截断：再久的东西不该在空会话首屏上抢位置——侧栏里还找得到。
-  const sessions = useHostSelector(readSessions)
   const resume = useMemo(() => {
     const now = Date.now()
     return (

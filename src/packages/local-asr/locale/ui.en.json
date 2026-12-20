@@ -1,0 +1,7 @@
+{
+  "section.title": "Local speech recognition",
+  "section.subtitle": "Optional offline models (about 230 MB): once downloaded and verified, voice input and wake word work fully offline with no network or cloud quota.",
+  "save.badPath": "Enter an absolute path (e.g. D:\\models\\sensevoice-onnx); leave empty to restore the default path.",
+  "save.busy": "The model is being prepared; cancel or wait for completion before changing paths.",
+  "save.unknownKey": "Unknown setting: {key}."
+}

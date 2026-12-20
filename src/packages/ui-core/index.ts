@@ -134,6 +134,7 @@ export {
   VOICE_WORKLET_PATH,
   classifyCapture,
   classifyGetUserMediaError,
+  voiceWaveLevel,
 } from '../../core/voice.js'
 
 /** 动效偏好的默认值与归一（桌面外观、设置页、TUI 共用同一份口径）。 */
@@ -233,7 +234,14 @@ export type {
   UserFileAttachment,
   // 可视化卡（正文 viz 围栏与工具卡共用）：界面半要用它的类型收窄卡片数据。
   VizCardView,
+  LiveRealtimeEvent,
+  LocalAsrLanguage,
+  LocalAsrPhase,
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  LocalAsrStep,
   VoiceSurface,
+  VoiceStreamEvent,
   VoiceTranscribeInput,
   VoiceTranscribeView,
   WorktreeCreationView,

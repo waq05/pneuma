@@ -34,13 +34,13 @@ import {
   IconClose,
   IconCoins,
   IconCopy,
-  IconCopyColor,
   IconEdit,
   IconFolder,
   IconFolderColor,
+  IconFolderOpen,
   IconFolderOpenColor,
-  IconTerminalColor,
-  IconVSCodeColor,
+  IconCode,
+  IconTerminal,
   IconGear,
   IconFlatList,
   IconLayers,
@@ -61,6 +61,7 @@ import {
 } from '@dsc/ui'
 import {
   ACTIONS_SERVICE,
+  SIDEBAR_USER_ACTION_SLOT,
   confirmAction,
   createT,
   defineUiPlugin,
@@ -79,6 +80,7 @@ import {
   type ManagedWorktreeView,
   type SessionRunState,
   type SessionSummary,
+  type SlotComponentProps,
   useTodayUsage,
 } from '@dsc/ui'
 import { formatCostCny, formatTokens, humanErrorLine, readCwd, readSessions } from '@dsc/ui-primitives'
@@ -101,7 +103,16 @@ export default defineUiPlugin({
     // 顶栏的工作区打开组（旧界面同款：主钮开资源管理器，下拉里还有终端 / VS Code / 复制路径）。
     ui.slots.register('shell.header', { id: 'sessions.workspace-open', order: 10 }, WorkspaceOpenGroup)
     // order 1：这一栏的主体，别的贡献排在它下面。
-    ui.slots.register('shell.sidebar', { id: 'sessions.list', order: 1 }, SessionList)
+    // 底部用户条右侧的动作槽开成子槽：实时看屏 / Super Agent 这些常驻快捷入口由各自插件登记。
+    ui.slots.register(
+      'shell.sidebar',
+      {
+        id: 'sessions.list',
+        order: 1,
+        children: { [SIDEBAR_USER_ACTION_SLOT]: 'list' },
+      },
+      SessionList,
+    )
   },
 })
 
@@ -209,7 +220,9 @@ function usePageEntryAvailable(entryId: string): boolean {
   return frame.graph.entries.some((entry) => entry.id === entryId)
 }
 
-function SessionList() {
+function SessionList({
+  renderSlot,
+}: Partial<SlotComponentProps<Record<never, never>, typeof SIDEBAR_USER_ACTION_SLOT>> = {}): ReactNode {
   const channel = useHostChannel()
   const sessions = useHostSelector(readSessions)
   const states = useHostSelector(readStates)
@@ -1172,7 +1185,13 @@ function SessionList() {
                   onDragEnd={endDrag}
                 >
                   <span className="folder-icon">
-                    {expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />}
+                    {group.cwd === activeCwd ? (
+                      expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />
+                    ) : expanded ? (
+                      <IconFolderOpen size={15} />
+                    ) : (
+                      <IconFolder size={15} />
+                    )}
                   </span>
                   <span className="folder-chevron">
                     <IconTriangleRightFill size={14} className={expanded ? 'arrow-open' : undefined} />
@@ -1479,7 +1498,7 @@ function SessionList() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <MenuItem
-                      icon={<IconFolderOpenColor size={15} />}
+                      icon={<IconFolderOpen size={15} />}
                       text={t('menu.openExplorer')}
                       onClick={() => {
                         setMenu(null)
@@ -1642,7 +1661,7 @@ function SessionList() {
         </>
       )}
 
-      <SidebarFooter />
+      <SidebarUserBar renderSlot={renderSlot} />
     </>
   )
 }
@@ -1690,42 +1709,125 @@ function MenuItem({
   )
 }
 
-/** 用量行的悬浮说明：壳不渲染 data-tip（悬浮可达的那份走原生 title），两处用同一句防漂。 */
-const FOOTER_USAGE_TIP = t('footer.usageTip')
+/** 用量菜单项的悬浮说明：壳不渲染 data-tip（悬浮可达的那份走原生 title），两处用同一句防漂。 */
+const FOOTER_USAGE_TIP = t('user.usageTip')
+
+/** 用户头部的默认头像（Pneuma 没有登录账号，本地用户用这枚圆形剪影）。 */
+function UserAvatarGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <circle cx="12" cy="8.1" r="3.7" fill="currentColor" />
+      <path d="M4.2 20c.7-4.1 3.8-6.3 7.8-6.3s7.1 2.2 7.8 6.3Z" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** 侧栏底部用户条右侧的动作槽（实时看屏 / Super Agent 等由各自插件登记）。 */
+type UserActionsProps = Partial<SlotComponentProps<Record<never, never>, typeof SIDEBAR_USER_ACTION_SLOT>>
 
 /**
- * 侧栏底部（旧界面同位）：今天所有会话的累计用量 + 设置入口。
- *
- * 目录行 2026-10-15 下岗：它点一下选目录开新会话，这个意图由组头的 ➕「添加工作区」
- * 承担；工作区路径在状态栏一直有显示，页脚不再重复一条可点的目录行。
+ * 侧栏底部的用户条（ZCode 式）：
+ * - 左侧头像 + 名字，点击向上展开用户菜单（使用统计 / 设置）；
+ * - 右侧是插件登记的小图标按钮（`shell.sidebar.user-actions` 子槽）；
+ * - 今日用量读数收进「使用统计」菜单项右侧，仍走共享的 `useTodayUsage`（每 60 秒兜底刷新）。
  */
-function SidebarFooter(): ReactNode {
+function SidebarUserBar({ renderSlot }: UserActionsProps): ReactNode {
   const usage = useHostSelector(readUsageTokens)
-  // 今日总量与金额走共享 hook（状态栏也在读同一份）：取数口径与刷新时机只写一遍，
-  // 两处不会出现"页脚 12.3K / 状态栏 11.9K"这种自相矛盾。
+  // 今日总量与金额走共享 hook（状态栏也在读同一份）：取数口径与刷新时机只写一遍。
   const today = useTodayUsage(usage)
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (event: globalThis.MouseEvent): void => {
+      const root = rootRef.current
+      if (root !== null && event.target instanceof Node && root.contains(event.target)) return
+      setOpen(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const openUsage = (): void => {
+    setOpen(false)
+    window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'usage' } }))
+  }
+
+  const openSettings = (): void => {
+    setOpen(false)
+    window.dispatchEvent(new CustomEvent('shell.settings.open'))
+  }
+
   return (
-    <div className="sidebar-footer">
-      {/* 用量行常显（旧界面同位，2026-10-15 起改今日口径）：今天没用过就是 0 tok，
-          「不知道」与「真是 0」在这里是一回事——这是今天的账，包含其他窗口里跑的会话。 */}
-      <div className="row" data-tip={FOOTER_USAGE_TIP} title={FOOTER_USAGE_TIP}>
-        <IconCoins size={14} />
-        <span>{t('footer.usage')}</span>
-        <span className="num">
-          {formatTokens(today.tokens)} tok
-          {today.cost === null ? null : ` · ${formatCostCny(today.cost)}`}
-        </span>
+    <div className="sidebar-footer sidebar-user" ref={rootRef}>
+      {open ? (
+        <div className="sidebar-user-menu" role="menu" aria-label={t('user.menu')}>
+          <div className="sidebar-user-card">
+            <span className="sidebar-user-avatar" aria-hidden="true">
+              <UserAvatarGlyph />
+            </span>
+            <span className="sidebar-user-meta">
+              <span className="sidebar-user-name">{t('user.name')}</span>
+              <span className="sidebar-user-sub">{t('user.sub')}</span>
+            </span>
+          </div>
+          <div className="sidebar-user-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-user-menu-item"
+            data-tip={FOOTER_USAGE_TIP} title={FOOTER_USAGE_TIP}
+            onClick={openUsage}
+          >
+            <IconCoins size={15} />
+            <span>{t('user.usage')}</span>
+            <span className="sidebar-user-menu-hint">
+              {formatTokens(today.tokens)} tok
+              {today.cost === null ? null : ` · ${formatCostCny(today.cost)}`}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-user-menu-item"
+            data-tip={t('user.settingsTip')}
+            title={t('user.settingsTip')}
+            onClick={openSettings}
+          >
+            <IconGear size={15} />
+            <span>{t('user.settings')}</span>
+          </button>
+        </div>
+      ) : null}
+      <div className="sidebar-user-bar">
+        <button
+          type="button"
+          className={`sidebar-user-trigger${open ? ' on' : ''}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={t('user.triggerAria')}
+          title={t('user.menuTip')}
+          onClick={() => {
+            setOpen((current) => !current)
+          }}
+        >
+          <span className="sidebar-user-avatar" aria-hidden="true">
+            <UserAvatarGlyph />
+          </span>
+          <span className="sidebar-user-name">{t('user.name')}</span>
+        </button>
+        <div className="sidebar-user-actions">
+          {typeof renderSlot === 'function' ? renderSlot(SIDEBAR_USER_ACTION_SLOT) : null}
+        </div>
       </div>
-      {/* 设置行（旧界面左下角同位）：事件请设置面板开门。 */}
-      <button
-        type="button"
-        className="row row-btn"
-        data-tip={t('footer.settingsTip')}
-        onClick={() => window.dispatchEvent(new CustomEvent('shell.settings.open'))}
-      >
-        <IconGear size={14} />
-        <span>{t('footer.settings')}</span>
-      </button>
     </div>
   )
 }
@@ -2240,7 +2342,7 @@ function WorkspaceOpenGroup(): ReactNode {
           open('explorer')
         }}
       >
-        <IconFolderOpenColor size={16} />
+        <IconFolderOpen size={16} />
       </button>
       <button
         type="button"
@@ -2263,7 +2365,7 @@ function WorkspaceOpenGroup(): ReactNode {
               open('terminal')
             }}
           >
-            <IconTerminalColor size={15} /> {t('ws.terminal')}
+            <IconTerminal size={15} /> {t('ws.terminal')}
           </button>
           <button
             type="button"
@@ -2272,7 +2374,7 @@ function WorkspaceOpenGroup(): ReactNode {
               open('explorer')
             }}
           >
-            <IconFolderOpenColor size={15} /> {t('ws.explorer')}
+            <IconFolderOpen size={15} /> {t('ws.explorer')}
           </button>
           <button
             type="button"
@@ -2281,11 +2383,11 @@ function WorkspaceOpenGroup(): ReactNode {
               open('vscode')
             }}
           >
-            <IconVSCodeColor size={15} /> {t('ws.vscode')}
+            <IconCode size={15} /> {t('ws.vscode')}
           </button>
           <div className="menu-sep" />
           <button type="button" className="menu-item" onClick={copyPath}>
-            <IconCopyColor size={15} /> {t('ws.copyPath')}
+            <IconCopy size={15} /> {t('ws.copyPath')}
           </button>
         </div>
       ) : null}

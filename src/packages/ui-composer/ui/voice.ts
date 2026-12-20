@@ -116,6 +116,7 @@ export async function startVoiceCapture(
   onLevel: (peak: number) => void,
   onEnded: () => void,
   deviceLabel = '',
+  onChunk?: (bytes: Uint8Array) => void,
 ): Promise<VoiceCapture> {
   const target = deviceLabel === '' ? undefined : await findInputByLabel(deviceLabel)
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -178,6 +179,9 @@ export async function startVoiceCapture(
         }
       }
       onLevel(event.data.peak ?? 0)
+      // 实时流式通道要边录边送：每个 100ms 的块（含 flush 的尾块）原样交给调用方。
+      // 批量模式不传 onChunk，仍只在 stop() 时一次性拿走全部 PCM。
+      if (onChunk !== undefined) onChunk(bytes)
     } else if (event.data.type === 'flushed') {
       resolveFlushed?.()
     }
@@ -214,6 +218,21 @@ export async function startVoiceCapture(
     abort: release,
     fellBack,
   }
+}
+
+/**
+ * 把一段字节编码成 base64（实时送块用：界面通道是 JSON，带不了二进制）。
+ *
+ * 分片拼字符串：`String.fromCharCode(...bytes)` 对 3200 字节的块没问题，但别依赖
+ * 调用方的参数上限——按 32KB 一段切，多大都稳。
+ */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const step = 0x8000
+  for (let index = 0; index < bytes.length; index += step) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + step))
+  }
+  return btoa(binary)
 }
 
 /**

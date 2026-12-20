@@ -484,15 +484,15 @@ describe('设置分区', () => {
     const mounted = mount()
     const { section } = mounted
 
-    expect(section.save('maxEdge', 'abc')).toContain('要填数字')
+    expect(section.save('maxEdge', 'abc')).toContain('必须为数字')
     expect(section.save('maxEdge', 9999)).toBeUndefined()
     expect(section.values()['maxEdge']).toBe(3840)
 
-    expect(section.save('quality', Number.NaN)).toContain('要填数字')
-    expect(section.save('actionsPerScreenshot', 'x')).toContain('要填数字')
-    expect(section.save('actionDelayMs', 'x')).toContain('要填数字')
+    expect(section.save('quality', Number.NaN)).toContain('必须为数字')
+    expect(section.save('actionsPerScreenshot', 'x')).toContain('必须为数字')
+    expect(section.save('actionDelayMs', 'x')).toContain('必须为数字')
 
-    expect(section.save('disabledActions', 'nope, click')).toContain('不认识的动作')
+    expect(section.save('disabledActions', 'nope, click')).toContain('不支持的操作')
     expect(section.save('disabledActions', 'window_list, click')).toBeUndefined()
     expect(section.values()['disabledActions']).toBe('list_windows,click')
 
@@ -501,7 +501,7 @@ describe('设置分区', () => {
     expect(section.save('allowedApps', '  notepad  ')).toBeUndefined()
     expect(section.values()['allowedApps']).toBe('notepad')
 
-    expect(section.save('nope', 1)).toContain('这个分区没有这项')
+    expect(section.save('nope', 1)).toContain('未知的设置项')
   })
 
   test('save lookWithoutApproval=true：重新注册工具，computer_look 出现', () => {

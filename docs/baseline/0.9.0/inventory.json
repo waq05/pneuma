@@ -182,12 +182,30 @@
       "bundle": null
     },
     {
+      "file": "live-computer",
+      "name": "实时看屏操作",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "live-computer",
+      "bundle": null
+    },
+    {
       "file": "llm",
       "name": "模型路由",
       "enabled": true,
       "toggleable": false,
       "source": "builtin",
       "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "local-asr",
+      "name": "本地语音识别",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "local-asr",
       "bundle": null
     },
     {
@@ -596,6 +614,15 @@
       "bundle": null
     },
     {
+      "file": "ui-live",
+      "name": "实时看屏（界面）",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "ui-palette",
       "name": "命令面板（界面）",
       "enabled": true,
@@ -865,6 +892,12 @@
       "builtin": false
     },
     {
+      "id": "local-asr",
+      "title": "本地语音识别",
+      "order": 16,
+      "builtin": true
+    },
+    {
       "id": "log",
       "title": "运行日志",
       "order": 880,
@@ -1013,6 +1046,11 @@
     },
     {
       "id": "layout",
+      "platform": "web",
+      "api": "^0.9.4"
+    },
+    {
+      "id": "live",
       "platform": "web",
       "api": "^0.9.4"
     },

@@ -714,12 +714,17 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
 判一次：任何一层带焦点 → 整批一个 `hidden` 都不挂，只放行那一层（其余层跟着整轮的展开
 状态走）；一层都不带 → 整批统一提交。细节见 `fold-motion.ts` 模块头「末帧要再查一次焦点」。
 
-另外两条与 dsh 对齐的默认态：
+另外几条与 ZCode / dsh 对齐的默认态（2026-12-20 更新）：
 
-- **直播思考固定收起起步**，设置里的「思考块默认展开」只在定稿后参与（`think-row.tsx`）。
-- **思考展开区不做高度过渡**：`grid-template-rows: 0fr → 1fr` 的终点按过渡开始那一刻的内容
-  高度算，直播中内容每口 delta 都在长，多出来的部分会被裁掉（灰底多一块、正文缺半行）。
-  dsh 是条件渲染、瞬时出现（`DisclosureRow.tsx:121-122`）。
+- **思考行（直播 / 定稿 / 历史重开）固定收起起步**（对齐 ZCode 的 `defaultOpen=false`）；桌面端不再
+  消费 `uiPrefs.reasoningDefaultOpen`（设置页的「已完成的思考行」下拉已删，字段保留给 TUI 与旧配置
+  兼容）。用户手点过的展开态仍由进程内折叠存档读回（`think-row.tsx`）。
+- **思考与工具共用的展开/收起动画**由 `rows/fold-body.tsx` 用 Web Animations API 驱动（300ms 高度 +
+  淡入淡出，收起延迟 300ms 卸载，可打断，焦点归还行头，reduced-motion / jsdom 同步切换）；不再用
+  `grid-template-rows: 0fr → 1fr`（终点按过渡起点内容高度算，直播吐字会被裁掉）。
+- **思考展开样式对齐 ZCode**：无灰底 / 描边 / 吸顶行头，正文区左 1px 竖线 + 240px 内滚；箭头用右向
+  chevron，静息隐藏、hover/focus 显现、展开转 90°。工具卡移除 `.tc-bar` 吸附栏；bash 卡改圆角卡片、
+  命令 3 行预览 + 展开命令、输出 5 行内滚。
 
 ### 15.3.4 会话区的三种节点各有一条链（2026-11-10）
 
@@ -729,7 +734,7 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
 | --- | --- | --- |
 | `transcript.node` | 一整行（选择器按 `entry.kind` 认领） | 换掉某类条目的整个外观 |
 | `transcript.toolview` | 一次工具调用（按工具名认领） | 工具卡；内置那张也在链上，只是兜底位 |
-| `transcript.reasoning.body` | 思考行的**正文区** | 只换思考正文的排版，行头 / 摘要 / 吸附栏 / 折叠交互仍归内置 `ThinkRow` |
+| `transcript.reasoning.body` | 思考行的**正文区** | 只换思考正文的排版，行头 / 摘要 / 折叠交互仍归内置 `ThinkRow` |
 
 两条约束，写错的表现都很像「插件没装好」：
 
@@ -755,7 +760,7 @@ node scripts/ui-think-markdown-test.mjs     # 思考正文走 MarkdownView、代
 node scripts/ui-row-memo-test.mjs           # 行体比较器只比 entry/live/renderSlot，不许比 Row 本身
 node desktop/shots/_verify-think-identity.mjs  # 真机：点开的直播思考跨过「工具调用 / 下一段思考」仍展开
 node desktop/shots/_verify-think-markdown.mjs  # 真机：思考里的代码块 / 列表 / 加粗排出来，且兜底没套壳
-node desktop/shots/_verify-think-sticky.mjs    # 真机：组体滚 160px 后行头仍吸在顶部，且点它还能收起
+node scripts/ui-think-head-cover-test.mjs    # 思考块展开样式不变量：无灰底/吸顶、左竖线+240px 内滚、箭头显隐
 node scripts/ui-tool-bash-test.mjs          # 命令类工具卡：退出码解析、命令解析、只在对话页生效
 node desktop/shots/_verify-bash-card.mjs    # 真机：bash 卡是终端块（$ 命令 / 输出 / 退出码徽章）
 node scripts/ui-edit-generation-test.mjs    # 重答清这一轮的存档：精确键不误伤 turn:10、前缀不误伤 r10

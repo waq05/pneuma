@@ -1,0 +1,5 @@
+# 实时看屏操作（默认关闭）
+- insert:
+    - id: live-computer
+      name: '@pneuma/live-computer'
+      disabled: true

@@ -86,7 +86,7 @@ console.log('[1] 推断的纯逻辑（model-infer.ts）')
   // 第四档：什么都不认得 → 缺省，并明说
   const unknown = inferModelCaps('mystery-model-zz', new Map())
   check('查不到就落回缺省 128k / 只吃文本，来源记 default', unknown.source === 'default' && unknown.contextWindow === 128_000 && unknown.modalities.join('+') === 'text')
-  check('缺省档提示明说「没查到，按缺省」，不装成查出来的', unknown.note.includes('没查到') && unknown.note.includes('128k'))
+  check('缺省档提示明说「未识别家族，按默认填入」，不装成查出来的', unknown.note.includes('未识别') && unknown.note.includes('128k') && unknown.note.includes('核对'))
 
   // 已知索引的两条边界
   const preferFilled = buildKnownIndex([{ name: 'a', displayName: 'A', models: [configured('m', { contextWindow: 0 }), configured('m', { contextWindow: 200_000 })] }])

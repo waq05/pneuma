@@ -66,6 +66,7 @@ import {
   IconSpark,
   IconTerminal,
   createT,
+  setShellPage,
 } from '@dsc/ui'
 import {
   ACTIONS_SERVICE,
@@ -86,6 +87,7 @@ import { PresetsGroup } from './presets'
 import { ModelsGroup } from './models'
 import { UsageGroup } from './usage'
 import { ArchiveGroup } from './archive'
+import { LocalAsrPanel } from './local-asr'
 import { PairModal, type PairRegenerateResult } from './pair-modal'
 import { VoiceDeviceRow } from './voice-device'
 import { AppearancePage, InteractionPage } from './appearance'
@@ -145,6 +147,8 @@ const SECTION_GROUP: Readonly<Record<string, NavGroupId>> = {
   models: 'agent',
   presets: 'agent',
   voice: 'agent',
+  'local-asr': 'agent',
+  'live-computer': 'agent',
   'media-gen': 'agent',
   ocr: 'agent',
   usage: 'data',
@@ -161,7 +165,9 @@ const NAV_RANK: Readonly<Record<string, number>> = {
   models: 10,
   presets: 11,
   voice: 12,
-  interaction: 13,
+  'local-asr': 13,
+  'live-computer': 14,
+  interaction: 15,
   usage: 20,
   archive: 21,
   about: 30,
@@ -239,11 +245,6 @@ const VIRTUAL_PAGES: readonly (NavItem & {
         rowId: 'interaction:foldedReplies',
         labelKey: 'settings.ui.foldedReplies.label',
         helpKey: 'settings.ui.foldedReplies.help',
-      },
-      {
-        rowId: 'interaction:reasoning',
-        labelKey: 'settings.ui.reasoning.label',
-        helpKey: 'settings.ui.reasoning.help',
       },
       { rowId: 'interaction:tools', labelKey: 'settings.ui.tools.label', helpKey: 'settings.ui.tools.help' },
       {
@@ -331,7 +332,7 @@ function sectionIcon(id: string): ReactNode {
   if (id === 'tui') return <IconTerminal size={size} />
   if (id === 'models') return <IconPackage size={size} />
   if (id === 'presets') return <IconLayers size={size} />
-  if (id === 'voice') return <IconMic size={size} />
+  if (id === 'voice' || id === 'local-asr') return <IconMic size={size} />
   if (id === 'interaction') return <IconActivity size={size} />
   if (id === 'archive') return <IconArchive size={size} />
   if (id === 'usage') return <IconChart size={size} />
@@ -391,12 +392,35 @@ function matchesPattern(pattern: string, value: string): boolean {
   }
 }
 
+/**
+ * 待跳转的分区（`shell.settings.open` 事件带来的 `detail.section`）。
+ *
+ * 为什么放模块级：面板住在顶栏 `shell.header` 槽里，整页模式（Super Agent / 实时看屏 /
+ * 插件中心…）下顶栏不渲染、面板组件整个卸载；用户从底部用户菜单点「使用统计」时只能
+ * 先由永远在线的插件监听把页面切回对话、把 open 置真，等面板挂载后再消费这一格。
+ */
+let pendingSection: string | null = null
+
 export default defineUiPlugin({
   name: t('settings.app.title'),
   apply(ui) {
-    // 只有面板：齿轮钮在旧界面顶栏并不存在（设置入口在侧栏底部），壳里对齐旧界面——
-    // 展开侧栏时走底部「设置」行，收起后 Ctrl+B 展开即可。
-    ui.slots.register('shell.header', { id: 'settings.panel', order: 31 }, SettingsPanel)
+    // 入口在侧栏底部用户条展开的菜单（使用统计 / 设置），不在顶栏。
+    // 监听挂在这里而不是组件里：整页模式下组件没挂载，事件不能丢。
+    const onOpenRequest = (event: Event): void => {
+      const section = (event as CustomEvent<{ section?: string }>).detail?.section
+      if (typeof section === 'string' && section !== '' && !HIDDEN_SECTIONS.has(section)) {
+        pendingSection = section
+      }
+      setSettingsOpen(true)
+      // 整页模式顶栏不渲染（面板住在 shell.header 槽里）：先回对话页让面板挂载。
+      setShellPage(null)
+    }
+    window.addEventListener('shell.settings.open', onOpenRequest)
+    const offPanel = ui.slots.register('shell.header', { id: 'settings.panel', order: 31 }, SettingsPanel)
+    return () => {
+      window.removeEventListener('shell.settings.open', onOpenRequest)
+      if (typeof offPanel === 'function') offPanel()
+    }
   },
 })
 
@@ -416,13 +440,14 @@ function SettingsPanel(): ReactNode {
     setSettingsOpen(false)
   })
 
-  // 侧栏的「技能 / 插件 / 设置」入口经事件请它开门：打开面板并跳到指定分区（缺省留在原地）。
+  // 面板已挂载时经事件开门（并在打开瞬间跳到指定分区，缺省留在原地）。
   useEffect(() => {
     const onOpen = (event: Event): void => {
       setSettingsOpen(true)
       setSearchOpen(false)
       const section = (event as CustomEvent<{ section?: string }>).detail?.section
       if (typeof section === 'string' && section !== '' && !HIDDEN_SECTIONS.has(section)) {
+        pendingSection = null
         setActive(section)
         setSearchTarget(null)
       }
@@ -430,6 +455,18 @@ function SettingsPanel(): ReactNode {
     window.addEventListener('shell.settings.open', onOpen)
     return () => window.removeEventListener('shell.settings.open', onOpen)
   }, [])
+
+  // 面板刚从整页模式切回来挂载时消费插件监听留下的待跳转分区。
+  useEffect(() => {
+    if (!open || pendingSection === null) return
+    const section = pendingSection
+    pendingSection = null
+    if (!HIDDEN_SECTIONS.has(section)) {
+      setActive(section)
+      setSearchOpen(false)
+      setSearchTarget(null)
+    }
+  }, [open])
 
   // 面板关闭时把弹层里的临时状态一起收掉，下次打开不会停在搜索框或旧高亮上。
   useEffect(() => {
@@ -743,17 +780,7 @@ function SettingsPanel(): ReactNode {
             ) : section === undefined ? (
               <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError === '' ? t('settings.ui.unknownSection') : loadError })}</div>
             ) : section.custom ? (
-              section.id === 'presets' ? (
-                <PresetsGroup />
-              ) : section.id === 'models' ? (
-                <ModelsGroup />
-              ) : section.id === 'usage' ? (
-                <UsageGroup />
-              ) : section.id === 'archive' ? (
-                <ArchiveGroup />
-              ) : (
-                <NotYetPanel section={section} />
-              )
+              <CustomSection section={section} />
             ) : (
               // 权限那几项（permissionPreset / policy / reviewer）在宿主侧就是普通 select 字段
               // （见 `src/packages/settings/index.ts` 的 general 分区），走这套通用渲染即可，
@@ -1453,15 +1480,42 @@ function GenericFields({
     // text / number：失焦或回车才提交，避免边打字边写盘。
     const stored = values[field.key]
     const shown = draft[field.key] ?? (stored === undefined ? '' : String(stored))
+    const pickMode = field.type === 'text' ? field.pick : undefined
+    const pickPath = (mode: 'file' | 'directory'): void => {
+      const native = getHostNative()
+      if (!native.available) {
+        setNote({ tone: 'error', text: t('settings.ui.pickPathNoBridge') })
+        return
+      }
+      const picking =
+        mode === 'directory' ? native.invoke<string>('pickDirectory') : native.invoke<string>('pickFile')
+      void picking
+        .then((picked) => {
+          if (typeof picked !== 'string' || picked === '') return
+          setDraft((current) => {
+            const next = { ...current }
+            delete next[field.key]
+            return next
+          })
+          commit(field.key, picked)
+        })
+        .catch((error: unknown) => {
+          setNote({ tone: 'error', text: t('settings.ui.pickPathFailed', { message: text(error) }) })
+        })
+    }
     return (
       <SearchRow id={rowId} className="setting-row" key={field.key}>
         <div className="setting-text">
           <div className="setting-label">{field.label}</div>
           {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
         </div>
-        <div className="setting-control">
+        <div
+          className="setting-control"
+          style={pickMode === undefined ? undefined : { alignItems: 'center', flexDirection: 'row', gap: 6 }}
+        >
           <input
             className={`setting-input${field.type === 'text' && field.mono === true ? ' mono' : ''}`}
+            style={pickMode === undefined ? undefined : { flex: '1 1 auto', minWidth: 0 }}
             type={field.type === 'number' ? 'number' : 'text'}
             aria-label={field.label}
             value={shown}
@@ -1482,6 +1536,17 @@ function GenericFields({
               if (event.key === 'Enter') event.currentTarget.blur()
             }}
           />
+          {pickMode === undefined ? null : (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                pickPath(pickMode)
+              }}
+            >
+              {pickMode === 'directory' ? t('settings.ui.chooseDirectory') : t('settings.ui.chooseFile')}
+            </button>
+          )}
         </div>
       </SearchRow>
     )
@@ -1537,19 +1602,46 @@ function GenericFields({
 }
 
 /**
+ * 结构化（`custom`）分区的手画面：单独成页与并进父页时共用同一套映射。
+ * 壳只按分区 id 选已实现的组；未知的 custom 分区画诚实说明。
+ */
+function CustomSection({ section }: { section: SettingsSectionView }): ReactNode {
+  return section.id === 'presets' ? (
+    <PresetsGroup />
+  ) : section.id === 'models' ? (
+    <ModelsGroup />
+  ) : section.id === 'usage' ? (
+    <UsageGroup />
+  ) : section.id === 'archive' ? (
+    <ArchiveGroup />
+  ) : section.id === 'local-asr' ? (
+    <LocalAsrPanel />
+  ) : (
+    <NotYetPanel section={section} />
+  )
+}
+
+/**
  * 并进父页的一个分区（分区的 `parent` 指名）：小标题 + 一句说明 + 它自己的全部控件。
  *
  * 为什么要它：「终端环境」这类只有三两个控件的分区没必要单占一格左导航，但内容不能缩水。
  * 这一块与它单独成页时逐项等价——读、写、按钮动作都按**子分区自己的 id** 走
  * （getSectionValues / setSettingValue / runSettingAction），父页不必知道是哪个插件贡献的，
  * 壳里也没有「终端环境」「tools-default」这类硬编分支。
+ *
+ * 声明式子分区走 `GenericFields`；结构化子分区（如并进语音输入的本地语音识别）走
+ * `CustomSection`，与单独成页时同一块手画面板。
  */
 function EmbeddedSection({ section, onChanged }: { section: SettingsSectionView; onChanged(): void }): ReactNode {
   return (
     <div className="settings-embedded" data-section={section.id}>
       <div className="settings-group-title">{section.title}</div>
       {section.subtitle === undefined ? null : <p className="settings-section-subtitle">{section.subtitle}</p>}
-      <GenericFields section={section} onChanged={onChanged} />
+      {section.custom ? (
+        <CustomSection section={section} />
+      ) : (
+        <GenericFields section={section} onChanged={onChanged} />
+      )}
     </div>
   )
 }

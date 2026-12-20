@@ -13,7 +13,7 @@
  *
  * @module dsc-ui-shell/app
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ServiceRegistry, UiBootGraph, UiPluginLoadReport } from '@dsc/ui-core'
 // 原生桥的两枚常量与下面那批运行时都从平台种子 `@dsc/ui-runtime` 取：`@dsc/ui-core` 是
 // **故意不下发给插件**的（构建期保成 external，bundle 里当值用会在运行期撞「白名单外的模块」）。
@@ -37,6 +37,7 @@ import {
   IconBolt,
   IconChevronLeft,
   IconChevronRight,
+  IconCoins,
   IconFolder,
   IconGear,
   IconPlus,
@@ -259,6 +260,38 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     if (!shotDock || sessionId === null) return
     openDockTab('guide')
   }, [shotDock, sessionId])
+
+  /**
+   * 浮动输入区的高度：量 `.composer-zone` 写进 `--dsc-composer-h`。
+   *
+   * 为什么由壳来量：非空会话（含轨迹页）的 `.composer-zone` 已 absolute 浮在正文上层，
+   * 正文底部避让、「回到底部」与右缘刻度条只认这一个变量。输入区会随分支行、审批卡、
+   * 队列条与多行输入长高，React 状态里没有它们的尺寸——用 ResizeObserver 盯住那块盒子，
+   * 变化就重写，渲染仍由 CSS 读变量完成（不触发 React 重渲染）。
+   * 空会话不应用绝对定位，写了也无害（不命中浮层规则）。
+   */
+  const threadAreaRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const area = threadAreaRef.current
+    if (area === null) return undefined
+    const zone = area.querySelector<HTMLElement>('.composer-zone')
+    if (zone === null) {
+      area.style.removeProperty('--dsc-composer-h')
+      return undefined
+    }
+    const write = (): void => {
+      const height = Math.ceil(zone.getBoundingClientRect().height)
+      area.style.setProperty('--dsc-composer-h', `${String(height)}px`)
+    }
+    write()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(write)
+    observer?.observe(zone)
+    window.addEventListener('resize', write)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', write)
+    }
+  }, [page, threadView])
 
   // ── 面板几何（对齐桌面端 panels.ts 的三件事：侧栏宽、正文列宽、dock 宽）────────
   // 宽度只写 CSS 变量/行内样式，存档走 localStorage（与桌面渲染层共用同一批键）。
@@ -639,6 +672,7 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
                   // 那一行时才回落到这一格的右上角。**不是 `.chat-wrap`**：空会话态里它
                   // 只有内容高、还被上下 auto 边距推着居中，认它会飘到版心（见 styles.css）。
                   data-thread-area=""
+                  ref={threadAreaRef}
                   className={
                     // 空会话的垂直居中态只给对话页（旧界面 `tab !== 'trace' && empty` 同款）：
                     // 轨迹页有自己的空态文案，不该跟着输入框居中。
@@ -950,6 +984,27 @@ function HostErrorStrip(): ReactNode {
 function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
   const page = useShellPage()
   const cwd = useHostSelector(readRailCwd)
+  const [userMenu, setUserMenu] = useState(false)
+  const footRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!userMenu) return undefined
+    const onDown = (event: globalThis.MouseEvent): void => {
+      const root = footRef.current
+      if (root !== null && event.target instanceof Node && root.contains(event.target)) return
+      setUserMenu(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setUserMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [userMenu])
+
   return (
     <>
       {/* 窄栏里 logo 就代表「点开侧栏」，不再另摆一颗开关（旧界面同款）。 */}
@@ -1000,7 +1055,7 @@ function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
           <IconPuzzle size={18} />
         </button>
       </nav>
-      <div className="rail-foot">
+      <div className="rail-foot" ref={footRef}>
         <button
           type="button"
           className="rail-btn"
@@ -1010,20 +1065,72 @@ function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
         >
           <IconFolder size={18} />
         </button>
-        {/* 设置收进左下角（对照 dsh 的底部锚位），窄栏里排在目录按钮下面。 */}
+        {/* 用户入口（ZCode 式）：头像按钮点开与展开态相同的菜单（使用统计 / 设置）。 */}
+        {userMenu ? (
+          <div className="sidebar-user-menu" role="menu" aria-label={t('layout.user.menu')}>
+            <div className="sidebar-user-card">
+              <span className="sidebar-user-avatar" aria-hidden="true">
+                <RailUserAvatar />
+              </span>
+              <span className="sidebar-user-meta">
+                <span className="sidebar-user-name">{t('layout.user.name')}</span>
+                <span className="sidebar-user-sub">{t('layout.user.sub')}</span>
+              </span>
+            </div>
+            <div className="sidebar-user-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-user-menu-item"
+              onClick={() => {
+                setUserMenu(false)
+                window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'usage' } }))
+              }}
+            >
+              <IconCoins size={15} />
+              <span>{t('layout.user.usage')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-user-menu-item"
+              onClick={() => {
+                setUserMenu(false)
+                window.dispatchEvent(new CustomEvent('shell.settings.open'))
+              }}
+            >
+              <IconGear size={15} />
+              <span>{t('layout.user.settings')}</span>
+            </button>
+          </div>
+        ) : null}
         <button
           type="button"
-          className="rail-btn"
-          data-tip={t('layout.nav.settingsTip')}
-          aria-label={t('layout.nav.settings')}
+          className={`rail-btn rail-user-btn${userMenu ? ' on' : ''}`}
+          data-tip={t('layout.user.menuTip')}
+          aria-label={t('layout.user.triggerAria')}
+          aria-haspopup="menu"
+          aria-expanded={userMenu}
           onClick={() => {
-            window.dispatchEvent(new CustomEvent('shell.settings.open'))
+            setUserMenu((current) => !current)
           }}
         >
-          <IconGear size={18} />
+          <span className="sidebar-user-avatar" aria-hidden="true">
+            <RailUserAvatar />
+          </span>
         </button>
       </div>
     </>
+  )
+}
+
+/** 窄栏用户头像：与展开态用户条同一枚剪影（默认本地用户）。 */
+function RailUserAvatar(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <circle cx="12" cy="8.1" r="3.7" fill="currentColor" />
+      <path d="M4.2 20c.7-4.1 3.8-6.3 7.8-6.3s7.1 2.2 7.8 6.3Z" fill="currentColor" />
+    </svg>
   )
 }
 

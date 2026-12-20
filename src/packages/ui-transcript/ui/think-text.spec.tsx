@@ -40,7 +40,7 @@ describe('ThinkText：正文走 markdown 渲染器', () => {
     expect(container.textContent).not.toContain('# 标题行')
   })
 
-  test('直播态把 data-live 挂上（.think-block.live .think-text 依赖这个根节点）', () => {
+  test('直播态把 data-live 挂上（排版根节点仍是 .think-text）', () => {
     const { container, rerender } = render(<ThinkText text="正文" live={true} />)
     expect(container.querySelector('.think-text')?.getAttribute('data-live')).toBe('1')
     rerender(<ThinkText text="正文" live={false} />)

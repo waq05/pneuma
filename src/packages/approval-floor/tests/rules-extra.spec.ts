@@ -474,10 +474,10 @@ test('装配：设置分区字段齐全，保存时校验并落盘，坏值不�
   // 坏值：只返回给用户看的原因，不落盘。
   expect(section.save('allowPrefixes', 'a * b')).toContain('前缀「a * b」用不了')
   expect(section.save('allowPrefixes', '   ')).toContain('白名单不能是空的')
-  expect(section.save('maxCommandLength', 10)).toContain('要在 100~100000 之间')
+  expect(section.save('maxCommandLength', 10)).toContain('必须在 100~100000 之间')
   expect(section.save('maxCommandLength', 'abc')).toContain('要填一个整数')
-  expect(section.save('circuitBreakerThreshold', 0)).toContain('要在 1~100 之间')
-  expect(section.save('definitely-not-a-key', 1)).toContain('这个分区没有这项：definitely-not-a-key')
+  expect(section.save('circuitBreakerThreshold', 0)).toContain('必须在 1~100 之间')
+  expect(section.save('definitely-not-a-key', 1)).toContain('未知的设置项：definitely-not-a-key')
 
   // 好值：写进临时 DSC_HOME 的 plugins.json，读回的值跟着变。
   expect(section.save('allowPrefixes', 'git diff *\npnpm run build')).toBeUndefined()

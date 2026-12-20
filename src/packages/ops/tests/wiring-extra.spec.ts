@@ -453,7 +453,7 @@ describe('插件接线：没 worker 时的提示与设置分区，换路径成�
     expect(fields.some((field) => field.type === 'text' && field.key === 'workerPath')).toBe(true)
     expect(values()).toEqual({ workerPath: '', timeoutMs: worker.OPS_TIMEOUT_MS })
 
-    expect(String(save('bogus', 'x'))).toContain('这个分区没有这项')
+    expect(String(save('bogus', 'x'))).toContain('未知的设置项')
     expect(String(save('timeoutMs', 'not-a-number'))).toContain('时限要是一个数字')
     expect(save('timeoutMs', '1000')).toBeUndefined()
     expect(values()['timeoutMs']).toBe(ops.OPS_TIMEOUT_RANGE.min)
@@ -469,7 +469,7 @@ describe('插件接线：没 worker 时的提示与设置分区，换路径成�
 
     // 换成一个不存在的路径：不撤旧批次，只把原因交回去。
     const failed = save('workerPath', join(home, 'typo.exe'))
-    expect(String(failed)).toContain('路径已保存，但没找到 worker')
+    expect(String(failed)).toContain('未找到 worker')
     expect(fake.registered.size).toBe(13)
 
     // 留空 = 自动找：在插件目录放一份之后，swap 成功。

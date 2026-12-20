@@ -803,8 +803,8 @@ describe('设置分区', () => {
     expect(await save('defaultEngine', 'nope')).toMatch(/默认引擎/)
     expect(await save('fallbackOrder', 'vision,nope')).toMatch(/nope/)
     expect(await save('lang', 'klingon')).toMatch(/auto/)
-    expect(await save('key:ghost:id', 'x')).toMatch(/没有叫「ghost」/)
-    expect(await save('unknownKey', 'x')).toMatch(/没有这项/)
+    expect(await save('key:ghost:id', 'x')).toMatch(/未找到云服务「ghost」/)
+    expect(await save('unknownKey', 'x')).toMatch(/未知的设置项/)
   })
 
   test('保存云服务表：空行允许、名称重复/非法字符/坏 BaseURL/未知协议都拒', async () => {
@@ -843,7 +843,7 @@ describe('设置分区', () => {
     expect(text).toContain('引擎可用性')
     expect(text).toContain('模型不收图')
     expect(text).toContain('本地：可用')
-    expect(String(await section.action?.('nope'))).toMatch(/没有按钮/)
+    expect(String(await section.action?.('nope'))).toMatch(/未知的操作/)
   })
 })
 

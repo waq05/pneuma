@@ -220,20 +220,27 @@ describe('乐观高亮（ui-sessions-unsaved-row [5]）', () => {
   })
 })
 
-describe('侧栏页脚（ui-sidebar-footer [2]）', () => {
-  test('今日总用量取 days 末位，文案只画一处，悬浮说明走原生 title', async () => {
+describe('侧栏底部用户条（ZCode 式：菜单里放使用统计与设置）', () => {
+  test('点用户条展开菜单：今日用量取 days 末位，菜单项带原生 title', async () => {
     const harness = harnessOf()
     const { container } = mount(harness)
     await flush()
-    const footer = container.querySelector('.sidebar-footer') as HTMLElement
-    expect(footer.querySelector('.num')?.textContent).toContain('150 tok')
-    // 只画一处「今日总用量」，旧口径两条都不出现。
-    expect(footer.textContent?.split(zh['footer.usage']).length).toBe(2)
-    expect(footer.textContent).not.toContain('会话用量')
-    expect(footer.textContent).not.toContain('在别的目录开新会话')
-    const usageRow = footer.querySelector('.row') as HTMLElement
-    expect(usageRow.getAttribute('title')).toBe(zh['footer.usageTip'])
-    expect(usageRow.className).not.toContain('row-btn')
+    const trigger = container.querySelector('.sidebar-user-trigger') as HTMLElement
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('.sidebar-user-menu')).toBeNull()
+    fireEvent.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    const menu = container.querySelector('.sidebar-user-menu') as HTMLElement
+    expect(menu).not.toBeNull()
+    expect(menu.querySelector('.sidebar-user-menu-hint')?.textContent).toContain('150 tok')
+    // 只画一处「使用统计」，旧口径两条都不出现。
+    expect(menu.textContent?.split(zh['user.usage']).length).toBe(2)
+    expect(menu.textContent).not.toContain('会话用量')
+    expect(menu.textContent).not.toContain('在别的目录开新会话')
+    const usageItem = [...menu.querySelectorAll('.sidebar-user-menu-item')][0] as HTMLElement
+    expect(usageItem.getAttribute('title')).toBe(zh['user.usageTip'])
+    fireEvent.click(trigger)
+    expect(container.querySelector('.sidebar-user-menu')).toBeNull()
   })
 
   test('60 秒兜底轮询：到点重取一次 usageStats', async () => {
@@ -251,13 +258,14 @@ describe('侧栏页脚（ui-sidebar-footer [2]）', () => {
     expect(after).toBeGreaterThan(before)
   })
 
-  test('设置行只开设置面板，不派发 shell.session.new（选目录开会话归组头）', async () => {
+  test('菜单里的使用统计直达用量分区，设置只开设置面板；不派发 shell.session.new', async () => {
     const harness = harnessOf()
     const { container } = mount(harness)
     await flush()
-    const seen: string[] = []
-    const onSettings = (): void => {
-      seen.push('settings')
+    const seen: Array<string> = []
+    const onSettings = (event: Event): void => {
+      const section = (event as CustomEvent<{ section?: string }>).detail?.section
+      seen.push(section === undefined ? 'settings' : `settings:${section}`)
     }
     const onSession = (): void => {
       seen.push('session')
@@ -265,11 +273,17 @@ describe('侧栏页脚（ui-sidebar-footer [2]）', () => {
     window.addEventListener('shell.settings.open', onSettings)
     window.addEventListener('shell.session.new', onSession)
     try {
-      fireEvent.click(container.querySelector('.sidebar-footer .row-btn') as HTMLElement)
+      fireEvent.click(container.querySelector('.sidebar-user-trigger') as HTMLElement)
+      const items = [...container.querySelectorAll('.sidebar-user-menu-item')] as HTMLElement[]
+      fireEvent.click(items[0] as HTMLElement)
+      expect(container.querySelector('.sidebar-user-menu')).toBeNull()
+      fireEvent.click(container.querySelector('.sidebar-user-trigger') as HTMLElement)
+      const again = [...container.querySelectorAll('.sidebar-user-menu-item')] as HTMLElement[]
+      fireEvent.click(again[1] as HTMLElement)
     } finally {
       window.removeEventListener('shell.settings.open', onSettings)
       window.removeEventListener('shell.session.new', onSession)
     }
-    expect(seen).toEqual(['settings'])
+    expect(seen).toEqual(['settings:usage', 'settings'])
   })
 })

@@ -523,7 +523,7 @@ describe('额外工作区根分区', () => {
     }
     expect(spec.values()).toEqual({ workspaceRoots: '' })
 
-    expect(spec.save('nope', 'x')).toContain('未知设置项')
+    expect(spec.save('nope', 'x')).toContain('未知的设置项')
     expect(spec.save('workspaceRoots', 42)).toContain('只接受文本')
     expect(spec.save('workspaceRoots', extra)).toContain('已保存')
     expect(spec.values().workspaceRoots).toContain(extra)

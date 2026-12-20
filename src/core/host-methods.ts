@@ -78,9 +78,36 @@ export const INVOKABLE_METHODS = [
   'createWorktreeSession',
   'listWorktrees',
   'removeWorktree',
-  // 语音：一次转写 + 一次取消。手机远控也放行——手机上录一段语音比打字方便。
+  // 语音：批量一次转写 / 一次取消 + 实时流式（开始 / 送块 / 结束）。
+  // 手机远控只放行批量两条（`REMOTE_SHELL_METHODS` 是子集）；实时这套界面要配 SSE 事件。
   'voiceTranscribe',
+  'voiceStart',
+  'voiceAudio',
+  'voiceFinish',
   'voiceCancel',
+  // 本地离线语音识别（local-asr 插件）：查状态 / 开始后台下载模型 / 取消准备。
+  'localAsrStatus',
+  'localAsrPrepare',
+  'localAsrCancel',
+  // 实时看屏操作（live-computer 插件；默认关着，插件没开时调用会得到一句「没开」）。
+  // 只放行到本机界面通道，远程壳不开放（手机上看不到桌面叠加层）。
+  'liveStart',
+  'liveStop',
+  'liveStatus',
+  'liveStep',
+  'liveConfirm',
+  'liveRealtimeStart',
+  'liveRealtimeAudio',
+  'liveRealtimeImage',
+  'liveRealtimeText',
+  'liveSetContext',
+  'liveSetPlannerHold',
+  'liveSetPreference',
+  'liveRealtimeStop',
+  'liveWakeStart',
+  'liveWakeAudio',
+  'liveWakeCommit',
+  'liveWakeStop',
   'answerApproval',
   // 协作模式、任务清单、计划评审、目标、模型提问
   'setMode',
