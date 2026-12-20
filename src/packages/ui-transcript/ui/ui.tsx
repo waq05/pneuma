@@ -15,7 +15,7 @@
  *      liveDetail / reasoningPreview 逐格生效）。
  *
  * 与旧界面已知的差异（都是「功能还没有」而不是「样式对不上」）：
- *   - 吸附快捷栏未搬（工具卡的 tc-bar 吸附已单独实现，长会话的跨轮跳转由右侧
+ *   - 吸附快捷栏不再保留（思考行与工具卡都靠行头开合，长会话的跨轮跳转由右侧
  *     刻度条 JumpRail 负责，见 jump-rail.tsx）；
  *   - 分页与它的滚动保持比旧壳细一档：口径跟 dsh 对齐成条目数（≥50 条且 ≥2 轮地板、
  *     ≤500 条封顶，边界仍对齐轮起点，见 paging.ts）；「加载更早」放页时照 dsh 的
@@ -118,7 +118,7 @@ export default defineUiPlugin({
     //   - `transcript.node`（节点级）：一条条目归谁画，dsh 的 conversation.chat.node 等价物；
     //   - `transcript.toolview`：单条工具调用归谁画（内置工具卡也在链上，只是兜底位）；
     //   - `transcript.reasoning.body`：思考行的**正文区**单独开一条，因为想换的只是正文排版
-    //     （纯文本 → markdown），而行头、摘要、吸附栏、折叠交互仍归内置 ThinkRow——
+    //     （纯文本 → markdown），而行头、摘要、折叠交互仍归内置 ThinkRow——
     //     接一条 body 槽不必把整套折叠逻辑重写一遍。
     ui.slots.register(
       'shell.main',
@@ -251,7 +251,7 @@ function TranscriptFlow({
             // （跑完立刻收起 / 收起后正文照留）。
             collapseTiming: value['collapseTiming'] === 'next-input' ? 'next-input' : 'completion',
             foldedReplies: value['foldedReplies'] === 'final' ? 'final' : 'all',
-            reasoningOpen: value['reasoningDefaultOpen'] === true,
+            // 思考行固定默认收起（对齐 ZCode）；旧配置里的 reasoningDefaultOpen 桌面不再消费。
             toolOpen: value['toolDefaultOpen'] === true,
           })
           const variant = value['turnCompleteSoundVariant']

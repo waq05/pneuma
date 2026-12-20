@@ -30,7 +30,7 @@ import { ThinkRow } from './rows/think-row.js'
 import { ThinkText } from './rows/think-text.js'
 import { TRANSCRIPT_NODE_SLOT, TRANSCRIPT_REASONING_BODY_SLOT, TOOLVIEW_SLOT, type Row, type ToolViewRender } from './shared.js'
 
-/** ThinkRow 展开时会 new ResizeObserver（jsdom 没有）：量高逻辑在这层测试里不重要，给个空桩。 */
+/** 工具卡展开体里的 bash 命令预览会摸 ResizeObserver（有 typeof 防御）：给个空桩更稳。 */
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}

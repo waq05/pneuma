@@ -255,18 +255,15 @@ export interface UiPrefsView {
    */
   foldedReplies: UiFoldedReplies
   /**
-   * 定稿的思考行默认展开吗（默认 false = 折叠成一行「思考过程」）。
+   * 思考块默认展开吗（默认 false）。**桌面会话流不再消费这一项**：思考行固定收起起步
+   * （对齐 ZCode 的 Reasoning `defaultOpen=false`），历史会话重开也不会把思考块全部摊开；
+   * 用户手点过的展开态由进程内折叠存档负责。
    *
-   * 为什么与 {@link processFold} 分成两套：档位管的是「整轮折不折、阶段要不要分组」这一层
-   * 结构，这两项管的是最里层「单条思考 / 单张工具卡默认长什么样」。dsh 没有这两项——它的
-   * 可选性只体现在四个档位加上每层手动开合，所以这是 dsc 自己的增量（用户要求「可选折叠
-   * 思考、工具调用」）。两条轴正交：档位是粗档，这两项是在档位之上的默认态微调。
-   *
-   * 只管**定稿**条目：跑动中的那一段思考永远是展开的（它是「现在在干什么」的唯一线索，
-   * 见 ThinkingBlock 的 showPreview 那条同样的理由）。用户手点的展开态优先于这里的默认值。
+   * 字段保留给 TUI 设置分区（Ctrl+T 的初始值）与旧配置兼容，别删——删了旧 settings.json
+   * 的深合并与 TUI 分区都会对不上。
    */
   reasoningDefaultOpen: boolean
-  /** 工具卡默认展开吗（默认 false = 只显示一行「工具名 + 状态」）。口径同 {@link reasoningDefaultOpen}。 */
+  /** 工具卡默认展开吗（默认 false = 只显示一行「工具名 + 状态」；桌面会话流读取这一项）。 */
   toolDefaultOpen: boolean
   /**
    * 侧栏各工作区分组的展开状态（cwd → 展开？），对齐 dsh 的 groupExpansion：

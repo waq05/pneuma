@@ -167,10 +167,19 @@ describe('分页：默认只画尾页（ui-paging [7] 行为化）', () => {
 })
 
 describe('设置下发链：shell.uiprefs 事件同步进壳（ui-fold-prefs [6] 行为化）', () => {
-  test('事件一到、壳重读 getUiPrefs：定稿思考行的默认展开跟着设置翻', async () => {
-    const entries = roundOf(0, '看设置的思考', true)
-    // getUiPrefs 这次答「默认展开思考行」。
-    let prefsAnswer: Record<string, unknown> = { reasoningDefaultOpen: true }
+  test('事件一到、壳重读 getUiPrefs：工具卡默认展开跟着翻；思考行固定收起不认 reasoningDefaultOpen', async () => {
+    const entries: TranscriptEntry[] = [
+      { kind: 'user', id: (seq += 1), text: '看设置', ts: 1 } as TranscriptEntry,
+      { kind: 'thinking', id: (seq += 1), text: '看设置的思考。' } as TranscriptEntry,
+      {
+        kind: 'tool',
+        id: (seq += 1),
+        call: { callId: 'c-settings', name: 'bash', argsText: JSON.stringify({ command: 'ls' }), status: 'done' },
+      } as TranscriptEntry,
+      { kind: 'text', id: (seq += 1), text: '回答。', ts: 2 } as TranscriptEntry,
+    ]
+    // getUiPrefs 这次答：旧配置的 reasoningDefaultOpen=true（桌面不再消费）+ 工具卡默认收起。
+    let prefsAnswer: Record<string, unknown> = { reasoningDefaultOpen: true, toolDefaultOpen: false }
     const channel = makeChannel(snapshotOf(entries))
     channel.invoke = ((method: string) =>
       method === 'getUiPrefs' ? Promise.resolve(prefsAnswer) : Promise.reject(new Error(`测试不触发 ${method}`))) as unknown as HostChannel['invoke']
@@ -183,15 +192,18 @@ describe('设置下发链：shell.uiprefs 事件同步进壳（ui-fold-prefs [6]
     await act(async () => {
       await Promise.resolve()
     })
-    const thinkHead = container.querySelector('.think-head') as HTMLElement
-    expect(thinkHead.getAttribute('aria-expanded')).toBe('true')
-    // 设置页把开关关掉：壳派发 shell.uiprefs，老行跟着收。
-    prefsAnswer = { reasoningDefaultOpen: false }
+    const toolClick = (): HTMLElement => container.querySelector('.tool-click') as HTMLElement
+    expect(toolClick().getAttribute('aria-expanded')).toBe('false')
+    // 思考行固定收起：旧配置里的 reasoningDefaultOpen=true 不会把它摊开。
+    expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('false')
+    // 设置页把工具卡开关打开：壳派发 shell.uiprefs，老卡跟着展开。
+    prefsAnswer = { reasoningDefaultOpen: true, toolDefaultOpen: true }
     await act(async () => {
       window.dispatchEvent(new Event('shell.uiprefs'))
       await Promise.resolve()
       await Promise.resolve()
     })
+    expect(toolClick().getAttribute('aria-expanded')).toBe('true')
     expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('false')
   })
 })

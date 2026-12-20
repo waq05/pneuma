@@ -128,11 +128,12 @@ writeFileSync(join(dsc, 'config.yaml'), [
   '        contextWindow: 128000', '        maxTokens: 4096', '', ''
 ].join('\n'))
 // completion：已收尾的轮默认收起（场景 A 要的就是「收尾自动收起」）；
-// reasoningDefaultOpen：定稿的思考行默认展开（场景 B 的历史轮要有一大块可收）；
+// 2026-12-20：桌面端不再消费 reasoningDefaultOpen（思考行固定收起起步），场景 B 的
+// 准备阶段会逐个点开这一轮的思考行，让段里仍有一大块可收；
 // foldedReplies=final：中间那几句正文也进收起段，于是段里是「组 + 正文 + 组」多行，
 // 逐行收起的形状（每行各自变矮）才看得见——all 档会把正文留在段外，段里只剩一个组头。
 writeFileSync(join(dsc, 'settings.json'), JSON.stringify({
-  ui: { collapseTiming: 'completion', reasoningDefaultOpen: true, foldedReplies: 'final' },
+  ui: { collapseTiming: 'completion', foldedReplies: 'final' },
 }))
 writeFileSync(join(work, 'probe-target.txt'), '探针样张：这一行只是让 read 调用有东西可读。\n')
 
@@ -692,6 +693,22 @@ const prepared = await evaluate(`
     const groupsOpen = groups.length > 0 && groups.every((node) => node.getAttribute('data-open') === '1')
     const bodiesOpen = bodies.length > 0 && bodies.every((body) => body.getBoundingClientRect().height > 0)
     if (groupsOpen && bodiesOpen) break
+    await wait(50)
+  }
+  // 2026-12-20：思考行固定收起起步，逐行收起要量到真实高度就得先把这一轮的思考行点开。
+  for (const thinkHead of seatNow().querySelectorAll('.step-body .think-head')) {
+    if (thinkHead.getAttribute('aria-expanded') !== 'true') thinkHead.click()
+  }
+  const thinkDeadline = performance.now() + 3000
+  while (performance.now() < thinkDeadline) {
+    const seat = seatNow()
+    if (seat === null) { await wait(50); continue }
+    const heads = [...seat.querySelectorAll('.step-body .think-head')]
+    const bodies = [...seat.querySelectorAll('.step-body .think-body')]
+    const allOpen = heads.every((head) => head.getAttribute('aria-expanded') === 'true')
+    // 展开动画（300ms）结束后折叠体会把内联 height 清回 auto；等它清完再量高度。
+    const allSettled = bodies.length > 0 && bodies.every((body) => body.style.height === '')
+    if (allOpen && allSettled) break
     await wait(50)
   }
   // 上滚手势松掉跟随（读历史态），再把这一轮顶到可视区上缘附近：收起过程要整个看得见。

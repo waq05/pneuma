@@ -383,9 +383,12 @@
   --dsc-dur-slow: 200ms;
   --dsc-dur-enter: 260ms;
   --dsc-dur-exit: 180ms;
+  /* 展开 / 收起折叠体（思考行与工具卡共用，ZCode Collapsible 同款 300ms ease-in-out）。 */
+  --dsc-dur-disclosure: 300ms;
   --dsc-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --dsc-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --dsc-ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
+  --dsc-ease-disclosure: ease-in-out;
   --dsc-tip-delay: 200ms;
   --dsc-tip-warm: 300ms;
 

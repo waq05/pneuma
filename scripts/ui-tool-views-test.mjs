@@ -378,10 +378,18 @@ console.log('[4] 装配：三张卡的判据都带「对话页」、三个卡体
   check('轨迹页仍摊原始参数（prettyJson）', traceBranch.includes('<div className="args">{prettyJson(call.argsText)}</div>'))
   check("轨迹页仍摊结果原文（标签「结果」+ {call.resultText}）", traceBranch.includes("t('transcript.tool.result')") && traceBranch.includes('{call.resultText}'))
 
-  // 三个卡体都在展开体里（bodyOpen 之后）：收起态只留头行。
-  const bodyOpenAt = factoryCode.indexOf('{bodyOpen ?')
-  check('展开体那一层还在', bodyOpenAt !== -1)
-  check('三个卡体都在展开体里（收起态不铺内容）', ['<ReadBody', '<SearchBody', '<TodoBody'].every((marker) => factoryCode.indexOf(marker) > bodyOpenAt))
+  // 三个卡体都在展开体里（CollapsibleBody 的区间内）：收起态只留头行。
+  // 2026-12-20：展开体从 `{bodyOpen ? (… ) : null}` 换成共享折叠体 `<CollapsibleBody open={bodyOpen}>`，
+  // 判据必须按新的开闭标签区间切，不能再按 `{bodyOpen ?` 找起点（那会命中 className 里的三元表达式）。
+  const bodyStart = factoryCode.indexOf('<CollapsibleBody')
+  const bodyEnd = factoryCode.indexOf('</CollapsibleBody>')
+  const bodyRegion = bodyStart === -1 || bodyEnd === -1 ? '' : factoryCode.slice(bodyStart, bodyEnd)
+  check('展开体那一层还在（CollapsibleBody 有开有闭）', bodyStart !== -1 && bodyEnd !== -1 && bodyEnd > bodyStart)
+  check(
+    '三个卡体都在展开体里（收起态不铺内容）',
+    bodyEnd > bodyStart && ['<ReadBody', '<SearchBody', '<TodoBody'].every((marker) => bodyRegion.includes(marker)),
+  )
+  check('旧的 {bodyOpen ? ( … ) : null} 条件包裹已移除', !factoryCode.includes('{bodyOpen ? ('))
   check('头行读数都在可点展开的那一段里（摘要之后、行尾读数之前）', (() => {
     const previewAt = factoryCode.indexOf('<Preview ')
     const rangeAt = factoryCode.indexOf('<ReadRange')

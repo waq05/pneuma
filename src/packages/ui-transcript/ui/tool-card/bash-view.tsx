@@ -20,8 +20,8 @@
  *
  * @module dsc-ui-shell/plugins/transcript/tool-card/bash-view
  */
-import type { ReactNode } from 'react'
-import { createT, type ToolCallView } from '@dsc/ui'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { IconChevronDown, createT, type ToolCallView } from '@dsc/ui'
 import { formatDuration } from '@dsc/ui-primitives'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../../locale/ui.zh.json'
@@ -100,7 +100,7 @@ function exitViewOf(status: ToolCallView['status'], code: number | null): { text
   return { text: t('transcript.tool.bashFailed'), tone: 'none' }
 }
 
-/** 终端块：$ 命令 / 输出 / 退出码徽章。 */
+/** 终端块：$ 命令（3 行预览 + 展开命令）/ 输出（5 行内滚）/ 退出码徽章。 */
 export function BashBody({ call }: { call: ToolCallView }): ReactNode {
   // 命令取不到就画空串：调用方（factory）用 bashCommandOf 判过一道，到这里的 bash 卡必有命令。
   const command = bashCommandOf(call.argsText) ?? ''
@@ -120,13 +120,61 @@ export function BashBody({ call }: { call: ToolCallView }): ReactNode {
   const finished = call.status === 'done'
   const empty = outcome.body.trim() === ''
   const output = empty && finished ? t('transcript.tool.bashNoOutput') : outcome.body
+
+  /**
+   * 命令预览（对齐 ZCode 的 ExecuteCommand）：默认 3 行，超出才出现「展开命令」，
+   * 展开到 10 行内滚。是否超出按真实换行测量（窄屏 / 字号变化都算数），降级环境没有
+   * ResizeObserver 就只在首次量一次。
+   */
+  const cmdId = useId()
+  const cmdRef = useRef<HTMLDivElement | null>(null)
+  const [cmdExpanded, setCmdExpanded] = useState(false)
+  const [cmdOverflowing, setCmdOverflowing] = useState(false)
+  useLayoutEffect(() => {
+    const element = cmdRef.current
+    if (element === null || cmdExpanded) return undefined
+    const measure = (): void => {
+      setCmdOverflowing(element.scrollHeight > element.clientHeight + 1)
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+    }
+  }, [command, cmdExpanded])
+
   return (
     <div className="tc-bash" data-bash-state={bashStateOf(call.status)}>
-      <div className="tc-bash-cmd">
-        <span className="tc-bash-prompt" aria-hidden="true">
-          $
-        </span>
-        <code>{command}</code>
+      <div className="tc-bash-command">
+        <div
+          id={cmdId}
+          ref={cmdRef}
+          className="tc-bash-cmd"
+          data-expanded={cmdExpanded ? '1' : undefined}
+          tabIndex={cmdExpanded ? 0 : undefined}
+        >
+          <span className="tc-bash-prompt" aria-hidden="true">
+            $
+          </span>
+          <code>{command}</code>
+        </div>
+        {cmdOverflowing || cmdExpanded ? (
+          <button
+            type="button"
+            className="tc-bash-cmd-toggle"
+            aria-expanded={cmdExpanded}
+            aria-controls={cmdId}
+            onClick={() => {
+              if (cmdRef.current !== null) cmdRef.current.scrollTop = 0
+              setCmdExpanded(!cmdExpanded)
+            }}
+          >
+            {cmdExpanded ? t('transcript.tool.collapseCommand') : t('transcript.tool.expandCommand')}
+            <IconChevronDown size={11} className="tc-bash-cmd-toggle-chevron" />
+          </button>
+        ) : null}
       </div>
       {output === '' ? null : <pre className="tc-bash-out">{output}</pre>}
       <div className="tc-bash-meta">

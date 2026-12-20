@@ -22,7 +22,7 @@
  *
  * @module dsc-ui-transcript/ui/tool-card/bash-view.spec
  */
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
 import type { ToolCallView } from '@dsc/ui'
 import { BashBody, bashCommandOf, bashOutcomeOf } from './bash-view.js'
@@ -149,4 +149,35 @@ test('终端块的三块都在：$ 命令行原样、data-bash-state 跟着状�
   const card = render(<BashBody call={callOf('done', '退出码 0')} />)
   expect(card.container.querySelector('.tc-bash-cmd code')?.textContent).toBe('echo hi')
   expect((card.container.querySelector('.tc-bash') as HTMLElement).getAttribute('data-bash-state')).toBe('done')
+})
+
+// ── 命令预览：3 行 + 展开命令切换（对齐 ZCode 的 ExecuteCommand） ─────────────
+
+test('命令 3 行放得下时不画「展开命令」按钮；超出才出现，点开切到展开态', () => {
+  // jsdom 没有布局（scrollHeight / clientHeight 恒 0 → 不溢出）。
+  const shortCard = render(<BashBody call={callOf('done', '退出码 0\n输出')} />)
+  expect(shortCard.container.querySelector('.tc-bash-cmd-toggle')).toBeNull()
+  shortCard.unmount()
+
+  // 假盒模型：所有元素报 scrollHeight=120 / clientHeight=60（120 > 60 + 1 → 溢出）。
+  const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+  const ch = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 120 })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 60 })
+  try {
+    const card = render(<BashBody call={callOf('done', '退出码 0\n输出')} />)
+    const toggle = card.container.querySelector('.tc-bash-cmd-toggle') as HTMLElement | null
+    expect(toggle).not.toBeNull()
+    expect(toggle?.textContent).toContain('展开命令')
+    expect(card.container.querySelector('.tc-bash-cmd')?.getAttribute('data-expanded')).toBeNull()
+    fireEvent.click(toggle as HTMLElement)
+    expect(card.container.querySelector('.tc-bash-cmd')?.getAttribute('data-expanded')).toBe('1')
+    expect(toggle?.textContent).toContain('收起命令')
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+  } finally {
+    if (sh === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+    else Object.defineProperty(HTMLElement.prototype, 'scrollHeight', sh)
+    if (ch === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+    else Object.defineProperty(HTMLElement.prototype, 'clientHeight', ch)
+  }
 })

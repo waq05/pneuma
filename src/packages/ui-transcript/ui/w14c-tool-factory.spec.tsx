@@ -1,19 +1,20 @@
 /**
  * 工具卡（`tool-card/factory.tsx`）剩余出口的补测（W14 重 harness 面）。
  *
- * 两个缺口都得靠真装配 / 假盒模型才走得到：
+ * 两个缺口都得靠真装配才走得到：
  *
  *  - **Factory 定义组件本身**（208-214）：`ToolCard` 只在使用方给了槽上下文时才会被挂上，
  *    既有测试都直接渲染 `ToolCardView`，定义组件从没跑过。这里用 `ui-core` 的注册表 +
  *    `ui-slots` 的 `FactoryOutlet` 走生产那条装配路（与 ui-slots 包自己的 w11 测试同一手法），
  *    把真实定义注册进去再渲染一次。
- *  - **展开后的吸附快捷栏**（435-449/535）：`barVisible` 要 `expandedContentHeight(body) > 400`，
- *    jsdom 没有布局。用「整棵子树恒报 500 高」的假盒模型撑过阈值，再点一次收起按钮。
+ *  - **轨迹页展开体的参数字段表**：带真实改动的 write 卡把正文退到 diff，其余字段一行一字段。
+ *
+ * 展开后的吸附快捷栏（.tc-bar）已在 2026-12-20 对齐 ZCode 时移除，旧用例一并删掉。
  *
  * @module dsc-ui-transcript/ui/w14c-tool-factory.spec
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { SlotRegistry } from '@dsc/ui-core'
 import { FactoryOutlet } from '@dsc/ui-slots'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
@@ -36,24 +37,10 @@ const stubChannel = (): HostChannel => ({
   close: () => undefined,
 })
 
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
-beforeAll(() => {
-  vi.stubGlobal('ResizeObserver', ResizeObserverStub)
-})
-
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
-})
-
-afterAll(() => {
-  vi.unstubAllGlobals()
 })
 
 let seq = 0
@@ -138,39 +125,5 @@ describe('轨迹页展开体的参数字段表', () => {
     // 字段顺序按参数对象原有键序（path 在前），只钉「justification 这一对确实画出来了」。
     const justification = fields.find((field) => field.key === 'justification')
     expect(justification?.value).toBe('因为要输出')
-  })
-})
-
-// ── 吸附快捷栏：假盒模型撑过 400px 阈值 ─────────────────────────────────────
-
-describe('展开后的吸附快捷栏', () => {
-  test('展开内容够长：栏出现、按滚动容器顶距标 stuck；点收起把卡合上（435-449/535）', async () => {
-    // 假盒模型：所有元素恒报 500 高（jsdom 不做布局）。阈值 400 因此必过。
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 500 })
-    try {
-      const entry = toolEntry({ name: 'mcp_unknown', argsText: '{"k":"v"}', resultText: '第一行\n第二行\n第三行' })
-      const { container } = render(
-        <RuntimeProvider channel={stubChannel()}>
-          <div className="chat">
-            <ToolCardView entry={entry} />
-          </div>
-        </RuntimeProvider>,
-      )
-      fireEvent.click(container.querySelector('.tool-click') as HTMLElement)
-      await waitFor(() => expect(container.querySelector('.tc-bar')).not.toBeNull())
-      const bar = container.querySelector('.tc-bar') as HTMLElement
-      // 滚动容器顶距 0 <= 内距 + 1.5：初始 sync 就把 stuck 标上。
-      expect(bar.classList.contains('stuck')).toBe(true)
-      // 滚一下：监听器真的挂在 .chat 上（sync 重复执行，不抛）。
-      fireEvent.scroll(container.querySelector('.chat') as HTMLElement)
-      expect(bar.classList.contains('stuck')).toBe(true)
-      // 收起按钮：点一下整卡合上。
-      fireEvent.click(bar.querySelector('.tc-collapse') as HTMLElement)
-      expect(container.querySelector('.tool-body')).toBeNull()
-    } finally {
-      if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
-      else Object.defineProperty(HTMLElement.prototype, 'scrollHeight', descriptor)
-    }
   })
 })
