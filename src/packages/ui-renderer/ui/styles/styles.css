@@ -2945,29 +2945,23 @@
 }
 
 /* ══════════ 输入框上的分支钮（`plugins/composer` 的 `.composer-git`）══════════
-   形状照参考实现：输入框**上面**一行，左边一颗钮（分支图标 + 分支名 + 小箭头），
-   点开是分支菜单（搜索 + 清单 + 「新建分支…」）。不是 git 仓库时整行不渲染，
-   所以非仓库的工作区里输入区与以前逐像素一样。
-
-   为什么另起一层 `.composer-stack`：这一行原先住在 `.composer` 里面，而 `.composer`
-   是**带描边和圆角的输入框本体**——同一圈外框把分支钮也圈了进去，它看着就成了输入框的
-   一部分（用户报「git 管理按钮，需要与输入框作出区分」）。现在分支行与输入框是框外
-   的兄弟行，各带各的边。
-
-   菜单为什么改左对齐：`.model-pop` 默认右缘对齐（`right: 0`），而这颗钮在输入框
-   **左端**——按右缘铺开会往左探出 200 多像素，跑到窗口外面去（`.policy-pop` 同一
-   处境同一处理）。向上的方向沿用 `.model-pop` 的 `bottom: calc(100% + 10px)`：
-   菜单往上翻，不盖住下面正在打字的输入框（参考实现也是锁上方的）。 */
+   形状照参考实现：输入行上方一行，左边分支钮（分支图标 + 分支名 + 小箭头），
+   右边 worktree 开关。2026-12 起输入区是**单张玻璃卡向上延伸**：分支行成为卡片
+   顶部一段，不再有外壳包内框的双层圆角框（`.composer-shell` 是唯一玻璃面，
+   `.composer` 只留布局）；提示与故障行留在壳外，贴在外层下面。
+   `.composer-stack` 仍是输入区那一列（`.composer-zone` 的同宽规则打在它身上）。
+   菜单向左对齐（`.model-pop` 默认右缘对齐，会探出窗口）；方向仍向上翻，
+   不盖住下方正在打字的输入框（参考实现也是锁上方的）。 */
 .composer-stack {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-/* 外层壳：分支行与输入框同住一张卡，输入框不再是唯一的长方形轮廓。
-   不设 overflow: hidden——分支菜单、命令/提及面板都要能往上翻出壳外。
+/* 唯一一张输入玻璃卡：分支行、录音条与输入区同住这一张卡。
+   不设 overflow: hidden——分支菜单、命令/提及面板都要能往上翻出卡外。
    玻璃面放在 ::before（负 z-index）：backdrop-filter 会建立 fixed 的包含块，
-   若直接挂在壳上，壳内浮层的 `.pop-mask`（fixed inset:0）会被限制在壳的矩形内；
+   若直接挂在壳上，壳内浮层的 `.pop-mask`（fixed inset:0）会被限制在卡的矩形内；
    ::after 只画 1px 的渐变边缘（mask-composite 掏空中间），不挡指针。 */
 .composer-shell {
   display: flex;
@@ -2976,14 +2970,17 @@
   min-width: 0;
   position: relative;
   border-radius: var(--dsc-r-composer-shell);
+  transition: box-shadow var(--dsc-dur) var(--dsc-ease);
 }
 
 .composer-shell::before {
   background:
     radial-gradient(120% 90% at 18% 0%, var(--dsc-glass-highlight), transparent 58%),
-    var(--dsc-glass-outer);
+    var(--dsc-glass-card);
   border-radius: inherit;
-  box-shadow: var(--dsc-glass-shadow);
+  box-shadow:
+    var(--dsc-glass-shadow),
+    inset 0 1px 0 var(--dsc-glass-highlight);
   content: '';
   inset: 0;
   pointer-events: none;
@@ -3019,36 +3016,26 @@
   mask-composite: exclude;
 }
 
-/* 输入框本体嵌在壳里：四周内缩 6px，圆角比外壳小一档，成为第二层玻璃卡。 */
+/* 输入框本体嵌在同一张玻璃卡里：不再有自己的描边/底色/外边距，只保留布局。
+   圆角只给底部两角（星空场贴着它裁），顶部由整张卡统一；焦点环画在整张卡上。 */
 .composer-shell > .composer {
-  background: var(--dsc-glass-inner);
-  border: 1px solid var(--dsc-glass-edge);
-  border-radius: var(--dsc-r-composer-inner);
-  box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);
-  margin: 0 6px 6px;
-  transition:
-    background var(--dsc-dur) var(--dsc-ease),
-    border-color var(--dsc-dur) var(--dsc-ease),
-    box-shadow var(--dsc-dur) var(--dsc-ease);
+  background: transparent;
+  border: 0;
+  border-radius: 0 0 var(--dsc-r-composer-shell) var(--dsc-r-composer-shell);
+  box-shadow: none;
+  margin: 0;
 }
 
-.composer-shell > .composer:first-child {
-  margin-top: 6px;
-}
-
-.composer-shell > .composer:focus-within {
-  border-color: var(--dsc-glass-edge-hi);
-  box-shadow:
-    inset 0 1px 0 var(--dsc-glass-highlight),
-    0 0 0 1px color-mix(in srgb, var(--dsc-accent) 22%, transparent);
+.composer-shell:focus-within {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsc-accent) 22%, transparent);
 }
 
 .composer-git {
   align-items: center;
   display: flex;
   gap: 6px;
-  min-height: 36px;
-  padding: 8px 10px 6px;
+  min-height: 34px;
+  padding: 5px 10px 2px;
 }
 
 /* 分支钮与工作树开关：壳内的无边框控件（ghost）。
@@ -7675,11 +7662,20 @@ a.user-file-card:hover {
   z-index: var(--dsc-z-composer, 30);
 }
 
-/* 底部磨砂座舱：正文滚到输入区下缘时先被半透明页底糊开，再向上渐隐，
-   不是一块纯色硬盖（参考 dsh-codex-ui v2.4.25 的 dock 幕布）。
-   伪元素没有子节点，backdrop-filter 不会像挂在壳上那样困住 fixed 的 .pop-mask。 */
+/* 输入卡上方的渐隐带：只在卡片外侧的 36-58px 里把滚过来的正文淡成页底，卡片后方
+   保持透明，让卡片自己的 backdrop-filter 直接糊开下层正文（不再叠第二层幕布——
+   叠上去会把透光压掉一半）。 */
 .thread-main:not(.thread-main-empty) > .composer-zone::before {
-  background: var(--dsc-glass-dock);
+  background: linear-gradient(
+    to bottom,
+    transparent 0,
+    var(--dsc-glass-dock) 24px,
+    var(--dsc-glass-dock) 40px,
+    transparent 58px,
+    transparent calc(100% - 40px),
+    var(--dsc-bg-page) calc(100% - 34px),
+    var(--dsc-bg-page) 100%
+  );
   bottom: 0;
   content: '';
   left: 0;
@@ -7688,10 +7684,6 @@ a.user-file-card:hover {
   right: 0;
   top: -36px;
   z-index: -1;
-  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));
-  backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
 }
 
 /* 只有真正的控件吃指针：空白带（输入框左右两侧、渐隐带）继续让正文可点可选。 */
@@ -7717,18 +7709,10 @@ a.user-file-card:hover {
   top: calc((100% - var(--dsc-composer-h, 160px)) / 2);
 }
 
-/* 手机那一档（≤560px）：浮层贴边更紧，shell 内外边距一起收一档。 */
+/* 手机那一档（≤560px）：浮层贴边更紧。 */
 @media (max-width: 560px) {
   .thread-main:not(.thread-main-empty) > .composer-zone {
     padding: 0 12px 8px;
-  }
-
-  .composer-shell > .composer {
-    margin: 0 4px 4px;
-  }
-
-  .composer-shell > .composer:first-child {
-    margin-top: 4px;
   }
 }
 
@@ -7738,8 +7722,7 @@ a.user-file-card:hover {
   :root,
   :root[data-theme='light'],
   :root[data-theme='claude'] {
-    --dsc-glass-outer: var(--dsc-bg-card);
-    --dsc-glass-inner: var(--dsc-composer-fill);
+    --dsc-glass-card: var(--dsc-bg-card);
     --dsc-glass-popover: var(--dsc-bg-raised);
     --dsc-glass-dock: var(--dsc-bg-page);
   }
@@ -7749,8 +7732,7 @@ a.user-file-card:hover {
   :root,
   :root[data-theme='light'],
   :root[data-theme='claude'] {
-    --dsc-glass-outer: var(--dsc-bg-card);
-    --dsc-glass-inner: var(--dsc-composer-fill);
+    --dsc-glass-card: var(--dsc-bg-card);
     --dsc-glass-popover: var(--dsc-bg-raised);
     --dsc-glass-dock: var(--dsc-bg-page);
   }
@@ -7794,4 +7776,83 @@ body {
     inset 0 1px 0 var(--dsc-glass-highlight);
   -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
   backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+}
+
+/* ══════════ 浮动顶栏玻璃卡（2026-12） ══════════
+ *
+ * 形态对齐 dsh-codex-ui 的浮动顶栏：不再横跨整条 main，而是一张与正文列同宽
+ * （--dsc-thread-max）居中的圆角玻璃卡，标题行 + 「对话 / 轨迹」页签行收进同一张卡，
+ * 整卡高度压到 --dsc-topbar-h（63px；原两行 36 + 36 + 底线约 73px）。
+ * 卡面用与输入卡同一套单层玻璃令牌（--dsc-glass-card + blur 20 + 高光 + 阴影）。
+ *
+ * 玻璃背景放 ::before（负 z-index）而不是直接挂 backdrop-filter：顶栏里挂着预设菜单 /
+ * 工作区打开菜单 / 状态面板的 fixed 浮层，直接挂会把它们的包含块锁在卡片矩形里；
+ * 也不设 overflow:hidden（同因）。
+ * .thread-zone 上提一个卡片高度、滚动容器补同高顶部内距：首行初始仍在卡片下方，
+ * 滚上去的正文会从卡片后面经过，.topbar::before 的 backdrop-filter 才有内容可糊。
+ * 仅桌面档（≥861px）生效，手机档沿用 legacy 全宽顶栏。 */
+@media (min-width: 861px) {
+  .topbar {
+    background: transparent;
+    border: 1px solid var(--dsc-glass-edge);
+    border-radius: var(--dsc-r-topbar);
+    box-shadow: var(--dsc-glass-shadow);
+    box-sizing: border-box;
+    isolation: isolate;
+    margin: 6px auto 0;
+    max-width: var(--dsc-thread-max);
+    padding: 3px 10px 2px;
+    position: relative;
+    width: calc(100% - 32px);
+    z-index: calc(var(--dsc-z-handle, 24) + 1);
+  }
+
+  .topbar::before {
+    background:
+      radial-gradient(120% 100% at 18% 0%, var(--dsc-glass-highlight), transparent 60%),
+      var(--dsc-glass-card);
+    border-radius: inherit;
+    box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);
+    content: '';
+    inset: 0;
+    pointer-events: none;
+    position: absolute;
+    -webkit-backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));
+    backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));
+    z-index: -1;
+  }
+
+  .topbar-title-row {
+    gap: 10px;
+    height: 28px;
+  }
+
+  .topbar .tabs {
+    height: 28px;
+  }
+
+  .topbar .tabs > button {
+    padding: 0 8px;
+  }
+
+  .topbar .tabs > button.on::after {
+    bottom: 0;
+  }
+
+  /* 正文滚进顶栏玻璃卡后面：有断线 / 宿主错误横幅或空会话时保持原文档流，
+     避免盖住横幅与居中首屏。 */
+  .main:has(> .topbar):not(:has(> .conn-banner, > .host-error)) > .thread-zone:not(:has(.thread-main-empty)) {
+    margin-top: calc(-1 * var(--dsc-topbar-h, 63px));
+  }
+
+  .main:has(> .topbar):not(:has(> .conn-banner, > .host-error))
+    .thread-main:not(.thread-main-empty)
+    .chat-wrap
+    > .chat,
+  .main:has(> .topbar):not(:has(> .conn-banner, > .host-error))
+    .thread-main:not(.thread-main-empty)
+    .trace-page
+    > .chat {
+    padding-top: calc(var(--dsc-topbar-h, 63px) + 12px);
+  }
 }
