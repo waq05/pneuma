@@ -15,7 +15,7 @@
  *      进 `--dsc-composer-h`，并清理 observer 与 resize 监听；
  *   6. **降级与移动端**：`@supports not (backdrop-filter…)` 与
  *      `prefers-reduced-transparency: reduce` 退回实色令牌；≤560px 只收浮层内距；
- *   7. **浮动顶栏玻璃卡**：桌面档 861px 起与正文同宽居中、圆角 18、两行各 28px，
+ *   7. **浮动顶栏玻璃卡**：桌面档 861px 起居中、比正文列宽 56px、圆角 18、两行 34/32px，
  *      玻璃面在 `::before`，正文可滚到卡后；
  *   8. **细节补强与负向自证**。
  *
@@ -76,7 +76,7 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
 {
   check('浮层输入区层级 30（handle 24 < composer 30 < menu 40）', /--dsc-z-handle: 24;[\s\S]*?--dsc-z-composer: 30;[\s\S]*?--dsc-z-menu: 40;/.test(tokens))
   check('单卡圆角 24 / 浮动顶栏圆角 18（不再有内层卡圆角令牌）', tokens.includes('--dsc-r-composer-shell: 24px;') && tokens.includes('--dsc-r-topbar: 18px;') && !tokens.includes('--dsc-r-composer-inner:'))
-  check('模糊与饱和度令牌（20px / 1.6 / 浮层 24px / 顶栏高 63px）', tokens.includes('--dsc-glass-blur: 20px;') && tokens.includes('--dsc-glass-saturate: 1.6;') && tokens.includes('--dsc-glass-blur-pop: 24px;') && tokens.includes('--dsc-topbar-h: 63px;'))
+  check('模糊与饱和度令牌（28px / 1.6 / 浮层 24px / 顶栏高 76px）', tokens.includes('--dsc-glass-blur: 28px;') && tokens.includes('--dsc-glass-saturate: 1.6;') && tokens.includes('--dsc-glass-blur-pop: 24px;') && tokens.includes('--dsc-topbar-h: 76px;'))
 
   const dark = themeBlock(tokens, ':root')
   const light = themeBlock(tokens, ":root[data-theme='light']")
@@ -94,9 +94,9 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
     const missing = glassKeys.filter((key) => !block.includes(`${key}:`))
     check(`${label}主题有整套玻璃令牌`, label !== '深色' ? missing.length === 0 : glassKeys.every((key) => dark.includes(`${key}:`)), missing.join(','))
   }
-  check('深色单层玻璃卡 40% #232324（不再叠内外两层）', dark.includes('--dsc-glass-card: color-mix(in srgb, #232324 40%, transparent);') && !tokens.includes('--dsc-glass-outer:') && !tokens.includes('--dsc-glass-inner:'))
-  check('浅色单层玻璃卡 50% 白', light.includes('--dsc-glass-card: color-mix(in srgb, #fff 50%, transparent);'))
-  check('Claude 单层玻璃卡 48% 暖米白', claude.includes('--dsc-glass-card: color-mix(in srgb, #faf9f5 48%, transparent);'))
+  check('深色单层玻璃卡 48% #232324（不再叠内外两层）', dark.includes('--dsc-glass-card: color-mix(in srgb, #232324 48%, transparent);') && !tokens.includes('--dsc-glass-outer:') && !tokens.includes('--dsc-glass-inner:'))
+  check('浅色单层玻璃卡 58% 白', light.includes('--dsc-glass-card: color-mix(in srgb, #fff 58%, transparent);'))
+  check('Claude 单层玻璃卡 56% 暖米白', claude.includes('--dsc-glass-card: color-mix(in srgb, #faf9f5 56%, transparent);'))
   check('三主题玻璃边缘各有一档（浅色/Claude 11%、深色 12%）', light.includes('--dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);') && claude.includes('--dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);') && dark.includes('--dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);'))
   check('卡主轮廓比菜单亮一档（深 24%、浅/Claude 18%，对照插件的 rim-strong）', dark.includes('--dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);') && light.includes('--dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);') && claude.includes('--dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);'))
   check('输入卡上方渐隐带底色由页底派生（:root 写一次、三主题按自己的 --dsc-bg-page 算）', dark.includes('--dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 88%, transparent);'))
@@ -223,10 +223,10 @@ console.log('[7] 浮动顶栏玻璃卡与细节补强')
   const topbarSection = styles.slice(styles.indexOf('/* ══════════ 浮动顶栏玻璃卡'))
   check('浮动顶栏仅桌面档生效（@media min-width: 861px）', topbarSection.includes('@media (min-width: 861px) {'))
   const topbarRule = /\.topbar \{[\s\S]*?\n  \}/.exec(topbarSection)?.[0] ?? ''
-  check('顶栏改成与正文同宽居中的圆角卡（thread-max / 左右留白 / 圆角 18）', topbarRule.includes('border-radius: var(--dsc-r-topbar);') && topbarRule.includes('max-width: var(--dsc-thread-max);') && topbarRule.includes('margin: 6px auto 0;') && topbarRule.includes('width: calc(100% - 32px);'))
+  check('顶栏是比正文列宽 56px 的居中圆角卡（圆角 18 / 左右仍留白）', topbarRule.includes('border-radius: var(--dsc-r-topbar);') && topbarRule.includes('max-width: calc(var(--dsc-thread-max) + 56px);') && topbarRule.includes('margin: 6px auto 0;') && topbarRule.includes('width: calc(100% - 32px);'))
   check('顶栏不裁剪浮层且不直接挂 backdrop-filter（玻璃在 ::before）', topbarRule !== '' && !/overflow:\s*hidden/.test(topbarRule) && !/backdrop-filter/.test(topbarRule) && /\.topbar::before \{[\s\S]*?var\(--dsc-glass-card\)[\s\S]*?backdrop-filter: blur\(var\(--dsc-glass-blur\)\) saturate\(var\(--dsc-glass-saturate\)\);/.test(topbarSection))
-  check('顶栏高度收窄（标题行 28 + 页签行 28 + 内距 3/2 = 63px 令牌）', /\.topbar \{[\s\S]*?padding: 3px 10px 2px;/.test(topbarSection) && /\.topbar-title-row \{[\s\S]*?height: 28px;/.test(topbarSection) && /\.topbar \.tabs \{[\s\S]*?height: 28px;/.test(topbarSection) && /\.topbar-title-row \{[\s\S]*?gap: 10px;/.test(topbarSection))
-  check('正文可滚到顶栏玻璃卡后面（thread-zone 上提 + 滚动容器补顶部内距）', topbarSection.includes('.thread-zone:not(:has(.thread-main-empty))') && topbarSection.includes('margin-top: calc(-1 * var(--dsc-topbar-h, 63px));') && topbarSection.includes('padding-top: calc(var(--dsc-topbar-h, 63px) + 12px);'))
+  check('顶栏高度放宽但不臃肿（标题行 34 + 页签行 32 + 内距 4/4 + 边 2 = 76px 令牌）', /\.topbar \{[\s\S]*?padding: 4px 12px;/.test(topbarSection) && /\.topbar-title-row \{[\s\S]*?height: 34px;/.test(topbarSection) && /\.topbar \.tabs \{[\s\S]*?height: 32px;/.test(topbarSection) && /\.topbar-title-row \{[\s\S]*?gap: 12px;/.test(topbarSection))
+  check('正文可滚到顶栏玻璃卡后面（thread-zone 上提 + 滚动容器补顶部内距）', topbarSection.includes('.thread-zone:not(:has(.thread-main-empty))') && topbarSection.includes('margin-top: calc(-1 * var(--dsc-topbar-h, 76px));') && topbarSection.includes('padding-top: calc(var(--dsc-topbar-h, 76px) + 12px);'))
   check('顶栏有横幅或空会话时不抬升（不盖横幅、不挤居中首屏）', topbarSection.includes('not(:has(> .conn-banner, > .host-error))'))
   check('浮动顶栏规则没有硬编码色值', topbarSection !== '' && !hasLiteralColor(topbarSection))
 }
