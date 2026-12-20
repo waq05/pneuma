@@ -324,6 +324,7 @@
   line-height: 1.55;
   margin: 0;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .dsc-confirm__actions {

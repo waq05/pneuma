@@ -2886,7 +2886,7 @@ export function App({
             return
           }
           void remove
-            .call(runtime, { path: target.path, ...(target.dirty ? { force: true } : {}) })
+            .call(runtime, { path: target.path, repo: target.repo, ...(target.dirty ? { force: true } : {}) })
             .then(() => {
               setNotice(`已删除工作树：${target.name}`)
               reloadWorktrees(snapshot.status.cwd ?? '')
@@ -2915,7 +2915,6 @@ export function App({
         const target = worktrees[worktreeIndex]
         if (target !== undefined) {
           if (target.sessions.length > 0) setNotice('有会话正在使用这个工作树，先切走/归档会话再删')
-          else if (target.missing) setNotice('目录已经缺失，无法删除（宿主会在回收时清理）')
           else setWorktreeConfirm(target.path)
         }
       }

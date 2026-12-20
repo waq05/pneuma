@@ -390,7 +390,8 @@ export const desktopDockPlugin: Plugin.Object = {
     }
 
     // ---- 终端会话（管道模式：行缓冲输入由 renderer 负责，这里每行执行） ----
-    const terms = new Map<string, ChildProcess>()
+    // 记下每条终端的初始目录：删工作树前要问「有没有终端开在这棵树里」（ZCode §3.11）。
+    const terms = new Map<string, { child: ChildProcess; cwd: string }>()
     let termSeq = 0
 
     /**
@@ -444,7 +445,7 @@ export const desktopDockPlugin: Plugin.Object = {
             ? String(payload.shell)
             : 'powershell'
           const child = spawnShell(shell, dir)
-          terms.set(id, child)
+          terms.set(id, { child, cwd: dir })
           child.stdout?.on('data', (chunk: Buffer) => ctx.emit('dsc/dock-data', id, chunk.toString()))
           child.stderr?.on('data', (chunk: Buffer) => ctx.emit('dsc/dock-data', id, chunk.toString()))
           child.on('exit', (code) => {
@@ -454,16 +455,16 @@ export const desktopDockPlugin: Plugin.Object = {
           return { id, shell }
         }
         case 'term-input': {
-          const child = terms.get(String(payload.id ?? ''))
-          if (child === undefined) throw new Error('终端会话不存在')
-          child.stdin?.write(String(payload.data ?? ''))
+          const term = terms.get(String(payload.id ?? ''))
+          if (term === undefined) throw new Error('终端会话不存在')
+          term.child.stdin?.write(String(payload.data ?? ''))
           return { ok: true }
         }
         case 'term-kill': {
-          const child = terms.get(String(payload.id ?? ''))
-          if (child !== undefined) {
+          const term = terms.get(String(payload.id ?? ''))
+          if (term !== undefined) {
             terms.delete(String(payload.id ?? ''))
-            child.kill()
+            term.child.kill()
           }
           return { ok: true }
         }
@@ -643,12 +644,23 @@ export const desktopDockPlugin: Plugin.Object = {
             rows.push({ name: current, current: true, at: Number.POSITIVE_INFINITY })
           }
           rows.sort((left, right) => (left.current !== right.current ? (left.current ? -1 : 1) : right.at - left.at))
+          // 远端分支（refs/remotes）：工作树的「从哪个起点检出」也能选远端跟踪分支
+          // （ZCode 同款，不执行 git fetch，只用本地已有的 remote-tracking ref）。
+          const remotes = await git(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes'])
+            .then((out) =>
+              out
+                .split('\n')
+                .map((line) => line.trim())
+                .filter((name) => name !== '' && !name.endsWith('/HEAD')),
+            )
+            .catch(() => [] as string[])
           return {
             current,
             detached,
             // 空仓库时 current 是 git 给的那个默认分支名（如 master），但它还不在清单里
             // 也算「当前」——前端拿 current 判重，所以这里不重复上报。
             branches: rows.map((row) => ({ name: row.name, current: row.current })),
+            remotes,
           }
         }
         case 'git-stage': {
@@ -779,7 +791,17 @@ export const desktopDockPlugin: Plugin.Object = {
       return out
     }
 
-    ctx.provide('dock', { handle })
+    ctx.provide('dock', {
+      handle,
+      /** 初始工作目录落在 `root` 之内的终端数量（工作树删除前检查用）。 */
+      terminalsUnder(root: string): number {
+        let count = 0
+        for (const term of terms.values()) {
+          if (workspacePathInside(term.cwd, root)) count += 1
+        }
+        return count
+      },
+    })
 
     // 设置分区：dock 不声明 inject（见 README），这里现取；settings 没起来就只是没有这块界面。
     const settings = ctx.get('settings') as
@@ -791,9 +813,9 @@ export const desktopDockPlugin: Plugin.Object = {
     // 热卸载必须收干净（2026-09-29 审查）：终端子进程不杀会继续往 dsc/dock-data 吐输出。
     return () => {
       offWorkspaceRoots?.()
-      for (const child of terms.values()) {
+      for (const term of terms.values()) {
         try {
-          child.kill()
+          term.child.kill()
         } catch {
           // 已退出的进程 kill 会报错：忽略，目的已达到
         }

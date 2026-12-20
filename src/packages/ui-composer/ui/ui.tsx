@@ -291,6 +291,8 @@ function ComposerBox(): ReactNode {
    * 在某天莫名发现自己在工作树里改了一整天。
    */
   const [worktreeOn, setWorktreeOn] = useState(false)
+  /** 工作树的检出起点（null = 当前 HEAD）；只在 worktreeOn 时有意义。 */
+  const [worktreeRef, setWorktreeRef] = useState<string | null>(null)
   /** 正在创建的那一条（同一时刻最多一条：一次发送只建一条树）。 */
   const creating = worktreeSurface?.creations[0] ?? null
 
@@ -478,6 +480,14 @@ function ComposerBox(): ReactNode {
    */
   const worktreeBlocked = git.headMissing === true
 
+  // 换了工作区 / 仓库没了 / 这一轮开跑：工作树开关与起点选择一起撤掉，别留一个看不见的勾选态。
+  useEffect(() => {
+    if (!worktreeVisible && worktreeOn) {
+      setWorktreeOn(false)
+      setWorktreeRef(null)
+    }
+  }, [worktreeVisible, worktreeOn])
+
   /**
    * 挂回来时先捡回进程存档里那一份（只捡一次）。
    *
@@ -637,6 +647,7 @@ function ComposerBox(): ReactNode {
           await channel.invoke('createWorktreeSession', [
             {
               repo: draftCwd,
+              ...(worktreeRef === null ? {} : { ref: worktreeRef }),
               text: value,
               ...(payload.images.length > 0 ? { images: payload.images } : {}),
               ...(payload.files.length > 0 ? { files: payload.files } : {}),
@@ -651,6 +662,7 @@ function ComposerBox(): ReactNode {
           clearDraftAttachments()
           // 开关是一次性的：下一次发送回到「在当前目录」，不偷偷延续上一次的选择。
           setWorktreeOn(false)
+          setWorktreeRef(null)
           void channel.invoke('refreshSessions').catch(() => undefined)
         } catch (reason) {
           showFault(reason instanceof Error ? reason.message : String(reason))
@@ -1653,6 +1665,8 @@ function ComposerBox(): ReactNode {
           git={git}
           channel={channel}
           onFault={setFault}
+          // 勾上独立工作树后，分支钮变成「从哪个起点检出」：只改工作树起点，不切当前分支。
+          worktree={worktreeOn ? { ref: worktreeRef, onChange: setWorktreeRef } : undefined}
           // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
           // 只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择。
           // 仓库里一个提交都没有时照画但置灰：那颗钮要的是 HEAD，这种仓库没有可检出的起点。
@@ -1666,7 +1680,9 @@ function ComposerBox(): ReactNode {
                 data-tip={worktreeBlocked ? t('worktree.noHead') : t('worktree.tip')}
                 disabled={worktreeBlocked}
                 onClick={() => {
-                  setWorktreeOn((on) => !on)
+                  const next = !worktreeOn
+                  setWorktreeOn(next)
+                  if (!next) setWorktreeRef(null)
                   setBranchOpen(false)
                 }}
               >

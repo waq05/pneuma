@@ -509,6 +509,27 @@ describe('行级菜单（右键）的整批动作', () => {
     expect(toastText()).toContain('第 2 条')
   })
 
+  test('分叉勾上「在新工作树里分叉」：forkSession 第三参带 worktree.carryChanges', async () => {
+    const harness = harnessOf({ replies: { listUserMessages: ['第一句', '第二句'] } })
+    const { container } = mount(harness)
+    await flush()
+    fireEvent.contextMenu(rowWhere(container, '乙会话'), { clientX: 40, clientY: 40 })
+    fireEvent.click(menuItem(container, zh['menu.fork']))
+    await flush()
+    const toggle = container.querySelector('.fork-worktree-toggle input') as HTMLInputElement
+    expect(toggle).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(true)
+    expect(container.textContent).toContain(zh['fork.worktreeNote'])
+    fireEvent.click(container.querySelector('.fork-item') as HTMLElement)
+    await flush()
+    expect(callsOf(harness, 'forkSession')[0]?.args).toEqual([
+      'D:/demo/b.jsonl',
+      0,
+      { worktree: { carryChanges: true } },
+    ])
+  })
+
   test('用户消息不足两条：给提示、不开选择器', async () => {
     const harness = harnessOf({ replies: { listUserMessages: ['只有一句'] } })
     const { container } = mount(harness)

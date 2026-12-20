@@ -262,6 +262,8 @@ function SessionList({
   const [fault, setFault] = useState<string | null>(null)
   /** 正在挑"从哪条消息分叉"（null = 没在挑）。 */
   const [forking, setForking] = useState<{ id: string; messages: string[] } | null>(null)
+  /** 这次分叉是否落到一条新工作树里（勾上时连带把源目录未提交的改动带过去）。 */
+  const [forkWorktree, setForkWorktree] = useState(false)
   /**
    * 工作树管理弹窗：`rows === null` 表示还在读，`busy` 是正在删的那条路径。
    *
@@ -542,15 +544,24 @@ function SessionList({
    */
   const removeWorktreeRow = (repo: string, row: ManagedWorktreeView): void => {
     void (async () => {
+      const prune = row.missing && !row.sourceMissing
       const ok = await confirmAction({
-        title: t('worktree.removeTitle', { name: row.name }),
-        detail: row.dirty ? t('worktree.removeDirtyDetail') : t('worktree.removeDetail', { path: row.path }),
-        confirmLabel: t('common.delete'),
+        title: prune ? t('worktree.removePruneTitle', { name: row.name }) : t('worktree.removeTitle', { name: row.name }),
+        detail: prune
+          ? t('worktree.removePruneDetail')
+          : row.sourceMissing
+            ? t('worktree.removeSourceDetail')
+            : row.dirty
+              ? t('worktree.removeDirtyDetail')
+              : t('worktree.removeDetail', { path: row.path }),
+        confirmLabel: prune ? t('worktree.removePrune') : t('common.delete'),
       })
       if (!ok) return
       setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, busy: row.path }))
       try {
-        await channel.invoke('removeWorktree', [{ path: row.path, force: row.dirty }])
+        await channel.invoke('removeWorktree', [
+          { path: row.path, repo: row.repo, ...(row.dirty ? { force: true } : {}) },
+        ])
         toastOk(t('worktree.removeDone'))
         loadWorktrees(repo)
       } catch (reason) {
@@ -630,6 +641,7 @@ function SessionList({
           toastErr(t('fork.tooFew'))
           return
         }
+        setForkWorktree(false)
         setForking({ id, messages })
       } catch (reason) {
         setFault(reason instanceof Error ? reason.message : String(reason))
@@ -639,11 +651,16 @@ function SessionList({
 
   /** 真的分叉：宿主复制到第 index 条用户消息之前，返回新会话路径；分完打开它（旧界面同款回执）。 */
   const doFork = (id: string, index: number): void => {
+    const intoWorktree = forkWorktree
     setForking(null)
+    setForkWorktree(false)
     void (async () => {
       setFault(null)
       try {
-        const result = await channel.invoke<{ ok: boolean; path?: string; error?: string }>('forkSession', [id, index])
+        const result = await channel.invoke<{ ok: boolean; path?: string; error?: string }>(
+          'forkSession',
+          intoWorktree ? [id, index, { worktree: { carryChanges: true } }] : [id, index],
+        )
         if (result.ok !== true) {
           setFault(result.error ?? t('fork.failed'))
           return
@@ -1595,6 +1612,17 @@ function SessionList({
               ))}
             </div>
             <p className="fork-note">{t('fork.note')}</p>
+            <label className="fork-worktree-toggle">
+              <input
+                type="checkbox"
+                checked={forkWorktree}
+                onChange={(event) => {
+                  setForkWorktree(event.target.checked)
+                }}
+              />
+              <span>{t('fork.worktree')}</span>
+            </label>
+            {forkWorktree ? <p className="fork-note">{t('fork.worktreeNote')}</p> : null}
           </div>
         </>
       )}

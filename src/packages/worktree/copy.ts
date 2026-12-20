@@ -142,3 +142,27 @@ export async function copyIncludedFiles(
 export async function readIncludeFile(repoRoot: string): Promise<string> {
   return readFile(join(repoRoot, WORKTREE_INCLUDE_FILE), 'utf8').catch(() => '')
 }
+
+/**
+ * 把一批相对路径（fork 时源目录里的未跟踪文件）拷进新工作树。
+ *
+ * 与 `.worktreeinclude` 那一步同一套防线：不跟软链、父目录是软链就失败、不覆盖已有文件。
+ * 任一个文件失败就抛出去（带相对路径），由调用方回滚新树。
+ *
+ * @returns 实际拷了几个（目录 / 软链 / 已存在的跳过）
+ */
+export async function copyUntrackedFiles(
+  sourceRoot: string,
+  targetRoot: string,
+  relativePaths: readonly string[],
+): Promise<number> {
+  let copied = 0
+  for (const relativePath of relativePaths) {
+    try {
+      if (await copyOne(sourceRoot, targetRoot, relativePath)) copied += 1
+    } catch (error) {
+      throw new WorktreeCopyError(relativePath, error)
+    }
+  }
+  return copied
+}

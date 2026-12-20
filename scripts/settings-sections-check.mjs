@@ -80,6 +80,13 @@ check(
   ),
 )
 
+console.log('\n── 工作树：插件代管，进设置页且手画全局管理页 ──')
+const worktreesView = sectionsBefore.find((section) => section.id === 'worktrees')
+check('工作树分区已注册', worktreesView !== undefined, JSON.stringify(sectionsBefore.map((section) => section.id)))
+check('工作树分区 builtin=true（设置页列得到）', worktreesView?.builtin === true, String(worktreesView?.builtin))
+check('工作树分区 custom=true（由 ui-settings 手画管理页）', worktreesView?.custom === true, String(worktreesView?.custom))
+check('工作树分区没有 parent（独立成页）', worktreesView?.parent === undefined, String(worktreesView?.parent))
+
 console.log('\n── 并进父页的分区（parent） ──')
 /**
  * 并进父页的分区名单：

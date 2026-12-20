@@ -42,7 +42,7 @@ export interface WorktreeSurface {
   creations: WorktreeCreationView[]
 }
 
-/** 管理弹窗的一行：一个由 numa 管理的工作树。 */
+/** 管理页 / 弹窗的一行：一个由 numa 管理的工作树。 */
 export interface ManagedWorktreeView {
   /** 工作树根目录。 */
   path: string
@@ -54,14 +54,28 @@ export interface ManagedWorktreeView {
   repo: string
   /** HEAD 短 SHA（前 7 位）；读不到时为空串。 */
   head: string
+  /** HEAD 提交说明（`git log -1 --format=%s`）；读不到时为空串。 */
+  commitSubject: string
   /** 分支短名；detached 时为 null。 */
   branch: string | null
   /** 有没有未提交的改动（含未跟踪文件）。 */
   dirty: boolean
   /** git 说这条登记已经失效（目录被用户在 numa 之外删掉了）。 */
   missing: boolean
+  /** 源仓库目录已经不存在（无法再检查改动；只能清理工作树目录 / 失效登记）。 */
+  sourceMissing: boolean
+  /** 工作树创建时间（`.git` 的 mtime）；目录缺失或读不到时为 null。 */
+  createdAt: number | null
   /** 运行在这个工作树里的会话（jsonl 路径）；空数组 = 没人用，可以删。 */
   sessions: string[]
+}
+
+/** 一棵工作树的占用与最近修改时间（逐个计算，设置页用）。 */
+export interface WorktreeUsageView {
+  /** 目录内文件大小之和（不跟随符号链接）。 */
+  bytes: number
+  /** 遍历到的条目里最大的 mtime（epoch 毫秒）；空目录退回目录本身。 */
+  modifiedAt: number | null
 }
 
 /**
@@ -94,10 +108,37 @@ export interface RemoveWorktreeInput {
   /**
    * 允许丢弃未提交的改动。
    *
-   * 只有「没有任何会话在用」时才允许（确认框里已经写明会丢什么）；
-   * 有会话在用一律拒，不看这一位。
+   * 有未提交改动时要它（确认框里已经写明会丢什么）；有会话正在跑一律拒，不看这一位。
    */
   force?: boolean
+  /**
+   * 源仓库根（界面行上带着的那一格）。
+   *
+   * 目录已经缺失时宿主无法从工作树目录反推源仓库，用这一格兜底去找 git 登记；
+   * 老调用方不传时宿主会从会话元数据里找，再找不到才按「不归我们管」拒掉。
+   */
+  repo?: string
+}
+
+/** 从某条会话分叉到一条新工作树里的入参。 */
+export interface ForkWorktreeSessionInput {
+  /** 源会话 jsonl 路径。 */
+  sessionPath: string
+  /** 复制到第几条用户消息之前（与 forkSession 的 index 同口径）。 */
+  beforeUserMessage: number
+  /** 从哪个 ref 检出；省略 = 源会话当前 HEAD。 */
+  ref?: string
+  /** 是否把源目录里未提交的改动（暂存 / 未暂存 / 未跟踪）一起带进新树。 */
+  carryChanges?: boolean
+}
+
+/** `forkSession` 的可选第三参：给工作树分叉留的口子。 */
+export interface ForkSessionOptions {
+  /** 有值 = 先建一条新工作树，再把会话分叉进去。 */
+  worktree?: {
+    ref?: string
+    carryChanges?: boolean
+  }
 }
 
 declare module './snapshot.js' {
@@ -109,9 +150,14 @@ declare module './snapshot.js' {
      * @returns 新会话的 jsonl 路径（界面一般不用它——会话已经切过去了）
      */
     createWorktreeSession(input: CreateWorktreeSessionInput): Promise<{ sessionPath: string }>
-    /** 列出某个源仓库下由 numa 管理的工作树（管理弹窗打开时拉一次）。 */
-    listWorktrees(input: { repo: string }): Promise<ManagedWorktreeView[]>
-    /** 删除一个由 numa 管理的工作树；有会话在用或有改动时抛错。 */
+    /**
+     * 列出受管工作树：给 `repo` = 只列那个仓库；不给 = 列本机全部受管工作树（设置页）。
+     * 管理弹窗 / 设置页是点开才用的低频界面，每次现拉一次就够。
+     */
+    listWorktrees(input?: { repo?: string }): Promise<ManagedWorktreeView[]>
+    /** 算一棵受管工作树的占用与最近修改时间（设置页逐棵调用；目录缺失返回 null）。 */
+    measureWorktree(input: { path: string }): Promise<WorktreeUsageView | null>
+    /** 删除一个由 numa 管理的工作树；有会话在用 / 终端还开着 / 有改动时抛错。 */
     removeWorktree(input: RemoveWorktreeInput): Promise<void>
   }
 }

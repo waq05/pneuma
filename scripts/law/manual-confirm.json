@@ -33,7 +33,7 @@
     },
     {
       "file": "src/packages/ui-sessions/ui/ui.tsx",
-      "line": 345,
+      "line": 347,
       "reason": "会话页通用 run() 包装：统一处理 ok/error 回执，方法名与参数由调用点传入",
       "owner": "界面"
     },

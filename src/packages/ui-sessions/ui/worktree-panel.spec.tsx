@@ -56,9 +56,12 @@ const TWO_TREES = [
     name: 'demo',
     repo: 'D:/demo',
     head: '7393aa5',
+    commitSubject: '',
     branch: 'feat/x',
     dirty: false,
     missing: false,
+    sourceMissing: false,
+    createdAt: null,
     sessions: ['D:/demo/a.jsonl'],
   },
   {
@@ -67,9 +70,12 @@ const TWO_TREES = [
     name: 'demo',
     repo: 'D:/demo',
     head: '1111111',
+    commitSubject: '',
     branch: null,
     dirty: true,
     missing: false,
+    sourceMissing: false,
+    createdAt: null,
     sessions: [] as string[],
   },
 ]
@@ -281,7 +287,7 @@ describe('工作树管理弹窗', () => {
     await flush()
     const removed = callsOf(harness, 'removeWorktree')
     expect(removed).toHaveLength(1)
-    expect(removed[0]?.args[0]).toEqual({ path: 'D:/home/worktrees/cd34/demo', force: true })
+    expect(removed[0]?.args[0]).toEqual({ path: 'D:/home/worktrees/cd34/demo', repo: 'D:/demo', force: true })
     expect(callsOf(harness, 'listWorktrees')).toHaveLength(2)
     expect(toastText()).toContain(zh['worktree.removeDone'])
   })

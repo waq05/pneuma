@@ -338,9 +338,9 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
         }
       },
 
-      fork(path, index): SessionForkResult {
+      fork(path, index, options): SessionForkResult {
         try {
-          return { ok: true, path: forkSession(path, index) }
+          return { ok: true, path: forkSession(path, index, options) }
         } catch (error) {
           return { ok: false, error: errText(error) }
         }

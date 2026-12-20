@@ -22,18 +22,25 @@ export function worktreeRowText(row: ManagedWorktreeView): string {
   const tags: string[] = []
   if (row.dirty) tags.push('有改动')
   if (row.missing) tags.push('目录缺失')
+  if (row.sourceMissing) tags.push('源仓库不存在')
   if (row.sessions.length > 0) tags.push(`${row.sessions.length} 个会话`)
   const suffix = tags.length === 0 ? '' : ` · ${tags.join(' · ')}`
   return `${row.name} [${branch}]${suffix} · ${row.bucket}`
 }
 
-/** 是否允许删除：有会话在用 / 目录缺失时不允许（与宿主 removeWorktree 的约束同口径）。 */
+/** 是否允许删除 / 清记录：有会话占用时不允许；目录已缺失也允许清失效登记。 */
 export function worktreeDeleteAllowed(row: ManagedWorktreeView): boolean {
-  return row.sessions.length === 0 && !row.missing
+  return row.sessions.length === 0
 }
 
 /** 删除确认提示文案。 */
 export function worktreeDeleteConfirmText(row: ManagedWorktreeView): string {
+  if (row.missing && !row.sourceMissing) {
+    return `移除工作树 ${row.name}（${row.path}）的失效记录？按 y 确认，Esc 取消`
+  }
+  if (row.sourceMissing) {
+    return `删除工作树 ${row.name}（${row.path}）？源仓库已不存在，无法检查未提交改动，删除后不能恢复。按 y 确认，Esc 取消`
+  }
   const extras: string[] = []
   if (row.dirty) extras.push('未提交改动')
   return `删除工作树 ${row.name}（${row.path}）${extras.length > 0 ? `，将丢弃${extras.join('、')}` : ''}？按 y 确认，Esc 取消`

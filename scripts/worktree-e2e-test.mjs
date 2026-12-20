@@ -184,6 +184,7 @@ try {
   check('列表认得出 bucket 与名字', row?.bucket === parts[0] && row?.name === basename(repo), JSON.stringify(row))
   check('列表里有会话在用', (row?.sessions.length ?? 0) >= 1, JSON.stringify(row?.sessions))
   check('新建的树是干净的', row?.dirty === false, String(row?.dirty))
+  check('列表带出 HEAD 提交说明', row?.commitSubject === 'init', String(row?.commitSubject))
 
   console.log('[7] 拒绝：主检出不是受管工作树')
   let notManaged = ''

@@ -58,6 +58,7 @@ import {
   IconChart,
   IconClose,
   IconGear,
+  IconGitGraph,
   IconInfo,
   IconLayers,
   IconMic,
@@ -89,6 +90,7 @@ import { ModelsGroup } from './models'
 import { UsageGroup } from './usage'
 import { ArchiveGroup } from './archive'
 import { LocalAsrPanel } from './local-asr'
+import { WorktreesGroup } from './worktrees'
 import { PairModal, type PairRegenerateResult } from './pair-modal'
 import { VoiceDeviceRow } from './voice-device'
 import { AppearancePage, InteractionPage } from './appearance'
@@ -154,6 +156,7 @@ const SECTION_GROUP: Readonly<Record<string, NavGroupId>> = {
   ocr: 'agent',
   usage: 'data',
   archive: 'data',
+  worktrees: 'data',
   about: 'about',
 }
 
@@ -171,6 +174,7 @@ const NAV_RANK: Readonly<Record<string, number>> = {
   interaction: 15,
   usage: 20,
   archive: 21,
+  worktrees: 22,
   about: 30,
 }
 
@@ -337,6 +341,7 @@ function sectionIcon(id: string): ReactNode {
   if (id === 'interaction') return <IconActivity size={size} />
   if (id === 'archive') return <IconArchive size={size} />
   if (id === 'usage') return <IconChart size={size} />
+  if (id === 'worktrees') return <IconGitGraph size={size} />
   if (id === 'remote') return <IconPhone size={size} />
   if (id === 'about') return <IconInfo size={size} />
   return <IconGear size={size} />
@@ -793,7 +798,7 @@ function SettingsPanel(): ReactNode {
             ) : section === undefined ? (
               <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError === '' ? t('settings.ui.unknownSection') : loadError })}</div>
             ) : section.custom ? (
-              <CustomSection section={section} />
+              <CustomSection section={section} onClose={() => setSettingsOpen(false)} />
             ) : (
               // 权限那几项（permissionPreset / policy / reviewer）在宿主侧就是普通 select 字段
               // （见 `src/packages/settings/index.ts` 的 general 分区），走这套通用渲染即可，
@@ -807,7 +812,12 @@ function SettingsPanel(): ReactNode {
                     {/* 并进这一页的分区：壳只认宿主声明，不认得具体是哪个插件。
                         写回之后重取一次分区清单——检测结果这类由 fields() 现算的内容要跟着刷新。 */}
                     {(pages.get(section.id) ?? []).map((child) => (
-                      <EmbeddedSection key={child.id} section={child} onChanged={loadSections} />
+                      <EmbeddedSection
+                        key={child.id}
+                        section={child}
+                        onChanged={loadSections}
+                        onClose={() => setSettingsOpen(false)}
+                      />
                     ))}
                   </>
                 }
@@ -1618,7 +1628,13 @@ function GenericFields({
  * 结构化（`custom`）分区的手画面：单独成页与并进父页时共用同一套映射。
  * 壳只按分区 id 选已实现的组；未知的 custom 分区画诚实说明。
  */
-function CustomSection({ section }: { section: SettingsSectionView }): ReactNode {
+function CustomSection({
+  section,
+  onClose,
+}: {
+  section: SettingsSectionView
+  onClose?(): void
+}): ReactNode {
   return section.id === 'presets' ? (
     <PresetsGroup />
   ) : section.id === 'models' ? (
@@ -1629,6 +1645,8 @@ function CustomSection({ section }: { section: SettingsSectionView }): ReactNode
     <ArchiveGroup />
   ) : section.id === 'local-asr' ? (
     <LocalAsrPanel />
+  ) : section.id === 'worktrees' ? (
+    <WorktreesGroup onClose={onClose} />
   ) : (
     <NotYetPanel section={section} />
   )
@@ -1645,13 +1663,21 @@ function CustomSection({ section }: { section: SettingsSectionView }): ReactNode
  * 声明式子分区走 `GenericFields`；结构化子分区（如并进语音输入的本地语音识别）走
  * `CustomSection`，与单独成页时同一块手画面板。
  */
-function EmbeddedSection({ section, onChanged }: { section: SettingsSectionView; onChanged(): void }): ReactNode {
+function EmbeddedSection({
+  section,
+  onChanged,
+  onClose,
+}: {
+  section: SettingsSectionView
+  onChanged(): void
+  onClose?(): void
+}): ReactNode {
   return (
     <div className="settings-embedded" data-section={section.id}>
       <div className="settings-group-title">{section.title}</div>
       {section.subtitle === undefined ? null : <p className="settings-section-subtitle">{section.subtitle}</p>}
       {section.custom ? (
-        <CustomSection section={section} />
+        <CustomSection section={section} onClose={onClose} />
       ) : (
         <GenericFields section={section} onChanged={onChanged} />
       )}
