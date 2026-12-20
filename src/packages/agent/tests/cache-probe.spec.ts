@@ -83,13 +83,14 @@ describe('断点判定（四种场景）', () => {
       at: 0,
       role: 'system',
       sys: true,
+      epoch: 1,
     })
   })
 
   test('tools 变：消息前缀没变，at=-1，只带 tools 标记', () => {
     const baseline = { messages: BASE_MESSAGES, tools: [tool('bash'), tool('read')] }
     const changed = { messages: BASE_MESSAGES, tools: [tool('bash'), tool('read'), tool('write')] }
-    expect(breakAfter(baseline, changed)).toEqual({ at: -1, tools: true })
+    expect(breakAfter(baseline, changed)).toEqual({ at: -1, tools: true, epoch: 1 })
   })
 
   test('工具定义只是顺序不同：不算断点（签名按名字排序）', () => {
@@ -101,7 +102,7 @@ describe('断点判定（四种场景）', () => {
   test('第 3 条消息内容变：断在下标 2，带该条角色', () => {
     const changed = [...BASE_MESSAGES]
     changed[2] = assistant('答一（改写）')
-    expect(breakAfter({ messages: BASE_MESSAGES }, { messages: changed })).toEqual({ at: 2, role: 'assistant' })
+    expect(breakAfter({ messages: BASE_MESSAGES }, { messages: changed })).toEqual({ at: 2, role: 'assistant', epoch: 1 })
   })
 
   test('只追加消息（旧前缀全同、长度变长）不算断点', () => {
@@ -111,7 +112,7 @@ describe('断点判定（四种场景）', () => {
   test('消息变短（压缩删历史）：断在被删掉的第一条', () => {
     expect(
       breakAfter({ messages: BASE_MESSAGES }, { messages: [system('提示 A'), user('第一问')] }),
-    ).toEqual({ at: 2, role: 'assistant' })
+    ).toEqual({ at: 2, role: 'assistant', epoch: 1 })
   })
 
   test('system 变 + 消息只追加：断点落在 system 上（at=0, sys）', () => {
@@ -120,7 +121,7 @@ describe('断点判定（四种场景）', () => {
         { messages: BASE_MESSAGES },
         { messages: [system('提示 B'), ...BASE_MESSAGES, user('第三问')] },
       ),
-    ).toEqual({ at: 0, role: 'system', sys: true })
+    ).toEqual({ at: 0, role: 'system', sys: true, epoch: 1 })
   })
 
   test('take 取走即清：同一条请求不会被重复归因', () => {
@@ -137,7 +138,7 @@ describe('断点判定（四种场景）', () => {
     probe.observe('s2', { messages: [system('别的会话'), user('x')] })
     probe.observe('s2', { messages: [system('别的会话'), user('y')] })
     expect(probe.take('s1')).toBeUndefined()
-    expect(probe.take('s2')).toEqual({ at: 1, role: 'user' })
+    expect(probe.take('s2')).toEqual({ at: 1, role: 'user', epoch: 1 })
   })
 })
 
@@ -153,7 +154,7 @@ describe('有界保留', () => {
     expect(probe.take('s0')).toBeUndefined()
     // 最近记过的 s64 还在：第二次变化照常给出断点。
     probe.observe('s64', { messages: [system('提示'), user('64 改了')] })
-    expect(probe.take('s64')).toEqual({ at: 1, role: 'user' })
+    expect(probe.take('s64')).toEqual({ at: 1, role: 'user', epoch: 1 })
   })
 })
 

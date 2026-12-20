@@ -42,8 +42,26 @@ import type {
   SkillService,
 } from '@pneuma/runtime/services/types.js'
 
-/** 描述进目录的截断长度（照 dsh 的 catalogDescriptionMaxLength）。 */
-const DESCRIPTION_LIMIT = 500
+/**
+ * 描述进目录的截断长度。原先是 500（照 dsh 目录形态），但实测技能目录能让系统提示词
+ * 涨到 6K 字符（目标会话 0cc9766b）——目录只是「挑技能」的索引，完整说明在 skill 工具
+ * 取正文时才发。180 字足以保留触发关键词，同时把目录体积压下来。
+ */
+export const CATALOG_DESCRIPTION_LIMIT = 180
+
+/** 「何时用」进目录的截断长度（同样只留触发信号，不整段抄）。 */
+export const CATALOG_WHEN_LIMIT = 80
+
+/** 目录条目压成单行：多行描述会破坏列表结构，也白白多出换行 token。 */
+function inlineText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** 按字符上限截断（Unicode 码点，不会把 emoji 劈成半个）；超出补省略号。 */
+function clipText(text: string, limit: number): string {
+  const points = Array.from(text)
+  return points.length > limit ? `${points.slice(0, limit).join('')}…` : text
+}
 
 /** 不能占用成命令名的内置命令。 */
 const RESERVED_COMMANDS = new Set(['new', 'resume', 'compact', 'model', 'help', 'exit', 'effort', 'plugins', 'skills'])
@@ -136,13 +154,13 @@ export const skillsPlugin: Plugin.Object = {
       const usable = catalogEntries(definitions, disabled, readSkillLifecycles())
       if (usable.length === 0) return ''
       const lines = usable.map((item) => {
-        const description =
-          item.description.length > DESCRIPTION_LIMIT
-            ? `${item.description.slice(0, DESCRIPTION_LIMIT)}…`
-            : item.description
+        const description = clipText(inlineText(item.description), CATALOG_DESCRIPTION_LIMIT)
         // T47：whenToUse 之前解析了却没进目录——「何时该用」是模型挑技能的关键信号，
-        // 照 dsh 的目录形态补渲染；没有就不加（不占预算）。
-        const when = item.whenToUse === undefined ? '' : `（何时用：${item.whenToUse}）`
+        // 照 dsh 的目录形态补渲染；没有就不加（不占预算）。同样压成单行并截断。
+        const when =
+          item.whenToUse === undefined
+            ? ''
+            : `（何时用：${escapeXml(clipText(inlineText(item.whenToUse), CATALOG_WHEN_LIMIT))}）`
         return `- \`${item.name}\`: ${escapeXml(description)}${when}`
       })
       return (

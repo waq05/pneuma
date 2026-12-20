@@ -417,6 +417,30 @@ describe('环境快照与上报台账', () => {
     expect(second[0]).toMatchObject({ role: 'user', content: '二' })
   })
 
+  test('reasoning-replay 投影：缺省 last-turn 剥掉旧回合思考，环境变量可切回 all', () => {
+    const { session } = recordingSession('sess-reasoning')
+    const h = fakeCtx({ session })
+    const messages: Message[] = [
+      { role: 'user', content: '一' },
+      { role: 'assistant', content: '答一', reasoning_content: '旧思考' },
+      { role: 'user', content: '二' },
+      { role: 'assistant', content: '答二', reasoning_content: '本轮思考' },
+    ]
+    const out = h.service.rewrite(messages, session)
+    expect(out[1]?.['reasoning_content']).toBeUndefined()
+    expect(out[3]?.['reasoning_content']).toBe('本轮思考')
+
+    const previous = process.env['DSC_REASONING_REPLAY']
+    process.env['DSC_REASONING_REPLAY'] = 'all'
+    try {
+      const all = h.service.rewrite(messages, session)
+      expect(all[1]?.['reasoning_content']).toBe('旧思考')
+    } finally {
+      if (previous === undefined) delete process.env['DSC_REASONING_REPLAY']
+      else process.env['DSC_REASONING_REPLAY'] = previous
+    }
+  })
+
   test('退订片段后快照里不再出现它', () => {
     const { session } = recordingSession('sess-off')
     const h = fakeCtx({ session })

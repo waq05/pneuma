@@ -16,15 +16,28 @@
  * @module dsc/core/token-estimate
  */
 
-/** 中日韩字符区间。 */
-const CJK_CHAR = /[\u1100-\u11FF\u2E80-\u9FFF\uA000-\uA4CF\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/
+// 中日韩字符区间（与原正则逐段一致）；用码点数值判断替代逐字符跑正则，
+// 长历史（几十万字符）每轮要估很多遍，热路径上省掉正则引擎开销。
+function isCjkCodePoint(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x1100 && codePoint <= 0x11ff) ||
+    (codePoint >= 0x2e80 && codePoint <= 0x9fff) ||
+    (codePoint >= 0xa000 && codePoint <= 0xa4cf) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7ff) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xfe30 && codePoint <= 0xfe4f) ||
+    (codePoint >= 0xff00 && codePoint <= 0xffef)
+  )
+}
 
 /** 估一段正文的 token 数（不取整；取整是调用方按展示口径自己的事）。 */
 export function estimateTextTokens(text: string): number {
   let cjk = 0
   let other = 0
+  // for..of 按 Unicode 码点遍历（emoji 等代理对算一个字符，与旧实现同口径）。
   for (const char of text) {
-    if (CJK_CHAR.test(char)) cjk += 1
+    const codePoint = char.codePointAt(0)!
+    if (isCjkCodePoint(codePoint)) cjk += 1
     else other += 1
   }
   return cjk * 0.65 + other * 0.33
@@ -59,6 +72,38 @@ export interface RequestSegments {
 /** 全零分段（新会话 / 尚无请求记录）。 */
 export function emptySegments(): RequestSegments {
   return { system: 0, prompt: 0, assistant: 0, thinking: 0, tools: 0, schema: 0 }
+}
+
+/**
+ * 单条消息的 token 粗估（不取整）：正文按 CJK/其余分开算，图像每张按 1000 token 估，
+ * 工具调用参数（工具名 + 参数原文）计入。
+ *
+ * 抽出来供 `session-core/compact.ts` 与 `context-meter.ts` 共用，保证「压缩阈值」与
+ * 「上下文占用读数」走同一份口径。
+ */
+export function estimateMessageTokens(message: SegmentMessage): number {
+  let tokens = 0
+  const content = message.content
+  if (typeof content === 'string') {
+    tokens += estimateTextTokens(content)
+  } else if (content !== null && content !== undefined) {
+    for (const part of content) {
+      // 图像每张按 1000 token 估（与原 chars/3 时代的 4000 字符/张同口径）。
+      if (part.type === 'text') tokens += estimateTextTokens(part.text ?? '')
+      else tokens += 1_000
+    }
+  }
+  for (const call of message.tool_calls ?? []) {
+    tokens += estimateTextTokens(call.function.name + call.function.arguments)
+  }
+  return tokens
+}
+
+/** 一组消息的估算之和（不取整；调用方按需要 Math.ceil）。 */
+export function estimateMessagesTokens(messages: readonly SegmentMessage[]): number {
+  let tokens = 0
+  for (const message of messages) tokens += estimateMessageTokens(message)
+  return tokens
 }
 
 /**

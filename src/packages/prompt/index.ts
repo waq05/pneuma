@@ -23,6 +23,9 @@ import { createHash } from 'node:crypto'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { errText } from '@pneuma/runtime/adapter/transcript.js'
 import { dropImageParts, foldSystemMessages, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { readReasoningReplay } from '@pneuma/runtime/core/config.js'
+import { applyReasoningReplay } from '@pneuma/runtime/core/reasoning-replay.js'
+import type { ContextGateView } from '@pneuma/runtime/services/types.js'
 import { IMAGE_DIET_BATCH_MIN_IMAGES, pruneImagesBatch, readImageDietConfig } from '@pneuma/runtime/core/image-diet.js'
 import { buildSystemPromptParts, DEFAULT_INSTRUCTION_BUDGET, environmentText, type PromptContribution } from '@pneuma/session-core/prompt.js'
 import { InjectionReportLedger } from '@pneuma/runtime/core/context-injection-report.js'
@@ -301,6 +304,32 @@ export const promptPlugin: Plugin.Object = {
       return { keys, length: typeof stored?.length === 'number' ? stored.length : undefined }
     }
 
+    /**
+     * 统一上下文门控（compact 服务提供；没装 compact 的最小装配/单测退回 undefined =
+     * 旧行为：各层按自己的批量阈值随时推进）。射影层只读判定，不改门控状态。
+     */
+    const gateOf = (owner: Session): ContextGateView | undefined => {
+      try {
+        const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+        if (typeof get !== 'function') return undefined
+        const compact = get.call(ctx, 'compact') as
+          | { contextGate?: (target: Session) => ContextGateView }
+          | undefined
+        return typeof compact?.contextGate === 'function' ? compact.contextGate(owner) : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    // 思考重放策略（order 520，fold-system 之后、image-diet/env-facts 之前）：
+    // 只改发给模型的请求体，会话日志里的 reasoning_content 原样保留（界面/重放要用）。
+    // 排序很关键：必须早于 env-facts（600）追加的合成 user 快照——否则最后一条 user
+    // 消息会变成环境快照，last-turn 会把当前回合的思考也全剥掉。
+    projections.set('reasoning-replay', {
+      order: 520,
+      fn: (messages) => applyReasoningReplay(messages, readReasoningReplay()),
+    })
+
     // 内置投影：历史里超长的工具结果只留头尾（2026-10-30，对标 dsh 的
     // compaction-tool-result-pruner）。PTC 模式下 run_code 常把整份文件原文返回，
     // 那些字留在历史里每轮重发——实测一个会话里工具结果合计 43K token。
@@ -320,11 +349,22 @@ export const promptPlugin: Plugin.Object = {
       fn: (messages, session) => {
         const owner = session ?? requestSession
         const sticky = readSticky(owner, 'tool-result-prune-batch')
+        // 统一门控：缓存仍热时只应用已切过的集合，不再把新候选并进去（避免频繁断前缀）；
+        // 空闲（缓存已冷）一次性清全部候选；压力下按门控的字符阈值批量推进。
+        const gate = gateOf(owner)
+        const minSaved =
+          gate === undefined || gate.reason === 'disabled'
+            ? TOOL_RESULT_PRUNE_BATCH_SAVED_CHARS
+            : !gate.allowPrefixEdits
+              ? Number.POSITIVE_INFINITY
+              : gate.reason === 'idle'
+                ? 0
+                : gate.pressureAdvanceChars
         const batch = pruneToolResultsBatch(
           messages,
           DEFAULT_TOOL_RESULT_PRUNE,
           sticky.keys,
-          TOOL_RESULT_PRUNE_BATCH_SAVED_CHARS,
+          minSaved,
           sticky.length,
         )
         // 推进了要写回；历史变短（集合作废）也要写回，否则下一轮历史又变长就查不回来了。
@@ -355,7 +395,18 @@ export const promptPlugin: Plugin.Object = {
         if (!config.enabled) return messages
         const owner = session ?? requestSession
         const sticky = readSticky(owner, 'image-diet-batch')
-        const batch = pruneImagesBatch(messages, config, sticky.keys, IMAGE_DIET_BATCH_MIN_IMAGES, sticky.length)
+        // 统一门控（与 tool-result-prune / microcompact 同一条闸）：缓存仍热时冻结新卸载，
+        // 空闲时一次卸完候选（缓存已冷），压力下保持原有批量张数。
+        const gate = gateOf(owner)
+        const minImages =
+          gate === undefined || gate.reason === 'disabled'
+            ? IMAGE_DIET_BATCH_MIN_IMAGES
+            : !gate.allowPrefixEdits
+              ? Number.POSITIVE_INFINITY
+              : gate.reason === 'idle'
+                ? 1
+                : IMAGE_DIET_BATCH_MIN_IMAGES
+        const batch = pruneImagesBatch(messages, config, sticky.keys, minImages, sticky.length)
         // 推进了要写回；历史变短（集合作废）也要写回，否则下一轮历史又变长就查不回来了。
         if (batch.added.length > 0 || batch.reset) noteStickyBatch(owner, 'image-diet-batch', batch.kept, messages.length)
         return batch.messages

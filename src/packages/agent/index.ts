@@ -25,6 +25,7 @@ import { Session, isTeammateSessionFile, type InboxOrigin } from '@pneuma/runtim
 import type { UserFileAttachment } from '@pneuma/runtime/core/attachments.js'
 import { MiniAgent } from '@pneuma/session-core/loop.js'
 import { appendToolRecord, appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
+import { estimateMessagesTokens } from '@pneuma/runtime/core/token-estimate.js'
 import { publishDshUsage } from '@pneuma/runtime/core/dsh-compat/llm-usage-event.js'
 import { createDshSessionEventBridge } from '@pneuma/runtime/core/dsh-compat/session-events.js'
 import { clearReadLedger } from '@pneuma/runtime/core/path-policy.js'
@@ -120,6 +121,23 @@ export const agentPlugin: Plugin.Object = {
             // 已被 appendUsageRecord 自己吞掉，不能影响对话轮次。这一步的墙钟读数
             // （lm/ft/d）同一条出账：界面按整个会话累计算输出速度与首字延迟。
             if (event.type === 'usage') {
+              // 主循环请求的服务端用量锚点（ContextMeter 用）：发给 compact 插件，
+              // 供自动压缩/微压缩判断真实占用。锚点记在这次请求发出去的消息上——loop 在
+              // emit usage 之前刚把 assistant 落库，所以最后一条是本步回复，不算进 sent。
+              const sentMessages = session.messages[session.messages.length - 1]?.role === 'assistant'
+                ? session.messages.slice(0, -1)
+                : session.messages
+              ctx.emit('dsc/usage', {
+                ...turnSignal(session),
+                inputTokens: event.inputTokens,
+                outputTokens: event.outputTokens,
+                ...(event.cacheHitTokens === undefined ? {} : { cacheHitTokens: event.cacheHitTokens }),
+                ...(event.cacheMissTokens === undefined ? {} : { cacheMissTokens: event.cacheMissTokens }),
+                model: event.model ?? ctx.llm.modelOf(session),
+                messageCount: session.messages.length,
+                sentEstimatedTokens: estimateMessagesTokens(sentMessages),
+                at: Date.now(),
+              })
               // 这一次请求的前缀断点（探针关着时恒为 undefined，整段零开销）：
               // 与 token 同一行落盘，事后按会话翻 usage.jsonl 就能看到「哪一段变了」。
               const breakPoint = cacheProbe.take(session.meta.id)

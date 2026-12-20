@@ -580,6 +580,7 @@ interface HarnessOptions {
   stream: (api: string, request: StreamRequest, handlers: StreamHandlers) => Promise<StreamResult>
   gate?: (input: { toolName: string }) => Promise<ToolGuardVerdict>
   onContextOverflow?: (signal: AbortSignal) => Promise<boolean>
+  beforeRequest?: (signal: AbortSignal) => Promise<void>
   rewrite?: (messages: ChatMessage[]) => ChatMessage[]
   takeContextInjections?: () => Array<{ kind: string; source: string; where: 'system' | 'user-tail'; chars: number; preview?: string }>
   observe?: (name: string, text: string) => string
@@ -605,6 +606,7 @@ function makeHarness(options: HarnessOptions): Harness {
       stream: options.stream,
       notice: (text) => notices.push(text),
       ...(options.onContextOverflow === undefined ? {} : { onContextOverflow: options.onContextOverflow }),
+      ...(options.beforeRequest === undefined ? {} : { beforeRequest: options.beforeRequest }),
       ...(options.rewrite === undefined ? {} : { rewrite: (messages) => options.rewrite!(messages) }),
       ...(options.takeContextInjections === undefined
         ? {}
@@ -624,6 +626,36 @@ const okResult = (text: string, toolCalls: StreamResult['toolCalls'] = []): Stre
 })
 
 describe('loop.runTurn：上下文爆窗与流中断', () => {
+  test('beforeRequest 每一步请求前都跑一次（工具循环里也不例外）', async () => {
+    let beforeRequestCalls = 0
+    let streamCalls = 0
+    const tool: ToolEntry = {
+      name: 'echo',
+      description: '回显',
+      parameters: { type: 'object', properties: {} },
+      risk: 'read',
+      run: async () => '工具结果',
+    }
+    const harness = makeHarness({
+      tools: [tool],
+      beforeRequest: async () => {
+        beforeRequestCalls += 1
+      },
+      stream: async () => {
+        streamCalls += 1
+        if (streamCalls === 1) {
+          return okResult('', [{ id: 'c1', name: 'echo', arguments: '{}' }])
+        }
+        return okResult('好了')
+      },
+    })
+    harness.agent.followup('hi')
+    await settle(harness.agent)
+    expect(streamCalls).toBe(2)
+    expect(beforeRequestCalls).toBe(2)
+    harness.agent.dispose()
+  })
+
   test('400 爆窗：强制压缩一次后重试；重试成功不再抛错', async () => {
     let streamCalls = 0
     let overflowCalls = 0

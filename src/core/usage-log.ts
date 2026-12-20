@@ -42,6 +42,30 @@ export interface CacheBreakPoint {
   sys?: boolean
   /** 工具定义（名字 / 描述 / 参数）变了。 */
   tools?: boolean
+  /**
+   * 本次会话到目前为止观察到的「前缀改写纪元」：每次探测到非纯追加的断点就 +1。
+   * 用来区分「正常首请求/纯追加」与「第 N 次前缀断点」（压缩、投影推进、系统提示变更）。
+   */
+  epoch?: number
+}
+
+/** 辅助模型调用来源：这些行不计入会话对话用量与实时费用回填（各自单列）。 */
+export type UsageKind = 'judge' | 'title' | 'compact' | 'subagent' | 'dream' | 'ocr' | 'side-ask'
+
+/** 认得且允许出现在请求行 `k` 上的辅助来源。 */
+export const USAGE_KINDS: readonly UsageKind[] = [
+  'judge',
+  'title',
+  'compact',
+  'subagent',
+  'dream',
+  'ocr',
+  'side-ask',
+]
+
+/** 原始 `k` 是否为合法的辅助请求来源。 */
+export function isUsageKind(value: unknown): value is UsageKind {
+  return typeof value === 'string' && (USAGE_KINDS as readonly string[]).includes(value)
 }
 
 /** usage.jsonl 里的一行。字段名压短：这文件每轮请求都要追加一行。 */
@@ -69,11 +93,11 @@ export interface UsageRecord {
   ft?: number
   d?: number
   /**
-   * 行来源标记：只有 AI 复核判官那次请求带它（`k: 'judge'`）。判官不走会话 loop，
-   * 拿不到 `transcript.emit`，实时费用桶里从来没有它这一笔；回填时据此跳过，
-   * 切回会话的数字才和切走前一致（复审 P0-5 真问题 2）。
+   * 行来源标记：主会话 loop 落的行不带；辅助模型调用（判官 / 标题 / 摘要 / 队友 /
+   * 做梦 / OCR / 旁问）带各自的来源。辅助行不折进会话用量卡与费用回填（实时路径
+   * 没有它们），但设置页的总用量统计仍包含全部真实消耗。
    */
-  k?: 'judge'
+  k?: UsageKind
   /**
    * 缓存归因断点（2026-11 起）：这次请求的前缀与同会话上一次差在哪一段。
    * 只有开了探针（`DSC_CACHE_PROBE=1`）且不是该会话第一次请求时才有；
@@ -139,6 +163,7 @@ export function readUsageRecords(): UsageRecord[] {
       if (typeof row.t !== 'number' || typeof row.i !== 'number' || typeof row.o !== 'number') continue
       // 归因字段原样透传（读侧对未知/坏值一贯是「当没有」）：老行没有它，坏形状丢掉。
       const bp = readBreakPoint(row.bp)
+      const kind = isUsageKind(row.k) ? row.k : undefined
       out.push({
         t: row.t,
         provider: typeof row.provider === 'string' ? row.provider : '',
@@ -148,6 +173,7 @@ export function readUsageRecords(): UsageRecord[] {
         ...(typeof row.ch === 'number' ? { ch: row.ch } : {}),
         ...(typeof row.cm === 'number' ? { cm: row.cm } : {}),
         sid: typeof row.sid === 'string' ? row.sid : '',
+        ...(kind === undefined ? {} : { k: kind }),
         ...(typeof row.lm === 'number' && row.lm >= 0 ? { lm: row.lm } : {}),
         ...(typeof row.ft === 'number' && row.ft >= 0 ? { ft: row.ft } : {}),
         ...(typeof row.d === 'number' && row.d >= 0 ? { d: row.d } : {}),
@@ -362,6 +388,9 @@ function readBreakPoint(value: unknown): CacheBreakPoint | null {
     ...(typeof row['role'] === 'string' ? { role: row['role'] } : {}),
     ...(row['sys'] === true ? { sys: true } : {}),
     ...(row['tools'] === true ? { tools: true } : {}),
+    ...(typeof row['epoch'] === 'number' && Number.isInteger(row['epoch']) && row['epoch'] >= 0
+      ? { epoch: row['epoch'] }
+      : {}),
   }
 }
 
@@ -411,6 +440,9 @@ export function foldSessionUsage(text: string, sessionId: string): SessionUsageV
       view.toolCalls += 1
       continue
     }
+    // 辅助调用（judge / title / compact / subagent / dream / ocr / side-ask）不是对话轮次：
+    // 不折进会话用量卡（实时路径也不会把它们 emit 进 transcript），与费用回填口径一致。
+    if (row.k !== undefined) continue
     const input = readNumber(row.i)
     const output = readNumber(row.o)
     if (input === null || output === null) continue
@@ -516,9 +548,10 @@ export function readSessionCostBuckets(sessionId: string): Map<string, CostBucke
     }
     if (row.sid !== sessionId) return
     if (row.k === 'tool') return // 工具行没有 token
-    // 判官行（`k: 'judge'`）跳过：判官请求不走会话 loop、没有 transcript.emit，实时桶里
-    // 从来没有这一笔；回填若算进来，切回来的费用就比切走前大。两边都不折，保持一致。
-    if (row.k === 'judge') return
+    // 所有辅助调用行（判官 / 标题 / 摘要 / 队友 / 做梦 / OCR / 旁问）跳过：它们不走
+    // 会话 loop、没有 transcript.emit，实时费用桶里从来没有这一笔；回填若算进来，
+    // 切回来的费用就比切走前大。两边都不折，保持一致。
+    if (row.k !== undefined) return
     const input = readNumber(row.i)
     const output = readNumber(row.o)
     if (input === null || output === null) return

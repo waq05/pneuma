@@ -36,6 +36,7 @@ import {
   type TeammateApproval,
 } from './agent-roles.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 import { MiniAgent } from '@pneuma/session-core/loop.js'
 import { subagentEnvironmentText } from '@pneuma/session-core/prompt.js'
 import { activeRules } from '@pneuma/runtime/core/command-policy.js'
@@ -1359,6 +1360,25 @@ ${teamCollabText()}
               }
             } else if (event.type === 'usage') {
               teammate.tokens += event.inputTokens + event.outputTokens
+              // 队友的模型调用也是真实消耗：记一条辅助用量（k: 'subagent'），
+              // 不计入父/子会话的对话用量卡与费用回填（实时路径没有这一笔）。
+              try {
+                appendUsageRecord({
+                  k: 'subagent',
+                  provider: ctx.llm.providerOf(teammate.session),
+                  model: ctx.llm.modelOf(teammate.session),
+                  i: event.inputTokens,
+                  o: event.outputTokens,
+                  ...(event.cacheHitTokens === undefined ? {} : { ch: event.cacheHitTokens }),
+                  ...(event.cacheMissTokens === undefined ? {} : { cm: event.cacheMissTokens }),
+                  sid: teammate.session.meta.id,
+                  ...(event.llmMs === undefined ? {} : { lm: event.llmMs }),
+                  ...(event.ttftMs === undefined ? {} : { ft: event.ttftMs }),
+                  ...(event.decodeMs === undefined ? {} : { d: event.decodeMs }),
+                })
+              } catch {
+                // 记账失败不影响队友回合
+              }
             } else if (event.type === 'turn/end') {
               if (lineBuffer.trim() !== '') pushLines(teammate.outputLines, lineBuffer)
               lineBuffer = ''

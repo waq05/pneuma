@@ -36,8 +36,56 @@ export const TOOL_SEARCH_LIMITS = {
  */
 export type ToolSearchTier = 1 | 2 | 3
 
+/** 内置披露档位（`profile`）的名字；`custom` = 完全按手填的 tier/rules 走。 */
+export const TOOL_SEARCH_PROFILE_NAMES = ['custom', 'mcp-only', 'balanced', 'aggressive'] as const
+
+/** 披露档位名。 */
+export type ToolSearchProfile = (typeof TOOL_SEARCH_PROFILE_NAMES)[number]
+
+/** 一个内置档位展开后的配置（settings 保存档位时会把这三项一起落盘）。 */
+export interface ToolSearchProfilePreset {
+  tier: ToolSearchTier
+  deferRules: string[]
+  keepTools: string[]
+}
+
+/**
+ * 内置档位：用户选一个名字就得到一组合理的 tier / 规则 / 保留清单，不必自己背通配符。
+ * - `mcp-only`：只撤 MCP（最保守，只省 MCP 那几十个 schema）；
+ * - `balanced`：在 MCP 之外撤下不常用的重型工具（run_code / 浏览器 / 电脑控制 / 办公 /
+ *   媒体 / 记忆成长类），常用的 bash / read / write / edit 与只读工具始终保留；
+ * - `aggressive`：除保留清单外的 write / exec 工具全部撤下（最省 schema，按需搜回来）。
+ */
+export const TOOL_SEARCH_PROFILES: Record<Exclude<ToolSearchProfile, 'custom'>, ToolSearchProfilePreset> = {
+  'mcp-only': { tier: 1, deferRules: [], keepTools: [] },
+  balanced: {
+    tier: 2,
+    deferRules: [
+      'run_code',
+      'browser*',
+      'computer*',
+      'live_*',
+      'media_*',
+      'office*',
+      'viz*',
+      'goal*',
+      'schedule*',
+      'dream*',
+      'memory*',
+      'learn*',
+    ],
+    keepTools: ['bash', 'read', 'write', 'edit'],
+  },
+  aggressive: { tier: 3, deferRules: [], keepTools: ['bash', 'read', 'write', 'edit'] },
+}
+
+/** 缺省档位：custom（保持旧行为，不改变既有用户的工具目录）。 */
+export const DEFAULT_TOOL_SEARCH_PROFILE: ToolSearchProfile = 'custom'
+
 /** 插件配置。 */
 export interface ToolSearchConfig {
+  /** 内置披露档位；custom = 按下面的 tier / deferRules / keepTools 走。 */
+  profile: ToolSearchProfile
   /** 撤下 MCP 工具 schema（走 `mcp.deferSchemas()`）吗。 */
   deferMcpSchemas: boolean
   /** 撤下的力度，见 {@link ToolSearchTier}。 */
@@ -52,6 +100,7 @@ export interface ToolSearchConfig {
 
 /** 缺省配置：只动 MCP（这是本轮最要紧的收益），注册表工具要用户点名才撤。 */
 export const DEFAULT_TOOL_SEARCH_CONFIG: ToolSearchConfig = {
+  profile: DEFAULT_TOOL_SEARCH_PROFILE,
   deferMcpSchemas: true,
   tier: 2,
   deferRules: [],
@@ -60,7 +109,7 @@ export const DEFAULT_TOOL_SEARCH_CONFIG: ToolSearchConfig = {
 }
 
 /** 认得的配置项（写错的键名会被点名报错，不静默忽略）。 */
-const CONFIG_KEYS = ['deferMcpSchemas', 'tier', 'deferRules', 'keepTools', 'searchLimit'] as const
+const CONFIG_KEYS = ['profile', 'deferMcpSchemas', 'tier', 'deferRules', 'keepTools', 'searchLimit'] as const
 
 /** 索引里的一篇文档：一个工具的真名与说明。 */
 export interface ToolSearchDoc {
@@ -305,6 +354,19 @@ export function resolveToolSearchConfig(raw: unknown): ToolSearchConfig {
     }
   }
   const config: ToolSearchConfig = { ...DEFAULT_TOOL_SEARCH_CONFIG }
+  if (doc.profile !== undefined) {
+    if (typeof doc.profile !== 'string' || !(TOOL_SEARCH_PROFILE_NAMES as readonly string[]).includes(doc.profile)) {
+      throw new Error(
+        `profile 只能是 ${TOOL_SEARCH_PROFILE_NAMES.join(' / ')}，收到 ${JSON.stringify(doc.profile)}`,
+      )
+    }
+    config.profile = doc.profile as ToolSearchProfile
+    if (config.profile !== 'custom') {
+      config.tier = TOOL_SEARCH_PROFILES[config.profile].tier
+      config.deferRules = [...TOOL_SEARCH_PROFILES[config.profile].deferRules]
+      config.keepTools = [...TOOL_SEARCH_PROFILES[config.profile].keepTools]
+    }
+  }
 
   if (doc.deferMcpSchemas !== undefined) {
     if (typeof doc.deferMcpSchemas !== 'boolean') {
@@ -320,8 +382,8 @@ export function resolveToolSearchConfig(raw: unknown): ToolSearchConfig {
     config.tier = tier as ToolSearchTier
   }
 
-  config.deferRules = readNameList(doc.deferRules, 'deferRules')
-  config.keepTools = readNameList(doc.keepTools, 'keepTools')
+  if (doc.deferRules !== undefined) config.deferRules = readNameList(doc.deferRules, 'deferRules')
+  if (doc.keepTools !== undefined) config.keepTools = readNameList(doc.keepTools, 'keepTools')
 
   if (doc.searchLimit !== undefined) {
     const { min, max } = TOOL_SEARCH_LIMITS.searchLimit
@@ -375,4 +437,44 @@ function readNameList(value: unknown, label: string): string[] {
     return out
   }
   throw new Error(`${label} 要么是多行文本，要么是字符串数组，收到 ${JSON.stringify(value)}`)
+}
+
+/** 一条工具的 schema 体积诊断。 */
+export interface ToolSchemaSize {
+  name: string
+  /** 上线形态（name + description + parameters 的 JSON）字符数。 */
+  chars: number
+  /** 占全部工具 schema 的比例（0–1）。 */
+  share: number
+}
+
+/** 工具目录 schema 体积诊断结果。 */
+export interface ToolSchemaDiagnostics {
+  totalChars: number
+  count: number
+  /** 按体积降序（同体积按名字升序），最多 topN 条。 */
+  entries: ToolSchemaSize[]
+}
+
+/**
+ * 按工具统计 schema 体积（纯函数）：回答「哪个工具的说明/参数最肥、值得撤下或精简」。
+ *
+ * 口径与真正发给模型的工具定义一致（`{ name, description, parameters }` 的 JSON），
+ * 不含本地元数据（risk / presets 这类不上 wire 的字段）。
+ */
+export function toolSchemaDiagnostics(
+  tools: readonly { name: string; description: string; parameters: Record<string, unknown> }[],
+  topN = 8,
+): ToolSchemaDiagnostics {
+  const rows = tools.map((tool) => ({
+    name: tool.name,
+    chars: JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length,
+  }))
+  const totalChars = rows.reduce((sum, row) => sum + row.chars, 0)
+  const limit = Math.max(0, Math.floor(topN))
+  const entries = rows
+    .sort((a, b) => (b.chars === a.chars ? a.name.localeCompare(b.name) : b.chars - a.chars))
+    .slice(0, limit)
+    .map((row) => ({ ...row, share: totalChars > 0 ? row.chars / totalChars : 0 }))
+  return { totalChars, count: rows.length, entries }
 }

@@ -30,11 +30,15 @@ import {
   ToolSearchIndex,
   TOOL_SEARCH_CONFIG_KEY,
   TOOL_SEARCH_LIMITS,
+  TOOL_SEARCH_PROFILES,
+  TOOL_SEARCH_PROFILE_NAMES,
   parseNameListText,
   resolveToolSearchConfig,
   shouldDeferTool,
   summarizeToolDescription,
+  toolSchemaDiagnostics,
   type ToolSearchConfig,
+  type ToolSearchProfile,
 } from './tool-search.js'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import type { McpService, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
@@ -395,6 +399,26 @@ export const toolSearchPlugin: Plugin.Object = {
       return lines.join('\n')
     }
 
+    /** 常驻工具 schema 体积诊断（设置分区里的现状说明）：哪个工具最占 token 一目了然。 */
+    function schemaSummary(): string {
+      let entries: Array<{ name: string; description: string; parameters: Record<string, unknown> }> = []
+      try {
+        entries = [...ctx.tools.visible()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      } catch {
+        entries = []
+      }
+      const stats = toolSchemaDiagnostics(entries)
+      if (stats.totalChars === 0) return t('field.schema.empty')
+      const lines = stats.entries.map(
+        (entry) => `· ${entry.name}：${String(entry.chars)} 字符（${(entry.share * 100).toFixed(1)}%）`,
+      )
+      return t('field.schema.text', {
+        count: String(stats.count),
+        chars: String(stats.totalChars),
+        top: lines.join('\n'),
+      })
+    }
+
     const section: SettingsSectionSpec = {
       id: TOOL_SEARCH_CONFIG_KEY,
       title: t('section.title'),
@@ -407,6 +431,16 @@ export const toolSearchPlugin: Plugin.Object = {
             type: 'info',
             label: t('field.persistent.label'),
             text: t('field.persistent.text'),
+          },
+          {
+            type: 'select',
+            key: 'profile',
+            label: t('field.profile.label'),
+            options: TOOL_SEARCH_PROFILE_NAMES.map((name) => ({
+              value: name,
+              label: t(`field.profile.option.${name}`),
+            })),
+            help: t('field.profile.help'),
           },
           {
             type: 'switch',
@@ -464,11 +498,18 @@ export const toolSearchPlugin: Plugin.Object = {
               keep: config.keepTools.length === 0 ? t('field.current.empty') : config.keepTools.join('、'),
             }),
           },
+          {
+            type: 'info',
+            label: t('field.schema.label'),
+            text: schemaSummary(),
+            help: t('field.schema.help'),
+          },
         ]
       },
       values(): SettingsValues {
         const config = readConfig()
         return {
+          profile: config.profile,
           deferMcpSchemas: config.deferMcpSchemas,
           // 下拉框回的是字符串，这里也回字符串，免得界面认不出当前选中项
           tier: String(config.tier),
@@ -480,6 +521,24 @@ export const toolSearchPlugin: Plugin.Object = {
       save(key, value): string | void {
         try {
           switch (key) {
+            case 'profile': {
+              const profile = String(value)
+              if (!(TOOL_SEARCH_PROFILE_NAMES as readonly string[]).includes(profile)) {
+                return t('save.badProfile', { value: profile })
+              }
+              if (profile === 'custom') {
+                writePluginConfig(TOOL_SEARCH_CONFIG_KEY, { profile })
+              } else {
+                const preset = TOOL_SEARCH_PROFILES[profile as Exclude<ToolSearchProfile, 'custom'>]
+                writePluginConfig(TOOL_SEARCH_CONFIG_KEY, {
+                  profile,
+                  tier: preset.tier,
+                  deferRules: preset.deferRules,
+                  keepTools: preset.keepTools,
+                })
+              }
+              break
+            }
             case 'deferMcpSchemas': {
               if (typeof value !== 'boolean') return t('save.badSwitch')
               writePluginConfig(TOOL_SEARCH_CONFIG_KEY, { deferMcpSchemas: value })
