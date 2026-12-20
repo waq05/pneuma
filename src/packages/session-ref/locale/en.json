@@ -1,0 +1,4 @@
+{
+  "title": "Session references",
+  "description": "Mention another session and read it on demand via session_read"
+}

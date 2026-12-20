@@ -1935,6 +1935,155 @@
   padding: 4px 8px 2px;
 }
 
+/* `+` 添加菜单（对照 ZCode 的 ChatPromptActionMenu）：贴在输入框上沿、与输入框同宽；
+   底子走浮层菜单玻璃（与 slash-pop 同一档），分组头 + 34px 行 + 底部快捷键提示。 */
+.add-pop {
+  background: var(--dsc-glass-popover);
+  border: 1px solid var(--dsc-glass-edge);
+  border-radius: var(--dsc-r-block);
+  bottom: calc(100% + 6px);
+  box-shadow:
+    var(--dsc-glass-shadow),
+    inset 0 1px 0 var(--dsc-glass-highlight);
+  display: flex;
+  flex-direction: column;
+  left: 0;
+  margin: 0;
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  padding: 6px;
+  position: absolute;
+  right: 0;
+  z-index: var(--dsc-z-pop, 50);
+  transform-origin: bottom center;
+  animation: dsc-pop-up-in 160ms var(--dsc-ease-enter) both;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+  backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+}
+.add-pop[data-leaving='1'] {
+  animation: dsc-pop-up-out var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+.add-group + .add-group {
+  border-top: 1px solid var(--dsc-stroke-4);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.add-section {
+  color: var(--dsc-text-quaternary);
+  flex: none;
+  font-size: var(--dsc-fs-label);
+  font-weight: 500;
+  padding: 4px 8px 2px;
+}
+.add-item {
+  align-items: center;
+  background: none;
+  border: 0;
+  border-radius: var(--dsc-r-control);
+  color: var(--dsc-text-secondary);
+  cursor: pointer;
+  display: flex;
+  flex: none;
+  gap: 8px;
+  min-height: 34px;
+  overflow: hidden;
+  padding: 5px 8px;
+  text-align: left;
+  white-space: nowrap;
+  width: 100%;
+}
+.add-item.on {
+  background: var(--dsc-row-active-bg);
+  color: var(--dsc-text-primary);
+}
+.add-item:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.add-item[data-loading],
+.add-item[data-error] {
+  color: var(--dsc-text-quaternary);
+  cursor: default;
+  font-size: var(--dsc-fs-caption);
+  white-space: normal;
+}
+.add-item[data-error] {
+  color: var(--dsc-red);
+}
+.add-icon {
+  align-items: center;
+  color: var(--dsc-text-tertiary);
+  display: inline-flex;
+  flex: none;
+  height: 18px;
+  justify-content: center;
+  width: 18px;
+}
+.add-icon svg {
+  height: 15px;
+  width: 15px;
+}
+.add-item.on .add-icon {
+  color: var(--dsc-text-primary);
+}
+.add-label {
+  color: var(--dsc-text-primary);
+  flex: 0 1 auto;
+  font-size: var(--dsc-fs-body);
+  max-width: 60%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-desc {
+  color: var(--dsc-text-tertiary);
+  flex: 1;
+  font-size: var(--dsc-fs-caption);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 只有标签的行（文件路径）：标签吃满整行，别把路径挤成半截。 */
+.add-item[data-kind='file'] .add-label {
+  flex: 1;
+  max-width: none;
+}
+.add-hint {
+  border-top: 1px solid var(--dsc-stroke-4);
+  color: var(--dsc-text-quaternary);
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  font-size: var(--dsc-fs-micro);
+  gap: 4px 12px;
+  margin-top: 4px;
+  padding: 6px 8px 2px;
+}
+.add-hint-item {
+  align-items: center;
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+.add-hint-item code {
+  background: var(--dsc-row-active-bg);
+  border-radius: 4px;
+  color: var(--dsc-text-secondary);
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-micro);
+  padding: 0 4px;
+}
+.add-hint-note {
+  flex: 1 1 100%;
+  white-space: normal;
+}
+.composer-file-input {
+  display: none;
+}
+
 /* 团队面板的名单容器：legacy 的 .team-list 管 flex 排布，这里补内滚与间距
    （旧界面名单自己就是面板里的滚动区）。 */
 .team-list {
@@ -7808,7 +7957,7 @@ body {
     box-shadow: var(--dsc-glass-shadow);
     box-sizing: border-box;
     isolation: isolate;
-    margin: 6px auto 0;
+    margin: 0 auto;
     /* 比正文列宽出一档（每边多 28px），卡片两侧露出一点正文，玻璃感更明确。 */
     max-width: calc(var(--dsc-thread-max) + 56px);
     padding: 4px 12px;

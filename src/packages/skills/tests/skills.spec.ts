@@ -31,6 +31,7 @@ interface CommandSpec {
   name: string
   args?: string
   description?: string
+  shell?: boolean
 }
 
 /** skills 服务在测试里用得到的面。 */
@@ -164,6 +165,7 @@ test('每个可调用技能再注册一条 /技能名，参数是 [需求]', asy
   const alpha = harness.commands.find((entry) => entry.name === 'alpha')
   expect(alpha, 'alpha 应当有 /alpha 命令').toBeDefined()
   expect(alpha?.args).toBe('[需求]')
+  expect(alpha?.shell).toBe(true)
   // beta 不进模型目录，但人是可调用的：命令必须有。
   expect(harness.commands.find((entry) => entry.name === 'beta')).toBeDefined()
 })

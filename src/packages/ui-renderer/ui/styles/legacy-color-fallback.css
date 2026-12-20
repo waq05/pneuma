@@ -18,7 +18,6 @@
     --dsc-accent-text: rgb(135 169 253);
     --dsc-bg-card: rgb(35 35 36);
     --dsc-bg-page: rgb(21 21 23);
-    --dsc-bg-popover: rgb(44 44 46 / 0.96);
     --dsc-bg-side: rgb(27 27 28);
     --dsc-chrome-bar: rgb(21 21 23);
     --dsc-chrome-symbol: rgb(190 190 192);
@@ -35,7 +34,7 @@
     --dsc-glass-edge-hi: rgb(255 255 255 / 0.3);
     --dsc-glass-edge: rgb(255 255 255 / 0.12);
     --dsc-glass-highlight: rgb(255 255 255 / 0.08);
-    --dsc-glass-popover: rgb(35 35 36 / 0.88);
+    --dsc-glass-popover: rgb(35 35 36 / 0.96);
     --dsc-glass-rim-strong: rgb(255 255 255 / 0.24);
     --dsc-row-active-bg: rgb(249 250 251 / 0.14);
     --dsc-row-hover-bg: rgb(249 250 251 / 0.08);
@@ -70,7 +69,6 @@
     --dsc-accent-text: rgb(7 65 185);
     --dsc-bg-card: rgb(255 255 255);
     --dsc-bg-page: rgb(255 255 255);
-    --dsc-bg-popover: rgb(255 255 255 / 0.96);
     --dsc-bg-side: rgb(246 247 249);
     --dsc-chrome-bar: rgb(255 255 255);
     --dsc-chrome-symbol: rgb(83 83 86);
@@ -89,7 +87,7 @@
     --dsc-glass-edge-hi: rgb(255 255 255 / 0.92);
     --dsc-glass-edge: rgb(23 23 26 / 0.11);
     --dsc-glass-highlight: rgb(255 255 255 / 0.45);
-    --dsc-glass-popover: rgb(255 255 255 / 0.88);
+    --dsc-glass-popover: rgb(255 255 255 / 0.96);
     --dsc-glass-rim-strong: rgb(23 23 26 / 0.18);
     --dsc-inline-code-bg: rgb(20 20 20 / 0.05);
     --dsc-inline-code-fg: rgb(20 20 20 / 0.88);
@@ -128,7 +126,6 @@
     --dsc-accent-text: rgb(158 89 67);
     --dsc-bg-card: rgb(255 255 255);
     --dsc-bg-page: rgb(250 249 245);
-    --dsc-bg-popover: rgb(255 255 255 / 0.96);
     --dsc-bg-side: rgb(240 238 230);
     --dsc-chrome-bar: rgb(250 249 245);
     --dsc-chrome-symbol: rgb(80 80 78);
@@ -147,7 +144,7 @@
     --dsc-glass-edge-hi: rgb(255 255 255 / 0.9);
     --dsc-glass-edge: rgb(20 20 19 / 0.11);
     --dsc-glass-highlight: rgb(255 255 255 / 0.5);
-    --dsc-glass-popover: rgb(255 255 255 / 0.88);
+    --dsc-glass-popover: rgb(255 255 255 / 0.96);
     --dsc-glass-rim-strong: rgb(20 20 19 / 0.18);
     --dsc-row-active-bg: rgb(20 20 19 / 0.05);
     --dsc-row-hover-bg: rgb(20 20 19 / 0.03);

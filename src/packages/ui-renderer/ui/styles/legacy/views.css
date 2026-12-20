@@ -3682,8 +3682,9 @@ span.tc-web-link {
 }
 
 /* ── 审批卡（四档授权 + 风险配色 + 为什么问） ── */
+/* 实底：审批卡浮在正文上方，底色只掺风险色、不再留透明（否则底层直播行文字会透出来）。 */
 .approval {
-  background: color-mix(in srgb, var(--dsc-yellow) 8%, transparent);
+  background: color-mix(in srgb, var(--dsc-yellow) 8%, var(--dsc-bg-raised));
   border: 1px solid color-mix(in srgb, var(--dsc-yellow) 45%, transparent);
   border-radius: var(--dsc-r-block);
   display: flex;
@@ -3696,7 +3697,7 @@ span.tc-web-link {
 }
 
 .approval.risk-high {
-  background: color-mix(in srgb, var(--dsc-red) 10%, transparent);
+  background: color-mix(in srgb, var(--dsc-red) 10%, var(--dsc-bg-raised));
   border-color: color-mix(in srgb, var(--dsc-red) 55%, transparent);
 }
 

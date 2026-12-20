@@ -18,6 +18,7 @@
  * @module dsc-ui-shell/plugins/palette
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type WheelEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   IconClose,
   IconSearch,
@@ -35,6 +36,18 @@ import en from '../locale/ui.en.json'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
+
+/**
+ * 挂到壳的根级浮层挂点（`index.html` 的 `#dsc-overlay-root`）。
+ *
+ * 命令面板登记在 `shell.header` 槽里，DOM 是 `.topbar` 的子孙；浮动顶栏建了自己的
+ * 层叠上下文，遮罩的 `--dsc-z-picker` 会被锁在顶栏里，反而被 z-index 30 的输入区压住。
+ * 单元测试直接渲染面板时没有这个挂点，退回原地渲染。
+ */
+function withOverlay(node: ReactNode): ReactNode {
+  const host = typeof document === 'undefined' ? null : document.getElementById('dsc-overlay-root')
+  return host === null ? node : createPortal(node, host)
+}
 
 /** 面板打开的事件名（别处想给面板加入口时发它，不需要 import 本插件）。 */
 const OPEN_EVENT = 'shell.palette.open'
@@ -200,12 +213,12 @@ function PalettePanel(): ReactNode {
   }
 
   if (help) {
-    return (
+    return withOverlay(
       <ShortcutSheet
         onClose={() => {
           setHelp(false)
         }}
-      />
+      />,
     )
   }
   if (!open) return null
@@ -217,7 +230,7 @@ function PalettePanel(): ReactNode {
     setOpen(false)
   }
 
-  return (
+  return withOverlay(
     <div
       className="palette-mask"
       onMouseDown={() => {
@@ -321,7 +334,7 @@ function PalettePanel(): ReactNode {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
   )
 }
 

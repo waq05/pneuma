@@ -277,7 +277,7 @@ export const goalPlugin: Plugin.Object = {
 
     // /goal：用户侧的目标操作（模型不能自己续命）。
     ctx.effect(() => ctx.commands.register(
-      { name: 'goal', args: '<目标 | pause | resume | clear | rounds>', description: '设置或控制会话目标（跨轮自动续跑）' },
+      { name: 'goal', args: '<目标 | pause | resume | clear | rounds>', description: '设置或控制会话目标（跨轮自动续跑）', shell: true },
       ({ args, ui }) => {
         const head = args[0] ?? ''
         if (head === '') {

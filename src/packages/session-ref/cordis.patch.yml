@@ -1,0 +1,4 @@
+# 会话引用
+- insert:
+    - id: session-ref
+      name: '@pneuma/session-ref'

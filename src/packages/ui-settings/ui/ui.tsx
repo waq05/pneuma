@@ -51,6 +51,7 @@
  * @module dsc-ui-shell/plugins/settings
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   IconActivity,
   IconArchive,
@@ -424,6 +425,18 @@ export default defineUiPlugin({
   },
 })
 
+/**
+ * 挂到壳的根级浮层挂点（`index.html` 的 `#dsc-overlay-root`）。
+ *
+ * 设置面板登记在 `shell.header` 槽里，DOM 是 `.topbar` 的子孙；浮动顶栏建了自己的
+ * 层叠上下文，遮罩的 `--dsc-z-backdrop` 会被锁在顶栏里，反而被 z-index 30 的输入区压住。
+ * 单元测试直接渲染面板时没有这个挂点，退回原地渲染。
+ */
+function withOverlay(node: ReactNode): ReactNode {
+  const host = typeof document === 'undefined' ? null : document.getElementById('dsc-overlay-root')
+  return host === null ? node : createPortal(node, host)
+}
+
 /** 面板本体：遮罩 + 左导航 + 右分区。导航项与字段表都来自宿主。 */
 function SettingsPanel(): ReactNode {
   const open = useSettingsOpen()
@@ -670,7 +683,7 @@ function SettingsPanel(): ReactNode {
   const section = pageId === '' ? undefined : byId.get(pageId)
   const head = nav.find((item) => item.id === pageId)
 
-  return (
+  return withOverlay(
     <Presence show={open}>
       {(leaving) => (
     <div
@@ -812,7 +825,7 @@ function SettingsPanel(): ReactNode {
       </SearchTargetContext.Provider>
     </div>
       )}
-    </Presence>
+    </Presence>,
   )
 }
 

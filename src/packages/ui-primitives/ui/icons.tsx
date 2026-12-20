@@ -326,6 +326,63 @@ export function IconLayers(props: IconProps): JSX.Element {
   )
 }
 
+/** 输入区 `+` 菜单：附件（回形针）。 */
+export function IconPaperclip(props: IconProps): JSX.Element {
+  return base(
+    <path d="M20.2 11.3 11.8 19.7a5 5 0 0 1-7.1-7.1l8.1-8.1a3.4 3.4 0 0 1 4.8 4.8l-8 8a1.8 1.8 0 0 1-2.6-2.6l7.4-7.4" />,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：工作流（串联节点）。 */
+export function IconWorkflow(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="3.5" y="4" width="6" height="5" rx="1.4" />
+      <rect x="14.5" y="15" width="6" height="5" rx="1.4" />
+      <path d="M6.5 9v4.5a2 2 0 0 0 2 2h6" />
+      <path d="M17.5 15V9.5a1.5 1.5 0 0 0-1.5-1.5h-4" />
+    </>,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：计划模式（清单 + 勾）。 */
+export function IconPlan(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="5" y="3.5" width="14" height="17" rx="2" />
+      <path d="M8.5 8h7" />
+      <path d="m8.5 12.5 1.6 1.6 3-3" />
+      <path d="M8.5 17h7" />
+    </>,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：绘图（图片框 + 山）。 */
+export function IconImage(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+      <circle cx="9" cy="10" r="1.4" />
+      <path d="m5 17 4.5-4.5 3 3 2.5-2.5L20 17.5" />
+    </>,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：文件（折角文档）。 */
+export function IconFile(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <path d="M6.5 3.5h7l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-9.5A1.5 1.5 0 0 1 5 20.5v-15a1.5 1.5 0 0 1 1.5-2Z" />
+      <path d="M13.5 3.5v4h4" />
+    </>,
+    props,
+  )
+}
+
 /** 模型（输入区那颗模型 chip，对照 ZCode 触发器上的 PackageIcon）：一个封好的包裹 ——
  *  顶面 + 前缝，比「叠片」更具体，也不会和旁边的模式 chip 撞形。 */
 export function IconPackage(props: IconProps): JSX.Element {

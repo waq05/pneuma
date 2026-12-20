@@ -173,7 +173,7 @@ export const skillsPlugin: Plugin.Object = {
         commandDisposers.set(
           name,
           ctx.effect(() => ctx.commands.register(
-            { name, args: '[需求]', description: `技能：${definition.description.slice(0, 36)}` },
+            { name, args: '[需求]', description: `技能：${definition.description.slice(0, 36)}`, shell: true },
             ({ args, runtime, ui }) => {
               void runSkillCommand(name, args.join(' '), runtime, ui)
             },

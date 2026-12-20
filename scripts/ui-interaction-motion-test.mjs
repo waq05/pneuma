@@ -89,7 +89,7 @@ console.log('\n[3] 页面/页签切换 + 按钮按压反馈')
 console.log('\n[4] ZCode 同款直播行：变形球 + 流光渐变')
 {
   check('LiveOrb：105 个点、viewBox 20、rAF 驱动', orb.includes('ORB_POINT_COUNT = 105') && orb.includes('viewBox="0 0 20 20"') && orb.includes('requestAnimationFrame'))
-  check('LiveOrb：受 usePrefersReducedMotion 管，停成静态 Z', orb.includes('usePrefersReducedMotion') && orb.includes('paintStatic') && orb.includes('ORB_Z_TARGETS'))
+  check('LiveOrb：受 usePrefersReducedMotion 管，停成静态 n', orb.includes('usePrefersReducedMotion') && orb.includes('paintStatic') && orb.includes('ORB_N_TARGETS'))
   check('直播行接入 LiveOrb 与 dsc-live-gradient', foot.includes('<LiveOrb />') && foot.includes('turn-status-stage dsc-live-gradient'))
   check('流光 keyframes：4s 线性无限循环、300% 背景宽', styles.includes('@keyframes dsc-gradient-flow') && styles.includes('animation: dsc-gradient-flow 4s linear infinite') && styles.includes('background-size: 300% 100%'))
   check('运行中/准备中工具行的动词、状态、待办当前项都套流光', styles.includes('.tool-card.status-running .tool-head .verb') && styles.includes('.tool-card.status-preparing .tool-head .verb') && styles.includes('.tool-card.status-running .tool-head .status') && styles.includes('.tool-card.status-running .tc-todo-active'))
