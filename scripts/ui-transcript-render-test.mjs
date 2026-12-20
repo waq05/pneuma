@@ -179,11 +179,14 @@ console.log('[3] 形态钉（ui.tsx / factory.tsx / status 的催拍）')
   // 「不该出现」的断言先剥注释：修法自己的注释里就引着旧写法，不剥会自己打脸。
   const uiCode = ui.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   // 2026-10-29：「默认展开」改成由 useFoldState 负责（设置一改老行跟着变，手动调过的不动）。
-  // 2026-11-10：直播尾改成**固定收起起步**（对齐 dsh 的 use-disclosure：初值恒收起），
-  // 设置只在定稿后参与——跑动中自动摊开会让内容每口 delta 都重播一次高度动画。
+  // 2026-11-10：直播尾改成**固定收起起步**（对齐 dsh 的 use-disclosure：初值恒收起）。
+  // 2026-12-20：对齐 ZCode 的 Reasoning（defaultOpen=false），桌面端不再消费
+  // reasoningDefaultOpen，定稿行与直播行都固定收起起步（只有手动存档会读回）。
   check(
-    '③ 直播尾不再强制展开（直播收起起步、定稿才认设置档）',
-    uiCode.includes('useFoldState(storeKey, !live && prefs.reasoningOpen)') && !uiCode.includes('readFold(storeKey, live ||'),
+    '③ 思考行固定收起起步（直播与定稿都不再认 reasoningOpen）',
+    uiCode.includes('useFoldState(storeKey, false)')
+      && !uiCode.includes('prefs.reasoningOpen')
+      && !uiCode.includes('readFold(storeKey, live ||'),
   )
   check('③ 直播的「还活着」由扫光/摘要/小圈承载（三样都在）', ui.includes('data-shimmer={live ? summary : undefined}') && ui.includes('think-status') && ui.includes('think-sr'))
 
@@ -256,7 +259,7 @@ console.log('[3b] 行的稳定身份（2026-11-10：直播 → 定稿不换键�
   check('运行中尾组一条也成组（对齐 dsh 首条即建组）', /if \(isRunning\(round\.index\)\) \{\s*flush\(false\)/.test(pgsSrc))
   // 注释里还留着「原来用 @starting-style」的解释，判据前先剥注释，免得自己打脸。
   const viewsCode = views.replace(/\/\*[\s\S]*?\*\//g, '')
-  check('思考展开区不再做高度过渡（grid 0fr/1fr 与 @starting-style 都撤了）', !viewsCode.includes('@starting-style') && !/\.think-body \{[^}]*grid-template-rows/.test(viewsCode))
+  check('思考展开区不用 CSS grid 0fr/1fr 或 @starting-style（改由 fold-body.tsx 的 WAAPI 驱动）', !viewsCode.includes('@starting-style') && !/\.think-body \{[^}]*grid-template-rows/.test(viewsCode))
 }
 
 console.log('[4] 漂移钉：参数表的字段名与宿主工具真定义对得上')

@@ -246,11 +246,6 @@ const VIRTUAL_PAGES: readonly (NavItem & {
         labelKey: 'settings.ui.foldedReplies.label',
         helpKey: 'settings.ui.foldedReplies.help',
       },
-      {
-        rowId: 'interaction:reasoning',
-        labelKey: 'settings.ui.reasoning.label',
-        helpKey: 'settings.ui.reasoning.help',
-      },
       { rowId: 'interaction:tools', labelKey: 'settings.ui.tools.label', helpKey: 'settings.ui.tools.help' },
       {
         rowId: 'interaction:notifySound',

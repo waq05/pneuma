@@ -1,4 +1,4 @@
-# 工具卡折叠（紧凑行 + 展开区吸附快捷栏）的自检截图。
+# 工具卡折叠（紧凑行 + 展开区，2026-12-20 起与思考行共用 300ms 折叠动画、无吸附快捷栏）的自检截图。
 #
 # 隔离怎么做：DSC_DESKTOP_USER_DATA 换掉 Electron 的 userData，USERPROFILE/HOME 换掉
 # 宿主的 ~/.dsc——会话、配置、settings 全落在 desktop/shots/tc-home 下，用户真实的
@@ -45,41 +45,6 @@ const expand = async (card) => {
   head(card).click();
   for (let i = 0; i < 60; i += 1) { if (card.querySelector('.tool-body') !== null) return; await wait(120); }
 };
-const waitBar = async (card) => {
-  for (let i = 0; i < 40; i += 1) { const bar = card.querySelector('.tc-bar'); if (bar !== null) return bar; await wait(120); }
-  return null;
-};
-const contentHeight = (card) => {
-  const body = card.querySelector('.tool-body');
-  if (body === null) return null;
-  return Array.from(body.children).filter((c) => c.dataset.tcChrome === undefined)
-    .reduce((sum, c) => sum + Math.max(c.scrollHeight, c.offsetHeight), 0);
-};
-const barInfo = (card) => {
-  const bar = card.querySelector('.tc-bar');
-  if (bar === null) return { hasBar: false, contentH: contentHeight(card) };
-  const chat = document.querySelector('.chat');
-  const cs = getComputedStyle(bar);
-  const barRect = bar.getBoundingClientRect();
-  const chatRect = chat.getBoundingClientRect();
-  const btn = bar.querySelector('.tc-collapse');
-  return {
-    hasBar: true,
-    text: bar.textContent.trim(),
-    position: cs.position,
-    cssTop: cs.top,
-    z: cs.zIndex,
-    bg: cs.backgroundColor,
-    borderBottom: cs.borderBottomColor,
-    painted: cs.backgroundColor !== 'rgba(0, 0, 0, 0)',
-    chatTop: Math.round(chatRect.top),
-    barTop: Math.round(barRect.top),
-    stuckOffset: Math.round(barRect.top - chatRect.top),
-    contentH: contentHeight(card),
-    collapseBtn: btn !== null,
-    collapseLabel: btn === null ? null : btn.textContent.trim(),
-  };
-};
 // 把某张卡的顶端对到相对滚动容器顶端 offset 像素处（负数 = 卡片顶滚到容器上方），
 // 闭环修正：读一次实际位置、补差值，最多三次。为什么不用「绝对偏移 + 一次赋值」：
 // 展开一张卡会改变内容高度，浏览器自己的滚动锚定会在这中间微调 scrollTop，
@@ -115,19 +80,6 @@ const freezeScroll = () => {
   });
   return true;
 };
-// 吸附探针：快捷栏相对滚动容器顶端的偏移 + 卡片顶端的位置。
-// 往下滚一次，卡片上移而偏移不变，才说明栏真的吸住了（不是恰好停在原位）。
-const barProbe = () => {
-  const bar = document.querySelector('.tc-bar');
-  if (bar === null) return null;
-  const chat = document.querySelector('.chat');
-  const card = bar.closest('.tool-card');
-  return {
-    offset: Math.round(bar.getBoundingClientRect().top - chat.getBoundingClientRect().top),
-    cardTop: card === null ? null : Math.round(card.getBoundingClientRect().top),
-    scrollTop: Math.round(chat.scrollTop),
-  };
-};
 '@
 
 # 1) 默认折叠：五行紧凑行 + 静态规则取证（hover 底色、展开态放开 overflow）
@@ -162,14 +114,13 @@ $collapsedEval = ($head + @'
     rowRadius: cs.borderRadius,
     hoverRule: hover ? hover.style.background : '(没找到)',
     openRule: openRule ? openRule.style.overflow : '(没找到)',
-    barsInDom: document.querySelectorAll('.tc-bar').length,
     chevrons: document.querySelectorAll('.tc-chevron').length,
     rowsPerViewport: +(chat.clientHeight / row.getBoundingClientRect().height).toFixed(1),
   };
 })()
 '@)
 
-# 2) 展开长卡：吸附快捷栏贴在滚动容器顶端（卡片头部已经滚出视口，栏还在）
+# 2) 展开长卡：展开动画结束后正文高度、参数/结果限高与滚动区都在（不再有吸附栏）
 $longEval = ($head + @'
 
 (async () => {
@@ -177,39 +128,28 @@ $longEval = ($head + @'
   freezeScroll();
   const card = cards().filter((c) => nameOf(c) === 'browser' && statusOf(c).indexOf('进行中') < 0)[0];
   await expand(card);
-  const bar = await waitBar(card);
   await wait(400);
   const args = card.querySelector('.args');
   const result = card.querySelector('.result');
   await scrollToCard(card, -170);
-  const probeA = barProbe();
   const chat = document.querySelector('.chat');
-  allowScroll();
-  chat.scrollTop = chat.scrollTop + 140;
-  await wait(700);
-  holdScroll();
-  const probeB = barProbe();
   return {
     case: 'expand-long',
     cardTop: Math.round(card.getBoundingClientRect().top),
     chatTop: Math.round(chat.getBoundingClientRect().top),
     headScrolledOut: card.getBoundingClientRect().top < chat.getBoundingClientRect().top,
-    probeA: probeA,
-    probeB: probeB,
-    scroll: { scrollHeight: chat.scrollHeight, clientHeight: chat.clientHeight, maxScroll: chat.scrollHeight - chat.clientHeight, cardOffset: Math.round(probeA.cardTop - chat.getBoundingClientRect().top + probeA.scrollTop) },
+    scroll: { scrollHeight: chat.scrollHeight, clientHeight: chat.clientHeight, maxScroll: chat.scrollHeight - chat.clientHeight },
     postambleLines: document.querySelectorAll('.entry-text').length,
-    stuck: probeA !== null && probeB !== null && probeA.offset === probeB.offset && probeB.cardTop < probeA.cardTop,
+    bodyH: card.querySelector('.tool-body') === null ? null : Math.round(card.querySelector('.tool-body').getBoundingClientRect().height),
     argsH: args === null ? null : +args.getBoundingClientRect().height.toFixed(1),
     argsContentH: args === null ? null : args.scrollHeight,
     resultH: result === null ? null : +result.getBoundingClientRect().height.toFixed(1),
     resultContentH: result === null ? null : result.scrollHeight,
-    barFound: bar !== null,
-    bar: barInfo(card),
   };
 })()
 '@)
 
-# 3) 展开短卡：内容不到 400px，卡片里不该出现快捷栏
+# 3) 展开短卡：内容较短时正文完整展开、卡片保持展开态
 $shortEval = ($head + @'
 
 (async () => {
@@ -222,14 +162,12 @@ $shortEval = ($head + @'
   return {
     case: 'expand-short',
     bodyH: +card.querySelector('.tool-body').getBoundingClientRect().height.toFixed(1),
-    barsInDom: document.querySelectorAll('.tc-bar').length,
-    bar: barInfo(card),
     openCards: cards().filter((c) => c.classList.contains('open')).length,
   };
 })()
 '@)
 
-# 4) 进行中：紧凑行有 spinner，展开长参数后快捷栏给进行中文案且不给「收起」
+# 4) 进行中：紧凑行有 spinner，展开后正文仍在、动画可完成
 $runningEval = ($head + @'
 
 (async () => {
@@ -239,7 +177,6 @@ $runningEval = ($head + @'
   const spin = card.querySelector('.tc-spin');
   const spinCs = spin === null ? null : getComputedStyle(spin);
   await expand(card);
-  const bar = await waitBar(card);
   await wait(400);
   await scrollToCard(card, -150);
   return {
@@ -247,14 +184,12 @@ $runningEval = ($head + @'
     rowStatus: statusOf(card),
     spinnerCount: card.querySelectorAll('.tc-spin').length,
     spinnerAnimation: spinCs === null ? null : spinCs.animationName + ' / ' + spinCs.animationDuration,
-    barFound: bar !== null,
-    bar: barInfo(card),
+    bodyH: card.querySelector('.tool-body') === null ? null : Math.round(card.querySelector('.tool-body').getBoundingClientRect().height),
   };
 })()
 '@)
 
-# 5) 实时一轮 · 进行中：真工具在跑（ask_user 等用户点选项），紧凑行有 spinner，
-#    长参数展开后快捷栏给进行中文案、不给「收起」
+# 5) 实时一轮 · 进行中：真工具在跑（ask_user 等用户点选项），紧凑行有 spinner
 $liveRunningEval = ($head + @'
 
 (async () => {
@@ -268,7 +203,6 @@ $liveRunningEval = ($head + @'
   const spin = card.querySelector('.tc-spin');
   const spinAnimation = spin === null ? null : getComputedStyle(spin).animationName + ' / ' + getComputedStyle(spin).animationDuration;
   await expand(card);
-  const bar = await waitBar(card);
   await wait(400);
   await scrollToCard(card, 0);
   return {
@@ -278,14 +212,13 @@ $liveRunningEval = ($head + @'
     spinnerAnimation: spinAnimation,
     askCardPresent: document.querySelector('.ask-card') !== null,
     pendingTurnMs: Date.now() - started,
-    barFound: bar !== null,
-    bar: barInfo(card),
+    bodyH: card.querySelector('.tool-body') === null ? null : Math.round(card.querySelector('.tool-body').getBoundingClientRect().height),
   };
 })()
 '@)
 
-# 6) 实时一轮 · 完成：压住 2.5 秒再点选项回答，工具卡带着真实耗时定稿，
-#    快捷栏该显示「完成 · 用时 N秒」。整段脚本有总预算，任何一步等不到都会照实报出来，
+# 6) 实时一轮 · 完成：压住 2.5 秒再点选项回答，工具卡带着真实耗时定稿。
+#    整段脚本有总预算，任何一步等不到都会照实报出来，
 #    不会把 electron 拖到截图时刻之后（那样日志里只剩一条「已写出」）。
 $liveDurationEval = ($head + @'
 
@@ -322,7 +255,6 @@ $liveDurationEval = ($head + @'
   if (settled === null) return { case: 'live-duration', marks, error: '回答后工具卡没离开进行中' };
   await wait(400);
   await expand(settled);
-  const bar = await waitBar(settled);
   await wait(400);
   await scrollToCard(settled, 30);
   return {
@@ -330,8 +262,7 @@ $liveDurationEval = ($head + @'
     marks: marks,
     sawRunning: marks.runningText,
     finalStatus: statusOf(settled),
-    barFound: bar !== null,
-    bar: barInfo(settled),
+    bodyH: settled.querySelector('.tool-body') === null ? null : Math.round(settled.querySelector('.tool-body').getBoundingClientRect().height),
   };
 })()
 '@)

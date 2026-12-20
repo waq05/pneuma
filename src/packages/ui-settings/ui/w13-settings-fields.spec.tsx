@@ -876,7 +876,7 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
     expect(container.querySelector('.settings')).toBeNull()
   })
 
-  test('字号滑块、六个下拉与两个提醒开关都写偏好', async () => {
+  test('字号滑块、各下拉与两个提醒开关都写偏好', async () => {
     const { container, calls } = await openFields([], { getUiPrefs: () => prefsOf() })
     await openNavPage(container, '外观')
 
@@ -899,9 +899,6 @@ describe('外观：字体、字号、六个下拉与两个开关', () => {
 
     await pickOption(triggerOf(container, '收起后保留'), '仅最终回答')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ foldedReplies: 'final' }])
-
-    await pickOption(triggerOf(container, '已完成思考行的默认状态'), '默认展开')
-    expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ reasoningDefaultOpen: true }])
 
     await pickOption(triggerOf(container, '工具卡默认状态'), '默认展开')
     expect(callsOf(calls, 'setUiPrefs').at(-1)).toEqual([{ toolDefaultOpen: true }])

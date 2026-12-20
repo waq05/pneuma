@@ -4,8 +4,8 @@
  * 为什么值得抽：对话页（transcript）与轨迹页（trace）此前各有一份工具卡骨架
  * （`ToolRow` / `TraceToolRow`），head/body 的 class 名与结构完全一样，改一处要改两处。
  * 抽成 Factory 之后：
- *   - **共享部分**（判定可展开、head 容器与交互、状态点/图标/动词、chevron、参数与结果、
- *     吸附快捷栏）留在本文件；
+ *   - **共享部分**（判定可展开、head 容器与交互、状态点/图标/动词、chevron、参数与结果）
+ *     留在本文件；
  *   - **按位置不同的部分**做成**局部槽**，父按 occurrence 选（对话页选 intended 预览 /
  *     中文耗时 / 「将做的改动」/ 「在轨迹中查看」按钮；轨迹页只选轨迹口径的耗时）；
  *   - 没选的位置由定义自己的 fallback 顶上（SummaryPreview / ChatStatus / IntendedBody / NoTrailing）；
@@ -23,8 +23,7 @@ import {
   DiffRows,
   createT,
   getHostNative,
-  IconChevronDown,
-  IconChevronUp,
+  IconChevronRight,
   openTrace,
   setDockPreview,
   type ChangedFileView,
@@ -57,8 +56,8 @@ import { webCallOf, webResultOf } from './web-model'
 import { resultHead, resultRest, resultTail } from './result-tail'
 import { firstLineOf, flatValueOf, toolDetailArgs } from './tool-detail'
 import { useIntendedDiff, type IntendedDiff } from '../intended-diff'
-// 展开阈值与量高函数与思考栏共用一份，落在 rows/fold-body（那边是叶子模块，不形成环）。
-import { BAR_MIN_CONTENT_H, expandedContentHeight } from '../rows/fold-body'
+// 展开体的高度 / 淡入淡出动画、延迟卸载与焦点归还：与思考行共用同一份（rows/fold-body.tsx）。
+import { CollapsibleBody } from '../rows/fold-body'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../../locale/ui.zh.json'
 import en from '../../locale/ui.en.json'
@@ -92,7 +91,7 @@ declare module '@dsc/ui' {
         storeKey?: string
         /** 展开态持久化的键：给了就按它存档，缺省时退回 `storeKey`（两个都不给 = 不持久化）。 */
         persistKey?: string
-        /** 哪个父在渲染（缺省 chat）：轨迹页不挂吸附快捷栏、不推演 intended。 */
+        /** 哪个父在渲染（缺省 chat）：轨迹页不推演 intended。 */
         variant?: 'chat' | 'trace'
         /** chain 选举算好的匹配（不传就自己 matchTool）。 */
         match?: ToolMatch
@@ -183,7 +182,7 @@ export interface ToolCardViewProps {
   entry: ToolEntry
   /** 展开态存档键（不给 = 这次挂载里临时展开，重挂即忘）。 */
   storeKey?: string
-  /** 哪个父在渲染（缺省 chat）：轨迹页不挂吸附快捷栏、不推演 intended。 */
+  /** 哪个父在渲染（缺省 chat）：轨迹页不推演 intended。 */
   variant?: 'chat' | 'trace'
   /** chain 选举算好的匹配（不传就自己 matchTool）。 */
   match?: ToolMatch
@@ -205,7 +204,7 @@ export interface ToolCardViewProps {
 
 /**
  * 工具卡定义（Factory）：**只负责选件**——四个局部组件 + 尾巴子槽，然后交给共享视图
- * {@link ToolCardView}。卡长什么样、展开态怎么存、吸附栏怎么量，全在那一个视图里；
+ * {@link ToolCardView}。卡长什么样、展开态怎么存，全在那一个视图里；
  * 对话页 / 轨迹页 / 队友运行记录三条路共用它，不再各养一份骨架。
  */
 function ToolCard(props: FactoryComponentProps<typeof TOOLCARD_FACTORY>): ReactNode {
@@ -268,11 +267,12 @@ function isDesktopShell(): boolean {
  * 工具卡视图（纯展示）：一行头（状态点 + 图标 + 动词 + 摘要 + 状态）+ 展开后的额外块 /
  * 参数 / 结果。局部组件由调用方传入；**没有槽上下文的那条路直接渲染它**。
  *
- * 三件与旧实现一致、改的时候别破坏的事（都从 ToolRow 原样搬来）：
+ * 与旧实现一致、改的时候别破坏的事：
  * 1. **展开态存档**（`fold-state`）：会话切换会把条目整表重建，重挂时从存档键读回；
  * 2. **「将做的改动」只在 running 期出**（write / edit，含审批等待）：落地后轮尾的
  *    「文件已更改」卡接手，卡上再挂一份就是重复；
- * 3. **吸附快捷栏**：展开内容够长（>400px）才出现，只挂在对话页（variant === 'chat'）。
+ * 3. **展开/收起动画**：与思考行共用 `CollapsibleBody`（300ms 高度 + 淡入淡出、收起延迟
+ *    300ms 卸载）；2026-12-20 起不再挂旧的吸附快捷栏 `.tc-bar`（与 ZCode 的简单详情行对齐）。
  */
 export function ToolCardView(props: ToolCardViewProps): ReactNode {
   const { entry, storeKey, variant = 'chat', match: electedMatch, foldPrefs, cwd = '', footer = null } = props
@@ -406,7 +406,6 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
   // 默认档取设置里的「工具卡默认展开」；钩子让设置变化即时传到已画出的卡上，
   // 手动调过（有存档）的卡不受影响。没给存档键（轨迹页）时只活在本地。
   const [open, setOpenPersisted] = useFoldState(storeKey, foldPrefs?.toolOpen ?? false)
-  const [barVisible, setBarVisible] = useState(false)
   // 参数还没到齐的这一次调用不可展开——展开也看不到东西，还会让「点一下」白点。
   const expandable = call.status !== 'preparing'
   const bodyOpen = open && expandable
@@ -418,8 +417,8 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
   const targetPath = fileTargetOf(call.name, call.argsText, cwd)
   // 「将做的改动」：write / edit 进行中时从参数 + 盘上现值推演（轨迹页不做，见 hook 文档）。
   const intended = useIntendedDiff(call, cwd, variant === 'chat')
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  const barRef = useRef<HTMLDivElement | null>(null)
+  /** 收起时若焦点在展开体里，折叠体把焦点还给这一格（`.tool-click`，可聚焦的开关）。 */
+  const toolClickRef = useRef<HTMLSpanElement | null>(null)
   // 局部组件：调用方没传就用定义内建的那一件（缺省正是对话页那三件 + 空尾巴）。
   const Preview = props.Preview ?? SummaryPreview
   const StatusDetail = props.StatusDetail ?? ChatStatus
@@ -479,55 +478,6 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
     if (expandable) setOpenPersisted(!open)
   }
 
-  // 展开内容够长才给快捷栏；阈值判断放在布局之后量，量的是真实像素而不是估算。
-  useEffect(() => {
-    const body = bodyRef.current
-    if (body === null || !bodyOpen || variant !== 'chat') {
-      setBarVisible(false)
-      return undefined
-    }
-    const measure = (): void => {
-      setBarVisible(expandedContentHeight(body) > BAR_MIN_CONTENT_H)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(body)
-    return () => {
-      observer.disconnect()
-    }
-  }, [bodyOpen, variant, call.argsText, call.resultText, call.status])
-
-  /**
-   * 吸附态要额外补一条与滚动容器顶部内距等高的底（sticky 只吸到内容盒顶端，
-   * `.chat` 顶部还有 12px 内距，缝里会露出半行刚滚过去的参数）。
-   */
-  useEffect(() => {
-    if (!bodyOpen || !barVisible || variant !== 'chat') return undefined
-    const bar = barRef.current
-    const body = bodyRef.current
-    if (bar === null || body === null) return undefined
-    const chat = body.closest('.chat')
-    if (!(chat instanceof HTMLElement)) return undefined
-    const padTop = Number.parseFloat(getComputedStyle(chat).paddingTop)
-    const threshold = (Number.isFinite(padTop) ? padTop : 12) + 1.5
-    const sync = (): void => {
-      const gap = bar.getBoundingClientRect().top - chat.getBoundingClientRect().top
-      bar.classList.toggle('stuck', gap <= threshold)
-    }
-    sync()
-    chat.addEventListener('scroll', sync, { passive: true })
-    return () => {
-      chat.removeEventListener('scroll', sync)
-    }
-  }, [bodyOpen, barVisible, variant, call.argsText, call.resultText, call.status])
-
-  // 吸附栏上的「状态 · 用时」（对话页口径；轨迹页不挂栏，这行只是兜底计算）。
-  const duration = formatDuration(call.durationMs ?? null)
-  const barStatus =
-    running || duration === null
-      ? (TOOL_STATUS_TEXT[call.status] ?? call.status)
-      : t('transcript.tool.statusWithTime', { status: TOOL_STATUS_TEXT[call.status] ?? call.status, duration })
-
   return (
     <div className={`entry tool-card status-${call.status}${bodyOpen ? ' open' : ''}`}>
       <div
@@ -540,6 +490,7 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
             键盘 Enter/Space 也挂在这一段上（焦点圈见 views.css 的 .tool-click:focus-visible）。 */}
         <span
           className={`tool-click${expandable ? '' : ' inert'}`}
+          ref={toolClickRef}
           role={expandable ? 'button' : undefined}
           tabIndex={expandable ? 0 : -1}
           {...(expandable ? { 'aria-expanded': bodyOpen } : {})}
@@ -590,31 +541,16 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
         <SubCallCount call={call} />
         <StatusDetail call={call} />
         <Trailing entry={entry} />
-        {expandable ? <IconChevronDown size={11} className="tc-chevron" /> : null}
+        {expandable ? <IconChevronRight size={11} className="tc-chevron" /> : null}
       </div>
       {/* 收起态不再摊结果行（2026-10-27 用户：卡太高，折叠只占一行）。需要看结果就点开；
           头行右侧的「+N 行」仍然说明「点开还能看到多少」，只是不再预铺内容。 */}
-      {bodyOpen ? (
-        <div className="tool-body" ref={bodyRef}>
-          {barVisible && variant === 'chat' ? (
-            <div className="tc-bar" data-tc-chrome="1" ref={barRef}>
-              <span className="tc-bar-status">{barStatus}</span>
-              {/* 还在跑的时候不给「收起」：这一刻收起只会让人以为任务被取消了。 */}
-              {running ? null : (
-                <button
-                  type="button"
-                  className="tc-collapse"
-                  title={t('transcript.tool.collapseCardTip')}
-                  onClick={() => {
-                    setOpenPersisted(false)
-                  }}
-                >
-                  {t('transcript.common.collapse')}
-                  <IconChevronUp size={11} />
-                </button>
-              )}
-            </div>
-          ) : null}
+      <CollapsibleBody
+        open={bodyOpen}
+        className="tool-body"
+        innerClassName="tool-body-inner"
+        returnFocusRef={toolClickRef}
+      >
           {/* dsh 的 diff 卡片也走这一块：展开体原来只认 `call.change`（宿主按 callId 缝回的
               真实改动），于是一张只有 `presentation` 的卡在展开后是空的——数据到了卡上，
               却没接到渲染位置。这里把它并进同一个入口，两种来源同形（都是 ChangedFileView）。 */}
@@ -766,8 +702,7 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
           {/* Factory 的 children 仍是普通槽：第三方在这里给所有工具卡加行。
               没有槽上下文的那条路（队友运行记录）传不进 footer，这一格就是空的。 */}
           {footer}
-        </div>
-      ) : null}
+      </CollapsibleBody>
     </div>
   )
 }

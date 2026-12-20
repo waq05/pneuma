@@ -1,5 +1,5 @@
 /**
- * 思考展开区的**正文**（只画正文：行头、摘要、折叠与吸附栏都在 think-row.tsx 里）。
+ * 思考展开区的**正文**（只画正文：行头、摘要与折叠交互都在 think-row.tsx 里）。
  *
  * 为什么单拆成一个文件：正文是「思考这个节点里最想被别人换掉的那一块」。
  * 会话区的节点级槽位（`transcript.reasoning.body`）接管的就是这个组件的位置——
@@ -18,8 +18,8 @@
  *      `CodeBlock`），markdown 解析本身不降级——半截语法短暂错排是流式的固有代价。
  *
  * **签名冻结**：`{ text, live }` 两个入参不再增删，调用点在 render.tsx 的 thinking 分支。
- * DOM 根节点必须留着 `className="think-text"`：`.think-block.live .think-text` 依赖它，
- * 截图脚本也按这个类名认块。
+ * DOM 根节点必须留着 `className="think-text"`：截图脚本与排版覆盖（`.think-text .file-md`）
+ * 依赖它；引用体左竖线与内滚在 .think-body-clip 上。
  *
  * @module dsc-ui-shell/plugins/transcript/rows/think-text
  */

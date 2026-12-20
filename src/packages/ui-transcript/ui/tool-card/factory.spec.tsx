@@ -36,8 +36,9 @@ import { IntendedPreview, ToolCardView } from './factory.js'
 // ── 渲染的桩与环境 ─────────────────────────────────────────────────────────────
 
 /**
- * jsdom 没有 `ResizeObserver`（factory 的吸附快捷栏量高要用）。桩只保证「能 new、能挂」，
- * 量出来的尺寸恒 0——那是 jsdom 没有布局引擎的自然结果，这里只验装配，不验量高。
+ * jsdom 没有 `ResizeObserver`（bash 命令预览的换行测量会摸它，组件里有 typeof 防御）。
+ * 桩只保证「能 new、能挂」，量出来的尺寸恒 0——那是 jsdom 没有布局引擎的自然结果，
+ * 这里只验装配，不验量高。
  */
 class ResizeObserverStub {
   observe(): void {}

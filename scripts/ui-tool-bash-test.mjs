@@ -253,19 +253,30 @@ console.log('[4] 样式：与代码块同一档、输出限高自滚、徽章分
 
   check('views.css 有 .tc-bash 一组规则', sectionAt !== -1 && section.includes('.tc-bash-cmd'))
   const bashRoot = ruleOf('.tc-bash')
-  check('外观与 `.file-md pre` 同一档（四级底 + 三级描边 + 块圆角 + 等宽 + 12px）',
+  check('ZCode 同款圆角卡片（四级底 + 三级描边 + 卡片圆角 + 内距 + 等宽 + 12px）',
     bashRoot.includes('var(--dsc-fill-quaternary)') &&
       bashRoot.includes('1px solid var(--dsc-stroke-3)') &&
-      bashRoot.includes('var(--dsc-r-block)') &&
+      bashRoot.includes('var(--dsc-r-card)') &&
+      bashRoot.includes('padding: var(--dsc-sp-5) var(--dsc-sp-6)') &&
       bashRoot.includes('var(--dsc-font-mono)') &&
       bashRoot.includes('var(--dsc-fs-caption)'),
-    bashRoot.replace(/\s+/g, ' ').slice(0, 160),
+    bashRoot.replace(/\s+/g, ' ').slice(0, 180),
   )
 
   const out = ruleOf('.tc-bash-out')
-  check('输出限高 min(240px, 30vh)', out.includes('max-height: min(240px, 30vh)'), out.replace(/\s+/g, ' ').slice(0, 160))
+  check('输出限高 5 行（calc(1.6em * 5)）', out.includes('max-height: calc(1.6em * 5)'), out.replace(/\s+/g, ' ').slice(0, 160))
   check('输出自己滚（overflow: auto）', out.includes('overflow: auto'), out.replace(/\s+/g, ' ').slice(0, 160))
   check('输出保留原样换行（white-space: pre-wrap）', out.includes('white-space: pre-wrap'))
+
+  const cmdBox = ruleOf('.tc-bash-cmd')
+  check('命令默认 3 行预览（calc(1.6em * 3) + overflow: hidden）',
+    cmdBox.includes('max-height: calc(1.6em * 3)') && cmdBox.includes('overflow: hidden'), cmdBox.replace(/\s+/g, ' ').slice(0, 160))
+  const cmdExpanded = ruleOf(".tc-bash-cmd[data-expanded='1']")
+  check('展开命令到 10 行内滚（calc(1.6em * 10) + overflow-y: auto）',
+    cmdExpanded.includes('max-height: calc(1.6em * 10)') && cmdExpanded.includes('overflow-y: auto'),
+    cmdExpanded.replace(/\s+/g, ' ').slice(0, 160))
+  check('有「展开命令 / 收起命令」切换按钮样式',
+    ruleOf('.tc-bash-cmd-toggle') !== '' && BASH_VIEW.includes('transcript.tool.expandCommand') && BASH_VIEW.includes('transcript.tool.collapseCommand'))
 
   const cmd = ruleOf('.tc-bash-cmd code')
   check('命令按原样折行（white-space: pre-wrap），不压成一长条', cmd.includes('white-space: pre-wrap'))
