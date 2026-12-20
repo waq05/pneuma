@@ -144,7 +144,7 @@ export const commandsPlugin: Plugin.Object = {
     )
     service.register(
       builtinSpec('settings'),
-      ({ ui }) => ui.openSettings?.(),
+      ({ args, ui }) => ui.openSettings?.(args.join(' ')),
     )
     service.register(
       builtinSpec('model'),

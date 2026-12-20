@@ -752,10 +752,10 @@ export interface CommandContext {
    */
   openAgents?(): void
   /**
-   * 打开设置页（/settings）。可选：桌面端映射到自己的设置窗口，暂未接的端
-   * 忽略该回调（命令本身仍注册，/help 里可见）。
+   * 打开设置页（/settings [搜索词]）。可选：桌面端映射到自己的设置窗口，暂未接的端
+   * 忽略该回调（命令本身仍注册，/help 里可见）。搜索词由 TUI 设置页用来过滤字段。
    */
-  openSettings?(): void
+  openSettings?(query?: string): void
   /**
    * 打开模式选择浮层（/preset 无参数时）。可选：暂未接的端忽略——裸命令保持
    * 「notice 当前模式 + 可选清单」的旧行为（桌面端有自己的设置 → 模式页）。

@@ -24,6 +24,12 @@ importers:
       '@joplin/turndown-plugin-gfm':
         specifier: ^1.0.71
         version: 1.0.71
+      '@shikijs/langs':
+        specifier: ^4.5.0
+        version: 4.5.0
+      '@shikijs/themes':
+        specifier: ^4.5.0
+        version: 4.5.0
       docx:
         specifier: ^9.16.2
         version: 9.16.2
@@ -48,6 +54,9 @@ importers:
       semver:
         specifier: ^7.8.5
         version: 7.8.5
+      shiki:
+        specifier: ^4.5.0
+        version: 4.5.0
       turndown:
         specifier: ^7.2.5
         version: 7.2.5
@@ -70,12 +79,6 @@ importers:
       '@deepseek-ai/dsh-sdk-protocol':
         specifier: 0.0.1-rc.1
         version: 0.0.1-rc.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-invariants@0.2.0-rc.2(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-subagent@0.0.1-rc.1(9ac80883b3f60111642b9c72f7b6dabf))
-      '@shikijs/langs':
-        specifier: ^4.5.0
-        version: 4.5.0
-      '@shikijs/themes':
-        specifier: ^4.5.0
-        version: 4.5.0
       '@tanstack/react-virtual':
         specifier: 3.14.10
         version: 3.14.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -157,9 +160,6 @@ importers:
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1
-      shiki:
-        specifier: ^4.5.0
-        version: 4.5.0
       typescript:
         specifier: ^5.9.0
         version: 5.9.3

@@ -358,8 +358,8 @@ describe('[3b] 工具卡点击链路：真登记点击区 → 调命中判定 �
       const outside = await card.click(WIDTH + 2, 0)
       expect(!outside && !card.since().includes('↳ 结果第 0 行')).toBe(true)
 
-      // 点在卡片上下之外的行：不命中
-      expect(await card.click(4, 5)).toBe(false)
+      // 点在卡片上下之外的行：不命中（展开后结果完整渲染，卡片比旧版高）
+      expect(await card.click(4, 40)).toBe(false)
 
       const hitBack = await card.click(4, 0)
       expect(hitBack && !card.lastFrame().some((line) => line.includes('结果第 0 行')), JSON.stringify(card.lastFrame())).toBe(true)

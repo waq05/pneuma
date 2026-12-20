@@ -12,12 +12,15 @@
  *
  * @module dsc-tui/app/ChatView
  */
-import { memo, useRef } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import { Box, Text, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
-import type { JSX, Ref } from 'react'
+import type { JSX, ReactNode, Ref } from 'react'
+import { flattenWithGroups, foldTurnView, splitTurns } from './activity-group.js'
 import type { SubagentCardView, TranscriptEntry } from '@pneuma/runtime/contract.js'
 import { MarkdownView } from './MarkdownView.js'
+import { selectionMarkdownHighlights } from './entry-visual-lines.js'
+import type { TranscriptSelection } from './transcript-selection.js'
 import { ToolCard } from './ToolCard.js'
 import { displayWidth } from './display-width.js'
 import { measuredSpan, useClickRegion, type RegisterClick } from './click.js'
@@ -365,6 +368,89 @@ function ImageLine({
   )
 }
 
+/** 思考块：标签行可点展开/收起（每块独立），正文折叠走恒定 3 行瀑布。 */
+function ThinkingEntry({
+  entry,
+  streaming,
+  expanded,
+  seconds,
+  animations,
+  width,
+  highlight,
+  selectionHighlights,
+  themeRevision,
+  onOpenLink,
+  onToggle,
+  registerClick,
+}: {
+  entry: Extract<TranscriptEntry, { kind: 'thinking' }>
+  streaming: boolean
+  expanded: boolean
+  seconds: string
+  animations: boolean
+  width?: number
+  highlight?: { line: number; col: number; length: number }
+  selectionHighlights?: Array<{ line: number; col: number; length: number }>
+  themeRevision?: number
+  onOpenLink?: (url: string) => void
+  onToggle?: () => void
+  registerClick?: RegisterClick
+}): JSX.Element {
+  const ref = useRef<DOMElement | null>(null)
+  useClickRegion(
+    ref,
+    onToggle === undefined ? undefined : registerClick,
+    onToggle === undefined
+      ? undefined
+      : (col, row, top, height) => {
+          if (row < top || row >= top + height) return false
+          const span = measuredSpan(ref.current)
+          if (span === null || col < span.left || col >= span.left + span.width) return false
+          onToggle()
+          return true
+        },
+  )
+  return (
+    <Box ref={ref} flexDirection="column" gap={GAP.none}>
+      <Text italic {...TEXT.secondary}>
+        {streaming ? <BrailleSpinner pulse /> : <Text color={PALETTE.merged}>⚓</Text>}{' '}
+        <Text color={PALETTE.merged}>{streaming ? '思考中' : '思考'}</Text>
+        {seconds === '' ? '' : ` · ${seconds}`}
+        {onToggle === undefined ? null : <Text color={PALETTE.merged}>{expanded ? ' ▾' : ' ▸'}</Text>}
+        {expanded ? '' : HINT.thinkingExpand}
+      </Text>
+      <Box marginLeft={INDENT.detail} flexDirection="column">
+        {/* 思考正文：暗淡、**不斜体**（对齐 dsh 的 `StreamingMarkdown dimColor`——
+            那边只有标签行是斜体，正文是纯暗淡）。终端没有字号这一维，「小一号」在
+            这里就是暗淡色 + 不斜体：斜体让长中文段落挤在一起更难读，也把思考与
+            标答的视觉重量拉平了。 */}
+        {expanded ? (
+          <MarkdownView
+            source={entry.text}
+            tone="secondary"
+            {...(width === undefined ? {} : { width: Math.max(8, width - INDENT.detail) })}
+            {...(highlight === undefined && (selectionHighlights === undefined || selectionHighlights.length === 0)
+              ? {}
+              : {
+                  highlights: [
+                    ...(highlight === undefined
+                      ? []
+                      : [{ line: Math.max(0, highlight.line - 1), col: Math.max(0, highlight.col - 2), length: highlight.length }]),
+                    ...(selectionHighlights ?? []),
+                  ],
+                })}
+            {...(onOpenLink === undefined ? {} : { onOpenLink })}
+            registerClick={registerClick}
+            {...(themeRevision === undefined ? {} : { themeRevision })}
+          />
+        ) : (
+          <ThinkingBody text={entry.text} expanded={false} />
+        )}
+      </Box>
+    </Box>
+  )
+}
+
 /**
  * 单条条目的渲染（回看浮层复用同一份，直播光标由 streaming 控制）。
  *
@@ -378,20 +464,47 @@ export const Entry = memo(function Entry({
   expandThinking,
   animations = true,
   expandedTools,
+  toolOverrides,
+  toolDefaultOpen,
   onToggleTool,
+  onToggleThinking,
   onPreviewImages,
   onOpenAgent,
+  contentWidth,
+  searchHighlight,
+  selectionHighlights,
+  themeRevision,
+  onOpenLink,
+  toolCardExtras,
   registerClick,
 }: {
   entry: TranscriptEntry
   streaming: boolean
   expandThinking: boolean
+  /** 当前内容列宽（视口扣掉刻度栏后的真宽；Markdown 折行与估算同源）。 */
+  contentWidth?: number
+  /** 搜索当前命中（只在命中这条条目时传）；文本条目按行号/字符区间反显。 */
+  searchHighlight?: { entryId: number; line: number; col: number; length: number } | null
+  /** 点中正文链接的回调（URL 已过滤）。 */
+  onOpenLink?: (url: string) => void
+  /** 选区反显区间（MarkdownView 行号/UTF-16 列）。 */
+  selectionHighlights?: Array<{ line: number; col: number; length: number }>
+  /** 主题切换计数（memo 的 Entry 靠它重渲染以刷新颜色）。 */
+  themeRevision?: number
+  /** 插件槽位（tui.toolcard.extensions）：工具卡尾部附加内容。 */
+  toolCardExtras?: (entry: TranscriptEntry) => ReactNode
   /** 界面动效总开关：关掉后「思考中」不再扫光。 */
   animations?: boolean
   /** 已经展开的工具卡（点一行工具卡切换；状态由 App 持有）。 */
   expandedTools?: ReadonlySet<number>
+  /** 工具卡展开覆盖（id → 是否展开）。 */
+  toolOverrides?: ReadonlyMap<number, boolean>
+  /** 工具卡默认展开。 */
+  toolDefaultOpen?: boolean
   /** 点工具卡的回调（省略 = 工具卡不可点）。 */
   onToggleTool?: (id: number) => void
+  /** 点思考块的回调（省略 = 思考块不可点；每块独立展开/收起）。 */
+  onToggleThinking?: (id: number) => void
   /** 用户消息图片行的点击回调（省略 = 图片行不可点）。 */
   onPreviewImages?: (images: string[]) => void
   /** 子代理卡的点击回调（省略 = 卡片不可点）：打开队友的只读转录浮层。 */
@@ -433,41 +546,59 @@ export const Entry = memo(function Entry({
       // 标签与内容分行（0.6.57）；0.6.59 对齐 dsh：⚓ + 斜体标签，流式时盲文 spinner；
       // 0.6.60 补时长（≥1s 才显示 · Ns，重放老日志没有这一项就自然不显示）；
       // 本批把折叠态从「压成一行的 100 字预览」换成 dsh 的**恒定 3 行瀑布**（见 thinkingRows）。
+      // 标签改用思考色（merged 紫）与工具/正文拉开层级；每块可独立点开（由 App 持有状态）。
       const seconds = entry.durationMs === undefined ? '' : fmtSeconds(entry.durationMs)
       return (
-        <Box flexDirection="column" gap={GAP.none}>
-          <Text italic {...TEXT.secondary}>
-            {streaming ? <BrailleSpinner pulse /> : <Text color={STATUS_COLOR.pending}>⚓</Text>}{' '}
-            {streaming ? (
-              <ShimmerText text="思考中" animations={animations} italic />
-            ) : (
-              '思考'
-            )}
-            {seconds === '' ? '' : ` · ${seconds}`}
-            {expandThinking ? '' : HINT.thinkingExpand}
-          </Text>
-          <Box marginLeft={INDENT.detail} flexDirection="column">
-            {/* 思考正文：暗淡、**不斜体**（对齐 dsh 的 `StreamingMarkdown dimColor`——
-                那边只有标签行是斜体，正文是纯暗淡）。终端没有字号这一维，「小一号」在
-                这里就是暗淡色 + 不斜体：斜体让长中文段落挤在一起更难读，也把思考与
-                标答的视觉重量拉平了。 */}
-            <ThinkingBody text={entry.text} expanded={expandThinking} />
-          </Box>
-        </Box>
+        <ThinkingEntry
+          entry={entry}
+          streaming={streaming}
+          expanded={expandThinking}
+          seconds={seconds}
+          animations={animations}
+          width={contentWidth}
+          {...(searchHighlight !== null && searchHighlight !== undefined && searchHighlight.entryId === entry.id
+            ? { highlight: { line: searchHighlight.line, col: searchHighlight.col, length: searchHighlight.length } }
+            : {})}
+          {...(themeRevision === undefined ? {} : { themeRevision })}
+          onToggle={onToggleThinking === undefined ? undefined : () => onToggleThinking(entry.id)}
+          registerClick={registerClick}
+        />
       )
     }
     case 'text':
       return (
         <Box>
-          <MarkdownView source={entry.text} cursor={streaming} />
+          <MarkdownView
+            source={entry.text}
+            cursor={streaming}
+            streaming={streaming}
+            {...(contentWidth === undefined ? {} : { width: contentWidth })}
+            {...(() => {
+              const highlights = [
+                ...(searchHighlight !== null && searchHighlight !== undefined && searchHighlight.entryId === entry.id
+                  ? [{ line: searchHighlight.line, col: searchHighlight.col, length: searchHighlight.length }]
+                  : []),
+                ...(selectionHighlights ?? []),
+              ]
+              return highlights.length === 0 ? {} : { highlights }
+            })()}
+            {...(onOpenLink === undefined ? {} : { onOpenLink })}
+            registerClick={registerClick}
+            {...(themeRevision === undefined ? {} : { themeRevision })}
+          />
         </Box>
       )
     case 'tool':
       return (
         <ToolCard
           call={entry.call}
-          expanded={expandedTools?.has(entry.id) === true}
+          expanded={
+            toolOverrides?.has(entry.id) === true
+              ? toolOverrides.get(entry.id) === true
+              : expandedTools?.has(entry.id) === true || toolDefaultOpen === true
+          }
           {...(onToggleTool === undefined ? {} : { onToggle: () => onToggleTool(entry.id) })}
+          {...(toolCardExtras === undefined ? {} : { extras: toolCardExtras(entry) })}
           registerClick={registerClick}
         />
       )
@@ -558,15 +689,30 @@ export function ChatView({
   columns,
   railCenterLines,
   expandedTools,
+  toolOverrides,
+  toolDefaultOpen,
   onToggleTool,
+  thinkingOverrides,
+  onToggleThinking,
+  processFold,
+  collapseTiming,
+  foldedReplies,
   onPreviewImages,
   onOpenAgent,
   onPickTurn,
+  searchHighlight,
+  themeRevision,
+  onOpenLink,
+  toolCardExtras,
+  rowExtras,
   registerClick,
   viewportRef,
   onAtTailChange,
+  onUnseenActivityChange,
+  onAnchorChange,
   compactingSince,
   conversationKey,
+  searchActive,
 }: {
   /** 全量条目（窗口切片、行偏移、刻度几何都在 TranscriptViewport 里按行算）。 */
   entries: TranscriptEntry[]
@@ -589,21 +735,50 @@ export function ChatView({
    * 草稿行数变化，按它居中会让整块刻度每滚一下上下挪一行，所以调用方传「帧高 − 状态栏」。
    */
   railCenterLines?: number
-  /** 已展开的工具卡（点一行工具卡切换）。 */
+  /** 已展开的工具卡（点一行工具卡切换；旧接口，等价于 toolOverrides 的 true）。 */
   expandedTools?: ReadonlySet<number>
+  /** 每张工具卡的展开覆盖（id → 是否展开；缺省跟 `toolDefaultOpen`）。 */
+  toolOverrides?: ReadonlyMap<number, boolean>
+  /** 工具卡默认展开（prefs.ui.toolDefaultOpen）；用户点过的覆盖优先。 */
+  toolDefaultOpen?: boolean
   /** 点工具卡的回调（省略 = 工具卡不可点）。 */
   onToggleTool?: (id: number) => void
+  /** 每块思考的独立展开覆盖（id → 是否展开；缺省跟全局 expandThinking）。 */
+  thinkingOverrides?: ReadonlyMap<number, boolean>
+  /** 点思考块的回调（省略 = 思考块不可点）。 */
+  onToggleThinking?: (id: number) => void
+  /** 共享过程折叠档位（compact/standard/detailed/verbose）；预留到活动组与回合折叠。 */
+  processFold?: 'compact' | 'standard' | 'detailed' | 'verbose'
+  /** 收起时机（completion / next-input）。 */
+  collapseTiming?: 'completion' | 'next-input'
+  /** 收起后保留哪些助手回复（all / final）。 */
+  foldedReplies?: 'all' | 'final'
   /** 用户消息图片行的点击预览回调（省略 = 图片行不可点）。 */
   onPreviewImages?: (images: string[]) => void
   /** 子代理卡点击回调（省略 = 卡片不可点）：打开队友的只读转录浮层。 */
   onOpenAgent?: (file: string) => void
   /** 顶部钉住的轮头被点击（参数是轮下标）：跳回那一轮的题面。 */
   onPickTurn?: (turn: number) => void
+  /** 搜索当前命中（传给条目做反显）。 */
+  searchHighlight?: { entryId: number; line: number; col: number; length: number } | null
+  /** 点中正文链接的回调。 */
+  onOpenLink?: (url: string) => void
+  /** 主题切换计数（传给 Entry/MarkdownView 刷新颜色布局）。 */
+  themeRevision?: number
+  /** 插件槽位：工具卡尾部内容与转录条目行尾内容。 */
+  toolCardExtras?: (entry: TranscriptEntry) => ReactNode
+  rowExtras?: (entry: TranscriptEntry) => ReactNode
   registerClick?: RegisterClick
   /** 视口手柄（App 的键位与鼠标打这里）。 */
   viewportRef?: Ref<TranscriptViewportApi>
   /** 「是不是贴着最新」变化时回调（回到底部的那颗胶囊用）。 */
   onAtTailChange?: (atTail: boolean) => void
+  /** 阅读期间来了新活动时回调（胶囊显示「新活动」）。 */
+  onUnseenActivityChange?: (unseen: boolean) => void
+  /** 阅读锚点变化回调（会话位置保存/恢复用）。 */
+  onAnchorChange?: (anchor: import('./scroll-model.js').ScrollAnchor | null) => void
+  /** 搜索进行中：禁用历史轮折叠，保证命中条目都在视口条目表里。 */
+  searchActive?: boolean
 }): JSX.Element {
   // 非 TTY（快照/管道）不启扫光，保证整屏 golden 稳定。
   const { stdout } = useStdout()
@@ -616,44 +791,138 @@ export function ChatView({
       <Text {...TEXT.secondary}>{HINT.empty}</Text>
     </Box>
   ) : undefined
+  /** 历史已完结轮按 processFold 折叠过程条目（最新一轮保持展开；搜索时禁用折叠）。 */
+  const viewportEntries = useMemo(() => {
+    if (searchActive === true || processFold === 'verbose' || processFold === undefined || entries.length === 0) {
+      return entries
+    }
+    const turns = splitTurns(entries)
+    if (turns.length <= 1) return entries
+    const out: TranscriptEntry[] = []
+    for (let index = 0; index < turns.length; index += 1) {
+      const turn = turns[index]!
+      const isLatest = index === turns.length - 1
+      const foldLatest =
+        isLatest &&
+        collapseTiming === 'completion' &&
+        (processFold === 'compact' || processFold === 'detailed') &&
+        turnState === 'idle'
+      if (isLatest && !foldLatest) {
+        out.push(...turn.entries)
+        continue
+      }
+      const folded = foldTurnView(turn, {
+        processFold,
+        collapseTiming,
+        foldedReplies,
+        turnState,
+        isLatest,
+      })
+      if (!folded.collapsed) {
+        out.push(...turn.entries)
+        continue
+      }
+      out.push(...folded.visibleEntries)
+      if (folded.hiddenEntries.length > 0) {
+        const groups = flattenWithGroups(folded.hiddenEntries)
+        const groupCount = groups.filter((item) => item.kind === 'activity').length
+        const parts = [`已折叠 ${String(folded.hiddenEntries.length)} 条过程`]
+        if (folded.summary.toolCount > 0) parts.push(`${String(folded.summary.toolCount)} 个工具`)
+        if (groupCount > 0) parts.push(`${String(groupCount)} 组活动`)
+        if (folded.summary.durationMs !== null) parts.push(`${(folded.summary.durationMs / 1000).toFixed(1)}s`)
+        const statusText =
+          folded.summary.status === 'failed'
+            ? '失败'
+            : folded.summary.status === 'aborted'
+              ? '已中断'
+              : folded.summary.status === 'running'
+                ? '进行中'
+                : '完成'
+        parts.push(statusText)
+        const firstHidden = folded.hiddenEntries[0]
+        out.push({
+          kind: 'system',
+          id: -500_000 - (firstHidden?.id ?? index),
+          text: `${parts.join(' · ')}（/fold off 展开过程）`,
+        })
+      }
+    }
+    return out
+  }, [entries, searchActive, processFold, collapseTiming, foldedReplies, turnState])
   return (
     <TranscriptViewport
       ref={viewportRef}
-      entries={entries}
+      entries={viewportEntries}
       {...(conversationKey === undefined ? {} : { conversationKey })}
       maxWidth={maxWidth}
       columns={columns}
       {...(railCenterLines === undefined ? {} : { railCenterLines })}
       showRail
       expandThinking={expandThinking}
+      thinkingOverrides={thinkingOverrides}
+      toolOverrides={toolOverrides}
+      toolDefaultOpen={toolDefaultOpen}
       registerClick={registerClick}
       onAtTailChange={onAtTailChange}
+      onUnseenActivityChange={onUnseenActivityChange}
+      {...(onAnchorChange === undefined ? {} : { onAnchorChange })}
+      {...(rowExtras === undefined ? {} : { rowExtras })}
       emptyHint={HINT.empty}
       // 滚离尾部时浮住当前轮的题面（视口把「当前轮」与正文列宽算好给进来，见 TranscriptViewport 的 `pinned`）
-      pinned={(active, _layout, width) => {
+      pinned={(active, layout, width) => {
         if (onPickTurn === undefined) return null
         const source = entries.find((item) => item.id === active.id)
         if (source === undefined || source.kind !== 'user') return null
+        // TurnMark.index 是条目下标；jumpToTurn 要的是 layout.turns 的轮下标。
+        const turnIndex = layout.turns.findIndex((item) => item.id === active.id)
+        if (turnIndex < 0) return null
         return (
           <PinnedTurn
             text={oneLine(source.text, 240)}
-            turn={active.index}
+            turn={turnIndex}
             width={width}
             onPick={onPickTurn}
             registerClick={registerClick}
           />
         )
       }}
-      renderEntry={(entry) => (
+      renderEntry={(entry, contentWidth, selection) => (
         <Entry
           entry={entry}
           streaming={entry.id === lastId && entry.id < 0 && (turnState === 'thinking' || turnState === 'working')}
-          expandThinking={expandThinking}
+          expandThinking={thinkingOverrides?.get(entry.id) ?? expandThinking}
+          contentWidth={contentWidth}
+          {...(() => {
+            const expandedThinking = thinkingOverrides?.get(entry.id) ?? expandThinking
+            const expandedTool =
+              entry.kind === 'tool'
+                ? toolOverrides?.has(entry.id) === true
+                  ? toolOverrides.get(entry.id) === true
+                  : toolDefaultOpen === true
+                : undefined
+            const highlights = selectionMarkdownHighlights(
+              entry,
+              {
+                width: Math.max(8, contentWidth),
+                ...(expandedThinking ? { expandedThinking } : {}),
+                ...(expandedTool === undefined ? {} : { expandedTool }),
+              },
+              selection,
+            )
+            return highlights.length === 0 ? {} : { selectionHighlights: highlights }
+          })()}
           animations={liveAnimations}
           expandedTools={expandedTools}
+          toolOverrides={toolOverrides}
+          toolDefaultOpen={toolDefaultOpen}
           onToggleTool={onToggleTool}
+          onToggleThinking={onToggleThinking}
           onPreviewImages={onPreviewImages}
           onOpenAgent={onOpenAgent}
+          searchHighlight={searchHighlight}
+          {...(themeRevision === undefined ? {} : { themeRevision })}
+          onOpenLink={onOpenLink}
+          {...(toolCardExtras === undefined ? {} : { toolCardExtras })}
           registerClick={registerClick}
         />
       )}
