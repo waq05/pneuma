@@ -325,4 +325,19 @@ describe('键位表', () => {
     expect(document.querySelector('.palette')).toBeNull()
     expect(document.querySelector('.shortcut-sheet')).toBeNull()
   })
+
+  test('有根级浮层挂点时命令面板遮罩挂到 #dsc-overlay-root', () => {
+    const host = document.createElement('div')
+    host.id = 'dsc-overlay-root'
+    document.body.appendChild(host)
+    try {
+      const harness = harnessOf({})
+      const { container } = mountWithActions(harness)
+      openPalette()
+      expect(container.querySelector('.palette-mask')).toBeNull()
+      expect(host.querySelector('.palette-mask')).not.toBeNull()
+    } finally {
+      host.remove()
+    }
+  })
 })

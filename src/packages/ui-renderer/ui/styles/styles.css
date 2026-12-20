@@ -7808,7 +7808,7 @@ body {
     box-shadow: var(--dsc-glass-shadow);
     box-sizing: border-box;
     isolation: isolate;
-    margin: 6px auto 0;
+    margin: 0 auto;
     /* 比正文列宽出一档（每边多 28px），卡片两侧露出一点正文，玻璃感更明确。 */
     max-width: calc(var(--dsc-thread-max) + 56px);
     padding: 4px 12px;

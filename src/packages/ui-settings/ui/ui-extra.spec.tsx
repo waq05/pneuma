@@ -707,4 +707,22 @@ describe('未搬的结构化分区与关闭路径', () => {
     })
     expect(container.querySelector('.settings')).toBeNull()
   })
+
+  test('有根级浮层挂点时设置遮罩挂到 #dsc-overlay-root（脱离顶栏层叠上下文）', async () => {
+    const host = document.createElement('div')
+    host.id = 'dsc-overlay-root'
+    document.body.appendChild(host)
+    try {
+      const { channel } = makeChannel({
+        getSettingsSections: () => [sectionOf('general', '通用')],
+        getSectionValues: () => ({}),
+        getUiPrefs: () => prefsOf(),
+      })
+      const { container } = await openPanel(channel)
+      expect(container.querySelector('.settings-mask')).toBeNull()
+      expect(host.querySelector('.settings-mask')).not.toBeNull()
+    } finally {
+      host.remove()
+    }
+  })
 })

@@ -95,8 +95,8 @@
   --dsc-composer-fill: #2c2c2e;
   /* 抬升面（浮层、菜单、按钮底座）：dsh 的 layer-2。 */
   --dsc-bg-raised: #2c2c2e;
-  /* 弹层底色比抬升面再透一点，浮起来的层次靠它 + --dsc-shadow-float 撑。 */
-  --dsc-bg-popover: color-mix(in srgb, var(--dsc-bg-raised) 96%, transparent);
+  /* 弹层底色：直接用抬升面实底（原先 96% 透明，底下正文的亮字会渗上来）。 */
+  --dsc-bg-popover: var(--dsc-bg-raised);
 
 
   /* ── 填充五级：由重到轻，从「主按钮的兄弟面」到「隔一行」──
@@ -360,7 +360,7 @@
   /* ── 液体玻璃（只服务输入卡、浮动顶栏与浮层菜单，不铺全屏/侧栏/正文）──
      输入卡与顶栏共用**单层**玻璃面 `--dsc-glass-card`（深色 48% / 浅色 58% / Claude 56%），
      配 28px 模糊做雾面朦胧的透光感，不再外层叠内层把不透明度叠到 90% 以上；
-     浮层菜单用较实的 `--dsc-glass-popover`。
+     浮层菜单用较实的 `--dsc-glass-popover`（96% 不透明，仍保留模糊与高光但不再透出底层文字）。
      边缘分两档：主轮廓 `--dsc-glass-rim-strong` 比菜单的 `--dsc-glass-edge` 亮一截
      （对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
      输入卡上方不再铺提前变暗的渐隐带：滚过去的正文交给卡片自己的 backdrop-filter
@@ -374,7 +374,7 @@
   --dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
-  --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #232324 96%, transparent);
   /* 贴边 1px 2px + 中距扩散 + 超软环境影，三层叠出悬浮厚度而不是一圈黑晕。 */
   --dsc-glass-shadow:
     0 1px 2px rgb(0 0 0 / 35%),
@@ -477,7 +477,7 @@
   --dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 45%, transparent);
-  --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #fff 96%, transparent);
   --dsc-glass-shadow:
     0 1px 2px rgb(23 23 26 / 6%),
     0 10px 32px rgb(23 23 26 / 9%),
@@ -588,7 +588,7 @@
   --dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 50%, transparent);
-  --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #fff 96%, transparent);
   --dsc-glass-shadow:
     0 1px 2px rgb(20 20 19 / 6%),
     0 10px 32px rgb(20 20 19 / 9%),
