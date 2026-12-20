@@ -309,9 +309,9 @@
   --dsc-page-inset: clamp(20px, 4vw, 64px);
   --dsc-page-max: 1200px;
   --dsc-titlebar-h: 36px;
-  /* 浮动顶栏玻璃卡的盒高（1px 边 + 3px 上内距 + 28px 标题行 + 28px 页签行 + 2px 下内距
+  /* 浮动顶栏玻璃卡的盒高（1px 边 + 4px 上内距 + 34px 标题行 + 32px 页签行 + 4px 下内距
      + 1px 边）；`.thread-zone` 用它上提，正文就能滚到玻璃卡后面。 */
-  --dsc-topbar-h: 63px;
+  --dsc-topbar-h: 76px;
   --dsc-titlebar-btn: 24px;
   --dsc-titlebar-icon: 13.9px;
   --dsc-ctl: 24px;
@@ -358,17 +358,18 @@
   --dsc-shadow-composer: 0 1px 2px color-mix(in srgb, #000 5%, transparent);
 
   /* ── 液体玻璃（只服务输入卡、浮动顶栏与浮层菜单，不铺全屏/侧栏/正文）──
-     输入卡与顶栏共用**单层**玻璃面 `--dsc-glass-card`（深色 40% / 浅色 50% / Claude 48%），
-     不再外层叠内层把不透明度叠到 90% 以上；浮层菜单用较实的 `--dsc-glass-popover`。
+     输入卡与顶栏共用**单层**玻璃面 `--dsc-glass-card`（深色 48% / 浅色 58% / Claude 56%），
+     配 28px 模糊做雾面朦胧的透光感，不再外层叠内层把不透明度叠到 90% 以上；
+     浮层菜单用较实的 `--dsc-glass-popover`。
      边缘分两档：主轮廓 `--dsc-glass-rim-strong` 比菜单的 `--dsc-glass-edge` 亮一截
      （对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
      输入卡上方那条渐隐带 `--dsc-glass-dock` 只盖在卡片外侧的 40px 里，让滚过去的正文
      先淡出；卡片后方的正文交给卡片自己的 backdrop-filter 糊开（不再叠第二层幕布）。
      模糊半径与饱和度三主题共用，浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
-  --dsc-glass-blur: 20px;
+  --dsc-glass-blur: 28px;
   --dsc-glass-blur-pop: 24px;
   --dsc-glass-saturate: 1.6;
-  --dsc-glass-card: color-mix(in srgb, #232324 40%, transparent);
+  --dsc-glass-card: color-mix(in srgb, #232324 48%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);
   --dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
@@ -472,7 +473,7 @@
   --dsc-composer-fill: #ffffff;
 
   /* 浅色玻璃：白底上的透光卡，边缘用墨色细线收住，高光用白色提亮。 */
-  --dsc-glass-card: color-mix(in srgb, #fff 50%, transparent);
+  --dsc-glass-card: color-mix(in srgb, #fff 58%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);
   --dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
@@ -583,7 +584,7 @@
   --dsc-composer-fill: #ffffff;
 
   /* Claude 玻璃：暖米白透光卡，边缘用 Slate 细线。 */
-  --dsc-glass-card: color-mix(in srgb, #faf9f5 48%, transparent);
+  --dsc-glass-card: color-mix(in srgb, #faf9f5 56%, transparent);
   --dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);
   --dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);

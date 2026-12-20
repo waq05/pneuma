@@ -7782,8 +7782,9 @@ body {
  *
  * 形态对齐 dsh-codex-ui 的浮动顶栏：不再横跨整条 main，而是一张与正文列同宽
  * （--dsc-thread-max）居中的圆角玻璃卡，标题行 + 「对话 / 轨迹」页签行收进同一张卡，
- * 整卡高度压到 --dsc-topbar-h（63px；原两行 36 + 36 + 底线约 73px）。
- * 卡面用与输入卡同一套单层玻璃令牌（--dsc-glass-card + blur 20 + 高光 + 阴影）。
+ * 整卡高度压到 --dsc-topbar-h（76px，行高 34 + 32 + 上下内距 8 + 边 2，不挤）；
+ * 宽度比正文列多 56px（左右各多 28px），不贴死正文列。
+ * 卡面用与输入卡同一套单层玻璃令牌（--dsc-glass-card + blur 28 + 高光 + 阴影）。
  *
  * 玻璃背景放 ::before（负 z-index）而不是直接挂 backdrop-filter：顶栏里挂着预设菜单 /
  * 工作区打开菜单 / 状态面板的 fixed 浮层，直接挂会把它们的包含块锁在卡片矩形里；
@@ -7800,8 +7801,9 @@ body {
     box-sizing: border-box;
     isolation: isolate;
     margin: 6px auto 0;
-    max-width: var(--dsc-thread-max);
-    padding: 3px 10px 2px;
+    /* 比正文列宽出一档（每边多 28px），卡片两侧露出一点正文，玻璃感更明确。 */
+    max-width: calc(var(--dsc-thread-max) + 56px);
+    padding: 4px 12px;
     position: relative;
     width: calc(100% - 32px);
     z-index: calc(var(--dsc-z-handle, 24) + 1);
@@ -7823,16 +7825,16 @@ body {
   }
 
   .topbar-title-row {
-    gap: 10px;
-    height: 28px;
+    gap: 12px;
+    height: 34px;
   }
 
   .topbar .tabs {
-    height: 28px;
+    height: 32px;
   }
 
   .topbar .tabs > button {
-    padding: 0 8px;
+    padding: 0 10px;
   }
 
   .topbar .tabs > button.on::after {
@@ -7842,7 +7844,7 @@ body {
   /* 正文滚进顶栏玻璃卡后面：有断线 / 宿主错误横幅或空会话时保持原文档流，
      避免盖住横幅与居中首屏。 */
   .main:has(> .topbar):not(:has(> .conn-banner, > .host-error)) > .thread-zone:not(:has(.thread-main-empty)) {
-    margin-top: calc(-1 * var(--dsc-topbar-h, 63px));
+    margin-top: calc(-1 * var(--dsc-topbar-h, 76px));
   }
 
   .main:has(> .topbar):not(:has(> .conn-banner, > .host-error))
@@ -7853,6 +7855,6 @@ body {
     .thread-main:not(.thread-main-empty)
     .trace-page
     > .chat {
-    padding-top: calc(var(--dsc-topbar-h, 63px) + 12px);
+    padding-top: calc(var(--dsc-topbar-h, 76px) + 12px);
   }
 }

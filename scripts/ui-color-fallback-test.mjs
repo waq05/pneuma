@@ -154,9 +154,9 @@ console.log('[5] 主题门：浅色块必须与深色块不同')
   // 浅色独有的那几条（只在浅色块里被 color-mix 覆盖）也要在
   check('浅色正文底是纯白', lightBlock.includes('--dsc-bg-page: rgb(255 255 255);') && lightBlock.includes('--dsc-bg-card: rgb(255 255 255);'))
   check('浅色次级文字是 76%', lightBlock.includes('--dsc-text-secondary: rgb(23 23 26 / 0.76);'))
-  check('深色单层玻璃卡兜底 40%', darkBlock.includes('--dsc-glass-card: rgb(35 35 36 / 0.4);'))
-  check('浅色单层玻璃卡兜底 50%', lightBlock.includes('--dsc-glass-card: rgb(255 255 255 / 0.5);'))
-  check('Claude 单层玻璃卡兜底 48%', claudeBlock.includes('--dsc-glass-card: rgb(250 249 245 / 0.48);'))
+  check('深色单层玻璃卡兜底 48%', darkBlock.includes('--dsc-glass-card: rgb(35 35 36 / 0.48);'))
+  check('浅色单层玻璃卡兜底 58%', lightBlock.includes('--dsc-glass-card: rgb(255 255 255 / 0.58);'))
+  check('Claude 单层玻璃卡兜底 56%', claudeBlock.includes('--dsc-glass-card: rgb(250 249 245 / 0.56);'))
 }
 
 console.log('[6] 接线：引入次序 + 产物')
