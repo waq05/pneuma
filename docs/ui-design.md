@@ -625,7 +625,8 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
 ### 15.2 三条硬规则
 
 1. **一条轴**：`--proc-gutter: 22px`（状态点 6 + 4 + 图标 12）配 `--proc-gap: 6px`，文字左缘恒等于
-   「容器左缘 + 8 + 22 + 6」。新增行型也必须进这条轴，不许自己写 padding 拼出来。
+   「容器左缘 + 8 + 22 + 6」。新增行型也必须进这条轴，不许自己写 padding 拼出来。单图标行
+   （思考星标、组头类别图标）右对齐到 10–22px 的图标列，与工具行图标同一条竖线。
 2. **一条缩进**：组内缩进只在 `.step-body` 给一次（`--proc-indent: 20px`），组内卡片不许再写
    `margin-left`。竖线画在 `.step-body` 的左边，颜色用 `--dsc-stroke-1`（`--dsc-stroke-2` 太淡，
    截图里看不见）。窄屏只覆盖 `--proc-indent` 这一个令牌，不另写 padding。
@@ -641,6 +642,9 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
   不参与 22px 图标列。
 - **工具名与摘要表**（`ui-primitives/tool-summary.ts` 的 `KNOWN_TOOLS` / `SUMMARY_FIELDS`）决定 L2
   能不能读出内容。表里缺条目时，行会退化成「工具调用 · run_code」且没有摘要——那要补表，改样式没用。
+  2026-12-20 对齐 ZCode：`bash` / `shell` / `pwsh` 的收起行优先显示模型在参数里写的 `description`
+  （没写才回退命令原文，组头实时详情同口径）；`run_code` 先取 `description`、再回退 `code` 首行注释；
+  `read` / `write` / `edit` 的路径换成文件类型图标 + basename 的文件 chip（完整路径留在悬停提示里）。
 
 ### 15.3.1 独立条目原地摆，不排到轮尾（2026-11-07）
 

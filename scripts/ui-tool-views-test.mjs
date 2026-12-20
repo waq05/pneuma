@@ -273,7 +273,10 @@ console.log('[2] search：判据（名字 + 非空 pattern）、命中解析、�
   check('没有匹配有单独一句（不是空卡）', read(SEARCH_VIEW).includes('tc-search-none') && read(SEARCH_VIEW).includes("t('transcript.tool.searchNone'"))
   check('头行读数按两档分别说（命中处数 / 文件数）', read(SEARCH_VIEW).includes("t('transcript.tool.searchHits'") && read(SEARCH_VIEW).includes("t('transcript.tool.searchFiles'"))
   check('命中文件路径是可点的（同一个 PathButton 外壳）', read(SEARCH_VIEW).includes('<PathButton'))
-  check('路径按钮的外壳只有一份（factory 与检索卡共用）', read(PATH_BUTTON).includes("className=\"tc-path tc-path-btn\"") && !factory.includes('className="tc-path tc-path-btn"'))
+  check('路径按钮的外壳只有一份（factory 与检索卡共用）', read(PATH_BUTTON).includes('tc-path tc-path-btn') && !factory.includes('tc-path tc-path-btn'))
+  check('头行的文件 chip 用 basename + 文件类型图标（对齐 ZCode ReadFileChip）',
+    read(PATH_BUTTON).includes('tc-file-chip') && read(PATH_BUTTON).includes('FileIcon') &&
+    read(PATH_BUTTON).includes('baseNameOf') && /\bchip\b/.test(factory))
   check('路径换算收在一处（factory 与检索卡共用 file-path）', read(FILE_PATH).includes('export function absPathOf') && factory.includes("from './file-path'") && read(SEARCH_VIEW).includes("from './file-path'"))
 }
 

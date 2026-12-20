@@ -27,9 +27,10 @@ const t = createT({ zh, en })
 
 /** 各工具的摘要字段；不在表里的走 {@link DEFAULT_FIELDS}。 */
 export const SUMMARY_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  bash: ['command', 'description'],
-  shell: ['command', 'description'],
-  pwsh: ['command', 'description'],
+  // 命令类：description 是模型写的收起行短说明，没有时才回退命令原文（ZCode 同款）。
+  bash: ['description', 'command'],
+  shell: ['description', 'command'],
+  pwsh: ['description', 'command'],
   read: ['file_path', 'path'],
   read_file: ['file_path', 'path'],
   read_image: ['file_path', 'path'],
@@ -96,6 +97,14 @@ export const DEFAULT_FIELDS: readonly string[] = [
   'description',
 ]
 
+/**
+ * 会带模型写 `description` 的工具：命令类与 `run_code`。
+ *
+ * 口径照 ZCode 的 Bash / node-repl：收起行显示模型写的那句短说明；没写时才回退命令原文
+ * 或 code 第一行注释（见 {@link toolSummary}）。
+ */
+const DESCRIPTION_TOOLS = new Set(['bash', 'shell', 'pwsh', 'run_code'])
+
 /** 换行压成空格，超长截断（按码点算，别把代理对劈成半个字）。 */
 export function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()
@@ -141,13 +150,23 @@ export function toolSummary(name: string, argsText: string): string {
   }
   if (typeof args !== 'object' || args === null) return ''
   const record = args as Record<string, unknown>
+  // 命令类与 run_code 的 description 就是收起行那句短说明（ZCode 同款：description ?? 命令原文）；
+  // 有它就不再拼 command，避免「命令原文 · 短说明」两截同时占一行。
+  if (DESCRIPTION_TOOLS.has(name.toLowerCase())) {
+    const description = record['description']
+    if (typeof description === 'string') {
+      const text = oneLine(description, 72)
+      if (text !== '') return text
+    }
+  }
   const picks = SUMMARY_FIELDS[name] ?? DEFAULT_FIELDS
   const parts: string[] = []
   for (const field of picks) {
     const value = record[field]
     if (typeof value !== 'string' || value === '') continue
     const text = field === 'url' ? shortUrl(value) : field === 'code' ? firstCodeLine(value) : value
-    if (text === '') continue
+    // 空白字段按没写处理：否则会拼出「· 命令」这种以分隔点开头的半截摘要。
+    if (text.trim() === '') continue
     parts.push(oneLine(text, 48))
     if (parts.length === 2) break
   }

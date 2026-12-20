@@ -42,6 +42,23 @@ export const BASH_DEFAULT_BUDGETS: BashBudgets = {
 export const NETWORK_FETCH_RE = /\b(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm)(\.exe)?\b/i
 
 /**
+ * 命令类工具（bash / shell / pwsh）共用的 `description` 字段说明。
+ *
+ * 口径照 ZCode 的 Bash 工具（`contracts/src/tools/bash.ts` 的 `BASH_DESCRIPTION_FIELD_PROMPT`）：
+ * 模型为每次调用写一句面向用户的短说明，界面收起行直接显示它、不露出命令原文；
+ * 它是可选参数，老会话或模型没写时由界面回退到命令原文（见 `tool-summary.ts`）。
+ */
+export const COMMAND_DESCRIPTION_PROPERTY = {
+  type: 'string',
+  description:
+    '一句话说明这条命令要做什么（界面拿它当收起行标题，用户通常看不到命令原文）：' +
+    '用中文动宾短语直接说目的，不要复述命令、参数、flag 或文件路径。' +
+    '简单命令 5–10 字，例如「列出当前目录文件」（ls）、「查看工作区状态」（git status）、' +
+    '「检查桌面端类型」（pnpm --dir desktop typecheck）；复杂命令补足上下文，' +
+    '例如「查找并删除所有临时文件」。',
+} as const
+
+/**
  * 收掉一整棵进程树（2026-09-29）：`child.kill` 只杀直系子进程——
  * Windows 上 powershell.exe 被杀后里面跑的构建工具会变孤儿继续跑；
  * POSIX 上 `sh -c` 收到 SIGKILL 也不会转发给孙进程。
@@ -539,6 +556,7 @@ export function createBashTool(
       type: 'object',
       properties: {
         command: { type: 'string', description: '要执行的命令' },
+        description: COMMAND_DESCRIPTION_PROPERTY,
         timeoutMs: {
           type: 'number',
           description: `超时毫秒数（默认 ${budgets.timeoutMs}，上限 ${budgets.maxTimeoutMs}）`,

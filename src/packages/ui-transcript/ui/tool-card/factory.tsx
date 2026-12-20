@@ -502,7 +502,8 @@ export function ToolCardView(props: ToolCardViewProps): ReactNode {
           }}
         >
           {/* 行首一格：状态点（成功绿 / 失败红 / 被拒黄 / 进行中强调色，codex 的 bullet）+ 工具图标。
-              整格宽度固定 --proc-gutter，与思考行的星标、组头的类别图标落在同一条竖线上（§15）。 */}
+              整格宽度固定 --proc-gutter，图标落在 10–22px 的图标列，与思考行右对齐的星标、
+              组头的类别图标同一条竖线（§15）。 */}
           <span className="tool-leading" aria-hidden="true">
             <span className="tool-dot" />
             <Icon size={12} className="tool-icon" />
@@ -824,6 +825,8 @@ export function fileTargetOf(name: string, argsText: string, cwd: string): strin
  *
  * 外形（类名、`data-tc-*`、悬停提示）在 `path-button.tsx` 里只写一份，检索卡的命中文件列表
  * 用的是同一个外壳；这里只负责「挡冒泡 + 开预览」这套头行专用的行为。
+ * 头行用 `chip` 档（对齐 ZCode 的 ReadFileChip）：显示文件类型图标 + basename，完整路径在
+ * 悬停提示里——收起行短、不和长相对路径抢一行。
  */
 export function OpenPathButton({
   absPath,
@@ -841,6 +844,7 @@ export function OpenPathButton({
       absPath={absPath}
       cwd={cwd}
       patch={patch}
+      chip
       onClick={(event) => {
         event.stopPropagation()
         setDockPreview(opensPatch ? { path: absPath, cwd, patch } : { path: absPath, cwd })

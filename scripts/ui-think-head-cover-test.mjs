@@ -138,6 +138,18 @@ console.log('\n[6] 读屏标签不许逃出滚动容器（2026-12-08「思考中
     blockIsPositioned(`.think-block {${block.replace(/position:\s*(relative|absolute|sticky|fixed)\s*;/g, '')}}`) === false)
 }
 
+console.log('\n[7] 星标与工具图标同列（2026-12-20 对齐 ZCode）')
+{
+  const thinkLeading = [...cssCode.matchAll(/\.think-leading\s*\{([^}]*)\}/g)].at(-1)?.[1] ?? ''
+  const toolLeading = [...cssCode.matchAll(/\.tool-leading\s*\{([^}]*)\}/g)].at(-1)?.[1] ?? ''
+  const stepLeading = ruleOf(cssCode, '.step-fold-leading') ?? ''
+  check('`.think-leading` 右对齐到 10–22px 图标列', /justify-content:\s*flex-end/.test(thinkLeading))
+  check('`.tool-leading` 左对齐：状态点 6 + gap 4 + 图标 12 填满 22px',
+    /justify-content:\s*flex-start/.test(toolLeading) && /gap:\s*4px/.test(toolLeading))
+  check('`.step-fold-leading` 也右对齐到图标列', /justify-content:\s*flex-end/.test(stepLeading))
+  check('思考星标塞得进 12px 图标格', thinkRow.includes('<IconSpark size={12}'))
+}
+
 if (failures > 0) {
   console.log(`\n思考块展开样式：${String(failures)} 条失败`)
   process.exit(1)

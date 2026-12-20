@@ -109,6 +109,7 @@ describe('createBashTool：schema 与预算文案', () => {
     expect(params.required).toEqual(['command'])
     expect(Object.keys(params.properties)).toEqual([
       'command',
+      'description',
       'timeoutMs',
       'tty',
       'cols',
@@ -117,6 +118,7 @@ describe('createBashTool：schema 与预算文案', () => {
       'justification',
       'sandbox_scope',
     ])
+    expect(String(params.properties['description']!['description'])).toContain('不要复述命令')
     expect(String(params.properties['timeoutMs']!['description'])).toContain('默认 30000')
     expect(String(params.properties['timeoutMs']!['description'])).toContain('上限 120000')
     expect(params.properties['run_in_background']).toBeUndefined()
