@@ -54,7 +54,8 @@
  * @module dsc-ui-shell/plugins/composer
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconLayers, IconMic, IconPackage, IconShield, IconStop, classifyCapture, classifyGetUserMediaError, voiceWaveLevel } from '@dsc/ui'
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconFile, IconImage, IconLayers, IconMic, IconNewChat, IconPackage, IconPaperclip, IconPlan, IconShield, IconSpark, IconStop, IconTarget, IconWorkflow, classifyCapture, classifyGetUserMediaError, voiceWaveLevel } from '@dsc/ui'
+import type { SessionSummary, UiCommandView } from '@dsc/ui'
 import {
   createT,
   defineUiPlugin,
@@ -69,7 +70,8 @@ import {
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
 import { formatBytes, ImageLightbox, Presence, readTurnState, sameGitSurface as sameGit } from '@dsc/ui-primitives'
-import { useMention } from './mention'
+import { listWorkspaceFiles, useMention } from './mention'
+import { buildAddSections, flattenAddRows, insertIntoDraft, type AddRow, type AddSkill, type AddTool } from './add-menu'
 import { useCommandMenu } from './command-menu'
 import { blockedNow, commandQuery } from './commands'
 import { commandGlyph } from './command-face'
@@ -91,7 +93,7 @@ import { useModelControls } from './model-controls'
 import { NoticeStrip } from './notice-strip'
 import { QueueDock } from './queue-dock'
 import { Starfield } from './starfield'
-import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
+import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readModeCurrent, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readSessions, readSessionsLoading, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
 import { insertAtCaret, bytesToBase64, startVoiceCapture, uploadPcm, VoiceCaptureError, type VoiceCapture } from './voice'
 import { applyVoiceText, beginVoiceText, removeVoiceText, settleVoiceText, type VoiceTextRegion } from './voice-text'
 
@@ -232,6 +234,28 @@ function voiceSettingsTarget(code: string): VoiceSettingsTarget | null {
   }
 }
 
+/** `+` 菜单每行左侧图标（按条目类别取；图标住在壳的基元库里，与宿主数据分开）。 */
+function addIconOf(kind: AddRow['kind']): (props: { size?: number }) => ReactNode {
+  switch (kind) {
+    case 'attach':
+      return IconPaperclip
+    case 'goal':
+      return IconTarget
+    case 'workflow':
+      return IconWorkflow
+    case 'plan':
+      return IconPlan
+    case 'draw':
+      return IconImage
+    case 'skill':
+      return IconSpark
+    case 'file':
+      return IconFile
+    case 'session':
+      return IconNewChat
+  }
+}
+
 function ComposerBox(): ReactNode {
   const channel = useHostChannel()
   const turnState = useHostSelector(readTurnState)
@@ -255,6 +279,11 @@ function ComposerBox(): ReactNode {
   const worktreeSurface = useHostSelector(readWorktree, sameWorktree)
   /** 语音输入那片：配没配、单次上限多少。缺席 = 插件没开，麦克风钮不画。 */
   const voice = useHostSelector(readVoice, sameVoice)
+  /** `+` 菜单的「会话」分组：快照里的会话清单与刷新状态。 */
+  const sessions = useHostSelector(readSessions)
+  const sessionsLoading = useHostSelector(readSessionsLoading)
+  /** 当前协作模式（空串 = 宿主没有模式投影）：`+` 菜单据此决定计划模式那一行。 */
+  const modeCurrent = useHostSelector(readModeCurrent)
   /**
    * 「这次发送要不要新建一条独立工作树」。
    *
@@ -298,6 +327,27 @@ function ComposerBox(): ReactNode {
   const [permOpen, setPermOpen] = useState(false)
   // 分支菜单（输入框上方那一行那颗钮）：与上面两根旋钮的浮层互斥，同一时刻只开一个。
   const [branchOpen, setBranchOpen] = useState(false)
+  /**
+   * `+`「添加」菜单（对照 ZCode 的加号菜单）：一次打开拉齐命令目录、技能、工具目录、
+   * 工作区文件；会话清单从快照读（`refreshSessions` 触发刷新）。互斥规则与其它浮层一致：
+   * 开这一张就把权限 / 分支 / 模型浮层与 `/`、`@` 面板都收掉。
+   */
+  const [addOpen, setAddOpen] = useState(false)
+  const [addAt, setAddAt] = useState(0)
+  const [addCommands, setAddCommands] = useState<readonly UiCommandView[] | null>(null)
+  const [addSkills, setAddSkills] = useState<readonly AddSkill[] | null>(null)
+  const [addSkillsLoading, setAddSkillsLoading] = useState(false)
+  const [addSkillsError, setAddSkillsError] = useState<string | null>(null)
+  const [addTools, setAddTools] = useState<readonly AddTool[] | null>(null)
+  const [addFileList, setAddFileList] = useState<readonly string[] | null>(null)
+  const [addFilesLoading, setAddFilesLoading] = useState(false)
+  const [addFilesError, setAddFilesError] = useState<string | null>(null)
+  /** 打开菜单那一刻输入框的选区：点击按钮会抢焦点，选中后按它把内容插回原位。 */
+  const addSelection = useRef<{ start: number; end: number }>({ start: 0, end: 0 })
+  /** 本机文件选择器：菜单「附件」行点它（与粘贴 / 拖拽共用 addFiles 管线）。 */
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  /** 打开批次号：关掉菜单 / 再打开后，旧请求的迟到回包不写进新菜单。 */
+  const addRequest = useRef(0)
 
   // 模型 / 思考档位（一颗合并 chip + 三层浮层）：状态仍住在这个组件里，代码在 model-controls.tsx。
   const controls = useModelControls({
@@ -306,6 +356,7 @@ function ComposerBox(): ReactNode {
     onTakeOver: () => {
       setPermOpen(false)
       setBranchOpen(false)
+      setAddOpen(false)
     },
   })
 
@@ -320,6 +371,7 @@ function ComposerBox(): ReactNode {
     closePops.current = (): void => {
       setPermOpen(false)
       setBranchOpen(false)
+      setAddOpen(false)
       controls.close()
     }
   })
@@ -718,8 +770,179 @@ function ComposerBox(): ReactNode {
     },
   })
 
+  /**
+   * `+` 添加菜单的状态与动作（对照 ZCode 的 ChatPromptActionMenu）：打开一次把
+   * 命令目录 / 技能 / 工具目录 / 工作区文件都问一遍；会话走快照并在后台刷新。
+   * 选中普通条目后把 `value` 插回打开时的选区，焦点与光标落回输入框。
+   */
+  const addSections = addOpen
+    ? buildAddSections({
+        text,
+        commands: addCommands,
+        skills: addSkills,
+        skillsLoading: addSkillsLoading,
+        skillsError: addSkillsError,
+        tools: addTools,
+        files: addFileList,
+        filesLoading: addFilesLoading,
+        filesError: addFilesError,
+        sessions,
+        sessionsLoading,
+        currentSessionPath: draftKey,
+        mode: modeCurrent,
+      })
+    : []
+  const addRows = flattenAddRows(addSections)
+
+  const openAddMenu = (): void => {
+    const node = area.current
+    const start = node?.selectionStart ?? text.length
+    const end = node?.selectionEnd ?? start
+    addSelection.current = { start, end }
+    setPermOpen(false)
+    setBranchOpen(false)
+    controls.close()
+    command.hide()
+    mention.close()
+    setAddAt(0)
+    setAddOpen(true)
+    const request = ++addRequest.current
+    setAddCommands(null)
+    setAddSkills(null)
+    setAddSkillsLoading(true)
+    setAddSkillsError(null)
+    setAddTools(null)
+    setAddFileList(null)
+    setAddFilesLoading(true)
+    setAddFilesError(null)
+    void channel
+      .invoke<UiCommandView[]>('listUiCommands')
+      .then((list) => {
+        if (request !== addRequest.current) return
+        setAddCommands(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (request === addRequest.current) setAddCommands([])
+      })
+    void channel
+      .invoke<AddSkill[]>('listSkills')
+      .then((list) => {
+        if (request !== addRequest.current) return
+        setAddSkills(Array.isArray(list) ? list : [])
+        setAddSkillsLoading(false)
+      })
+      .catch((reason: unknown) => {
+        if (request !== addRequest.current) return
+        setAddSkills([])
+        setAddSkillsLoading(false)
+        setAddSkillsError(reason instanceof Error ? reason.message : String(reason))
+      })
+    void channel
+      .invoke<AddTool[]>('listTools')
+      .then((list) => {
+        if (request === addRequest.current) setAddTools(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (request === addRequest.current) setAddTools([])
+      })
+    void listWorkspaceFiles(channel)
+      .then((files) => {
+        if (request !== addRequest.current) return
+        setAddFileList(files)
+        setAddFilesLoading(false)
+      })
+      .catch((reason: unknown) => {
+        if (request !== addRequest.current) return
+        setAddFileList([])
+        setAddFilesLoading(false)
+        setAddFilesError(reason instanceof Error ? reason.message : String(reason))
+      })
+    void channel.invoke('refreshSessions').catch(() => undefined)
+    window.requestAnimationFrame(() => {
+      const target = area.current
+      if (target === null) return
+      target.focus()
+      target.setSelectionRange(start, end)
+    })
+  }
+
+  const moveAddMenu = (delta: number): void => {
+    if (addRows.length === 0) return
+    let next = addAt
+    for (let step = 0; step < addRows.length; step += 1) {
+      next = (next + delta + addRows.length) % addRows.length
+      if (addRows[next]?.disabled !== true) {
+        setAddAt(next)
+        return
+      }
+    }
+  }
+
+  const runAddRow = (row: AddRow): void => {
+    if (row.disabled === true) return
+    if (row.kind === 'attach') {
+      setAddOpen(false)
+      fileInputRef.current?.click()
+      return
+    }
+    if (row.kind === 'plan') {
+      setAddOpen(false)
+      void channel.invoke('setMode', [row.value]).catch((reason: unknown) => {
+        showFault(t('add.error.mode', { message: reason instanceof Error ? reason.message : String(reason) }))
+      })
+      window.requestAnimationFrame(() => {
+        area.current?.focus()
+      })
+      return
+    }
+    const applied = insertIntoDraft(text, addSelection.current.start, addSelection.current.end, row.value)
+    setAddOpen(false)
+    setHistoryAt(null)
+    setText(applied.value)
+    window.requestAnimationFrame(() => {
+      const target = area.current
+      if (target === null) return
+      target.focus()
+      target.setSelectionRange(applied.caret, applied.caret)
+    })
+  }
+
+  // Esc 在任何焦点下都能收起添加菜单（点开按钮后焦点可能在别处）；输入框里那条分支会先拦。
+  useEffect(() => {
+    if (!addOpen) return undefined
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.defaultPrevented || event.key !== 'Escape') return
+      event.preventDefault()
+      setAddOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [addOpen])
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    // `/` 命令菜单开着时，↑↓/Tab/Esc 先归它（Enter 不截：那是「执行」，见 send）。
+    // `+` 添加菜单开着时，↑↓/Tab/Enter/Space/Esc 先归它（不进历史、不发送、不插空格）。
+    if (addOpen) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        moveAddMenu(event.key === 'ArrowDown' ? 1 : -1)
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab' || event.key === ' ') {
+        event.preventDefault()
+        event.stopPropagation()
+        const row = addRows[addAt]
+        if (row !== undefined) runAddRow(row)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setAddOpen(false)
+        return
+      }
+    }
     // 命令位（行首一个 /）里 @ 提及不会亮，两者同时开的情况只有 `/review @x` 这种
     // 参数阶段的提及——那时菜单自己已经关了。
     if (command.open) {
@@ -806,6 +1029,7 @@ function ComposerBox(): ReactNode {
     textRef.current = value
     setText(value)
     setHistoryAt(null)
+    if (addOpen) setAddOpen(false)
     command.track(value, caret)
     if (commandQuery(value, caret) === null) mention.track(value, caret)
     else mention.close()
@@ -1423,6 +1647,7 @@ function ComposerBox(): ReactNode {
             if (!open) return
             // 浮层互斥：开这一张就把输入区里别的收掉（旧界面同款）。
             setPermOpen(false)
+            setAddOpen(false)
             controls.close()
           }}
           git={git}
@@ -1516,6 +1741,22 @@ function ComposerBox(): ReactNode {
           {/* 空输入区的星光场（codex 星光特效）：只铺在输入框底色之上、内容之下；
               有草稿/附件时淡出，15s 后自动淡出，受设置与 reduced-motion 管。 */}
           <Starfield active={text === '' && attachments.length === 0 && !blocked && !sending} />
+          {/* `+` 菜单「附件」行点开的文件选择器：与粘贴 / 拖拽共用 addFiles 管线。 */}
+          <input
+            ref={fileInputRef}
+            className="composer-file-input"
+            type="file"
+            multiple
+            hidden
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? [])
+              // 清空 value：连续选同一个文件也能再次触发 change。
+              event.target.value = ''
+              if (files.length > 0) addFiles(files)
+            }}
+          />
           {/* 待发附件：贴在 textarea 上方、`/` 与 `@` 浮层下方的一条横向滚动卡片。
               只写结构，尺寸 / 间距 / 圆角归壳的 `styles.css`（主控统一写）。 */}
           {attachments.length === 0 ? null : (
@@ -1695,21 +1936,104 @@ function ComposerBox(): ReactNode {
             )}
           </Presence>
 
+          {/* `+` 添加菜单：贴着输入框上沿、与输入框同宽的玻璃浮层（对照 ZCode 的加号菜单：
+              没有搜索框；分组按「添加 / 技能 / 文件 / 会话」排；↑↓ 跳过禁用行）。 */}
+          <Presence show={addOpen}>
+            {(leaving) => (
+              <>
+                <div
+                  className="pop-mask"
+                  data-leaving={leaving ? '1' : undefined}
+                  onClick={() => {
+                    setAddOpen(false)
+                  }}
+                />
+                <div
+                  className="add-pop"
+                  data-leaving={leaving ? '1' : undefined}
+                  role="menu"
+                  aria-label={t('add.menu.aria')}
+                >
+                  {addSections.map((section) => (
+                    <div className="add-group" key={section.id} role="group" aria-label={section.title}>
+                      <div className="add-section" role="presentation">
+                        {section.title}
+                      </div>
+                      {section.loading === true ? (
+                        <div className="add-item" data-loading="1">
+                          {section.loadingText}
+                        </div>
+                      ) : null}
+                      {section.error === undefined ? null : (
+                        <div className="add-item" data-error="1">
+                          {section.error}
+                        </div>
+                      )}
+                      {section.rows.map((row) => {
+                        const index = addRows.indexOf(row)
+                        const Glyph = addIconOf(row.kind)
+                        return (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            key={row.key}
+                            data-kind={row.kind}
+                            className={`add-item${index === addAt ? ' on' : ''}`}
+                            aria-selected={index === addAt}
+                            disabled={row.disabled === true}
+                            title={row.note ?? row.description}
+                            onMouseEnter={() => {
+                              if (row.disabled !== true) setAddAt(index)
+                            }}
+                            onMouseDown={(event) => {
+                              // mousedown 而不是 click：抢在 textarea 失焦之前把内容插回去。
+                              event.preventDefault()
+                              runAddRow(row)
+                            }}
+                          >
+                            <span className="add-icon" aria-hidden="true">
+                              <Glyph size={15} />
+                            </span>
+                            <span className="add-label">{row.label}</span>
+                            {row.description === '' ? null : <span className="add-desc">{row.description}</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
+                  <div className="add-hint">
+                    <span className="add-hint-item">
+                      <code>@</code>
+                      {t('add.hint.at')}
+                    </span>
+                    <span className="add-hint-item">
+                      <code>/</code>
+                      {t('add.hint.slash')}
+                    </span>
+                    <span className="add-hint-note">{t('add.hint.keys')}</span>
+                    <span className="add-hint-note">{t('add.hint.note')}</span>
+                  </div>
+                </div>
+              </>
+            )}
+          </Presence>
+
           <div className="composer-bar" ref={controls.barRef}>
             <div className="bar-left">
-              {/* 「+」钮（旧界面同款）：正文为空时点击插入 "/"，把用户带到指令清单的门口。 */}
+              {/* 「+」钮：打开添加菜单（对照 ZCode / Codex 的加号菜单；不再只往空框塞一个 /）。 */}
               <button
                 type="button"
-                className="icon-btn"
+                className={`icon-btn${addOpen ? ' on' : ''}`}
                 data-tip={t('insert.tip')}
                 aria-label={t('insert.aria')}
+                aria-haspopup="menu"
+                aria-expanded={addOpen}
                 onClick={() => {
-                  if (text.trim() !== '') return
-                  setText('/')
-                  window.requestAnimationFrame(() => {
-                    area.current?.focus()
-                    area.current?.setSelectionRange(1, 1)
-                  })
+                  if (addOpen) {
+                    setAddOpen(false)
+                    return
+                  }
+                  openAddMenu()
                 }}
               >
                 +
@@ -1734,6 +2058,7 @@ function ComposerBox(): ReactNode {
                   aria-label={t('preset.aria', { label: permOption?.label ?? t('preset.custom') })}
                   onClick={() => {
                     setPermOpen((open) => !open)
+                    setAddOpen(false)
                     controls.close()
                     setBranchOpen(false)
                   }}

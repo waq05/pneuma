@@ -6,7 +6,7 @@
  *
  * @module dsc-ui-shell/plugins/composer/surfaces
  */
-import type { GitSurface, HostSnapshot, NoticeMessageView, PermissionPresetSurface, PresetSurface, PresetView, QueuedMessageView, VoiceSurface, WorktreeSurface } from '@dsc/ui'
+import type { CollaborationMode, GitSurface, HostSnapshot, NoticeMessageView, PermissionPresetSurface, PresetSurface, PresetView, QueuedMessageView, SessionSummary, VoiceSurface, WorktreeSurface } from '@dsc/ui'
 
 /** 权限预设投影缺席时的兜底（空清单：菜单里会说「清单没取到」，不假装有几个预设）。 */
 export const EMPTY_PERMISSION_PRESETS: PermissionPresetSurface = { current: '', defaultName: '', options: [] }
@@ -322,6 +322,33 @@ export function readNotices(snapshot: HostSnapshot | null): readonly NoticeMessa
 
 /** 空通知常量：同 EMPTY_QUEUE 的理由。 */
 export const EMPTY_NOTICES: readonly NoticeMessageView[] = Object.freeze([])
+
+/** 空会话清单常量：`+` 添加菜单的「会话」分组读它。 */
+export const EMPTY_SESSIONS: readonly SessionSummary[] = Object.freeze([])
+
+/** 会话清单（快照 `sessions`）：没有就是空表。 */
+export function readSessions(snapshot: HostSnapshot | null): readonly SessionSummary[] {
+  const value = snapshot?.['sessions']
+  return Array.isArray(value) ? (value as SessionSummary[]) : EMPTY_SESSIONS
+}
+
+/** 会话清单是否正在刷新（`refreshSessions` 在途）。 */
+export function readSessionsLoading(snapshot: HostSnapshot | null): boolean {
+  return snapshot?.['sessionsLoading'] === true
+}
+
+/**
+ * 当前协作模式（`surfaces.mode.current`）：空串 = 宿主没有模式投影（老宿主 / 插件没开）。
+ * 只返回字符串，选择器默认按值比较即可，不会因为每帧换对象而重画。
+ */
+export function readModeCurrent(snapshot: HostSnapshot | null): CollaborationMode | '' {
+  const surfaces = snapshot?.['surfaces']
+  if (typeof surfaces !== 'object' || surfaces === null) return ''
+  const mode = (surfaces as Record<string, unknown>)['mode']
+  if (typeof mode !== 'object' || mode === null) return ''
+  const current = (mode as Record<string, unknown>)['current']
+  return current === 'plan' || current === 'explore' || current === 'quiet' || current === 'build' ? current : ''
+}
 
 /**
  * git 读数投影（当前分支 + 改动计数）。宿主那片是**轻读**（一条分支名 + 数一数

@@ -434,6 +434,15 @@
       "bundle": null
     },
     {
+      "file": "session-ref",
+      "name": "会话引用",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "session-search",
       "name": "历史会话搜索",
       "enabled": true,
@@ -816,6 +825,15 @@
       "name": "本机界面服务",
       "enabled": true,
       "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "workflow",
+      "name": "工作流",
+      "enabled": true,
+      "toggleable": true,
       "source": "builtin",
       "settingsSection": null,
       "bundle": null

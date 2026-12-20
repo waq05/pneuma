@@ -658,8 +658,8 @@ describe('排队、插话与重试', () => {
   })
 })
 
-describe('快捷键提示与插入钮', () => {
-  test('发送钮的提示写明 Enter、插入钮写明 /；空输入时「+」插入 /，有字时不覆盖', async () => {
+describe('快捷键提示与添加菜单', () => {
+  test('发送钮的提示写明 Enter、加号钮标明添加；点「+」打开添加菜单，不覆盖已有草稿', async () => {
     const harness = harnessOf()
     const { container } = mount(harness)
     await flush()
@@ -668,16 +668,24 @@ describe('快捷键提示与插入钮', () => {
     expect(send.getAttribute('data-tip')).toBe('发送，快捷键 Enter')
 
     const insert = container.querySelector('.bar-left .icon-btn') as HTMLButtonElement
-    expect(insert.getAttribute('aria-label')).toBe('插入指令')
-    expect(insert.getAttribute('data-tip')).toBe('插入指令（/）')
+    expect(insert.getAttribute('aria-label')).toBe('添加内容与上下文')
+    expect(insert.getAttribute('data-tip')).toBe('添加内容与上下文')
 
     fireEvent.click(insert)
     await flush()
-    expect(textareaOf(container).value).toBe('/')
+    expect(textareaOf(container).value).toBe('')
+    expect(container.querySelector('.add-pop')).not.toBeNull()
+    expect(container.querySelector('.add-pop')?.textContent).toContain('附件')
+    fireEvent.click(container.querySelector('.add-pop')?.previousElementSibling as HTMLElement)
+    expect(container.querySelector('.add-pop')).toBeNull()
 
     type(textareaOf(container), 'abc')
     fireEvent.click(insert)
     await flush()
     expect(textareaOf(container).value).toBe('abc')
+    expect(container.querySelector('.add-pop')).not.toBeNull()
+    // 再点一次加号收起菜单。
+    fireEvent.click(insert)
+    expect(container.querySelector('.add-pop')).toBeNull()
   })
 })
