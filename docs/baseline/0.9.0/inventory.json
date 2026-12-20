@@ -1016,6 +1016,12 @@
       "title": "联网搜索",
       "order": 46,
       "builtin": false
+    },
+    {
+      "id": "worktrees",
+      "title": "工作树",
+      "order": 45,
+      "builtin": true
     }
   ],
   "ui": [

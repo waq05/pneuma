@@ -26,8 +26,10 @@ import type { FileChangeSummary, ToolEntry } from '../core/tools.js'
 import type { ReviewScope } from '../core/git-info.js'
 import type {
   CreateWorktreeSessionInput,
+  ForkWorktreeSessionInput,
   ManagedWorktreeView,
   RemoveWorktreeInput,
+  WorktreeUsageView,
 } from '../contract/worktree.js'
 import type { VoiceAudioInput, VoiceStartInput, VoiceStreamEvent, VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
 import type {
@@ -281,8 +283,12 @@ export interface SessionService {
   setPinned(path: string, pinned: boolean): SettingsMutation
   /** 一个会话里的用户消息清单（数组下标即分叉位置）。 */
   userMessages(path: string): string[]
-  /** 分叉会话：复制到第 index 条用户消息之前，成功时给新会话路径。 */
-  fork(path: string, index: number): SessionForkResult
+  /** 分叉会话：复制到第 index 条用户消息之前，成功时给新会话路径。可带 cwd / worktree 覆盖落点。 */
+  fork(
+    path: string,
+    index: number,
+    options?: { cwd?: string; worktree?: { repo: string; root: string; ref: string | null; sha: string } },
+  ): SessionForkResult
   /**
    * 作废第 keep 条用户消息及其之后的内容（「编辑并重发」用）：日志追加一条 `rewind`
    * 记录并让转录层按截断后的历史重建，之后由调用方把改过的文字重新提交。
@@ -1516,10 +1522,14 @@ export interface LiveComputerService {
 export interface WorktreeService {
   /** 建树 → 在树里开新会话（cwd = 树）→ 发首条消息。任一步失败都清掉残留再抛错。 */
   createSession(input: CreateWorktreeSessionInput): Promise<{ sessionPath: string }>
-  /** 列出某个源仓库下由 numa 管理的工作树（管理弹窗打开时拉一次，不进快照）。 */
-  list(input: { repo: string }): Promise<ManagedWorktreeView[]>
-  /** 删除一个受管工作树；有会话在用、或有改动而没要求丢弃时抛错。 */
+  /** 列出受管工作树：给 repo = 只列那个仓库；不给 = 全部受管工作树（设置页）。 */
+  list(input?: { repo?: string }): Promise<ManagedWorktreeView[]>
+  /** 算一棵受管工作树的占用与最近修改时间；目录缺失返回 null。 */
+  measure(input: { path: string }): Promise<WorktreeUsageView | null>
+  /** 删除一个受管工作树；有会话在用 / 终端开着 / 有改动时抛错。 */
   remove(input: RemoveWorktreeInput): Promise<void>
+  /** 从源会话分叉到一条新工作树（可带入未提交改动）。 */
+  forkSession(input: ForkWorktreeSessionInput): Promise<{ sessionPath: string }>
 }
 
 // ── desktop-dock ─────────────────────────────────────────────────────────────
@@ -1531,6 +1541,8 @@ export interface DockService {
    * git-unstage / git-commit / git-checkout / git-branch-create / git-log / git-diff）。
    */
   handle(op: string, payload: Record<string, unknown>): Promise<unknown>
+  /** 初始工作目录落在某棵工作树里的终端数量（删除工作树前检查；旧实现可以没有这一格）。 */
+  terminalsUnder?(root: string): number
 }
 
 /**

@@ -13,7 +13,7 @@ import type { WorktreeErrorCode } from '@pneuma/runtime/core/worktree.js'
 export interface SessionRow {
   id: string
   cwd: string
-  worktree?: { root: string }
+  worktree?: { root: string; repo?: string }
 }
 
 /**
@@ -49,9 +49,13 @@ export interface RemovalRefusal {
  *
  * 判定顺序（先看最危险的）：
  *   1. **有会话正在跑 → 拒**。删掉正被写的目录，那个会话会当场炸在半截。
- *   2. **有改动且没要求丢弃 → 拒**。改动删了就找不回来（工作树不像主检出那样还有
+ *   2. **有终端开着在这棵树里 → 拒**（ZCode 同款）。Windows 上目录占用还会让删除报原文，
+ *      不如先挡住并说清关哪个。
+ *   3. **源仓库已不存在、还有会话在用 → 拒**（ZCode §3.11 同款）：没法检查改动，
+ *      不能把可能有未提交内容的工作树当作「安全可删」；没有会话时允许删。
+ *   4. **有改动且没要求丢弃 → 拒**。改动删了就找不回来（工作树不像主检出那样还有
  *      reflog 之外的指望）。
- *   3. **目录已不存在（dirty 读到 null）→ 不拒，交给调用方走「移除失效登记」**。
+ *   5. **目录已不存在（dirty 读到 null）→ 不拒，交给调用方走「移除失效登记」**。
  *      这种情况没有东西可删，用户要的只是把清单里那条清掉。
  *
  * 注意这里**不因为「有会话在用」就拒**：干净的工作树允许删，用它的会话之后按
@@ -59,17 +63,33 @@ export interface RemovalRefusal {
  * 界面侧的只读降级真的存在——那一条没落地之前，删除前会在界面上给出提醒。
  *
  * @param dirty - `isDirty` 的结果；null = 读不到（多半是目录已经没了）
+ * @param terminals - 初始目录落在这棵树里的终端数量（省略按 0）
+ * @param sourceMissing - 源仓库目录已经不存在（无法检查改动）
  */
 export function removalRefusal(input: {
   dirty: boolean | null
   force: boolean
   running: number
   users: number
+  terminals?: number
+  sourceMissing?: boolean
 }): RemovalRefusal | null {
   if (input.running > 0) {
     return {
       code: 'worktree-in-use',
       message: `这条工作树里有 ${String(input.running)} 条会话正在运行，先等它们结束`,
+    }
+  }
+  if ((input.terminals ?? 0) > 0) {
+    return {
+      code: 'worktree-in-use',
+      message: `这棵工作树里还有 ${String(input.terminals ?? 0)} 个终端开着，先关掉再删`,
+    }
+  }
+  if (input.sourceMissing === true && input.users > 0) {
+    return {
+      code: 'worktree-in-use',
+      message: `源仓库已不存在，无法检查未提交的改动；还有 ${String(input.users)} 条会话在使用这棵工作树，不能删除`,
     }
   }
   if (input.dirty === null) return null

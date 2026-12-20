@@ -16,6 +16,7 @@ import type { BackgroundOutputView, PlanDecision } from './task.js'
 import type { TranscriptEntry } from './transcript.js'
 import type { UserFileAttachment } from '../core/attachments.js'
 import type { SideAskView, UsageStatsView } from './usage.js'
+import type { ForkSessionOptions } from './worktree.js'
 
 /**
  * 跨会话运行状态（T21）：侧栏会话行状态点的值域。
@@ -196,8 +197,8 @@ export interface DscRuntime {
   setSessionPinned(path: string, pinned: boolean): Promise<SettingsMutation>
   /** 分叉菜单的数据源：这个会话里的用户消息（数组下标就是分叉位置）。 */
   listUserMessages(path: string): Promise<string[]>
-  /** 分叉会话：把日志复制到第 index 条用户消息之前，返回新会话路径。 */
-  forkSession(path: string, index: number): Promise<SessionForkResult>
+  /** 分叉会话：把日志复制到第 index 条用户消息之前，返回新会话路径。带 options.worktree 时先建一条新工作树。 */
+  forkSession(path: string, index: number, options?: ForkSessionOptions): Promise<SessionForkResult>
   /**
    * 作废第 keep 条用户消息及其之后的内容（「编辑并重发」）：留在**当前会话**里截断重来，
    * 日志追加一条 `rewind` 记录（append-only，原文仍在，可回查）。

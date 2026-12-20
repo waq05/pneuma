@@ -19,7 +19,7 @@
  *
  * @module dsc/core/worktree
  */
-import { basename, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 /** 受管根相对数据根的路径段：`<数据根>/worktrees`。 */
 export const WORKTREE_HOME_DIR = 'worktrees'
@@ -154,6 +154,39 @@ export function parseWorktreePath(
 /** 界面上的短标识：`numa · 3f2a`（仓库名 + bucket）。 */
 export function worktreeLabel(name: string, bucket: string): string {
   return `${name} · ${bucket}`
+}
+
+/**
+ * 把 `git rev-parse --git-common-dir` 的结果翻成主仓库根。
+ *
+ * 在普通仓库里 common dir 是 `<仓库>/.git`，在 linked worktree 里是
+ * `<主仓库>/.git`（所有工作树共用同一个 git 目录）。两种情况都取 `.git` 的父目录；
+ * 不是 `.git` 结尾的名字（bare 仓库 / 异常布局）返回 null，交给调用方决定怎么退。
+ */
+export function repoRootFromCommonGitDir(commonDir: string): string | null {
+  if (basename(commonDir) !== '.git') return null
+  return dirname(commonDir)
+}
+
+/**
+ * 从 linked worktree 的 `.git` 文件内容推源仓库根。
+ *
+ * linked worktree 的 `.git` 是一个普通文件，写着 `gitdir: <主仓库>/.git/worktrees/<名字>`。
+ * 把这一行解析出来、按 `worktrees` 上一层拿到 `.git`、再取父目录，就是主仓库根。
+ * 用途是**源仓库目录已经不存在**时仍能回答「这棵树原来属于哪个仓库」——这时 git 命令
+ * 已经跑不起来了，只有这个文件还留在磁盘上（ZCode 的「源仓库不存在」那一档）。
+ *
+ * @param worktreeRoot - 工作树根（相对 gitdir 路径按它解析）
+ * @param content - `.git` 文件原文
+ * @returns 主仓库根（绝对路径）；不是 linked worktree 的 `.git` 文件时 null
+ */
+export function sourceRepoFromGitFile(worktreeRoot: string, content: string): string | null {
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(content)
+  if (match === null) return null
+  const gitDir = isAbsolute(match[1]!) ? match[1]! : join(worktreeRoot, match[1]!)
+  if (basename(dirname(gitDir)) !== 'worktrees') return null
+  const commonGitDir = dirname(dirname(gitDir))
+  return repoRootFromCommonGitDir(commonGitDir)
 }
 
 /**

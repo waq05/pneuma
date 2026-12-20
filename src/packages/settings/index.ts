@@ -509,7 +509,8 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
           const field = key as 'toolDefaultOpen' | 'turnCompleteSound'
           savePrefs({ ui: { ...prefs.ui, [field]: value === true } })
           return {
-            notice: t(`save.${key}`),
+            // 显式写两个键：动态模板 `save.${key}` 会让本地化闸认不出它们在用。
+            notice: field === 'toolDefaultOpen' ? t('save.toolDefaultOpen') : t('save.turnCompleteSound'),
           }
         }
         if (key === 'processFold' || key === 'collapseTiming' || key === 'foldedReplies') {

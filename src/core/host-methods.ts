@@ -73,10 +73,11 @@ export const INVOKABLE_METHODS = [
   'usePermissionPreset',
   'setDefaultPermissionPreset',
   'dock',
-  // 工作树（worktree 插件）：在工作树里开一条新会话、列 / 删受管工作树。
-  // 三个都是用户自己点的动作，不走审批卡；删除的风险由「有会话在用就拒」兜住。
+  // 工作树（worktree 插件）：在工作树里开一条新会话、列 / 量 / 删受管工作树。
+  // 都是用户自己点的动作，不走审批卡；删除的风险由「有会话 / 终端在用就拒」兜住。
   'createWorktreeSession',
   'listWorktrees',
+  'measureWorktree',
   'removeWorktree',
   // 语音：批量一次转写 / 一次取消 + 实时流式（开始 / 送块 / 结束）。
   // 手机远控只放行批量两条（`REMOTE_SHELL_METHODS` 是子集）；实时这套界面要配 SSE 事件。

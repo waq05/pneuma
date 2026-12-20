@@ -86,8 +86,10 @@ console.log('[3] 其余手画分区没被挤掉')
     ['models', 'ModelsGroup', './models'],
     ['usage', 'UsageGroup', './usage'],
     ['archive', 'ArchiveGroup', './archive'],
+    ['worktrees', 'WorktreesGroup', './worktrees'],
   ]) {
-    check(`分支还在：${id} → <${group} />`, shell.includes(`section.id === '${id}' ?`) && shell.includes(`<${group} />`))
+    // 组件可以带 props（如 WorktreesGroup 的 onClose）：只钉分支与组件名，不要求自闭合写法。
+    check(`分支还在：${id} → <${group} … />`, shell.includes(`section.id === '${id}' ?`) && new RegExp(`<${group}\\b`).test(shell))
     check(`${group} 仍从 ${file} 导入`, shell.includes(`from '${file}'`))
   }
   check('没手画的那几个照旧落回 NotYetPanel（说清去哪做，不假装有界面）', shell.includes('<NotYetPanel section={section} />'))

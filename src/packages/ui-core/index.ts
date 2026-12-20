@@ -175,6 +175,7 @@ export type {
   DiffLineView,
   EffortLevel,
   EffortMap,
+  ForkSessionOptions,
   GitSurface,
   GoalView,
   LinkShareData,
@@ -246,4 +247,5 @@ export type {
   VoiceTranscribeView,
   WorktreeCreationView,
   WorktreeSurface,
+  WorktreeUsageView,
 } from '../../contract.js'

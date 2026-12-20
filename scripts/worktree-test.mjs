@@ -27,7 +27,9 @@ const {
   parseWorktreeListPorcelain,
   parseWorktreePath,
   pickIncludedFiles,
+  repoRootFromCommonGitDir,
   resolveManagedRoot,
+  sourceRepoFromGitFile,
   tailOutput,
   worktreeDirectoryName,
   worktreeLabel,
@@ -146,6 +148,30 @@ console.log('[6] 反向对照：朴素的字符串前缀判定会放过兄弟目
   const naive = (parent, candidate) => candidate.startsWith(parent)
   check('朴素判定把 C:\\ab 当成 C:\\a 的子目录（本探针不是空转）', naive('C:\\a', 'C:\\ab') === true, '')
   check('本模块判 false', isPathInside('C:\\a', 'C:\\ab') === false, '')
+}
+
+console.log('[7] 源仓库反推：common-dir 与 linked worktree 的 .git 文件')
+{
+  check('普通仓库的 common-dir 取 .git 父目录', repoRootFromCommonGitDir('D:\\code\\numa\\.git') === 'D:\\code\\numa', '')
+  check('不是 .git 结尾返回 null（不瞎猜）', repoRootFromCommonGitDir('D:\\code\\numa\\.git\\modules\\x') === null, '')
+  const gitFile = 'gitdir: D:/code/numa/.git/worktrees/numa\n'
+  check(
+    'linked worktree 的 .git 文件反推出主仓库',
+    sourceRepoFromGitFile('D:\\home\\worktrees\\ab12\\numa', gitFile) === 'D:/code/numa',
+    String(sourceRepoFromGitFile('D:\\home\\worktrees\\ab12\\numa', gitFile)),
+  )
+  const relativeGitFile = 'gitdir: ../.git/worktrees/numa\n'
+  check(
+    '相对 gitdir 按工作树根解析',
+    sourceRepoFromGitFile('D:\\code\\numa', relativeGitFile) === 'D:\\code',
+    String(sourceRepoFromGitFile('D:\\code\\numa', relativeGitFile)),
+  )
+  check('不是 gitdir 行返回 null', sourceRepoFromGitFile('D:\\w', 'hello') === null, '')
+  check(
+    'submodule 的 .git 文件（modules 而非 worktrees）不算',
+    sourceRepoFromGitFile('D:\\w', 'gitdir: ../.git/modules/sub\n') === null,
+    '',
+  )
 }
 
 console.log(`\n工作树纯逻辑：${String(passed)}/${String(passed + failures)} 通过`)

@@ -189,12 +189,13 @@ export const UI_METHODS = [
   'runUiCommand',
   // 工作区文件与 git（dock 通道的读 + 写两档；终端那档留在原生桥，见 core/dock-ops.ts）
   'dock',
-  // 工作树：建（勾了复选框发首条消息时）、列（管理弹窗打开时）、删（管理弹窗里点删除）。
-  // 三个都放行是因为它们**都是用户自己点的**，不是模型动手；删除的风险由「有会话在用就拒」
+  // 工作树：建（勾了复选框发首条消息时）、列 / 量（管理弹窗 / 设置页打开时）、删（点删除）。
+  // 都放行是因为它们**都是用户自己点的**，不是模型动手；删除的风险由「有会话 / 终端在用就拒」
   // 与「有改动要用户确认丢弃」两条规则兜，而不是靠审批卡。
   // 手机远控端不放行（remote/types.ts 的 REMOTE_SHELL_METHODS 不加）：手机上看不到树的概念。
   'createWorktreeSession',
   'listWorktrees',
+  'measureWorktree',
   'removeWorktree',
   // 语音输入：批量转写 / 取消 + 实时流式（开始 / 送块 / 结束）。
   // 手机远控暂不放行（`REMOTE_SHELL_METHODS` 不加）：手机上的录音链路这一版没有验收过，
@@ -390,7 +391,12 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   renameSession: [{ shape: { kind: 'string', max: MAX_PATH } }, { shape: { kind: 'string', max: MAX_NAME } }],
   setSessionPinned: [{ shape: { kind: 'string', max: MAX_PATH } }, { shape: { kind: 'boolean' } }],
   listUserMessages: [{ shape: { kind: 'string', max: MAX_PATH } }],
-  forkSession: [{ shape: { kind: 'string', max: MAX_PATH } }, { shape: { kind: 'number' } }],
+  forkSession: [
+    { shape: { kind: 'string', max: MAX_PATH } },
+    { shape: { kind: 'number' } },
+    // 第三参（可选）：`{ worktree: { ref?, carryChanges? } }`，有值 = 分叉进一条新工作树。
+    { shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true },
+  ],
   rewindSession: [
     { shape: { kind: 'string', max: MAX_PATH } },
     { shape: { kind: 'number' } },
@@ -527,8 +533,9 @@ export const UI_ARG_SPECS: Readonly<Record<UiMethod, MethodSpec>> = {
   // 量级按「一条普通消息」算（正文上限 + 图引用与文件元数据的余量）；请求体本身另有
   // 64KB 上限（core/web-http.ts），所以这里不往上报。
   createWorktreeSession: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_CREATE_JSON } }],
-  // 列 / 删：一个 `{ repo }` 或 `{ path, force? }`，都是路径加一点元数据。
-  listWorktrees: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
+  // 列 / 量 / 删：一个 `{ repo? }`、`{ path }` 或 `{ path, force?, repo? }`，都是路径加一点元数据。
+  listWorktrees: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON }, optional: true }],
+  measureWorktree: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
   removeWorktree: [{ shape: { kind: 'json', maxBytes: MAX_WORKTREE_QUERY_JSON } }],
   // ── 语音识别 ──────────────────────────────────────────────────────────────
   // 转写：`{ audioRef, language?, requestId }`。音频本体早就走附件口落盘了，这里只有一个

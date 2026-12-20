@@ -21,9 +21,12 @@ const row: ManagedWorktreeView = {
   name: 'repo',
   repo: '/repo',
   head: 'abc1234',
+  commitSubject: '',
   branch: 'feat/x',
   dirty: true,
   missing: false,
+  sourceMissing: false,
+  createdAt: null,
   sessions: [],
 }
 
@@ -33,8 +36,10 @@ describe('worktree overlay helpers', () => {
     expect(worktreeRowText(row)).toContain('有改动')
     expect(worktreeDeleteAllowed(row)).toBe(true)
     expect(worktreeDeleteAllowed({ ...row, sessions: ['/w/s.jsonl'] })).toBe(false)
-    expect(worktreeDeleteAllowed({ ...row, missing: true })).toBe(false)
+    // 目录缺失时仍允许清失效登记（与宿主 removeWorktree 的 prune 分支同口径）。
+    expect(worktreeDeleteAllowed({ ...row, missing: true })).toBe(true)
     expect(worktreeDeleteConfirmText(row)).toContain('未提交改动')
+    expect(worktreeDeleteConfirmText({ ...row, missing: true, dirty: false })).toContain('失效记录')
   })
 
   test('worktreeVisibleRange：长列表按焦点居中且不超出总行数', () => {

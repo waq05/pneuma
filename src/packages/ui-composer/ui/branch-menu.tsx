@@ -29,6 +29,8 @@ interface GitBranchList {
   current: string
   detached: boolean
   branches: GitBranchRow[]
+  /** 远端跟踪分支（工作树起点可选；老宿主不给时按空数组处理）。 */
+  remotes?: string[]
 }
 
 /** 菜单的输入：开关归父组件，读数与通道由调用方递进来。 */
@@ -46,9 +48,18 @@ export interface BranchMenuProps {
    * 多包一层 flex 容器会和它自己的内边距叠成两条基线，钮就对不齐了。
    */
   trailing?: ReactNode
+  /**
+   * 工作树起点模式：勾上「独立工作树」之后，这颗钮从「切换分支」变成「从哪个起点检出」。
+   * 选中只改这一格的 ref，不改当前分支、不走 `git-checkout` 审批。
+   */
+  worktree?: {
+    ref: string | null
+    onChange(ref: string | null): void
+  }
 }
 
-export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing }: BranchMenuProps): ReactNode {
+export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing, worktree }: BranchMenuProps): ReactNode {
+  const worktreeMode = worktree !== undefined
   /** 分支清单：null = 还没读到（菜单里显示「正在读取分支…」）。每次展开都重读一次。 */
   const [branchList, setBranchList] = useState<GitBranchList | null>(null)
   const [branchQuery, setBranchQuery] = useState('')
@@ -68,6 +79,25 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
   const currentNote = git.dirtyFileCount > 0 ? t('branch.row.note.dirty', { count: git.dirtyFileCount }) : ''
   /** HEAD 分离的现状提示：分组名右边那半句。 */
   const detachedNote = git.detached || branchList?.detached === true ? t('branch.row.note.detached') : ''
+  /** 工作树模式下的当前 HEAD 文案（游离时只说「当前 HEAD」）。 */
+  const worktreeHeadLabel = git.detached
+    ? t('worktree.ref.currentHeadDetached')
+    : t('worktree.ref.currentHead', { branch: git.branch })
+  const worktreeRefLabel = worktree === undefined
+    ? git.branch
+    : (worktree.ref ?? worktreeHeadLabel)
+  const branchTip =
+    worktree === undefined
+      ? git.detached
+        ? t('branch.tip.detached')
+        : t('branch.tip.current', { branch: git.branch })
+      : t('worktree.ref.tip', { ref: worktree.ref ?? worktreeHeadLabel })
+  const groupNote = worktreeMode ? t('worktree.ref.groupNote') : detachedNote
+  const groupTitle = worktreeMode ? t('worktree.ref.group') : t('branch.group')
+  const remoteQuery = branchQuery.trim().toLowerCase()
+  const remoteBranches = (branchList?.remotes ?? []).filter(
+    (name) => remoteQuery === '' || name.toLowerCase().includes(remoteQuery),
+  )
 
   /**
    * 分支菜单展开时读一次本地分支清单（`dock git-branches`，读类 op 直接放行）。
@@ -159,11 +189,7 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
         <button
           type="button"
           className={`model-btn git-btn${open ? ' open' : ''}`}
-          data-tip={
-            git.detached
-              ? t('branch.tip.detached')
-              : t('branch.tip.current', { branch: git.branch })
-          }
+          data-tip={branchTip}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => {
@@ -172,7 +198,7 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
           }}
         >
           <IconBranch size={13} />
-          <span className="git-branch-name">{git.branch}</span>
+          <span className="git-branch-name">{worktreeRefLabel}</span>
           <IconChevronDown size={12} />
         </button>
         <Presence show={open}>
@@ -189,7 +215,7 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
               className="model-pop git-pop"
               data-leaving={leaving ? '1' : undefined}
               role="menu"
-              aria-label={t('branch.menu.aria')}
+              aria-label={worktreeMode ? t('worktree.ref.menuAria') : t('branch.menu.aria')}
             >
               <div className="git-search">
                 <IconSearch size={13} />
@@ -205,14 +231,97 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
                 />
               </div>
               <div className="pop-group git-group">
-                {t('branch.group')}
-                {detachedNote === '' ? null : <span className="git-group-note">{detachedNote}</span>}
+                {groupTitle}
+                {groupNote === '' ? null : <span className="git-group-note">{groupNote}</span>}
               </div>
               <div className="model-list git-branch-list" ref={branchRows}>
                 {branchList === null ? (
                   <div className="pop-item">
                     <span className="name">{t('branch.loading')}</span>
                   </div>
+                ) : worktree !== undefined ? (
+                  <>
+                    {branchQuery.trim() === '' ? (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={worktree.ref === null}
+                        className={`pop-item git-row${worktree.ref === null ? ' on current' : ''}`}
+                        title={t('worktree.ref.row', { name: worktreeHeadLabel })}
+                        onClick={() => {
+                          worktree.onChange(null)
+                          onOpenChange(false)
+                        }}
+                      >
+                        <IconBranch size={13} className="git-item-icon" />
+                        <span className="git-row-text">
+                          <span className="name">{worktreeHeadLabel}</span>
+                        </span>
+                        {worktree.ref === null ? <IconCheck size={14} className="check" /> : null}
+                      </button>
+                    ) : null}
+                    {filteredBranches(branchList.branches, branchQuery).map((row) => {
+                      const selected = worktree.ref === row.name
+                      return (
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          key={row.name}
+                          className={`pop-item git-row${selected ? ' on current' : ''}`}
+                          title={t('worktree.ref.row', { name: row.name })}
+                          onClick={() => {
+                            worktree.onChange(row.name)
+                            onOpenChange(false)
+                          }}
+                        >
+                          <IconBranch size={13} className="git-item-icon" />
+                          <span className="git-row-text">
+                            <span className="name">{row.name}</span>
+                            {row.current && currentNote !== '' ? (
+                              <span className="git-row-note">{currentNote}</span>
+                            ) : null}
+                          </span>
+                          {selected ? <IconCheck size={14} className="check" /> : null}
+                        </button>
+                      )
+                    })}
+                    {remoteBranches.length > 0 ? (
+                      <>
+                        <div className="pop-group git-group">{t('worktree.ref.remoteGroup')}</div>
+                        {remoteBranches.map((name) => {
+                          const selected = worktree.ref === name
+                          return (
+                            <button
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              key={name}
+                              className={`pop-item git-row${selected ? ' on current' : ''}`}
+                              title={t('worktree.ref.row', { name })}
+                              onClick={() => {
+                                worktree.onChange(name)
+                                onOpenChange(false)
+                              }}
+                            >
+                              <IconBranch size={13} className="git-item-icon" />
+                              <span className="git-row-text">
+                                <span className="name">{name}</span>
+                              </span>
+                              {selected ? <IconCheck size={14} className="check" /> : null}
+                            </button>
+                          )
+                        })}
+                      </>
+                    ) : null}
+                    {branchQuery.trim() !== '' &&
+                    filteredBranches(branchList.branches, branchQuery).length === 0 &&
+                    remoteBranches.length === 0 ? (
+                      <div className="pop-item">
+                        <span className="name">{t('branch.noMatch')}</span>
+                      </div>
+                    ) : null}
+                  </>
                 ) : filteredBranches(branchList.branches, branchQuery).length === 0 ? (
                   <div className="pop-item">
                     <span className="name">
@@ -248,42 +357,44 @@ export function BranchMenu({ open, onOpenChange, git, channel, onFault, trailing
                   ))
                 )}
               </div>
-              <div className="git-foot">
-                <button
-                  type="button"
-                  className="git-foot-btn"
-                  disabled={branchBusy}
-                  onClick={() => {
-                    // 先收菜单再开卡：菜单自己也是半透明的浮层，两张卡叠在一起会糊成一片
-                    // （实机截图里字压字）。卡挂在 `.composer-git` 这一层，菜单收掉它还在。
-                    onOpenChange(false)
-                    setCreateOpen(true)
-                  }}
-                >
-                  <IconPlus size={13} />
-                  {t('branch.create.open')}
-                </button>
-                {/* 照 zcode：底部第二条是「Git 图谱」——开右侧栏那张提交图页签。
-                    读类 op（`git-log { graph: true }`）直接放行，不过审批。 */}
-                <button
-                  type="button"
-                  className="git-foot-btn"
-                  onClick={() => {
-                    openDockTab('git-graph')
-                    onOpenChange(false)
-                  }}
-                >
-                  <IconGitGraph size={13} />
-                  {t('branch.graph.open')}
-                </button>
-              </div>
+              {worktreeMode ? null : (
+                <div className="git-foot">
+                  <button
+                    type="button"
+                    className="git-foot-btn"
+                    disabled={branchBusy}
+                    onClick={() => {
+                      // 先收菜单再开卡：菜单自己也是半透明的浮层，两张卡叠在一起会糊成一片
+                      // （实机截图里字压字）。卡挂在 `.composer-git` 这一层，菜单收掉它还在。
+                      onOpenChange(false)
+                      setCreateOpen(true)
+                    }}
+                  >
+                    <IconPlus size={13} />
+                    {t('branch.create.open')}
+                  </button>
+                  {/* 照 zcode：底部第二条是「Git 图谱」——开右侧栏那张提交图页签。
+                      读类 op（`git-log { graph: true }`）直接放行，不过审批。 */}
+                  <button
+                    type="button"
+                    className="git-foot-btn"
+                    onClick={() => {
+                      openDockTab('git-graph')
+                      onOpenChange(false)
+                    }}
+                  >
+                    <IconGitGraph size={13} />
+                    {t('branch.graph.open')}
+                  </button>
+                </div>
+              )}
             </div>
           </>
           )}
         </Presence>
       </div>
       {/* 弹框挂在按钮这一层而不是菜单里面：菜单收起（提交时）它要留下，失败时能接着改。 */}
-      {createOpen ? (
+      {!worktreeMode && createOpen ? (
         <BranchCreateDialog
           busy={branchBusy}
           onClose={() => {

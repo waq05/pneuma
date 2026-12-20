@@ -93,7 +93,12 @@ console.log('[2] 输入框那颗钮的接线')
     '提示 / 故障行留在外壳之外（不再被外框圈住）',
     view.indexOf('shell-composer-hint') > iBar && view.indexOf('shell-composer-fault') > iBar,
   )
-  check('钮上显示分支名 + 箭头（无菜单时也读得出在哪条分支）', composer.includes('className="git-branch-name">{git.branch}') && composer.includes('<IconBranch size={13} />'))
+  check(
+    '钮上显示分支名 + 箭头（无菜单时也读得出在哪条分支；工作树模式显示所选起点）',
+    (composer.includes('className="git-branch-name">{git.branch}') ||
+      composer.includes('className="git-branch-name">{worktreeRefLabel}')) &&
+      composer.includes('<IconBranch size={13} />'),
+  )
   check('菜单展开即重读清单（不复用上次的快照）', /channel\s+\.invoke<GitBranchList>\('dock', \['git-branches', \{\}\]\)/.test(composer))
   check('当前分支滚进视野（分支多的仓库里不必自己找）', composer.includes("querySelector<HTMLElement>('[data-branch-current=\"true\"]')") && composer.includes("scrollIntoView({ block: 'nearest' })"))
   check('切分支走 dock 的写类 op（过审批那一档）', composer.includes("invoke('dock', ['git-checkout', { branch: name }], { timeoutMs: HUMAN_WAIT_TIMEOUT_MS })"))

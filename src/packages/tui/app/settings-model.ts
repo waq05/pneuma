@@ -148,6 +148,10 @@ const CUSTOM_HINTS: Record<string, { text: string; jump?: 'model-picker' | 'usag
   skills: [{ text: '技能目录 ~/.dsc/skills；开关管理在桌面端' }],
   usage: [{ text: '查看用量统计', jump: 'usage' }],
   archive: [{ text: '/resume 的已归档页可恢复会话' }],
+  worktrees: [
+    { text: '受管工作树的全局清点（占用 / 时间 / 清理）在桌面端设置里' },
+    { text: '终端里可用 /worktree 查看、打开或删除当前仓库的工作树' },
+  ],
 }
 
 /** 单个分区的正文行（卡片顶边之后、底边之前的那段）；根页与分区页共用一份装配。 */

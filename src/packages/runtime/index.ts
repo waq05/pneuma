@@ -25,6 +25,7 @@ import { shellCommandRejection, shellCommands } from '@pneuma/commands-core/comm
 import type {
   CreateWorktreeSessionInput,
   DscRuntime,
+  ForkSessionOptions,
   LiveConfirmInput,
   LiveContextInput,
   LivePlannerHoldInput,
@@ -209,10 +210,16 @@ export const runtimePlugin: Plugin.Object = {
         return worktree.createSession(input)
       },
 
-      async listWorktrees(input: { repo: string }) {
+      async listWorktrees(input?: { repo?: string }) {
         const worktree = ctx.get('worktree')
         if (worktree === undefined) return []
         return worktree.list(input)
+      },
+
+      async measureWorktree(input: { path: string }) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) return null
+        return worktree.measure(input)
       },
 
       async removeWorktree(input: RemoveWorktreeInput) {
@@ -884,7 +891,23 @@ export const runtimePlugin: Plugin.Object = {
         return Promise.resolve(ctx.session.userMessages(path))
       },
 
-      forkSession(path, index) {
+      async forkSession(path, index, options?: ForkSessionOptions) {
+        if (options?.worktree !== undefined) {
+          const worktree = ctx.get('worktree')
+          if (worktree === undefined) {
+            return { ok: false, error: '工作树插件没开，建不了工作树' }
+          }
+          try {
+            return { ok: true, path: (await worktree.forkSession({
+              sessionPath: path,
+              beforeUserMessage: index,
+              ...(options.worktree.ref === undefined ? {} : { ref: options.worktree.ref }),
+              ...(options.worktree.carryChanges === undefined ? {} : { carryChanges: options.worktree.carryChanges }),
+            })).sessionPath }
+          } catch (error) {
+            return { ok: false, error: errText(error) }
+          }
+        }
         return Promise.resolve(ctx.session.fork(path, index))
       },
 

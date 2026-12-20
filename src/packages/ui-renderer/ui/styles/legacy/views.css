@@ -1011,6 +1011,26 @@
   line-height: 1.6;
 }
 
+.fork-worktree-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsc-stroke-4);
+  color: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-caption);
+  cursor: pointer;
+  user-select: none;
+}
+
+.fork-worktree-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--dsc-accent);
+}
+
 /* 工作树管理弹窗：与分叉选择器同一套浮层语言，宽度放宽到放得下「分支 · 提交 · 状态」一行。 */
 .worktree-picker {
   position: fixed;
@@ -1106,6 +1126,270 @@
 .worktree-act:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* ── 设置 → 工作树：按源仓库分组的全局管理页 ── */
+.worktrees-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  color: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.worktrees-toolbar .worktrees-filter {
+  width: auto;
+  min-width: 170px;
+  min-height: calc(var(--dsc-ctl) + 2px);
+}
+
+.worktrees-summary {
+  color: var(--dsc-text-tertiary);
+}
+
+.worktrees-toolbar .btn-ghost {
+  margin-left: auto;
+}
+
+.worktrees-group {
+  margin-bottom: var(--dsc-block-gap);
+  border: 1px solid var(--dsc-stroke-4);
+  border-radius: var(--dsc-r-icon);
+  /* 行尾「更多操作」菜单贴着行展开，不能裁在分组框里。 */
+  overflow: visible;
+}
+
+.worktrees-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--dsc-row-h);
+  padding: 2px 10px;
+  border-radius: var(--dsc-r-icon) var(--dsc-r-icon) 0 0;
+  background: var(--dsc-row-hover-bg);
+  color: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.worktrees-group-head .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsc-text-primary);
+  font-weight: 600;
+}
+
+.worktrees-group-head .count {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-tool);
+  white-space: nowrap;
+}
+
+.worktrees-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--dsc-stroke-4);
+}
+
+.worktrees-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.worktrees-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.worktrees-row-title .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-caption);
+  font-weight: 600;
+  max-width: 100%;
+}
+
+.worktrees-row-size {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+  white-space: nowrap;
+}
+
+.worktrees-row-branch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--dsc-text-secondary);
+  font-family: var(--dsc-font-mono);
+  font-size: var(--dsc-fs-tool);
+}
+
+.worktrees-row-branch .ref {
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktrees-row-branch .sep {
+  flex-shrink: 0;
+  color: var(--dsc-text-quaternary);
+}
+
+.worktrees-row-branch .subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsc-text-tertiary);
+  font-family: var(--dsc-font-ui);
+}
+
+.worktrees-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-tool);
+}
+
+.worktrees-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.worktrees-icon-btn {
+  padding: 4px;
+}
+
+.worktrees-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.worktrees-pop-menu {
+  top: calc(100% + 4px);
+  right: 0;
+  left: auto;
+}
+
+.worktrees-session-menu {
+  min-width: 220px;
+  max-width: 320px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.worktrees-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktrees-menu-tag {
+  flex-shrink: 0;
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-tool);
+}
+
+.worktrees-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--dsc-r-badge);
+  background: var(--dsc-fill-tertiary);
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-tool);
+  white-space: nowrap;
+}
+
+.worktrees-tag.warn {
+  background: color-mix(in srgb, var(--dsc-orange) 16%, transparent);
+  color: var(--dsc-orange);
+}
+
+.worktrees-row-error {
+  margin: 0 12px 8px;
+  padding: 6px 8px;
+  border-radius: var(--dsc-r-row);
+  background: color-mix(in srgb, var(--dsc-red) 10%, transparent);
+  color: var(--dsc-red);
+  font-size: var(--dsc-fs-tool);
+  line-height: 1.5;
+}
+
+.worktrees-creating {
+  margin-bottom: 12px;
+  border: 1px solid var(--dsc-stroke-4);
+  border-radius: var(--dsc-r-icon);
+  overflow: hidden;
+}
+
+.worktrees-creating-head {
+  padding: 4px 10px;
+  background: var(--dsc-row-hover-bg);
+  color: var(--dsc-text-secondary);
+  font-size: var(--dsc-fs-caption);
+}
+
+.worktrees-creating-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--dsc-stroke-4);
+  font-size: var(--dsc-fs-tool);
+}
+
+.worktrees-creating-row .name {
+  color: var(--dsc-text-secondary);
+  font-family: var(--dsc-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktrees-creating-row .output {
+  color: var(--dsc-text-quaternary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .worktrees-row {
+    flex-direction: column;
+  }
+
+  .worktrees-row-actions {
+    justify-content: flex-start;
+  }
 }
 
 /* ══════════ 侧栏底部用户条（ZCode 式：头像 + 名字 + 右侧快捷图标键 + 弹出菜单） ══════════ */

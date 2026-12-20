@@ -799,7 +799,7 @@ B1-B3 与 V1-V2 互不依赖，可以并行；B4 与 V4 都动 `ui-composer/ui/u
 
 ### 9.2 还没做
 
-分叉到新工作树的入口（`forkSession` 的 cwd 覆盖已经可用，界面菜单还没接）、工作树的管理弹窗（`listWorktrees` / `removeWorktree` 已可用，入口还没画）、录音波形、手机的语音链路。
+分叉到新工作树的入口、工作树的管理弹窗与全局设置页已在第二批 / 第三批落地（见 §11）；第三批还补了起点 ref 选择、分叉带入未提交改动、占用测量与删除前终端检查。仍未做：TUI 的全局工作树设置页（桌面端设置提供）、录音波形、手机的语音链路。
 
 ### 9.3 五处设计修正（都是探针逼出来的）
 
@@ -842,8 +842,32 @@ B1-B3 与 V1-V2 互不依赖，可以并行；B4 与 V4 都动 `ui-composer/ui/u
 4. **配置放 `config.yaml` 的 `voice:` 段，不另做设置页。** 转写用的是你已经在用的 provider
    （`baseUrl` + `apiKey`），而配端点本来就要打开这个文件；再教用户去 `plugins.json` 填一遍
    模型名，等于为一个字段多造一个概念。设置页那种分区留给需要「只写不读」密钥的功能
-   （ocr / media-gen）。
+
+---
+
+## 11 第三批：工作树设置区与 ZCode 对齐（2026-12-20）
+
+本轮按用户要求「为 numa 添加 worktree 设置区，参考 ZCode」，并把 numa 工作树与 ZCode
+（参考仓库的 worktree 文档 §3.10 / §3.11）的功能差距一并补齐。没有改核心模型（worktree 仍是
+会话 cwd），只加了管理面与创建 / 分叉的缺口：
+
+| 面 | 新增 / 改动 | 位置 |
+| --- | --- | --- |
+| 全局列举 | `listWorktrees` 的 `repo` 改为可选；省略时扫 `<DSC_HOME>/worktrees/<bucket>/<name>`，再用会话元数据里的 `worktree.repo` 调 `git worktree list` 合并，目录已缺失的失效登记也会列出；补 `createdAt`（`.git` mtime）、`commitSubject`（HEAD 提交说明）与 `sourceMissing` 字段 | `src/packages/worktree/{index,inventory,git}.ts`、`src/contract/worktree.ts` |
+| 占用与时间 | 新增 `measureWorktree({ path })`：逐棵 `lstat` 累加文件大小、取最大 mtime，不跟随符号链接；设置页逐棵串行调用、全部算完才出合计 | `src/packages/worktree/inventory.ts`、`ui-settings/ui/worktrees.tsx` |
+| 设置 → 工作树 | 新设置分区 `worktrees`（worktree 插件注册 `{ inSettings: true }`，`custom: true`，order 45），`ui-settings` 手画并对齐 ZCode 条目：按源仓库分组与筛选（含筛选空态）、刷新、空态 / 错误重试、创建中记录与「创建中」标签（创建中行不显示删除）、标题取最早会话 / 无会话时 `<仓库名> · <bucket>`、分支行带提交说明、状态标签（有改动 / 目录缺失 / 源仓库不存在 / 无会话）、占用与创建 / 修改时间、单个会话直开 / 多会话弹出列表（含已归档标记）、目录缺失直接「移除记录」（不确认，失败留行内）、删除确认（目录 / 忽略文件 / 具体警告 / 会话只读分行）、行尾「更多操作」菜单（打开目录 / 复制路径）、行内错误 | `src/packages/worktree/index.ts`、`src/packages/ui-settings/ui/{worktrees.tsx,ui.tsx}`、`locale/ui.*.json` |
+| 删除约束 | `removalRefusal` 加终端检查与「源仓库已不存在且还有会话在用」拒绝（后者与 ZCode §3.11 同口径）；`desktop-dock` 记录 `term-spawn` 初始目录并暴露 `terminalsUnder(root)`；删除前有终端开着即拒 | `src/packages/worktree/sessions.ts`、`src/packages/desktop-dock/index.ts` |
+| 失效 / 缺失清理 | `resolveManaged` 支持 repo 提示与会话元数据兜底；目录缺失时 `removeWorktree` 走 prune；源仓库缺失时只删受管目录；`ui-sessions` 弹窗与 TUI 浮层同步支持「移除记录」 | `src/packages/worktree/index.ts`、`ui-sessions/ui/ui.tsx`、`tui/app/WorktreeOverlay.tsx` |
+| 起点 ref 选择 | 勾上 worktree 后分支钮进入「起点选择」模式：列本地分支 + 当前 HEAD，选中只记 ref，不切当前分支、不走 `git-checkout` 审批；发送时带 `ref` 给 `createWorktreeSession` | `src/packages/ui-composer/ui/{ui,branch-menu}.tsx` |
+| 分叉到新工作树 | `forkSession(path, index, { worktree: { ref?, carryChanges? } })` 走 `worktree.forkSession`：新树按源会话 HEAD 或指定 ref 检出；`carryChanges` 读暂存 / 未暂存补丁 + 未跟踪文件并应用 / 拷贝到新树；侧栏分叉选择器加勾选项 | `src/packages/worktree/{index,git,copy}.ts`、`src/packages/runtime/index.ts`、`ui-sessions/ui/ui.tsx` |
+| 白名单与本地化 | `measureWorktree` 进 `host-methods` / `ui-methods`（含实参规格）/ `services/types` / runtime；`forkSession` 第三参可省 JSON 规格；worktree 包补 `locale/ui.zh.json` / `ui.en.json`，TUI `CUSTOM_HINTS.worktrees` 一行引导 | `src/core/{host,ui}-methods.ts`、`tui/app/settings-model.ts` |
+| 测试 / 探针 | `scripts/worktree-test.mjs` 补源仓库反推 6 条（50/50）；`tests/{worktree,inventory,fork-changes}.spec.ts` 补终端拒删、盘点测量、真 git 源仓库反推与改动搬运；新增 `ui-settings/ui/worktrees.spec.tsx`、`ui-composer/ui/{branch-menu-worktree,worktree-ref}.spec.tsx`、`ui-sessions/ui/page.spec.tsx` 分叉选项 | `scripts/`、`src/packages/**/tests`、`src/packages/**/ui/*.spec*` |
+
+**明确不做的**（与 ZCode 的差异，都是 numa 没有对应物）：
+- 多设备选择 / 远端设备上的工作树（numa 是单宿主进程，没有 ZCode 的 Source Server 设备模型）；
+- 后台异步删除与删除记录（numa 单宿主同步删除，失败直接回行内错误，不落删除租约）；
+- 编辑器偏好 / 在编辑器中打开（numa 只提供系统默认打开目录与复制路径）；
+- 创建失败的「重试 / 不用工作树 / 放弃」三按钮（numa 仍是回滚 + 输入区错误提示，重试 = 再发一次）。
 
 另外两处**没做**的，别当成 bug：录音波形（只有「正在录音」的提示）、手机的语音链路
-（`REMOTE_SHELL_METHODS` 不放行，手机端不画麦克风钮）。分叉到新工作树的入口与管理弹窗也还没接
-——宿主侧三个方法都已可用，缺的只是界面入口。
+（`REMOTE_SHELL_METHODS` 不放行，手机端不画麦克风钮）。分叉到新工作树、工作树管理弹窗与全局设置页已在第二批 / 第三批落地（见上表）。

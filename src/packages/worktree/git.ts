@@ -11,8 +11,8 @@
  * @module dsc/plugins/worktree/git
  */
 import { existsSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { git, gitRun } from '@pneuma/runtime/core/git-exec.js'
 import {
   WORKTREE_ADD_TIMEOUT_MS,
@@ -20,6 +20,8 @@ import {
   classifyGitFailure,
   isSamePath,
   parseWorktreeListPorcelain,
+  repoRootFromCommonGitDir,
+  sourceRepoFromGitFile,
   startPointErrorText,
   type PorcelainWorktree,
   type WorktreeErrorCode,
@@ -56,9 +58,32 @@ export async function resolveSourceRepo(directory: string): Promise<SourceRepo |
   // git 打印的路径用正斜杠（`C:/code/numa`）。这里换成平台原生分隔符再往上传：
   // 这个值会被写进会话 meta、当作侧栏的归组键、还会和别处算出来的路径比较——
   // 两种分隔符混在一个值域里，迟早比出一个「看起来相同却不等」的 bug。
-  const repoRoot = resolve(raw)
-  const prefixed = await gitRun(repoRoot, ['rev-parse', '--show-prefix'])
+  let repoRoot = resolve(raw)
+  // 会话目录本身可能就在一条 linked worktree 里（从工作树再建树、或在该树里分叉）。
+  // `--show-toplevel` 会给出那条工作树的根，而「源仓库」应当是共用 git 目录的主仓库：
+  // 否则新会话的 worktree.repo 会指到旧工作树上，侧栏把它归到另一棵树的组里。
+  const common = await gitRun(directory, ['rev-parse', '--git-common-dir'])
+  if (common.ok && common.stdout.trim() !== '') {
+    const main = repoRootFromCommonGitDir(resolve(directory, common.stdout.trim()))
+    if (main !== null) repoRoot = main
+  }
+  const prefixed = await gitRun(directory, ['rev-parse', '--show-prefix'])
   return { repoRoot, prefix: prefixed.ok ? prefixed.stdout.trim().replace(/\\/g, '/') : '' }
+}
+
+/**
+ * 找一条工作树的源仓库：先问 git（正常情况），不行再看 `.git` 文件。
+ *
+ * 后者是给「源仓库已经被用户删掉」准备的：这时 git 命令全失败，但工作树根下的 `.git`
+ * 普通文件还在，里面写着 `gitdir: <主仓库>/.git/worktrees/<名字>`，能反推出主仓库路径。
+ * 返回值与 git 解析同一套口径（这个路径现在可能已经不存在，由调用方判断 `sourceMissing`）。
+ */
+export async function resolveWorktreeSource(worktreeRoot: string): Promise<string | null> {
+  const source = await resolveSourceRepo(worktreeRoot)
+  if (source !== null) return source.repoRoot
+  const content = await readFile(join(worktreeRoot, '.git'), 'utf8').catch(() => null)
+  if (content === null) return null
+  return sourceRepoFromGitFile(worktreeRoot, content)
 }
 
 /**
@@ -190,6 +215,13 @@ export async function isDirty(worktreePath: string): Promise<boolean | null> {
   return result.stdout.length > 0
 }
 
+/** HEAD 的提交说明（`%s`，第一行）；读不到（仓库没了 / SHA 为空）时返回空串。 */
+export async function readCommitSubject(repoRoot: string, sha: string): Promise<string> {
+  if (sha === '') return ''
+  const result = await gitRun(repoRoot, ['log', '-1', '--format=%s', sha])
+  return result.ok ? result.stdout.trim() : ''
+}
+
 /**
  * 清掉残留的工作树目录。
  *
@@ -217,4 +249,96 @@ export async function rollbackWorktree(repoRoot: string, worktreeRoot: string): 
     timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
   })
   await pruneWorktrees(repoRoot)
+}
+
+/**
+ * 源目录里未提交的三样东西（fork 到新工作树时带过去）。
+ *
+ * 分开读是因为在新树里应用方式不同：已暂存的进 index，未暂存的只进工作区，
+ * 未跟踪文件直接拷。两边基于同一个 commit，所以补丁不会冲突。
+ */
+export interface WorktreeChanges {
+  /** 源目录所在的仓库 / 工作树顶层（未跟踪文件的路径相对它，补丁也在它那里应用）。 */
+  sourceRoot: string
+  staged: string
+  unstaged: string
+  untracked: string[]
+  /** 已暂存 / 未暂存各自的文件数（只用于给用户交代带了多少）。 */
+  stagedCount: number
+  unstagedCount: number
+}
+
+/** 读源目录当前相对 HEAD 的未提交改动。不是仓库或 git 失败时抛 `carry-failed`。 */
+export async function readWorktreeChanges(sourceCwd: string): Promise<WorktreeChanges> {
+  const top = await gitRun(sourceCwd, ['rev-parse', '--show-toplevel'])
+  if (!top.ok || top.stdout.trim() === '') {
+    throw new WorktreeGitError('carry-failed', top.stderr.trim() || '无法解析源工作目录所在的仓库')
+  }
+  const sourceRoot = resolve(top.stdout.trim())
+  // `--no-relative`：即使会话 cwd 是仓库里的子目录，补丁路径也按仓库根写（apply 在新树根上）。
+  const staged = await gitRun(sourceCwd, ['diff', '--cached', '--binary', '--no-relative'], {
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (!staged.ok) {
+    throw new WorktreeGitError('carry-failed', staged.stderr.trim() || '读不到已暂存的改动')
+  }
+  const unstaged = await gitRun(sourceCwd, ['diff', '--binary', '--no-relative'], { maxBuffer: 64 * 1024 * 1024 })
+  if (!unstaged.ok) {
+    throw new WorktreeGitError('carry-failed', unstaged.stderr.trim() || '读不到未暂存的改动')
+  }
+  // `--full-name`：未跟踪文件按仓库根给路径，才能从 sourceRoot 拷到新树对应位置。
+  const untracked = await gitRun(sourceCwd, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z'], {
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  if (!untracked.ok) {
+    throw new WorktreeGitError('carry-failed', untracked.stderr.trim() || '读不到未跟踪的文件清单')
+  }
+  const stagedNum = await gitRun(sourceCwd, ['diff', '--numstat', '--cached', '--no-relative'])
+  const unstagedNum = await gitRun(sourceCwd, ['diff', '--numstat', '--no-relative'])
+  const countLines = (output: string): number => output.split('\n').filter((line) => line.trim() !== '').length
+  // numstat 只是给用户交代带了多少；失败时按 0 报，不让整个分叉跟着失败。
+  return {
+    sourceRoot,
+    staged: staged.stdout,
+    unstaged: unstaged.stdout,
+    untracked: untracked.stdout.split('\0').filter((path) => path !== ''),
+    stagedCount: stagedNum.ok ? countLines(stagedNum.stdout) : 0,
+    unstagedCount: unstagedNum.ok ? countLines(unstagedNum.stdout) : 0,
+  }
+}
+
+/**
+ * 把读到的改动应用到新工作树里。
+ *
+ * 补丁必须落成临时文件：`gitRun` 不接 stdin（与 `.worktreeinclude` 那一步同一条边界）。
+ * 临时文件放在工作树之外（bucket 目录），用完即删——不能污染新树的 `git status`。
+ * 未跟踪文件的拷贝由调用方注入（它在 copy.ts，复用那里的软链防线）。
+ */
+export async function applyWorktreeChanges(
+  targetRoot: string,
+  changes: WorktreeChanges,
+  copyUntracked: (sourceRoot: string, targetRoot: string, paths: readonly string[]) => Promise<number>,
+): Promise<number> {
+  const bucket = dirname(targetRoot)
+  let carried = 0
+  const applyPatch = async (patch: string, index: boolean): Promise<void> => {
+    if (patch.trim() === '') return
+    const file = join(bucket, `.fork-${String(process.pid)}-${String(Date.now())}.patch`)
+    try {
+      await writeFile(file, patch, 'utf8')
+      const args = ['apply', '--whitespace=nowarn', ...(index ? ['--index'] : []), file]
+      const result = await gitRun(targetRoot, args, { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
+      if (!result.ok) {
+        throw new WorktreeGitError('carry-failed', result.stderr.trim() || '把改动应用到新工作树失败')
+      }
+    } finally {
+      await rm(file, { force: true }).catch(() => undefined)
+    }
+  }
+  await applyPatch(changes.staged, true)
+  carried += changes.stagedCount
+  await applyPatch(changes.unstaged, false)
+  carried += changes.unstagedCount
+  carried += await copyUntracked(changes.sourceRoot, targetRoot, changes.untracked)
+  return carried
 }

@@ -77,6 +77,36 @@ describe('removalRefusal：凭什么拒绝删除', () => {
   test('有一条在跑时，即使没有改动也拒（在跑优先于改动）', () => {
     expect(removalRefusal({ dirty: false, force: true, running: 2, users: 3 })?.code).toBe('worktree-in-use')
   })
+
+  test('有终端开在这棵树里：拒，理由要点出终端（与 ZCode §3.11 同口径）', () => {
+    const refusal = removalRefusal({ dirty: false, force: false, running: 0, users: 0, terminals: 1 })
+    expect(refusal?.code).toBe('worktree-in-use')
+    expect(refusal?.message).toContain('终端')
+  })
+
+  test('终端检查优先于有改动检查', () => {
+    const refusal = removalRefusal({ dirty: true, force: false, running: 0, users: 0, terminals: 2 })
+    expect(refusal?.message).toContain('终端')
+  })
+
+  test('源仓库已不存在且有会话在用：拒（无法检查改动，与 ZCode §3.11 同口径）', () => {
+    const refusal = removalRefusal({
+      dirty: null,
+      force: false,
+      running: 0,
+      users: 1,
+      sourceMissing: true,
+    })
+    expect(refusal?.code).toBe('worktree-in-use')
+    expect(refusal?.message).toContain('源仓库已不存在')
+    expect(refusal?.message).toContain('1 条会话')
+  })
+
+  test('源仓库已不存在但没有会话在用：允许删除', () => {
+    expect(
+      removalRefusal({ dirty: null, force: false, running: 0, users: 0, sourceMissing: true }),
+    ).toBeNull()
+  })
 })
 
 describe('反向对照：只按字符串前缀判归属会永远删不掉', () => {
