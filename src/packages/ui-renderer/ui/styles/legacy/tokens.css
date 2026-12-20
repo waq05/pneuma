@@ -363,8 +363,8 @@
      浮层菜单用较实的 `--dsc-glass-popover`。
      边缘分两档：主轮廓 `--dsc-glass-rim-strong` 比菜单的 `--dsc-glass-edge` 亮一截
      （对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
-     输入卡上方那条渐隐带 `--dsc-glass-dock` 只盖在卡片外侧的 40px 里，让滚过去的正文
-     先淡出；卡片后方的正文交给卡片自己的 backdrop-filter 糊开（不再叠第二层幕布）。
+     输入卡上方不再铺提前变暗的渐隐带：滚过去的正文交给卡片自己的 backdrop-filter
+     糊开，不再叠第二层幕布，也不再在卡片上方留一条暗带。
      模糊半径与饱和度三主题共用，浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
   --dsc-glass-blur: 28px;
   --dsc-glass-blur-pop: 24px;
@@ -375,7 +375,6 @@
   --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
   --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
   --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
-  --dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 88%, transparent);
   /* 贴边 1px 2px + 中距扩散 + 超软环境影，三层叠出悬浮厚度而不是一圈黑晕。 */
   --dsc-glass-shadow:
     0 1px 2px rgb(0 0 0 / 35%),

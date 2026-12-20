@@ -33,9 +33,9 @@
  * `shell.main` 的条目渲染在滚动容器里（`.chat-inner`），静态排布会随正文滚走。所以这里
  * 用的是右缘刻度条（`plugins/transcript/jump-rail.tsx`）那一套：**一个 hidden 哨兵**在文档流里
  * 占位，组件把浮层 portal 出去。portal 宿主优先取顶栏页签行（`.topbar .tabs`）：
- * 那一行的右侧本来就是空的，胶囊摆那儿不压正文第一行。手机档（<860px）没有这一行，
- * 回落到正文区右上角（从哨兵往上找 `[data-thread-area]`，见 {@link THREAD_AREA_SELECTOR}）。
- * 收起态的胶囊可以按住拖动，位置存在本机（{@link POS_KEY}），拖不出可见范围。
+ * 那一行的右侧本来就是空的，胶囊默认落顶栏右下角、不压正文第一行，可按住拖动。
+ * 手机档（<860px）没有这一行，回落到正文区右上角（从哨兵往上找
+ * `[data-thread-area]`，见 {@link THREAD_AREA_SELECTOR}）。
  *
  * ## 数据（逐区）
  *
@@ -185,13 +185,11 @@ const AUTO_PANEL_MIN_WIDTH = 1280
  */
 const THREAD_AREA_SELECTOR = '[data-thread-area]'
 /**
- * 默认落点：顶栏页签行（`.topbar .tabs`）的右端。那一行的右侧本来就是空的，胶囊摆那儿
- * 不压正文第一行（2026-11-02 用户截图：胶囊正好盖在消息流第一行的「思考 · 进行中」上）。
+ * 默认落点：顶栏页签行（`.topbar .tabs`）的右端（2026-12 用户反馈：状态胶囊默认放
+ * 右上角 / 顶栏右下角，不再固定输入框上方；可按住拖动并记位置）。
  * 手机档（<860px）没有这一行，回落正文区右上角。
  */
 const TOPBAR_TABS_SELECTOR = '.topbar .tabs'
-/** 布局 B 的新落点：输入框上方那一格（ui-layout 的 `.composer-zone` 里）。 */
-const COMPOSER_STATUS_SELECTOR = '[data-composer-status-host]'
 /** 展示档位的存档键（本机，跟人走而不跟会话走）。 */
 const MODE_KEY = 'dsc.statusPanel.mode'
 /** 胶囊位置的存档键（本机存档，与 {@link MODE_KEY} 同一套规矩；不跟会话走）。 */
@@ -681,17 +679,15 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
   })
 
   // 落点与宽度锚一次性解析出来（换会话 / 换视图时重算）：
-  //   落点（portal 目标）：优先输入框上方的 `.composer-status-host`（布局 B，ZCode 同款），
-  //   没有输入区的整页/轨迹页再回退到顶栏页签行，最后才是正文区右上角。
+  //   落点（portal 目标）：优先顶栏页签行的右端（图5 顶栏右下角）；
+  //   手机档没有这一行，回退到正文区 `[data-thread-area]` 右上角。
   //   宽度锚：正文区 `[data-thread-area]`，与落点无关（自动档 1280px 的口径不跟着胶囊走）。
   // **不认 `.chat-wrap`**（右缘刻度条至今认它）：空会话态里它只有内容高、还被居中边距
   // 推着走，认它会把这面板锚到版心——0.6.67 用户报的「更改面板位置不对」就是这一条。
   useEffect(() => {
     const node = sentinel.current
-    const composerHost = document.querySelector(COMPOSER_STATUS_SELECTOR)
     const tabs = document.querySelector(TOPBAR_TABS_SELECTOR)
-    const nextHost: Element | null =
-      composerHost ?? tabs ?? node?.closest(THREAD_AREA_SELECTOR) ?? null
+    const nextHost: Element | null = tabs ?? node?.closest(THREAD_AREA_SELECTOR) ?? null
     setHost(nextHost instanceof HTMLElement ? nextHost : null)
     const nextArea = node?.closest(THREAD_AREA_SELECTOR) ?? null
     setArea(nextArea instanceof HTMLElement ? nextArea : null)

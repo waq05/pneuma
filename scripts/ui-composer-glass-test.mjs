@@ -99,7 +99,7 @@ console.log('[1] 令牌：层级 / 圆角 / 三主题玻璃')
   check('Claude 单层玻璃卡 56% 暖米白', claude.includes('--dsc-glass-card: color-mix(in srgb, #faf9f5 56%, transparent);'))
   check('三主题玻璃边缘各有一档（浅色/Claude 11%、深色 12%）', light.includes('--dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);') && claude.includes('--dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);') && dark.includes('--dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);'))
   check('卡主轮廓比菜单亮一档（深 24%、浅/Claude 18%，对照插件的 rim-strong）', dark.includes('--dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);') && light.includes('--dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);') && claude.includes('--dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);'))
-  check('输入卡上方渐隐带底色由页底派生（:root 写一次、三主题按自己的 --dsc-bg-page 算）', dark.includes('--dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 88%, transparent);'))
+  check('不再有提前变暗的 --dsc-glass-dock 令牌与引用', !tokens.includes('--dsc-glass-dock:') && !/var\(--dsc-glass-dock\)/.test(styles))
   for (const [label, block] of [['深色', dark], ['浅色', light], ['Claude', claude]]) {
     check(`${label}玻璃阴影是三层（贴边 1px 2px + 扩散 10px 32px + 环境 24px 48px）`, block.includes('0 1px 2px rgb(') && block.includes('0 10px 32px rgb(') && block.includes('0 24px 48px -24px rgb('))
   }
@@ -116,13 +116,13 @@ console.log('[2] 浮动定位 / 指针 / 避让')
   check('空态不命中绝对定位（没有 .thread-main-empty > .composer-zone 的 absolute 规则）', !/(?:^|\n)\s*\.thread-main-empty[ >][^{]*\{[^}]*position:\s*absolute/.test(stripComments(styles)))
 
   const glow = ruleBody(styles, '.thread-main:not(.thread-main-empty) > .composer-zone::before')
-  check('输入卡上方渐隐带挂在伪元素上（top -36px / z-index -1）', /top: -36px;/.test(glow) && /z-index: -1;/.test(glow))
-  check('渐隐带用透明→页底→透明→页底的渐变（卡片后方不盖幕布，状态栏底边盖回页底）', glow.includes('var(--dsc-glass-dock) 24px') && glow.includes('var(--dsc-glass-dock) 40px') && glow.includes('transparent 58px') && glow.includes('transparent calc(100% - 40px)') && glow.includes('var(--dsc-bg-page) calc(100% - 34px)') && glow.includes('var(--dsc-bg-page) 100%'))
+  check('输入框上方不再做提前变暗的渐隐带（::before 只从 top: 0 铺底部盖层 / z-index -1）', /top: 0;/.test(glow) && /z-index: -1;/.test(glow) && !/var\(--dsc-glass-dock\)/.test(glow))
+  check('底部盖层只盖最底 34px 状态栏（上方全透明，不与卡片抢透光）', glow.includes('transparent 0') && glow.includes('transparent calc(100% - 40px)') && glow.includes('var(--dsc-bg-page) calc(100% - 34px)') && glow.includes('var(--dsc-bg-page) 100%') && !glow.includes('var(--dsc-glass-dock)'))
   check('渐隐带不叠第二层 backdrop-filter / mask（不压掉卡片透光）', !/backdrop-filter/.test(glow) && !/mask-image/.test(glow))
 
   check(
-    '只有真实控件吃指针（状态胶囊 / 状态栏 / 槽条目）',
-    /\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.composer-status-host,\s*\n\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.statusbar,\s*\n\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.slot-entry > \* \{\s*\n\s*pointer-events: auto;/.test(styles),
+    '只有真实控件吃指针（状态栏 / 槽条目；输入框上方的胶囊宿主已撤）',
+    /\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.statusbar,\s*\n\.thread-main:not\(\.thread-main-empty\) > \.composer-zone > \.slot-entry > \* \{\s*\n\s*pointer-events: auto;/.test(styles) && !styles.includes('.composer-status-host'),
   )
 
   const floating = styles.slice(styles.indexOf('/* ══════════ Composer 浮动与玻璃降级'))
@@ -131,6 +131,12 @@ console.log('[2] 浮动定位 / 指针 / 避让')
 
   const toBottom = ruleBody(floating, '.chat-to-bottom')
   check('「回到底部」浮到输入区上方（+18px）', toBottom.includes('bottom: calc(var(--dsc-composer-h, 160px) + 18px);'))
+  const toBottomStyle = ruleBody(styles, '.chat-to-bottom')
+  check('「回到底部」是圆形下箭头按钮（34px 圆圈 / 无文字内距 / 居中）', toBottomStyle.includes('height: 34px;') && toBottomStyle.includes('width: 34px;') && toBottomStyle.includes('padding: 0;') && toBottomStyle.includes('justify-content: center;') && toBottomStyle.includes('border-radius: var(--dsc-r-pill);'))
+  check('「回到底部」右缘与输入卡对齐（按 --dsc-thread-max 居中留白算；手机档 12px）', toBottomStyle.includes('right: max(24px, calc((100% - var(--dsc-thread-max)) / 2));') && /@media \(max-width: 560px\) \{[\s\S]*?\.chat-to-bottom \{\s*\n\s*right: 12px;/.test(styles))
+  check('「回到底部」玻璃走浮层菜单档（popover + blur 24 + saturate 1.4 + 边缘高光）', toBottomStyle.includes('background: var(--dsc-glass-popover);') && toBottomStyle.includes('border: 1px solid var(--dsc-glass-edge);') && toBottomStyle.includes('backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);') && toBottomStyle.includes('var(--dsc-glass-highlight);'))
+  const transcriptUi = flat(read('src/packages/ui-transcript/ui/ui.tsx'))
+  check('「回到底部」用向下箭头图标（不再显示文字），仍带 aria-label', transcriptUi.includes('<IconChevronDown size={16} aria-hidden="true" />') && transcriptUi.includes("aria-label={t('transcript.toBottom.label')}"))
   const rail = ruleBody(floating, '.jump-rail')
   check('右缘刻度条在可用高度里居中并让开输入区', rail.includes('max-height: min(calc(100% - var(--dsc-composer-h, 160px) - 64px), 420px);') && rail.includes('top: calc((100% - var(--dsc-composer-h, 160px)) / 2);'))
 }
@@ -177,8 +183,8 @@ console.log('[4] 测量接线：ResizeObserver 写 --dsc-composer-h')
 // ── [5] 降级与移动端 ──────────────────────────────────────────────────────────
 console.log('[5] 降级与移动端覆写')
 {
-  check('@supports 老内核：玻璃令牌退回实色（含幕布）', /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[\s\S]*?--dsc-glass-card: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);[\s\S]*?--dsc-glass-dock: var\(--dsc-bg-page\);/.test(styles))
-  check('prefers-reduced-transparency：同样退回实色（含幕布，模糊由 base.css 的 !important 撤掉）', /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?--dsc-glass-card: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);[\s\S]*?--dsc-glass-dock: var\(--dsc-bg-page\);/.test(styles))
+  check('@supports 老内核：玻璃令牌退回实色', /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[\s\S]*?--dsc-glass-card: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);/.test(styles))
+  check('prefers-reduced-transparency：同样退回实色（模糊由 base.css 的 !important 撤掉）', /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?--dsc-glass-card: var\(--dsc-bg-card\);[\s\S]*?--dsc-glass-popover: var\(--dsc-bg-raised\);/.test(styles))
 
   const mobile560 = [...styles.matchAll(/@media \(max-width: 560px\) \{([\s\S]*?)\n\}/g)]
     .map((match) => match[1])

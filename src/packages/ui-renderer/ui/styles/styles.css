@@ -124,39 +124,6 @@
   width: calc(var(--dsc-panel-gap) + 5px);
 }
 
-/* 输入框上方的状态胶囊宿主（ui-status portal 落点）：空态不占高，有内容时让出一行药丸；
- * 展开面板脱离文档流向上浮出，不推挤消息列（ZCode 同款）。 */
-.composer-status-host {
-  margin-left: auto;
-  margin-right: auto;
-  max-width: var(--dsc-thread-max);
-  position: relative;
-}
-
-.composer-status-host:has(.sp) {
-  margin-bottom: 6px;
-  min-height: 34px;
-}
-
-.composer-status-host > .sp-host {
-  display: flex;
-  justify-content: center;
-  left: 0;
-  position: static;
-  right: auto;
-  top: auto;
-}
-
-.composer-status-host .sp[data-expanded='1'] {
-  bottom: calc(100% + 6px);
-  left: 0;
-  margin: 0 auto;
-  position: absolute;
-  right: 0;
-  transform-origin: bottom center;
-  z-index: calc(var(--dsc-z-menu) - 1);
-}
-
 /* ══════════ 动效 A：停靠卡进/退场与工具栏标签滚动 ══════════ */
 
 /* 底部停靠卡（审批/计划/提问/队列/通知）统一进出场：只动 opacity / transform。 */
@@ -1554,9 +1521,37 @@
   width: var(--dsc-icon-size, 1em);
 }
 
+/* 「回到底部」圆形按钮（图2 Codex 同款）：34px 圆圈 + 向下箭头，玻璃走浮层菜单档。
+   文案已改成图标，原来的文字胶囊内距全部收掉；位置仍贴在输入卡右上方（见底部浮动段）。 */
 .chat-to-bottom {
-  height: 28px;
-  padding: 0 12px;
+  background: var(--dsc-glass-popover);
+  border: 1px solid var(--dsc-glass-edge);
+  border-radius: var(--dsc-r-pill);
+  box-shadow:
+    var(--dsc-glass-shadow),
+    inset 0 1px 0 var(--dsc-glass-highlight);
+  /* ch 单位按元素自身字号解析：把字号对齐正文字号（--dsc-fs-body），
+     右边线公式里的 --dsc-thread-max（96ch）才与输入卡同宽。 */
+  font-size: var(--dsc-fs-body);
+  height: 34px;
+  justify-content: center;
+  padding: 0;
+  /* 跟输入卡右缘对齐（用户选「输入框右上方」）：composer-zone 左右各留 24px、
+     子项封顶 --dsc-thread-max 居中；窄到用满时退回 24px。 */
+  right: max(24px, calc((100% - var(--dsc-thread-max)) / 2));
+  width: 34px;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+  backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+}
+
+.chat-to-bottom:hover {
+  background: var(--dsc-glass-popover);
+  color: var(--dsc-text-primary);
+}
+
+.chat-to-bottom svg {
+  height: 16px;
+  width: 16px;
 }
 
 /* ══════════ 会话区：工具行 / 思考行按 codex 的口径调安静 ══════════
@@ -3459,7 +3454,9 @@
   z-index: calc(var(--dsc-z-menu) + 1);
 }
 
-/* ── 壳（两态共用）── 底色不透明（下方是正文，半透明会读出重影）。 */
+/* ── 壳（两态共用）── 玻璃面在 ::before 上（浮层菜单档：popover + blur 24 + saturate 1.4）。
+   backdrop-filter 不直接挂 .sp：内部有 fixed 的 .sp-mask（展开策略菜单的点击遮罩），
+   挂上会把它的包含块锁进 .sp 里。::before 负一层画在内容后面，圆角跟着两态形变。 */
 .sp {
   /* 面板内只有四档间距刻度（4/8 体系），往下所有 .sp-* 规则只许引用这四个变量：
    *   -sp-gap-row    行与行、分区头与内容之间
@@ -3477,23 +3474,36 @@
   --sp-pad-x: var(--dsc-sp-3);
   --sp-row-h: 30px;
   --sp-lamp-w: 14px;
-  background: var(--dsc-bg-raised);
-  border: 1px solid var(--dsc-stroke-3);
+  background: transparent;
+  border: 1px solid var(--dsc-glass-edge);
+  box-shadow: var(--dsc-glass-shadow);
   display: flex;
   flex-direction: column;
+  isolation: isolate;
   overflow: hidden;
   position: relative;
   transition:
     max-height 300ms var(--dsc-ease),
     border-radius 300ms var(--dsc-ease),
-    box-shadow 300ms var(--dsc-ease),
-    background-color var(--dsc-dur) var(--dsc-ease);
+    box-shadow 300ms var(--dsc-ease);
+}
+
+.sp::before {
+  background: var(--dsc-glass-popover);
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);
+  content: '';
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+  backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+  z-index: -1;
 }
 
 /* 收起态：药丸。宽度跟着摘要内容走（w-max），上限以宿主宽度为准。 */
 .sp[data-expanded='0'] {
   border-radius: var(--dsc-r-pill);
-  box-shadow: var(--dsc-shadow-sm);
   max-height: 34px;
   max-width: min(240px, calc(var(--sp-avail, 240px) - 24px));
   width: max-content;
@@ -3502,7 +3512,6 @@
 /* 展开态：320px 浮层；高度上限统一 min(64vh, 512px)（与旧面板一致）。 */
 .sp[data-expanded='1'] {
   border-radius: var(--dsc-r-overlay);
-  box-shadow: var(--dsc-shadow-float);
   max-height: min(64vh, 512px);
   width: min(320px, calc(var(--sp-avail, 320px) - 24px));
 }
@@ -7662,16 +7671,13 @@ a.user-file-card:hover {
   z-index: var(--dsc-z-composer, 30);
 }
 
-/* 输入卡上方的渐隐带：只在卡片外侧的 36-58px 里把滚过来的正文淡成页底，卡片后方
-   保持透明，让卡片自己的 backdrop-filter 直接糊开下层正文（不再叠第二层幕布——
-   叠上去会把透光压掉一半）。 */
+/* 输入框上方不再做提前变暗的渐隐带：卡片上方保持透明，让滚过去的正文由卡片自身的
+   backdrop-filter 糊开（图1 用户报障的那道暗带就是原来这里的 --dsc-glass-dock 渐变）。
+   只保留底部盖层：状态栏与底部内距（最底 34px）铺回页底，避免正文从状态栏背后透出。 */
 .thread-main:not(.thread-main-empty) > .composer-zone::before {
   background: linear-gradient(
     to bottom,
     transparent 0,
-    var(--dsc-glass-dock) 24px,
-    var(--dsc-glass-dock) 40px,
-    transparent 58px,
     transparent calc(100% - 40px),
     var(--dsc-bg-page) calc(100% - 34px),
     var(--dsc-bg-page) 100%
@@ -7682,12 +7688,11 @@ a.user-file-card:hover {
   pointer-events: none;
   position: absolute;
   right: 0;
-  top: -36px;
+  top: 0;
   z-index: -1;
 }
 
-/* 只有真正的控件吃指针：空白带（输入框左右两侧、渐隐带）继续让正文可点可选。 */
-.thread-main:not(.thread-main-empty) > .composer-zone > .composer-status-host,
+/* 只有真正的控件吃指针：空白带（输入框左右两侧）继续让正文可点可选。 */
 .thread-main:not(.thread-main-empty) > .composer-zone > .statusbar,
 .thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > * {
   pointer-events: auto;
@@ -7714,6 +7719,11 @@ a.user-file-card:hover {
   .thread-main:not(.thread-main-empty) > .composer-zone {
     padding: 0 12px 8px;
   }
+
+  /* 手机档输入区左右只留 12px：圆形按钮同一条右边线。 */
+  .chat-to-bottom {
+    right: 12px;
+  }
 }
 
 /* 老内核不认 backdrop-filter，或系统要求减少透明度：把玻璃令牌退回实色，去掉模糊。
@@ -7724,7 +7734,6 @@ a.user-file-card:hover {
   :root[data-theme='claude'] {
     --dsc-glass-card: var(--dsc-bg-card);
     --dsc-glass-popover: var(--dsc-bg-raised);
-    --dsc-glass-dock: var(--dsc-bg-page);
   }
 }
 
@@ -7734,7 +7743,6 @@ a.user-file-card:hover {
   :root[data-theme='claude'] {
     --dsc-glass-card: var(--dsc-bg-card);
     --dsc-glass-popover: var(--dsc-bg-raised);
-    --dsc-glass-dock: var(--dsc-bg-page);
   }
 }
 

@@ -67,7 +67,7 @@ console.log('\n[1] 动效令牌唯一真源')
   check('系统减少动态效果仍由 base.css 兜底', base.includes('@media (prefers-reduced-motion: reduce)'))
 }
 
-console.log('\n[2] 布局 B：独立面板 + 264 侧栏 + 状态胶囊上移')
+console.log('\n[2] 布局 B：独立面板 + 264 侧栏 + 状态胶囊回顶栏右下角')
 {
   check('app.tsx 有 .workspace-panels 包裹主区与 dock', layoutApp.includes('className="workspace-panels"') && layoutApp.includes("data-workspace-frame=\"conversation\""))
   check('dock.tsx 有独立面板框 .dock-frame', dock.includes('className="dock-frame"') && dock.includes('data-workspace-frame="dock"'))
@@ -77,8 +77,8 @@ console.log('\n[2] 布局 B：独立面板 + 264 侧栏 + 状态胶囊上移')
     /@media \(max-width: 860px\) \{[\s\S]*?\.workspace-panels \{[\s\S]*?padding: 0;/.test(styles))
   check('侧栏默认宽 264（tokens / panels fallback 同源）',
     tokens.includes('--dsc-sidebar-w: 264px') && read('src/packages/ui-primitives/ui/panels.ts').includes("readRootPx('--dsc-sidebar-w', 264)"))
-  check('状态胶囊宿主在输入区上方，ui-status 优先 portal 到它',
-    layoutApp.includes('data-composer-status-host') && statusUi.includes("const COMPOSER_STATUS_SELECTOR = '[data-composer-status-host]'") && statusUi.includes('composerHost ?? tabs'))
+  check('状态胶囊回顶栏右下角（不再有输入框上方的 composer-status-host；ui-status 优先 portal 到 .topbar .tabs）',
+    !layoutApp.includes('data-composer-status-host') && !layoutApp.includes('composer-status-host') && statusUi.includes("const TOPBAR_TABS_SELECTOR = '.topbar .tabs'") && !statusUi.includes('COMPOSER_STATUS_SELECTOR') && statusUi.includes('const nextHost: Element | null = tabs ?? node?.closest(THREAD_AREA_SELECTOR) ?? null'))
   check('面板开合锁正文列宽（app.panel-animating + --dsc-panel-lock-w）',
     layoutApp.includes('panel-animating') && layoutApp.includes('--dsc-panel-lock-w') && styles.includes('.app.panel-animating .chat-inner'))
 }
