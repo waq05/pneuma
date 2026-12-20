@@ -31,7 +31,7 @@
  * @module dsc-ui-shell/plugins/transcript
  */
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { IconSpark, createT, defineUiPlugin, getHostNative, toastErr, toastOk, useActions, useHostChannel, useHostSelector, useService, ACTIONS_SERVICE, type ActionsHandle, type ApprovalRequestView, type AskUserView, type HostSnapshot, type PlanView, type SessionSummary, type SlotComponentProps, type TranscriptEntry } from '@dsc/ui'
+import { IconChevronDown, IconSpark, createT, defineUiPlugin, getHostNative, toastErr, toastOk, useActions, useHostChannel, useHostSelector, useService, ACTIONS_SERVICE, type ActionsHandle, type ApprovalRequestView, type AskUserView, type HostSnapshot, type PlanView, type SessionSummary, type SlotComponentProps, type TranscriptEntry } from '@dsc/ui'
 import { buildRoundFolds, processFoldPolicy, useFoldMemory, type ProcessFold } from './round-fold'
 import { liveActivity, turnStartedAt } from './timing'
 import { internalLabel, splitRounds } from './rounds'
@@ -818,9 +818,10 @@ function TranscriptFlow({
           type="button"
           className="chat-to-bottom"
           title={t('transcript.toBottom.tip')}
+          aria-label={t('transcript.toBottom.label')}
           onClick={follow.resume}
         >
-          {t('transcript.toBottom.label')}
+          <IconChevronDown size={16} aria-hidden="true" />
         </button>
       ) : null}
       </FlowActionsContext.Provider>

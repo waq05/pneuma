@@ -188,7 +188,7 @@ console.log('[3] 形态钉（ui.tsx / factory.tsx / status 的催拍）')
       && !uiCode.includes('prefs.reasoningOpen')
       && !uiCode.includes('readFold(storeKey, live ||'),
   )
-  check('③ 直播的「还活着」由扫光/摘要/小圈承载（三样都在）', ui.includes('data-shimmer={live ? summary : undefined}') && ui.includes('think-status') && ui.includes('think-sr'))
+  check('③ 直播的「还活着」由扫光/摘要/小圈承载（三样都在，摘要逐字显示已接上）', ui.includes('data-shimmer={live ? shownSummary : undefined}') && ui.includes('useStreamReveal(summary, live)') && ui.includes('summaryForRow(entry.text, live)') && ui.includes('think-status') && ui.includes('think-sr'))
 
   check('④ 展开体按「有没有 diff」分流参数', factory.includes('const paramsAsFields = patch !== null && argView.mutating'))
   check('④ 会改文件的工具渲染字段表（.arg-fields）', factory.includes('className="args arg-fields"') && factory.includes('argView.fields.map('))

@@ -32,7 +32,6 @@
     --dsc-fill-secondary: rgb(249 250 251 / 0.09);
     --dsc-fill-tertiary: rgb(249 250 251 / 0.07);
     --dsc-glass-card: rgb(35 35 36 / 0.48);
-    --dsc-glass-dock: rgb(21 21 23 / 0.88);
     --dsc-glass-edge-hi: rgb(255 255 255 / 0.3);
     --dsc-glass-edge: rgb(255 255 255 / 0.12);
     --dsc-glass-highlight: rgb(255 255 255 / 0.08);
@@ -87,7 +86,6 @@
     --dsc-fill-secondary: rgb(8 61 171 / 0.172);
     --dsc-fill-tertiary: rgb(8 61 170 / 0.126);
     --dsc-glass-card: rgb(255 255 255 / 0.58);
-    --dsc-glass-dock: rgb(255 255 255 / 0.88);
     --dsc-glass-edge-hi: rgb(255 255 255 / 0.92);
     --dsc-glass-edge: rgb(23 23 26 / 0.11);
     --dsc-glass-highlight: rgb(255 255 255 / 0.45);
@@ -146,7 +144,6 @@
     --dsc-fill-secondary: rgb(20 20 19 / 0.07);
     --dsc-fill-tertiary: rgb(20 20 19 / 0.05);
     --dsc-glass-card: rgb(250 249 245 / 0.56);
-    --dsc-glass-dock: rgb(250 249 245 / 0.88);
     --dsc-glass-edge-hi: rgb(255 255 255 / 0.9);
     --dsc-glass-edge: rgb(20 20 19 / 0.11);
     --dsc-glass-highlight: rgb(255 255 255 / 0.5);

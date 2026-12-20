@@ -704,9 +704,6 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
                     </div>
                   )}
                   <div className="composer-zone">
-                    {/* 状态胶囊的宿主（2026-12 布局 B）：从顶栏页签行下移到输入框上方，
-                        由 ui-status portal 进来；空着时不占高（见 styles.css）。 */}
-                    <div className="composer-status-host" data-composer-status-host="" />
                     <SlotOutlet slots={slots} slot={SLOT.composer} />
                     {/* 状态读数贴着输入框（对齐 dsh 的 composer dock）：空会话里输入框是被
                         居中推着的，挂在窗口最底下会隔出一大段空白，读数与输入框就不再是

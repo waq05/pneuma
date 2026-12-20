@@ -183,7 +183,7 @@ VS Code 蓝、复制蓝灰）。后一类跟主题明暗无关，换成 `--dsc-*
 - 三栏：56px 图标窄栏 → 可拖宽的侧栏（默认 264px，拖拽下限仍 200px）→ 正文列。侧栏和正文列两侧都能拖
   （`src/packages/ui-primitives/ui/thread-resizer.tsx`，拖出来的宽度写成根元素上的 CSS 变量，
   同时镜像进 `settings.json` 的 `ui.panelWidths`，换端口/换工作目录回来还是这个宽度）。
-- **独立面板（布局 B，2026-12）**：桌面窗口里主区与右侧 dock 各自成框（`--dsc-panel-gap: 4px`、`--dsc-panel-radius: 12px`，细边框 + 轻阴影），外沿与 gap 露出侧栏底色；`.workspace-panels` 包住 `.main[data-workspace-frame='conversation']` 与 `.dock-frame`。窄屏（≤860px）退回无框通栏。状态胶囊从顶栏页签行移到输入框上方（`[data-composer-status-host]`），展开浮层不推挤消息列。
+- **独立面板（布局 B，2026-12）**：桌面窗口里主区与右侧 dock 各自成框（`--dsc-panel-gap: 4px`、`--dsc-panel-radius: 12px`，细边框 + 轻阴影），外沿与 gap 露出侧栏底色；`.workspace-panels` 包住 `.main[data-workspace-frame='conversation']` 与 `.dock-frame`。窄屏（≤860px）退回无框通栏。状态胶囊默认落在顶栏页签行右端（顶栏右下角；玻璃同浮层菜单档，可按住拖动并记位置），输入框上方不再有胶囊宿主。
 - 动效开关：`ui.motion = { animations, starfield }`（`appearance.ts` 写到根节点 `data-motion` / `data-starfield`）；系统 `prefers-reduced-motion` 与总开关都会让动效瞬时到位。宠物本轮不做。
 - 页面左右留白用 `--dsc-page-inset`，内容最大宽度 `--dsc-page-max`；正文段落宽度 `--dsc-thread-max`（96ch，没拖过时的默认值）。
 - 列表行之间**默认不加分隔线**，用间距分开；确实需要时用一条 `--dsc-stroke-3` 发丝线。

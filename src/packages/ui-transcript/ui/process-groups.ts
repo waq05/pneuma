@@ -56,6 +56,7 @@
  */
 import { createT, type TranscriptEntry } from '@dsc/ui'
 import type { RoundInfo } from './timing'
+import { cleanSummaryLine } from './rows/think-summary.js'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -585,7 +586,9 @@ export function preparingToolDetail(argsText: string): string {
 export function reasoningDetail(text: string): string {
   const paragraphs = text.split(/\r?\n[\t ]*\r?\n/)
   for (let at = paragraphs.length - 1; at >= 0; at -= 1) {
-    const detail = normalizeDetail((paragraphs[at] ?? '').replaceAll('**', ''))
+    // 与思考行摘要同一套清理（2026-12-20）：行首 `##` / 列表符与 `**` 不带上组头，
+    // 否则组头直播详情会露出「正在分析请求 · ## 先读数」这种原始 markdown。
+    const detail = normalizeDetail(cleanSummaryLine(paragraphs[at] ?? ''))
     if (detail !== '') return detail
   }
   return ''
