@@ -68,23 +68,31 @@ console.log('[2] 输入框那颗钮的接线')
   check('投影缺席 / 不是仓库时回落空读数（repo: false）', composer.includes('const EMPTY_GIT: GitSurface') && composer.includes('repo: false'))
   check('不是仓库时整行不画', /return git\.repo \? \(\s*\n\s*<div className="composer-git">/.test(menu))
   // 分支行在输入框**外面**（用户报「git 管理按钮，需要与输入框作出区分」）：插件根节点是
-  // `.composer-stack`（一列两行），`.composer-git` 与带描边的 `.composer`（输入框本体）是兄弟。
-  const iStack = view.indexOf('"composer-stack"')
+  // `.composer-stack`，分支行与输入框一起住进 `.composer-shell` 外层壳（2026-12 视觉收敛）。
   const iMenu = view.indexOf('<BranchMenu')
-  const iBox = view.indexOf('"composer"')
-  const iBar = view.indexOf('"composer-bar"')
+  const iShell = view.lastIndexOf('"composer-shell"', iMenu)
+  const iStack = view.lastIndexOf('"composer-stack"', iShell)
+  const iBox = view.indexOf('"composer"', iShell)
+  const iBar = view.indexOf('"composer-bar"', iBox)
   check('分支行自己画出 .composer-git（那一列由它负责）', menu.includes('className="composer-git"'))
   check('插件根节点是外面那一列（.composer-stack）', iStack > 0)
   check(
-    '分支行与输入框是兄弟：列 → 分支行 → 输入框，顺序不能反',
-    iStack > 0 && iMenu > iStack && iBox > iMenu && iBar > iBox,
-    `${String(iStack)} / ${String(iMenu)} / ${String(iBox)} / ${String(iBar)}`,
+    '列 → 外层壳（.composer-shell）→ 分支行 → 输入框，顺序不能反',
+    iStack >= 0 && iShell > iStack && iMenu > iShell && iBox > iMenu && iBar > iBox,
+    `${String(iStack)} / ${String(iShell)} / ${String(iMenu)} / ${String(iBox)} / ${String(iBar)}`,
+  )
+  check(
+    '只读 / 创建中卡片也包进 .composer-shell（壳结构一致）',
+    (view.match(/className="composer-shell"/g) ?? []).length >= 4,
   )
   for (const handler of ['onPaste', 'onDrop', 'onDragOver']) {
     const at = view.indexOf(handler)
     check(`${handler} 仍挂在输入框本体上（命中面 = 看得见的那个框）`, at > iBox && at < iBar)
   }
-  check('故障便条也在框外那层（不再被外框圈住）', view.indexOf('shell-composer-fault') > iBar)
+  check(
+    '提示 / 故障行留在外壳之外（不再被外框圈住）',
+    view.indexOf('shell-composer-hint') > iBar && view.indexOf('shell-composer-fault') > iBar,
+  )
   check('钮上显示分支名 + 箭头（无菜单时也读得出在哪条分支）', composer.includes('className="git-branch-name">{git.branch}') && composer.includes('<IconBranch size={13} />'))
   check('菜单展开即重读清单（不复用上次的快照）', /channel\s+\.invoke<GitBranchList>\('dock', \['git-branches', \{\}\]\)/.test(composer))
   check('当前分支滚进视野（分支多的仓库里不必自己找）', composer.includes("querySelector<HTMLElement>('[data-branch-current=\"true\"]')") && composer.includes("scrollIntoView({ block: 'nearest' })"))
@@ -129,20 +137,30 @@ console.log('[2] 输入框那颗钮的接线')
     .filter((token, index, all) => all.indexOf(token) === index)
     .filter((token) => !allCss.includes(`${token}:`))
   check('样式里没有幽灵令牌（每个 var 都在令牌表里定义过）', ghost.length === 0, ghost.join('、'))
-  // 框外那一行的样子：一列两行 + 间距改成「与下面那个框的间隔」+ 钮自己带描边
+  // 框外那一行 + 壳的视觉收敛（2026-12）：一列套一张透明外壳，分支工作树改 ghost
   check('外面那一列在样式表里（.composer-stack 是列布局）', /\.composer-stack \{[^}]*display: flex;[^}]*flex-direction: column;/.test(shellCss))
   check(
-    '分支行的间距改成了「与下面那个框的间隔」（不再是框内的上内距 6px 8px 0）',
-    /\.composer-git \{[^}]*padding: 0 0 6px;/.test(shellCss) && !/\.composer-git \{[^}]*padding: 6px 8px 0;/.test(shellCss),
+    '外层壳在样式表里（.composer-shell 纵向列，且不裁剪子级菜单）',
+    /\.composer-shell \{[^}]*display: flex;[^}]*flex-direction: column;/.test(shellCss) &&
+      !/\.composer-shell \{[^}]*overflow: hidden/.test(shellCss),
   )
   check(
-    '分支钮自己有描边（与同样有描边的输入框区分开）',
-    /\.model-btn\.git-btn \{[^}]*border: 1px solid var\(--dsc-stroke-3\);/.test(shellCss),
+    '输入框嵌在壳里（内缩 6px + 内层圆角令牌）',
+    /\.composer-shell > \.composer \{[^}]*border-radius: var\(--dsc-r-composer-inner\);[^}]*margin: 0 6px 6px;/.test(shellCss),
   )
   check(
-    'hover / 展开时描边加一档（看得出可点）',
-    /\.model-btn\.git-btn:hover,\s*\n\.model-btn\.git-btn\.open \{[^}]*border-color: var\(--dsc-stroke-2\);/.test(shellCss),
+    '分支行内距与高度（8px 10px 6px / 最小 36px / 间距 6px）',
+    /\.composer-git \{[^}]*gap: 6px;[^}]*min-height: 36px;[^}]*padding: 8px 10px 6px;/.test(shellCss),
   )
+  check(
+    '分支钮与工作树开关去边框（ghost：透明底 + border: 0）',
+    /\.model-btn\.git-btn,\s*\n\.worktree-check,\s*\n\.worktree-check\.on \{[^}]*background: transparent;[^}]*border: 0;/.test(shellCss),
+  )
+  check(
+    'hover / 展开用填充与文字提亮（不再描边）',
+    /\.model-btn\.git-btn:hover,\s*\n\.model-btn\.git-btn\.open,\s*\n\.worktree-check:hover \{[^}]*background: var\(--dsc-control-hover-bg\);[^}]*color: var\(--dsc-text-primary\);/.test(shellCss),
+  )
+  check('工作树开关推到分支行右端', /\.worktree-check \{[^}]*margin-left: auto;/.test(shellCss))
   check('菜单在输入框**左端**展开（右缘对齐会探出窗口）', /\.model-pop\.git-pop \{[^}]*left: 0[^}]*right: auto/.test(shellCss))
 
   // 2026-12-05：分支弹窗对齐 zcode，并修掉「滚轮滑不动」。

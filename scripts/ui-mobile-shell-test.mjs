@@ -234,7 +234,7 @@ console.log('[7] 手机上收掉的：在资源管理器中打开 / 设置')
   // 入口跟着右侧栏一起消失，不需要额外规则）。
   check('`@media 860` 里不再有旁问的藏匿规则（入口跟着右侧栏一起消失）', block860 !== null && !/\.ask-entry/.test(block860))
   check('整份样式表里也没有挂着这颗的死规则', !hasRule(styles, '.ask-entry'))
-  check('`.ws-open` 仍只在 860 档里藏（桌面照旧看得见）', !hasRule(outside860, '.ws-open'))
+  check('`.ws-open` 仍只在 860 档里藏（桌面照旧看得见）', block860 !== null && /\.ws-open \{\s*\n\s*display: none/.test(block860) && !/\.ws-open \{[^}]*display:\s*none/.test(outside860))
 
   // ── 设置面板的一页式那一档（≤640）──
   const block640 = mediaBlock(styles, 640, '.settings-nav {')
@@ -408,10 +408,10 @@ console.log('[12] 负向自证：这些扫描器不是空转的')
   const outsideCheck = (css) => {
     const b = mediaBlock(css, 860, '.sidebar:not(.rail)')
     const rest = b === null ? css : css.replace(b, '')
-    return hasRule(rest, '.ws-open')
+    return /\.ws-open \{[^}]*display:\s*none/.test(rest)
   }
   check('负向：把 `.ws-open { display: none }` 挪到 860 块外，会被「只藏在手机档」抓到', outsideCheck('@media (max-width: 860px) {\n  .sidebar:not(.rail) {\n    z-index: 40;\n  }\n}\n.ws-open {\n  display: none;\n}'))
-  check('负向：真源码上同一台检查器给假（桌面档没被藏）', outsideCheck(styles) === false)
+  check('负向：真源码上同一台检查器给假（桌面档没被藏）', outsideCheck(styles) === false && outsideCheck('@media (max-width: 860px) {\n  .sidebar:not(.rail) {\n    z-index: 40;\n  }\n  .ws-open {\n    display: none;\n  }\n}\n.ws-open {\n  background: transparent;\n}\n') === false)
 
   const guardOf = (text) => text.includes('target.closest(') && text.includes("'button, textarea, input, .model-pop, .pop-mask'")
   check('负向：守卫里漏掉 `button`（点按钮会去抢焦点、把刚开的菜单收掉）会被抓到', guardOf("target.closest('textarea, .model-pop')") === false)

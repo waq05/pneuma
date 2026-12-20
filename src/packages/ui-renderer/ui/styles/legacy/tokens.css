@@ -222,6 +222,9 @@
   --dsc-r-card: 10px;
   /* 输入容器是全局唯一放宽的一档：比卡片圆，但远不到胶囊。 */
   --dsc-r-composer: 8px;
+  /* 输入区外层玻璃壳与内层输入卡（styles.css 的 .composer-shell 段）。 */
+  --dsc-r-composer-shell: 22px;
+  --dsc-r-composer-inner: 16px;
   --dsc-r-pill: 999px;
 
   /* ── 字号阶梯（可被 --dsc-font-scale 整体缩放）── */
@@ -230,10 +233,12 @@
   --dsc-lh-body: calc(18px * var(--dsc-font-scale));
   --dsc-fs-caption: calc(12px * var(--dsc-font-scale));
   --dsc-lh-caption: calc(16px * var(--dsc-font-scale));
-  --dsc-fs-tool: calc(11px * var(--dsc-font-scale));
-  --dsc-fs-label: calc(10.2px * var(--dsc-font-scale));
-  --dsc-fs-micro: calc(9.6px * var(--dsc-font-scale));
-  --dsc-fs-code: calc(11.2px * var(--dsc-font-scale));
+  /* 小字号一档：工具行 / 标签 / 微型字 / 代码各上调 0.4–1px，贴近桌面端清晰度
+     （对照 OpenAI Sans 14/1.5 与 Codex 的小字档；正文 14px 不动，行高放宽到 23px）。 */
+  --dsc-fs-tool: calc(12px * var(--dsc-font-scale));
+  --dsc-fs-label: calc(11px * var(--dsc-font-scale));
+  --dsc-fs-micro: calc(10.5px * var(--dsc-font-scale));
+  --dsc-fs-code: calc(12px * var(--dsc-font-scale));
   --dsc-fs-ui: calc(12px * var(--dsc-font-scale));
   --dsc-fs-ui-lg: calc(14px * var(--dsc-font-scale));
   /* 页面标题（技能、插件、归档那一行的 H1）。 */
@@ -242,7 +247,7 @@
   --dsc-fs-hero: calc(21px * var(--dsc-font-scale));
   /* 会话正文比 UI 控件松一档：读长回答时 13px 太挤。 */
   --dsc-fs-prose: calc(14px * var(--dsc-font-scale));
-  --dsc-lh-prose: calc(22px * var(--dsc-font-scale));
+  --dsc-lh-prose: calc(23px * var(--dsc-font-scale));
   /* 小节标题：全大写 + 字距，用来给侧栏分组打标签（PINNED 那种）。 */
   --dsc-label-case: uppercase;
   --dsc-label-track: 0.16em;
@@ -349,6 +354,30 @@
     0 36px 48px -28px color-mix(in srgb, #000 0%, transparent);
   --dsc-shadow-composer: 0 1px 2px color-mix(in srgb, #000 5%, transparent);
 
+  /* ── 液体玻璃（只服务 Composer 外壳与浮层菜单，不铺全屏/侧栏/正文）──
+     三层：外层壳 `--dsc-glass-outer`、内层输入卡 `--dsc-glass-inner`、浮层菜单
+     `--dsc-glass-popover`；边缘分两档：外壳主轮廓 `--dsc-glass-rim-strong` 比内层与菜单
+     的 `--dsc-glass-edge` 亮一截（对照 dsh-codex-ui v2.4.25 的 rim-strong / rim）。
+     座舱磨砂幕布 `--dsc-glass-dock` 盖在输入区下方，让滚过去的正文先被糊开再淡出；
+     模糊半径与饱和度三主题共用，浅色与 Claude 只在自己的块里覆盖颜色（见下）。 */
+  --dsc-glass-blur: 24px;
+  --dsc-glass-blur-pop: 24px;
+  --dsc-glass-blur-dock: 16px;
+  --dsc-glass-saturate: 1.6;
+  --dsc-glass-outer: color-mix(in srgb, #2c2c2e 72%, transparent);
+  --dsc-glass-inner: color-mix(in srgb, #232324 68%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #fff 12%, transparent);
+  --dsc-glass-rim-strong: color-mix(in srgb, #fff 24%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 30%, transparent);
+  --dsc-glass-highlight: color-mix(in srgb, #fff 8%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #232324 88%, transparent);
+  --dsc-glass-dock: color-mix(in srgb, var(--dsc-bg-page) 78%, transparent);
+  /* 贴边 1px 2px + 中距扩散 + 超软环境影，三层叠出悬浮厚度而不是一圈黑晕。 */
+  --dsc-glass-shadow:
+    0 1px 2px rgb(0 0 0 / 35%),
+    0 10px 32px rgb(0 0 0 / 42%),
+    0 24px 48px -24px rgb(0 0 0 / 35%);
+
   /* ── 模态遮罩：设置面板、会话选择、确认框共用这一档 ──
      以前三处各写一个值（设置面板 55% 不带模糊、确认框 40% 带模糊），
      于是开不同的框看到的压暗程度不一样。hermes 那边只有一套遮罩
@@ -362,6 +391,8 @@
   --dsc-z-dock: 20;
   /* 拖拽边界条：压在内容之上，浮层菜单之下。 */
   --dsc-z-handle: 24;
+  /* 浮动输入区：压在正文与刻度条之上，浮层菜单（40）之下。 */
+  --dsc-z-composer: 30;
   --dsc-z-menu: 40;
   --dsc-z-backdrop: 120;
   --dsc-z-modal: 130;
@@ -421,23 +452,36 @@
   --dsc-base: #17171a;
   --dsc-accent: #0053fd;
 
-  --dsc-neutral-page: #f3f3f3;
-  --dsc-neutral-side: #f3f3f3;
-  --dsc-neutral-card: #fcfcfc;
-  --dsc-seed-page: #f8faff;
-  --dsc-seed-side: #f3f7ff;
+  --dsc-neutral-page: #ffffff;
+  --dsc-neutral-side: #f6f7f9;
+  --dsc-neutral-card: #ffffff;
+  --dsc-seed-page: #ffffff;
+  --dsc-seed-side: #f6f7f9;
   --dsc-seed-card: #ffffff;
-  --dsc-mix-page: 92%;
+  --dsc-mix-page: 100%;
   --dsc-mix-side: 100%;
-  --dsc-mix-card: 22%;
+  --dsc-mix-card: 100%;
   --dsc-bg-raised: #ffffff;
-  /* 输入容器：卡片色透出页面底色一档（深色那边现在是 dsh 的 layer-2 实色）。 */
-  --dsc-composer-fill: color-mix(in srgb, var(--dsc-bg-card) 88%, transparent);
+  /* 输入容器：与卡片同为纯白，靠描边与外层玻璃壳分层，不再从页面底色里混。 */
+  --dsc-composer-fill: #ffffff;
+
+  /* 浅色玻璃：白底上的透光壳，边缘用墨色细线收住，高光用白色提亮。 */
+  --dsc-glass-outer: color-mix(in srgb, #fff 74%, transparent);
+  --dsc-glass-inner: color-mix(in srgb, #fff 82%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #17171a 11%, transparent);
+  --dsc-glass-rim-strong: color-mix(in srgb, #17171a 18%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 92%, transparent);
+  --dsc-glass-highlight: color-mix(in srgb, #fff 45%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
+  --dsc-glass-shadow:
+    0 1px 2px rgb(23 23 26 / 6%),
+    0 10px 32px rgb(23 23 26 / 9%),
+    0 24px 48px -24px rgb(23 23 26 / 6%);
 
   /* 下面这一组是「浅色主题今天实际生效的那些百分比」：以前它们继承深色块的默认值，
      深色按 dsh 改成纯白半透明之后必须显式写全，否则浅色会跟着一起变。
-     数值就是改动前深色块里那一套（填充 10/7/5/4/3%、描边 10/7/5/3%、
-     文字 94/74/54/36、行 3/5%、控件 4/5%，品牌蓝占比照旧）。 */
+     文字对比度对齐全站纯白底：主文字不透明（#17171a），次级与辅助按 76/60/40%
+     递减，脚手架文字 68/54%；填充、描边与交互态的百分比照旧。 */
   --dsc-mix-primary: 16%;
   --dsc-mix-secondary: 11%;
   --dsc-mix-tertiary: 8%;
@@ -456,12 +500,12 @@
   --dsc-stroke-secondary-a: 7%;
   --dsc-stroke-tertiary-a: 5%;
   --dsc-stroke-quaternary-a: 3%;
-  --dsc-text-primary-a: 94%;
-  --dsc-text-secondary-a: 74%;
-  --dsc-text-tertiary-a: 54%;
-  --dsc-text-quaternary-a: 36%;
-  --dsc-text-scaffold-a: 64%;
-  --dsc-text-scaffold-meta-a: 44%;
+  --dsc-text-primary-a: 100%;
+  --dsc-text-secondary-a: 76%;
+  --dsc-text-tertiary-a: 60%;
+  --dsc-text-quaternary-a: 40%;
+  --dsc-text-scaffold-a: 68%;
+  --dsc-text-scaffold-meta-a: 54%;
   --dsc-row-hover: 4%;
   --dsc-row-active: 8%;
   --dsc-control-hover: 6%;
@@ -533,6 +577,19 @@
   --dsc-bg-raised: #ffffff;
   --dsc-composer-fill: #ffffff;
 
+  /* Claude 玻璃：外层白、内层暖米白（Ivory #faf9f5），边缘用 Slate 细线。 */
+  --dsc-glass-outer: color-mix(in srgb, #fff 72%, transparent);
+  --dsc-glass-inner: color-mix(in srgb, #faf9f5 78%, transparent);
+  --dsc-glass-edge: color-mix(in srgb, #141413 11%, transparent);
+  --dsc-glass-rim-strong: color-mix(in srgb, #141413 18%, transparent);
+  --dsc-glass-edge-hi: color-mix(in srgb, #fff 90%, transparent);
+  --dsc-glass-highlight: color-mix(in srgb, #fff 50%, transparent);
+  --dsc-glass-popover: color-mix(in srgb, #fff 88%, transparent);
+  --dsc-glass-shadow:
+    0 1px 2px rgb(20 20 19 / 6%),
+    0 10px 32px rgb(20 20 19 / 9%),
+    0 24px 48px -24px rgb(20 20 19 / 6%);
+
   /* 品牌色不进填充与描边（见文件头第 2 条），所以五档混比全是 0；
      刻度沿用浅色那一套（填充 10/7/5/4/3%、描边 14/10/7/4%），层次手感一致。 */
   --dsc-mix-primary: 0%;
@@ -553,12 +610,12 @@
   --dsc-stroke-secondary-a: 10%;
   --dsc-stroke-tertiary-a: 7%;
   --dsc-stroke-quaternary-a: 4%;
-  --dsc-text-primary-a: 94%;
-  --dsc-text-secondary-a: 74%;
-  --dsc-text-tertiary-a: 54%;
-  --dsc-text-quaternary-a: 36%;
-  --dsc-text-scaffold-a: 64%;
-  --dsc-text-scaffold-meta-a: 44%;
+  --dsc-text-primary-a: 100%;
+  --dsc-text-secondary-a: 76%;
+  --dsc-text-tertiary-a: 60%;
+  --dsc-text-quaternary-a: 40%;
+  --dsc-text-scaffold-a: 68%;
+  --dsc-text-scaffold-meta-a: 54%;
   --dsc-row-hover: 0%;
   --dsc-row-active: 0%;
   --dsc-control-hover: 0%;

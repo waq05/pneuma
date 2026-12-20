@@ -2964,38 +2964,140 @@
   min-width: 0;
 }
 
-.composer-git {
+/* 外层壳：分支行与输入框同住一张卡，输入框不再是唯一的长方形轮廓。
+   不设 overflow: hidden——分支菜单、命令/提及面板都要能往上翻出壳外。
+   玻璃面放在 ::before（负 z-index）：backdrop-filter 会建立 fixed 的包含块，
+   若直接挂在壳上，壳内浮层的 `.pop-mask`（fixed inset:0）会被限制在壳的矩形内；
+   ::after 只画 1px 的渐变边缘（mask-composite 掏空中间），不挡指针。 */
+.composer-shell {
   display: flex;
-  align-items: center;
-  /* 行搬到框外之后，这里要的是「与下面那个框的间隔」（往下留 6px），
-     不再是原来框内的上内距。左边不缩进：钮的左缘与输入框左缘同一条起跑线。 */
-  padding: 0 0 6px;
-  /* 这一行现在不止一颗钮（分支 + 工作树开关），两颗粒之间要留缝。 */
-  gap: 8px;
+  flex-direction: column;
+  isolation: isolate;
+  min-width: 0;
+  position: relative;
+  border-radius: var(--dsc-r-composer-shell);
 }
 
-/* 工作树开关：与分支钮同排的「文字 + 右侧小方框」。
-   文字固定写 worktree、不随状态变（状态只由方框表达），这样点下去时行宽不跳。 */
-.worktree-check {
-  display: flex;
+.composer-shell::before {
+  background:
+    radial-gradient(120% 90% at 18% 0%, var(--dsc-glass-highlight), transparent 58%),
+    var(--dsc-glass-outer);
+  border-radius: inherit;
+  box-shadow: var(--dsc-glass-shadow);
+  content: '';
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));
+  backdrop-filter: blur(var(--dsc-glass-blur)) saturate(var(--dsc-glass-saturate));
+  z-index: -1;
+}
+
+.composer-shell::after {
+  background: linear-gradient(
+    150deg,
+    var(--dsc-glass-edge-hi),
+    var(--dsc-glass-rim-strong) 18%,
+    var(--dsc-glass-edge) 44%,
+    transparent 60%,
+    var(--dsc-glass-edge) 100%
+  );
+  border-radius: inherit;
+  content: '';
+  inset: 0;
+  padding: 1px;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+  -webkit-mask:
+    linear-gradient(currentColor 0 0) content-box,
+    linear-gradient(currentColor 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(currentColor 0 0) content-box,
+    linear-gradient(currentColor 0 0);
+  mask-composite: exclude;
+}
+
+/* 输入框本体嵌在壳里：四周内缩 6px，圆角比外壳小一档，成为第二层玻璃卡。 */
+.composer-shell > .composer {
+  background: var(--dsc-glass-inner);
+  border: 1px solid var(--dsc-glass-edge);
+  border-radius: var(--dsc-r-composer-inner);
+  box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);
+  margin: 0 6px 6px;
+  transition:
+    background var(--dsc-dur) var(--dsc-ease),
+    border-color var(--dsc-dur) var(--dsc-ease),
+    box-shadow var(--dsc-dur) var(--dsc-ease);
+}
+
+.composer-shell > .composer:first-child {
+  margin-top: 6px;
+}
+
+.composer-shell > .composer:focus-within {
+  border-color: var(--dsc-glass-edge-hi);
+  box-shadow:
+    inset 0 1px 0 var(--dsc-glass-highlight),
+    0 0 0 1px color-mix(in srgb, var(--dsc-accent) 22%, transparent);
+}
+
+.composer-git {
   align-items: center;
+  display: flex;
   gap: 6px;
-  padding: 2px 8px 2px 10px;
-  border: 1px solid var(--dsc-stroke-3);
-  border-radius: 999px;
+  min-height: 36px;
+  padding: 8px 10px 6px;
+}
+
+/* 分支钮与工作树开关：壳内的无边框控件（ghost）。
+   hover / 展开只给一层淡淡的填充与文字提亮，不再用描边把它们读成一颗粒子。 */
+.model-btn.git-btn,
+.worktree-check,
+.worktree-check.on {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  display: flex;
+  min-height: 28px;
+  padding: 0 8px;
+}
+
+.model-btn.git-btn {
+  max-width: 220px;
+}
+
+.worktree-check {
   color: var(--dsc-text-tertiary);
   font-size: var(--dsc-fs-tool);
+  gap: 6px;
   line-height: 1.6;
+  margin-left: auto;
 }
 
+.model-btn.git-btn:hover,
+.model-btn.git-btn.open,
 .worktree-check:hover {
-  border-color: var(--dsc-stroke-2);
+  background: var(--dsc-control-hover-bg);
   color: var(--dsc-text-primary);
+}
+
+.model-btn.git-btn:focus-visible,
+.worktree-check:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
 }
 
 .worktree-check.on {
-  border-color: color-mix(in srgb, var(--dsc-accent) 55%, transparent);
   color: var(--dsc-text-primary);
+}
+
+.worktree-check.blocked:hover,
+.worktree-check:disabled:hover {
+  background: transparent;
+  color: var(--dsc-text-tertiary);
 }
 
 /* 仓库里一个提交都没有：钮照画（藏起来会被读成「功能没了」），但明确点不动。
@@ -3030,18 +3132,6 @@
   border-color: var(--dsc-accent);
   background: color-mix(in srgb, var(--dsc-accent) 16%, transparent);
   color: var(--dsc-accent);
-}
-
-.model-btn.git-btn {
-  /* 描边把这一颗读成「一颗钮」：输入框也是同样的描边色，但它是整块方底 + 圆角 8px，
-     这一颗是透明底的小胶囊，加上它在框外单独一行，两者一眼分得开。 */
-  border: 1px solid var(--dsc-stroke-3);
-  max-width: 220px;
-}
-
-.model-btn.git-btn:hover,
-.model-btn.git-btn.open {
-  border-color: var(--dsc-stroke-2);
 }
 
 .model-btn .git-branch-name {
@@ -4810,13 +4900,6 @@
   --dsc-r-row: 8px;
   --dsc-r-card: 14px;
   --dsc-r-composer: 12px;
-}
-
-/* 浅色侧栏换成灰绿。旧值 #f3f7ff 带蓝调，和品牌蓝挨在一起分不出来；
- * 灰绿靠色相把侧栏与正文白分开，不用再画一条分隔线。深色不动——那边靠明度分栏已经够。 */
-:root[data-theme='light'] {
-  --dsc-neutral-side: #eef5f2;
-  --dsc-seed-side: #eef5f2;
 }
 
 /* 空会话首屏放宽正文列。默认列宽（96ch）是给读长文用的（一屏 48 个汉字），但首屏只有
@@ -7495,4 +7578,222 @@ a.user-file-card:hover {
 :root[data-motion='reduced'] .tool-card.status-running .tc-todo-active,
 :root[data-motion='reduced'] .tool-card.status-preparing .tc-todo-active {
   color: var(--dsc-text-tertiary) !important;
+}
+
+/* ══════════ 视觉收敛：正文文件链接的单色图标 ══════════
+ * 旧样式用 emoji（📄）当前缀，正文里每一条本地文件链接都带一块彩色像素，
+ * 长回答里看着像撒了纸屑。这里覆盖成 12px 的 currentColor 线性文档，透明度
+ * 压到 62%，链接本身仍是正文里唯一的强调色。 */
+.md-file-link::before {
+  background-color: currentColor;
+  content: '';
+  display: inline-block;
+  height: 12px;
+  margin-right: 3px;
+  opacity: 0.62;
+  vertical-align: -1px;
+  width: 12px;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* ══════════ 视觉收敛：顶栏去边框控件（ghost） ══════════
+ * 顶栏的模式按钮与右上角文件夹组不再画方框：静息只有图标/文字，hover 与展开给
+ * 一层淡淡的填充，键盘焦点画内嵌强调环。去掉边框后它们与标题、页签读起来是同一排，
+ * 不再像两枚贴上去的标签。 */
+.preset-chip {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--dsc-text-secondary);
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+}
+
+.preset-chip:hover,
+.preset-chip.open {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.preset-chip:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
+}
+
+.ws-open {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  gap: 0;
+  height: 26px;
+}
+
+.ws-open-main,
+.ws-open-caret {
+  border-radius: 6px;
+  transition:
+    background var(--dsc-dur) var(--dsc-ease),
+    color var(--dsc-dur) var(--dsc-ease);
+}
+
+.ws-open-main {
+  width: 26px;
+}
+
+.ws-open-caret {
+  border-left: 0;
+  width: 18px;
+}
+
+.ws-open-main:hover,
+.ws-open-caret:hover,
+.ws-open-caret.on {
+  background: var(--dsc-control-hover-bg);
+  color: var(--dsc-text-primary);
+}
+
+.ws-open-main:focus-visible,
+.ws-open-caret:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
+}
+
+/* ══════════ Composer 浮动与玻璃降级（2026-12） ══════════
+ *
+ * 非空会话（含轨迹页）的输入区脱离文档流浮在正文下层，输入框不再把消息流顶上去；
+ * 空会话保持原来的文档流居中（`.thread-main-empty` 不命中下面任何一条）。
+ * 高度由 ui-layout 的 ResizeObserver 写回 `--dsc-composer-h`，正文与刻度条只读它。
+ * 玻璃仅用于 `.composer-shell` 与浮层菜单，不铺全屏 / 侧栏 / 正文。 */
+.thread-main:not(.thread-main-empty) > .composer-zone {
+  bottom: 0;
+  isolation: isolate;
+  left: 0;
+  padding: 0 24px 10px;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+  z-index: var(--dsc-z-composer, 30);
+}
+
+/* 底部磨砂座舱：正文滚到输入区下缘时先被半透明页底糊开，再向上渐隐，
+   不是一块纯色硬盖（参考 dsh-codex-ui v2.4.25 的 dock 幕布）。
+   伪元素没有子节点，backdrop-filter 不会像挂在壳上那样困住 fixed 的 .pop-mask。 */
+.thread-main:not(.thread-main-empty) > .composer-zone::before {
+  background: var(--dsc-glass-dock);
+  bottom: 0;
+  content: '';
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+  top: -36px;
+  z-index: -1;
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));
+  backdrop-filter: blur(var(--dsc-glass-blur-dock, 16px));
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 28px);
+}
+
+/* 只有真正的控件吃指针：空白带（输入框左右两侧、渐隐带）继续让正文可点可选。 */
+.thread-main:not(.thread-main-empty) > .composer-zone > .composer-status-host,
+.thread-main:not(.thread-main-empty) > .composer-zone > .statusbar,
+.thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > * {
+  pointer-events: auto;
+}
+
+/* 正文给浮层让出底部空间：最后一条消息能滚到输入区上方而不是被压在玻璃底下。 */
+.thread-main:not(.thread-main-empty) .chat-wrap > .chat > .chat-inner,
+.thread-main:not(.thread-main-empty) .trace-page > .chat > .chat-inner {
+  padding-bottom: calc(var(--dsc-composer-h, 160px) + 16px);
+}
+
+/* 「回到底部」与右缘刻度条也避开输入区，不再被浮层压住。 */
+.chat-to-bottom {
+  bottom: calc(var(--dsc-composer-h, 160px) + 18px);
+}
+
+.jump-rail {
+  max-height: min(calc(100% - var(--dsc-composer-h, 160px) - 64px), 420px);
+  top: calc((100% - var(--dsc-composer-h, 160px)) / 2);
+}
+
+/* 手机那一档（≤560px）：浮层贴边更紧，shell 内外边距一起收一档。 */
+@media (max-width: 560px) {
+  .thread-main:not(.thread-main-empty) > .composer-zone {
+    padding: 0 12px 8px;
+  }
+
+  .composer-shell > .composer {
+    margin: 0 4px 4px;
+  }
+
+  .composer-shell > .composer:first-child {
+    margin-top: 4px;
+  }
+}
+
+/* 老内核不认 backdrop-filter，或系统要求减少透明度：把玻璃令牌退回实色，去掉模糊。
+   悬浮层次与边缘高光仍在，只是不再透出后方的正文。 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  :root[data-theme='light'],
+  :root[data-theme='claude'] {
+    --dsc-glass-outer: var(--dsc-bg-card);
+    --dsc-glass-inner: var(--dsc-composer-fill);
+    --dsc-glass-popover: var(--dsc-bg-raised);
+    --dsc-glass-dock: var(--dsc-bg-page);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme='light'],
+  :root[data-theme='claude'] {
+    --dsc-glass-outer: var(--dsc-bg-card);
+    --dsc-glass-inner: var(--dsc-composer-fill);
+    --dsc-glass-popover: var(--dsc-bg-raised);
+    --dsc-glass-dock: var(--dsc-bg-page);
+  }
+}
+
+/* ══════════ 浮层菜单玻璃与文字渲染（2026-12） ══════════
+ *
+ * 玻璃只加在「叠在正文上的浮层菜单」这一类上（模型 / 分支 / 行菜单 / 命令 / 提及 /
+ * 下拉），正文、侧栏与全屏面板一律不铺。背景/边缘/阴影读玻璃令牌，模糊半径用
+ * 独立一档（24px，对照 dsh-codex-ui 的 trigger-menu）比输入框外壳略厚，
+ * 避免密集菜单文字穿透。文字渲染：关闭字重合成（缺字重时不再假装粗体）并交还浏览器的自动渲染策略；
+ * 字体栈保持系统栈（见 tokens.css），不引入打包字体。 */
+/* ══════════ 对照 ZCode / Codex 的细节补强（2026-12） ══════════
+ * - 顶栏标题与 Codex（16px）同一档；ZCode 约 15px，取标题令牌后长标题仍省略；
+ * - 用户气泡改大圆角（14px，右上留 7px 小尾角）：两个参考的右侧气泡都明显更圆；
+ * - 玻璃边缘已在 tokens.css 提亮（浅色/Claude 11%、深色 12%），让白底上的卡片
+ *   像 Codex 的输入卡一样有清楚的细边。 */
+.topbar .title {
+  font-size: var(--dsc-fs-title);
+}
+
+.entry-user {
+  border-radius: var(--dsc-r-card) var(--dsc-r-block) var(--dsc-r-card) var(--dsc-r-card);
+}
+
+body {
+  font-synthesis-weight: none;
+  text-rendering: auto;
+}
+
+.model-pop,
+.row-menu,
+.ws-open-menu,
+.slash-pop,
+.mention-pop,
+.select-pop {
+  background: var(--dsc-glass-popover);
+  border-color: var(--dsc-glass-edge);
+  box-shadow:
+    var(--dsc-glass-shadow),
+    inset 0 1px 0 var(--dsc-glass-highlight);
+  -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
+  backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
 }

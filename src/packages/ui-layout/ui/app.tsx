@@ -13,7 +13,7 @@
  *
  * @module dsc-ui-shell/app
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ServiceRegistry, UiBootGraph, UiPluginLoadReport } from '@dsc/ui-core'
 // 原生桥的两枚常量与下面那批运行时都从平台种子 `@dsc/ui-runtime` 取：`@dsc/ui-core` 是
 // **故意不下发给插件**的（构建期保成 external，bundle 里当值用会在运行期撞「白名单外的模块」）。
@@ -260,6 +260,38 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     if (!shotDock || sessionId === null) return
     openDockTab('guide')
   }, [shotDock, sessionId])
+
+  /**
+   * 浮动输入区的高度：量 `.composer-zone` 写进 `--dsc-composer-h`。
+   *
+   * 为什么由壳来量：非空会话（含轨迹页）的 `.composer-zone` 已 absolute 浮在正文上层，
+   * 正文底部避让、「回到底部」与右缘刻度条只认这一个变量。输入区会随分支行、审批卡、
+   * 队列条与多行输入长高，React 状态里没有它们的尺寸——用 ResizeObserver 盯住那块盒子，
+   * 变化就重写，渲染仍由 CSS 读变量完成（不触发 React 重渲染）。
+   * 空会话不应用绝对定位，写了也无害（不命中浮层规则）。
+   */
+  const threadAreaRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const area = threadAreaRef.current
+    if (area === null) return undefined
+    const zone = area.querySelector<HTMLElement>('.composer-zone')
+    if (zone === null) {
+      area.style.removeProperty('--dsc-composer-h')
+      return undefined
+    }
+    const write = (): void => {
+      const height = Math.ceil(zone.getBoundingClientRect().height)
+      area.style.setProperty('--dsc-composer-h', `${String(height)}px`)
+    }
+    write()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(write)
+    observer?.observe(zone)
+    window.addEventListener('resize', write)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', write)
+    }
+  }, [page, threadView])
 
   // ── 面板几何（对齐桌面端 panels.ts 的三件事：侧栏宽、正文列宽、dock 宽）────────
   // 宽度只写 CSS 变量/行内样式，存档走 localStorage（与桌面渲染层共用同一批键）。
@@ -640,6 +672,7 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
                   // 那一行时才回落到这一格的右上角。**不是 `.chat-wrap`**：空会话态里它
                   // 只有内容高、还被上下 auto 边距推着居中，认它会飘到版心（见 styles.css）。
                   data-thread-area=""
+                  ref={threadAreaRef}
                   className={
                     // 空会话的垂直居中态只给对话页（旧界面 `tab !== 'trace' && empty` 同款）：
                     // 轨迹页有自己的空态文案，不该跟着输入框居中。
