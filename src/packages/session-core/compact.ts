@@ -19,7 +19,8 @@
  */
 import type { ChatContentPart, ChatMessage, LlmRoute, LlmStream, ToolSchema } from '@pneuma/runtime/core/llm.js'
 import { contentImages, contentText } from '@pneuma/runtime/core/llm.js'
-import { estimateTextTokens } from '@pneuma/runtime/core/token-estimate.js'
+import { applyReasoningReplay, type ReasoningReplayPolicy } from '@pneuma/runtime/core/reasoning-replay.js'
+import { estimateMessagesTokens } from '@pneuma/runtime/core/token-estimate.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import { readSpillConfig, spillText, type SpillConfig } from '@pneuma/runtime/core/spill.js'
 import {
@@ -153,22 +154,7 @@ export const DEFAULT_COMPACT_LIMITS: CompactLimits = {
  * 粗略 token 估算（口径见 core/token-estimate.ts 的模块注释：中文 0.65、其余 0.33）。
  */
 export function estimateTokens(messages: readonly ChatMessage[]): number {
-  let tokens = 0
-  for (const message of messages) {
-    const content = message.content
-    if (typeof content === 'string') {
-      tokens += estimateTextTokens(content)
-    } else if (content !== null) {
-      for (const part of content) {
-        // 图像每张按 1000 token 估（与原 chars/3 时代的 4000 字符/张同口径）。
-        tokens += part.type === 'text' ? estimateTextTokens(part.text) : 1_000
-      }
-    }
-    for (const call of message.tool_calls ?? []) {
-      tokens += estimateTextTokens(call.function.name + call.function.arguments)
-    }
-  }
-  return Math.ceil(tokens)
+  return Math.ceil(estimateMessagesTokens(messages))
 }
 
 /** 一次压缩的结果：压没压成，以及压前压后的 token 估算（调用方据此判断要不要再压）。 */
@@ -306,8 +292,10 @@ export async function compactSession(
    * 复用主对话前缀的两样东西（摘要调用因此命中服务端 KV 缓存，对齐 dsh summarizer）：
    * system = 与主对话一字不差的系统提示词；tools = 主对话那份工具目录（缺省不发）。
    * 必传：没有它摘要调用就是独立形状，缓存的账对不上。
+   * reasoningReplay = 与主对话请求一致的思考重放策略（缺省 last-turn），
+   * 摘要请求同样按策略裁剪历史 reasoning_content，前缀才与主请求逐字节对齐。
    */
-  context: { system: string; tools?: readonly ToolSchema[] },
+  context: { system: string; tools?: readonly ToolSchema[]; reasoningReplay?: ReasoningReplayPolicy },
 ): Promise<CompactResult> {
   const caps = limits ?? DEFAULT_COMPACT_LIMITS
   const messages = session.messages
@@ -326,7 +314,9 @@ export async function compactSession(
 
   // 请求形态（2026-10-03）：真实系统提示词 + 被折区间的真实消息 + 末尾一条压缩指令——
   // 整条请求是上一次真实请求的前缀扩展，服务端缓存能一直命中到指令前一个字；
-  // 工具目录照发，少一样就不是前缀了。
+  // 工具目录照发，少一样就不是前缀了。历史 reasoning_content 按与主请求相同的策略裁剪
+  // （请求投影链在发主请求前也做同一件事，否则摘要前缀从第一条带思考的消息起就对不上）。
+  const replayRegion = applyReasoningReplay(region, context.reasoningReplay)
   const result = await stream(
     route.api,
     {
@@ -343,7 +333,7 @@ export async function compactSession(
       ...(route.cacheControl === true ? { cacheControl: true } : {}),
       signal,
       ...(context.tools === undefined || context.tools.length === 0 ? {} : { tools: [...context.tools] }),
-      messages: [{ role: 'system', content: context.system }, ...region, { role: 'user', content: COMPACT_PROMPT }],
+      messages: [{ role: 'system', content: context.system }, ...replayRegion, { role: 'user', content: COMPACT_PROMPT }],
     },
     { onDelta() {} },
   )

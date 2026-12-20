@@ -58,6 +58,7 @@ import type { SkillDefinition, SkillSummary } from '../core/skills.js'
 import type { DscPrefs } from '../core/prefs.js'
 import type { ToolGuard, ToolGuardChain, ToolObserver } from '../core/tool-guards.js'
 import type { PromptContribution } from '@pneuma/session-core/prompt.js'
+import type { ContextGateDecision, ContextUsage } from '../core/context-meter.js'
 import type {
   ApprovalAnswer,
   ApprovalPolicy,
@@ -132,6 +133,41 @@ export interface TurnSignal {
   sessionId: string
   /** 同一会话的 jsonl 路径（快照 sessionStates 的键口径）。 */
   sessionPath: string
+}
+
+/**
+ * 主循环一次请求的用量旁路（`dsc/usage`）：compact 插件据此记服务端用量锚点，
+ * 媒体/用量插件也可以监听。带会话归属与记锚点需要的两个现场读数。
+ */
+export interface UsageSignal extends TurnSignal {
+  inputTokens: number
+  outputTokens: number
+  cacheHitTokens?: number
+  cacheMissTokens?: number
+  model?: string
+  /** 这次请求回来、assistant 落库之后，会话日志的消息条数。 */
+  messageCount: number
+  /** 发出去的消息正文估算（不含 system / tools；用于反推固定开销）。 */
+  sentEstimatedTokens: number
+  at: number
+}
+
+/** 上下文占用读数（compact 服务的 `contextUsage()` 返回值）。 */
+export interface ContextUsageView extends ContextUsage {
+  /** 当前模型上下文窗口（token）。 */
+  windowTokens: number
+  /** tokens ÷ windowTokens（窗口未知时为 0）。 */
+  ratio: number
+}
+
+/** 上下文门控判定（compact 服务的 `contextGate()` 返回值）。 */
+export interface ContextGateView extends ContextGateDecision {
+  usedTokens: number
+  windowTokens: number
+  /** 压力模式下的批量推进阈值（字符）。 */
+  pressureAdvanceChars: number
+  /** 最近一次模型活动时刻（毫秒；没有记录时省略）。 */
+  lastActivityAt?: number
 }
 
 /** 跨会话运行状态的变化（0.6.48，dsc/agent-status 的负载）。 */
@@ -912,6 +948,18 @@ export interface CompactService {
    * @returns 退订函数。
    */
   registerCarry(contribute: () => string): () => void
+  /**
+   * 当前会话的上下文占用估算：优先用最近一次请求的服务端用量锚点（+ 之后新增消息），
+   * 拿不到锚点才退回本地估算 + 最近一次请求反推的固定开销。
+   */
+  contextUsage(target?: Session): ContextUsageView
+  /**
+   * 上下文门控判定：压力（占用 ≥ 窗口 × pressureRatio）或空闲（距离上次模型活动
+   * ≥ idleMinutes）才允许投影层推进清理点（改写缓存前缀）。
+   */
+  contextGate(target?: Session): ContextGateView
+  /** 丢掉某条会话的用量锚点（压缩改写历史后调用；固定开销保留）。 */
+  invalidateContext(sessionId: string): void
 }
 
 /**
@@ -2036,6 +2084,11 @@ declare module '@deepseek-ai/cordis' {
      * 0.6.48 起带会话归属（TurnSignal）：只想管当前查看会话的消费方自己比对。
      */
     'dsc/turn-end'(reason: 'completed' | 'aborted' | 'error', payload: TurnSignal): void
+    /**
+     * 主循环一次请求拿到了用量（agent 发出，带会话归属）：compact 插件据此记
+     * ContextMeter 的服务端用量锚点与最近活动时刻，不经过会话日志重放。
+     */
+    'dsc/usage'(payload: UsageSignal): void
     /**
      * 某个会话的运行状态变了（agent/审批插件发出，0.6.48）：侧栏跨会话状态点与
      * 「已完成未读」徽标的数据源。state: working = 回合在跑；awaiting-approval =

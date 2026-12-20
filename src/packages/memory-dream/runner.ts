@@ -393,6 +393,7 @@ export async function runDream(deps: DreamRunDeps): Promise<DreamRecord> {
             // 做梦花的 token 也进 `~/.dsc/usage/`：成本要可见（`sid` 是 dream 会话 id，
             // 与主会话分开，按 sid 过滤就能单看做梦的账）。
             appendUsageRecord({
+              k: 'dream',
               provider: deps.services.llm.providerOf(dreamSession),
               model: deps.services.llm.modelOf(dreamSession),
               i: event.inputTokens,

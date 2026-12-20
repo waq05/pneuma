@@ -39,8 +39,8 @@ export const DEFAULT_ADVANCE_CHARS = 8192
 /** spill 落盘后留在正文里的指针：这种结果已经「被处理过」，微压缩不再动它。 */
 const SPILL_POINTER = '[完整输出已落盘：'
 
-/** 已经是占位符的正文（带工具名，或只有光杆一句）。 */
-const CLEARED_PLACEHOLDER = /^\[旧工具结果已清理(?::[^\]]*)?\]$/
+/** 已经是占位符的正文（带工具名/原长元数据，或只有光杆一句）。 */
+const CLEARED_PLACEHOLDER = /^\[旧工具结果已清理[^\]]*\]$/
 
 /** 微压缩的可调值。 */
 export interface MicrocompactOptions {
@@ -93,17 +93,33 @@ export function microcompact(messages: readonly ChatMessage[], options: Microcom
     if (content.includes(SPILL_POINTER)) return message
     if (message.tool_call_id !== undefined && options.errorCallIds?.has(message.tool_call_id) === true) return message
     if ((message as { error?: unknown }).error !== undefined) return message
-    const placeholder = placeholderFor(names.get(message.tool_call_id ?? ''))
+    const placeholder = placeholderFor(names.get(message.tool_call_id ?? ''), content.length)
     if (estimateTextTokens(content) - estimateTextTokens(placeholder) < minSaveTokens) return message
     return { ...message, content: placeholder }
   })
 }
 
-/** 占位符正文：带得上是哪个工具的结果就带上（模型据此知道丢了什么、要不要重跑）。 */
-function placeholderFor(toolName: string | undefined): string {
-  return toolName === undefined || toolName === ''
-    ? `${CLEARED_TOOL_RESULT_PREFIX}]`
-    : `${CLEARED_TOOL_RESULT_PREFIX}：${toolName}]`
+/**
+ * 占位符正文：带上是哪个工具、原来多长——模型据此知道丢了什么、值不值得重跑。
+ *
+ * 只写工具名（旧形状）模型分不清「一条 200 字符的结果」与「一条 40K 的构建日志」，
+ * 容易盲目重跑；补上原长与「需要时重新运行」的提示，让它按需决定。
+ *
+ * @param toolName 工具名（查不到时省略）。
+ * @param originalChars 被替换正文的字符数（省略则只写工具名，兼容老调用点）。
+ */
+export function microcompactPlaceholder(toolName: string | undefined, originalChars?: number): string {
+  const name = toolName === undefined || toolName === '' ? '' : `：${toolName}`
+  const meta =
+    originalChars === undefined || originalChars <= 0
+      ? ''
+      : `（原 ${String(originalChars)} 字符，需要时重新运行）`
+  return `${CLEARED_TOOL_RESULT_PREFIX}${name}${meta}]`
+}
+
+/** 兼容旧内部调用：占位符构造。 */
+function placeholderFor(toolName: string | undefined, originalChars?: number): string {
+  return microcompactPlaceholder(toolName, originalChars)
 }
 
 /**

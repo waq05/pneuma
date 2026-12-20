@@ -357,9 +357,12 @@ export class MiniAgent {
     // 脚本）动过的文件靠「起点 vs 终点」的 porcelain 差集兜底进轮尾卡。
     const gitStart = snapshotGitStatus(this.cwd)
     try {
-      await this.deps.beforeRequest?.(abort.signal)
-      if (abort.signal.aborted) throw new Error('aborted')
       for (;;) {
+        // 每一步请求前都跑一次维护（自动压缩检查）：不只是回合开头。工具循环里
+        // 一步就可能追加几十 K 的工具结果，回合开头查过一次之后整轮不再复量，
+        // 会把窗口撑爆、拖到端点 400 才强制压缩（每步复量在 provider 锚点可用时很便宜）。
+        await this.deps.beforeRequest?.(abort.signal)
+        if (abort.signal.aborted) throw new Error('aborted')
         let result: StreamResult
         try {
           result = await this.requestOnce(abort.signal)

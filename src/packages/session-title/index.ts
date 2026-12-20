@@ -17,6 +17,7 @@ import type { Plugin } from '@deepseek-ai/cordis'
 import { Session } from '@pneuma/runtime/core/session.js'
 import { patchSessionMeta, readSessionMeta } from '@pneuma/runtime/core/session-meta.js'
 import { contentText } from '@pneuma/runtime/core/llm.js'
+import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 
 /** 标题请求的超时（毫秒）：起标题不值得让用户等太久，超了就用兜底。 */
 const TITLE_TIMEOUT_MS = 20_000
@@ -85,6 +86,7 @@ export const sessionTitlePlugin: Plugin.Object = {
         if (prompts.length === 0) return
 
         const route = ctx.llm.routeForSession(session)
+        const startedAt = Date.now()
         const result = await ctx.llm.stream(
           route.api,
           {
@@ -106,6 +108,24 @@ export const sessionTitlePlugin: Plugin.Object = {
           },
           { onDelta() {} },
         )
+        // 起标题也是真花掉的钱：记一条辅助用量（k: 'title'），不计入会话对话用量/费用回填。
+        try {
+          if (result.usage !== null) {
+            appendUsageRecord({
+              k: 'title',
+              provider: ctx.llm.providerOf(session),
+              model: route.model,
+              i: result.usage.inputTokens,
+              o: result.usage.outputTokens,
+              ...(result.usage.cacheHitTokens === undefined ? {} : { ch: result.usage.cacheHitTokens }),
+              ...(result.usage.cacheMissTokens === undefined ? {} : { cm: result.usage.cacheMissTokens }),
+              sid: id,
+              lm: Date.now() - startedAt,
+            })
+          }
+        } catch {
+          // 记账失败不影响标题生成
+        }
         const title = cleanTitle(result.text)
         if (title === undefined) return
         // 写之前再查一次：等待期间用户可能自己改了名

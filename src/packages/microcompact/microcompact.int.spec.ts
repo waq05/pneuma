@@ -20,6 +20,10 @@ import { bootKernel, fakeLLM, tempHome, type BootedKernel, type FakeLLM } from '
 
 /** 临时主目录；必须在任何内核模块被加载之前换好（`DSC_HOME` 是模块级常量）。 */
 const home = tempHome('dsc-microcompact-')
+// 本文件测的是微压缩自身的行为（清理窗口、批量、接线顺序）：门控会按真实上下文压力
+// 冻结清理点，这里临时关掉门控走旧行为；门控本身在 core/context-meter.spec 与
+// prompt 单测里验。
+process.env.DSC_CONTEXT_GATE = '0'
 
 type MicrocompactModule = typeof import('./microcompact.js')
 type MicrocompactPluginModule = typeof import('./index.js')
@@ -60,6 +64,10 @@ beforeAll(async () => {
   pluginModule = await import('./index.js')
 })
 
+afterAll(() => {
+  delete process.env.DSC_CONTEXT_GATE
+})
+
 describe('① 纯函数：保留窗口 / 门槛 / 跳过规则 / 幂等', () => {
   test('默认值与参考实现对齐（保留 5 条、最小省 256）', () => {
     expect(micro.DEFAULT_KEEP_RECENT_TOOL_RESULTS).toBe(5)
@@ -85,7 +93,7 @@ describe('① 纯函数：保留窗口 / 门槛 / 跳过规则 / 幂等', () => 
     for (let index = 1; index <= 20; index += 1) messages.push(assistant(`c${String(index)}`, 'bash'), toolMsg(`c${String(index)}`, longText()))
     const out = micro.microcompact(messages, {})
     const outTools = out.filter((message) => message.role === 'tool')
-    expect(outTools[0]?.content).toBe('[旧工具结果已清理：bash]')
+    expect(String(outTools[0]?.content)).toMatch(/^\[旧工具结果已清理：bash（原 \d+ 字符，需要时重新运行）\]$/)
     expect(out).toHaveLength(messages.length)
     expect(out.every((message, index) => message.role === messages[index]?.role)).toBe(true)
     expect(out[0]).toBe(messages[0])
@@ -112,7 +120,7 @@ describe('① 纯函数：保留窗口 / 门槛 / 跳过规则 / 幂等', () => 
       toolMsg('s2', longText()),
     ]
     expect(micro.microcompact(shortList, { keepRecent: 1 })[2]?.content).toBe(shortText())
-    expect(micro.microcompact(shortList, { keepRecent: 1, minSaveTokens: 0 })[2]?.content).toBe('[旧工具结果已清理：bash]')
+    expect(String(micro.microcompact(shortList, { keepRecent: 1, minSaveTokens: 0 })[2]?.content)).toMatch(/^\[旧工具结果已清理：bash（原 \d+ 字符，需要时重新运行）\]$/)
   })
 
   test('keepRecent=0 时窗口不保护任何一条', () => {
@@ -151,7 +159,7 @@ describe('① 纯函数：保留窗口 / 门槛 / 跳过规则 / 幂等', () => 
 
   test('查不到工具名时只写「旧工具结果已清理」；没有工具结果时原样返回', () => {
     const orphan: ChatMessage[] = [{ role: 'user', content: 'go' }, toolMsg('p1', longText()), toolMsg('p2', longText())]
-    expect(micro.microcompact(orphan, { keepRecent: 1 })[1]?.content).toBe('[旧工具结果已清理]')
+    expect(String(micro.microcompact(orphan, { keepRecent: 1 })[1]?.content)).toMatch(/^\[旧工具结果已清理（原 \d+ 字符，需要时重新运行）\]$/)
     const plain: ChatMessage[] = [{ role: 'user', content: 'hi' }]
     expect(JSON.stringify(micro.microcompact(plain, {}))).toBe(JSON.stringify(plain))
   })
@@ -490,7 +498,7 @@ describe('⑤ 端到端：后一轮请求体里旧工具结果已清，日志原
       .filter((messages) => messages.filter((message) => message.role === 'tool').length >= MAX_TOOL_RESULTS)
       .at(-1)
     const nextTools = toolsOf(nextRound ?? [])
-    expect(nextTools.slice(0, 3).every((message) => message.content === '[旧工具结果已清理：bulk]')).toBe(true)
+    expect(nextTools.slice(0, 3).every((message) => typeof message.content === 'string' && message.content.startsWith('[旧工具结果已清理：bulk（原 '))).toBe(true)
     expect(nextTools.slice(3).every((message) => String(message.content).startsWith('日志行：'))).toBe(true)
   })
 })

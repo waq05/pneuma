@@ -85,6 +85,9 @@ function toolsDigest(tools: readonly ToolSchema[] | undefined): string {
  * 参与的是**发到 wire 上的字段**（core/llm 的 serializeMessages 只留 role/content/
  * reasoning_content/tool_calls/tool_call_id）；`ts`/`files`/`origin` 不进请求，
  * 把它们算进来会让「界面记账变了」被误报成「前缀断了」。
+ *
+ * 注意：`reasoning_content` 参与签名，但投影链（reasoning-replay）在请求进入
+ * stream 包装层之前已经按策略剥掉了要丢的思考——探针看到的与实际 wire 一致。
  */
 function messageDigest(message: ChatMessage): string {
   return digest(
@@ -139,9 +142,11 @@ export function comparePrefix(previous: RequestPrefix, next: RequestPrefix): Cac
   }
 }
 
-/** 一条会话的探针状态：上一次请求的签名 + 还没被 usage 事件取走的断点。 */
+/** 一条会话的探针状态：上一次请求的签名 + 前缀改写纪元 + 还没被 usage 事件取走的断点。 */
 interface ProbeEntry {
   prefix: RequestPrefix
+  /** 这个会话观察到的前缀断点次数（首次请求为 0，每次非纯追加断点 +1）。 */
+  epoch: number
   break?: CacheBreakPoint
 }
 
@@ -160,8 +165,13 @@ export class CacheProbe {
     if (!cacheProbeEnabled()) return
     const prefix = requestPrefix(request)
     const previous = this.entries.get(sessionId)
-    const breakPoint = previous === undefined ? undefined : comparePrefix(previous.prefix, prefix)
-    this.put(sessionId, { prefix, ...(breakPoint === undefined ? {} : { break: breakPoint }) })
+    let breakPoint = previous === undefined ? undefined : comparePrefix(previous.prefix, prefix)
+    let epoch = previous?.epoch ?? 0
+    if (breakPoint !== undefined) {
+      epoch += 1
+      breakPoint = { ...breakPoint, epoch }
+    }
+    this.put(sessionId, { prefix, epoch, ...(breakPoint === undefined ? {} : { break: breakPoint }) })
   }
 
   /**

@@ -25,6 +25,16 @@ import { activeConfigFile, readConfigDoc, writeConfigDoc } from './config-store.
 import { readModelCaps, type ModelCaps } from './model-caps.js'
 import { DEFAULT_LANGUAGE, languageOfConfig } from './plugin-locale.js'
 import { dscPath, expandHome } from './path-policy.js'
+import {
+  CONTEXT_TUNING_RANGES,
+  DEFAULT_CONTEXT_TUNING,
+  type ContextTuning,
+} from './context-meter.js'
+import {
+  DEFAULT_REASONING_REPLAY,
+  normalizeReasoningReplay,
+  type ReasoningReplayPolicy,
+} from './reasoning-replay.js'
 
 /** 一个可对话的模型（能力声明见 core/model-caps.ts）。 */
 export interface ModelInfo extends ModelCaps {
@@ -101,6 +111,11 @@ export interface LlmTuning {
   streamIdleMs?: number
   /** 一条请求最多发起几次（含首试）。 */
   retryAttempts?: number
+  /**
+   * 历史 assistant `reasoning_content` 的重放策略（缺省 last-turn，见 core/reasoning-replay）。
+   * 写 `all` 可回滚旧行为；环境变量 `DSC_REASONING_REPLAY` 优先于这里。
+   */
+  reasoningReplay?: ReasoningReplayPolicy
 }
 
 /** 三个数的合法区间：写得离谱也不该把端点等死，或让重试瞬时间全失败。 */
@@ -141,10 +156,12 @@ export function readLlmTuning(): LlmTuning {
       const connectTimeoutMs = readTuningNumber(raw['connectTimeoutMs'], TUNING_RANGE.connectTimeoutMs.min, TUNING_RANGE.connectTimeoutMs.max)
       const streamIdleMs = readTuningNumber(raw['streamIdleMs'], TUNING_RANGE.streamIdleMs.min, TUNING_RANGE.streamIdleMs.max)
       const retryAttempts = readTuningNumber(raw['retryAttempts'], TUNING_RANGE.retryAttempts.min, TUNING_RANGE.retryAttempts.max)
+      const reasoningReplay = normalizeReasoningReplay(raw['reasoningReplay'])
       tuning = {
         ...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs }),
         ...(streamIdleMs === undefined ? {} : { streamIdleMs }),
         ...(retryAttempts === undefined ? {} : { retryAttempts }),
+        ...(reasoningReplay === undefined ? {} : { reasoningReplay }),
       }
     }
   } catch {
@@ -152,6 +169,83 @@ export function readLlmTuning(): LlmTuning {
   }
   tuningCache = { file, mtimeMs, tuning }
   return tuning
+}
+
+/**
+ * 当前生效的思考重放策略：环境变量 `DSC_REASONING_REPLAY` → `config.yaml` 的
+ * `llm.reasoningReplay` → 缺省 `last-turn`。认不出的值当没写，不静默变成 `all`
+ * 或 `none`（后者会悄悄丢掉当前回合的思考连贯性）。
+ */
+export function readReasoningReplay(): ReasoningReplayPolicy {
+  const fromEnv = normalizeReasoningReplay(process.env['DSC_REASONING_REPLAY'])
+  if (fromEnv !== undefined) return fromEnv
+  return readLlmTuning().reasoningReplay ?? DEFAULT_REASONING_REPLAY
+}
+
+/** 按「文件 + mtime」缓存上下文门控配置（每次请求读一次时避免反复解析 YAML）。 */
+let contextTuningCache: { file: string; mtimeMs: number; tuning: ContextTuning } | null = null
+
+/**
+ * 读 `config.yaml` 的 `context:` 段（统一门控参数）。缺省/写坏一律回落
+ * {@link DEFAULT_CONTEXT_TUNING}；越界值夹进合法区间。
+ */
+export function readContextTuning(): ContextTuning {
+  // 环境变量兜底：`DSC_CONTEXT_GATE=0` 临时关掉门控（自检要跑旧行为、用户回滚不用改配置）。
+  const gateEnv = process.env['DSC_CONTEXT_GATE']
+  if (gateEnv === '0' || gateEnv === 'false') return { ...DEFAULT_CONTEXT_TUNING, enabled: false }
+  const file = activeConfigFile()
+  let mtimeMs: number
+  try {
+    mtimeMs = statSync(file).mtimeMs
+  } catch {
+    return { ...DEFAULT_CONTEXT_TUNING }
+  }
+  if (contextTuningCache !== null && contextTuningCache.file === file && contextTuningCache.mtimeMs === mtimeMs) {
+    return contextTuningCache.tuning
+  }
+  let tuning: ContextTuning = { ...DEFAULT_CONTEXT_TUNING }
+  try {
+    const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as Record<string, unknown>
+    const raw = doc['context'] as Record<string, unknown> | undefined
+    if (raw !== undefined && raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+      const enabled = typeof raw['enabled'] === 'boolean' ? raw['enabled'] : DEFAULT_CONTEXT_TUNING.enabled
+      const pressureRatio = readRangeNumber(
+        raw['pressureRatio'],
+        CONTEXT_TUNING_RANGES.pressureRatio,
+        DEFAULT_CONTEXT_TUNING.pressureRatio,
+      )
+      const idleMinutes = readRangeNumber(
+        raw['idleMinutes'],
+        CONTEXT_TUNING_RANGES.idleMinutes,
+        DEFAULT_CONTEXT_TUNING.idleMinutes,
+        true,
+      )
+      const pressureAdvanceChars = readRangeNumber(
+        raw['pressureAdvanceChars'],
+        CONTEXT_TUNING_RANGES.pressureAdvanceChars,
+        DEFAULT_CONTEXT_TUNING.pressureAdvanceChars,
+        true,
+      )
+      tuning = { enabled, pressureRatio, idleMinutes, pressureAdvanceChars }
+    }
+  } catch {
+    tuning = { ...DEFAULT_CONTEXT_TUNING }
+  }
+  contextTuningCache = { file, mtimeMs, tuning }
+  return tuning
+}
+
+/** 读一个夹在区间内的数；0 是合法值（idleMinutes=0 关闭空闲通道），非数字回落默认。 */
+function readRangeNumber(
+  raw: unknown,
+  range: { min: number; max: number },
+  fallback: number,
+  integer = false,
+): number {
+  const value = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN
+  if (!Number.isFinite(value)) return fallback
+  const clamped = Math.min(Math.max(integer ? Math.round(value) : value, range.min), range.max)
+  return clamped
 }
 
 // ── 工作区根（多工作区 / 异根 @ 补全的安全边界） ────────────────────────────────

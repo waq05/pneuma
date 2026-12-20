@@ -436,7 +436,7 @@ describe('缓存归因探针', () => {
       // 第二轮只是历史多了一条 user 消息：纯追加，不写断点。
       expect(rows[1]?.['bp']).toBeUndefined()
       // 第三轮系统提示变了：断在下标 0，来源标记 sys、角色 system。
-      expect(rows[2]?.['bp']).toEqual({ at: 0, role: 'system', sys: true })
+      expect(rows[2]?.['bp']).toEqual({ at: 0, role: 'system', sys: true, epoch: 1 })
     } finally {
       delete process.env['DSC_CACHE_PROBE']
     }
