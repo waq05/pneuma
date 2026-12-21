@@ -21,6 +21,27 @@ import type { StyledSpan } from './line-model.js'
 import { PAD } from './theme.js'
 import { absoluteLeft, useClickRegion, type RegisterClick } from './click.js'
 import { findLinkAt } from './links.js'
+import { useTick } from './ticker.js'
+
+/** 流式光标颜色与明灭周期（530ms 一档：终端经典光标节奏）。 */
+const CURSOR_COLOR = '#7DA1DE'
+const CURSOR_BLINK_MS = 530
+
+/**
+ * 流式光标：共享节拍器驱动的呼吸明灭；首帧（tick=0）与无动效/非 TTY 恒亮，
+ * 保证静态快照逐字节不变、静默时零计时器。
+ */
+function CursorGlyph({ animations }: { animations: boolean }): JSX.Element {
+  const { stdout } = useStdout()
+  const active = animations && stdout?.isTTY === true
+  const frame = useTick(CURSOR_BLINK_MS, active)
+  const lit = !active || frame % 2 === 0
+  return (
+    <Text color={CURSOR_COLOR} dimColor={!lit}>
+      ▌
+    </Text>
+  )
+}
 
 /**
  * 链接的 OSC 8 合成：先过控制字符/危险 scheme 过滤（`markdown-layout.safeLink` 已在
@@ -86,13 +107,22 @@ function LineView({
   line,
   cursor,
   ranges = [],
+  animations,
 }: {
   line: MarkdownLine
   cursor?: boolean
   ranges?: readonly { col: number; length: number }[]
+  animations: boolean
 }): JSX.Element {
   if (line.spans.length === 0) {
-    return cursor === true ? <Text>{' '}<Text color="#7DA1DE">▌</Text></Text> : <Text> </Text>
+    return cursor === true ? (
+      <Text>
+        {' '}
+        <CursorGlyph animations={animations} />
+      </Text>
+    ) : (
+      <Text> </Text>
+    )
   }
   const spans = highlightSpans(line.spans, ranges)
   return (
@@ -100,7 +130,12 @@ function LineView({
       {spans.map((span, index) => (
         <SpanView key={index} span={span} />
       ))}
-      {cursor === true ? <Text color="#7DA1DE"> ▌</Text> : null}
+      {cursor === true ? (
+        <Text>
+          {' '}
+          <CursorGlyph animations={animations} />
+        </Text>
+      ) : null}
     </Text>
   )
 }
@@ -117,6 +152,7 @@ export function MarkdownView({
   onOpenLink,
   registerClick,
   themeRevision,
+  animations = true,
 }: {
   source: string
   /** 流式光标（追加在最后一行行尾）。 */
@@ -138,6 +174,8 @@ export function MarkdownView({
   registerClick?: RegisterClick
   /** 主题切换计数：变化时重新布局（颜色 token 是布局时读取的）。 */
   themeRevision?: number
+  /** 界面动效总开关（流式光标呼吸；非 TTY / 关闭时恒亮）。 */
+  animations?: boolean
 }): JSX.Element {
   const { stdout } = useStdout()
   const maxWidth = Math.max(8, width ?? (stdout?.columns ?? 100) - PAD.page * 2 - 2)
@@ -216,11 +254,17 @@ export function MarkdownView({
             key={index}
             line={line}
             cursor={cursor && index === lines.length - 1}
+            animations={animations}
             {...(ranges.length === 0 ? {} : { ranges })}
           />
         )
       })}
-      {lines.length === 0 && cursor ? <Text color="#7DA1DE"> ▌</Text> : null}
+      {lines.length === 0 && cursor ? (
+        <Text>
+          {' '}
+          <CursorGlyph animations={animations} />
+        </Text>
+      ) : null}
     </Box>
   )
 }

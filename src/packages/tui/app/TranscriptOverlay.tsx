@@ -108,6 +108,7 @@ export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOve
           thinkingOverrides={thinkingOverrides}
           toolOverrides={toolOverrides}
           toolDefaultOpen={toolDefaultOpen}
+          animations={animations}
           registerClick={registerClick}
           emptyHint={emptyHint ?? '（这个会话还没有条目）'}
           header={(layout) => (
@@ -128,13 +129,15 @@ export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOve
               </Text>
             </>
           }
-          renderEntry={(entry, contentWidth, selection) => {
-            const expandedThinking = thinkingOverrides?.get(entry.id) ?? expandThinking
+          renderEntry={(entry, contentWidth, selection, expandedOverride) => {
+            const expandedThinking =
+              expandedOverride ?? (thinkingOverrides?.get(entry.id) ?? expandThinking)
             const expandedTool =
               entry.kind === 'tool'
-                ? toolOverrides?.has(entry.id) === true
-                  ? toolOverrides.get(entry.id) === true
-                  : toolDefaultOpen === true
+                ? (expandedOverride ??
+                  (toolOverrides?.has(entry.id) === true
+                    ? toolOverrides.get(entry.id) === true
+                    : toolDefaultOpen === true))
                 : undefined
             const highlights = selectionMarkdownHighlights(
               entry,
@@ -150,6 +153,7 @@ export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOve
               entry={entry}
               streaming={false}
               expandThinking={expandedThinking}
+              expandedOverride={expandedOverride}
               animations={animations}
               contentWidth={contentWidth}
               {...(highlights.length === 0 ? {} : { selectionHighlights: highlights })}

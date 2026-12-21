@@ -112,30 +112,67 @@ function toolHeader(call: ToolCallView, affordance: boolean, expanded: boolean):
   return `⚙  调用 ${call.name === '' ? '未知' : call.name} 工具 · ${status}${duration}${arrow}`
 }
 
+const EXPANDED_LINE_LIMIT = 200
+const SUB_CALL_LIMIT = 20
+
+/** 与 ToolCard 的 `linesOf` 同口径：空串 0 行；去掉末尾单个空行。 */
+const linesOf = (text: string): string[] => {
+  if (text === '') return []
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+const compactOneLine = (text: string, limit: number): string => {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat
+}
+
 function toolLines(entry: Extract<TranscriptEntry, { kind: 'tool' }>, options: EntryVisualOptions): string[] {
   const { call } = entry
   const lines: string[] = [toolHeader(call, options.showAffordance === true, options.expandedTool === true)]
   // 与 `ToolCard` 的 `hasPreview` 同口径：只要有半截参数预览就画预览行（不限状态）。
-  if (call.argsText === '' && call.argsPreview !== undefined && call.argsPreview !== '') {
-    lines.push(`  ▸ ${call.argsPreview.replace(/\s+/g, ' ').slice(0, 200)}`)
+  const hasPreview =
+    call.argsText === '' && call.argsPreview !== undefined && call.argsPreview !== ''
+  if (hasPreview) {
+    lines.push(`  ▸ ${compactOneLine(call.argsPreview ?? '', 200)}`)
   }
   if (options.expandedTool !== true) return lines
-  if (call.argsText !== '' && !(call.status === 'preparing' && call.argsPreview !== undefined)) {
-    const args = call.argsText.split('\n')
-    args.slice(0, 200).forEach((row, index) => lines.push(`${index === 0 ? '  ▸ ' : '    '}${row}`))
-    if (args.length > 200) lines.push(`    … 还有 ${args.length - 200} 行`)
+  // 以下顺序与 `ToolCard` 的渲染顺序一致：参数 → 结果 → 改动 → 卡片 → 子调用。
+  if (!hasPreview) {
+    const args = linesOf(call.argsText)
+    const visible = args.slice(0, EXPANDED_LINE_LIMIT)
+    visible.forEach((row, index) => lines.push(`${index === 0 ? '  ▸ ' : '    '}${row}`))
+    if (args.length > visible.length) lines.push(`    … 还有 ${args.length - visible.length} 行`)
   }
-  if (call.resultText !== undefined && call.resultText !== '') {
-    const result = call.resultText.split('\n')
-    result.slice(0, 200).forEach((row, index) => lines.push(`${index === 0 ? '  ↳ ' : '    '}${row}`))
-    if (result.length > 200) lines.push(`    … 还有 ${result.length - 200} 行`)
+  const result = linesOf(call.resultText ?? '')
+  if (result.length > 0) {
+    const visible = result.slice(0, EXPANDED_LINE_LIMIT)
+    visible.forEach((row, index) => lines.push(`${index === 0 ? '  ↳ ' : '    '}${row}`))
+    if (result.length > visible.length) lines.push(`    … 还有 ${result.length - visible.length} 行`)
   }
-  for (const sub of (call.subCalls ?? []).slice(0, 20)) {
-    const status = `${STATUS_GLYPH[sub.status]} ${TOOL_STATUS[sub.status]}`
+  if (call.change !== undefined) {
+    lines.push(
+      `    ✎ ${call.change.path} +${call.change.added} −${call.change.removed}${call.change.status === 'added' ? ' · 新建' : ' · 修改'}`,
+    )
+  }
+  const presentationCard = call.presentation?.result?.card ?? call.presentation?.call?.card
+  if (presentationCard !== undefined) {
+    lines.push(`    ◇ 卡片：${String(presentationCard)}`)
+  }
+  const subCalls = call.subCalls ?? []
+  for (const sub of subCalls.slice(0, SUB_CALL_LIMIT)) {
+    const glyph = STATUS_GLYPH[sub.status]
+    const label = TOOL_STATUS[sub.status]
     const preview = sub.argsPreview ?? sub.argsText
-    lines.push(`    ↳ ${sub.name} ${status}${preview === '' ? '' : ` · ${preview.replace(/\s+/g, ' ').slice(0, 60)}`}`)
+    const duration = sub.durationMs === undefined ? '' : ` · ${fmtDuration(sub.durationMs)}`
+    lines.push(
+      `    ↳ ${glyph} ${sub.name} ${label}${preview === '' ? '' : ` · ${compactOneLine(preview, 60)}`}${duration}`,
+    )
   }
-  if (call.change !== undefined) lines.push(`    ✎ ${call.change.path} +${call.change.added} −${call.change.removed}`)
+  if (subCalls.length > SUB_CALL_LIMIT) {
+    lines.push(`    … 还有 ${subCalls.length - SUB_CALL_LIMIT} 个子调用`)
+  }
   return lines
 }
 

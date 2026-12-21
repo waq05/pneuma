@@ -10,13 +10,15 @@
  *
  * @module dsc-tui/app/DiffBlock
  */
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { Box, Text, useStdout } from 'ink'
+import type { DOMElement } from 'ink'
 import type { JSX } from 'react'
 import type { ApprovalDiffView, DiffLineView } from '@pneuma/runtime/contract.js'
 import { DIFF_COLOR, GAP, INDENT, PALETTE, PAD, TEXT } from './theme.js'
 import { highlightCode, normalizeLang } from './syntax.js'
 import { wrapSpans, type StyledSpan } from './line-model.js'
+import { useDisclosureClip } from './use-disclosure-clip.js'
 
 /** 折叠时最多显示的差异行数（hunk 头不计）。 */
 const FOLD_LINES = 14
@@ -278,6 +280,7 @@ export function DiffBlock({
   expanded,
   width,
   language,
+  animations = true,
 }: {
   diff: ApprovalDiffView
   expanded: boolean
@@ -285,18 +288,33 @@ export function DiffBlock({
   width?: number
   /** 显式高亮语言；省略按 diff.path 扩展名推断。 */
   language?: string | null
+  /** 界面动效总开关（展开/收起行高补间；非 TTY 自动瞬时切换）。 */
+  animations?: boolean
 }): JSX.Element {
   const { stdout } = useStdout()
   const resolvedWidth =
     width ?? Math.max(20, (stdout?.columns ?? 120) - PAD.page * 2 - 4 - INDENT.detail)
+  const bodyRef = useRef<DOMElement | null>(null)
+  const motionOn = animations !== false && stdout?.isTTY === true
+  const clip = useDisclosureClip(
+    expanded,
+    (state) =>
+      diffLines(diff, {
+        expanded: state,
+        width: resolvedWidth,
+        ...(language === undefined ? {} : { language }),
+      }).length,
+    motionOn,
+    bodyRef,
+  )
   const lines = useMemo(
     () =>
       diffLines(diff, {
-        expanded,
+        expanded: clip.expanded,
         width: resolvedWidth,
         ...(language === undefined ? {} : { language }),
       }),
-    [diff, expanded, resolvedWidth, language],
+    [diff, clip.expanded, resolvedWidth, language],
   )
   return (
     <Box flexDirection="column" marginTop={GAP.none} gap={GAP.none}>
@@ -306,14 +324,23 @@ export function DiffBlock({
         {diff.mismatch === 'missing' ? '，⚠ old 在盘上匹配不到，照参数执行会失败' : ''}
         {diff.mismatch === 'ambiguous' ? '，⚠ old 匹配多处，照参数执行会失败' : ''}）
       </Text>
-      <Box flexDirection="column" marginLeft={INDENT.detail} gap={GAP.none}>
-        {lines.map((line, index) => (
-          <Text key={index}>
-            {line.spans.map((span, spanIndex) => (
-              <StyledSpanText key={spanIndex} span={span} />
-            ))}
-          </Text>
-        ))}
+      <Box
+        flexDirection="column"
+        marginLeft={INDENT.detail}
+        flexShrink={0}
+        {...(clip.height === undefined
+          ? {}
+          : { height: clip.height, overflowY: 'hidden' as const })}
+      >
+        <Box ref={bodyRef} flexDirection="column" gap={GAP.none} flexShrink={0}>
+          {lines.map((line, index) => (
+            <Text key={index}>
+              {line.spans.map((span, spanIndex) => (
+                <StyledSpanText key={spanIndex} span={span} />
+              ))}
+            </Text>
+          ))}
+        </Box>
       </Box>
     </Box>
   )

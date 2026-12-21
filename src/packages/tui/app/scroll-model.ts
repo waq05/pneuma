@@ -22,10 +22,20 @@ import { layoutMarkdown } from './markdown-layout.js'
 /** 窗口上下各多渲染几行：滚动时不留白，也不至于把整篇都拉进来。 */
 export const OVERSCAN_LINES = 8
 
-/** 行高表：条目 id → 显示行数。宽度变了（刻度栏出现/消失）就整体作废。 */
+/**
+ * 行高表：条目 id → 显示行数。宽度变了（刻度栏出现/消失）就整体作废。
+ *
+ * 展开/收起会改变同一条目的高度，所以缓存键是 **id + 展开态变体**：折叠态量到的
+ * 1 行不能被展开态复用，反之亦然（旧实现只按 id 存，点开工具卡时布局还拿着
+ * 折叠态的旧行数，视口顶当场跳位，下一帧才被真值顶回来——也就是用户看到的「闪」）。
+ */
 export class HeightCache {
-  private table = new Map<number, number>()
+  private table = new Map<string, number>()
   private width: number | null = null
+
+  private static key(id: number, variant: string): string {
+    return `${String(id)}\u0000${variant}`
+  }
 
   /** 换宽度（含首次）就清表：折行变了，旧行数全是错的。返回是否发生了清理。 */
   useWidth(width: number): boolean {
@@ -40,12 +50,16 @@ export class HeightCache {
     this.table.clear()
   }
 
-  get(id: number): number | undefined {
-    return this.table.get(id)
+  get(id: number, variant = ''): number | undefined {
+    return this.table.get(HeightCache.key(id, variant))
   }
 
-  set(id: number, lines: number): void {
-    if (lines > 0) this.table.set(id, lines)
+  set(id: number, lines: number, variant = ''): void {
+    if (lines > 0) this.table.set(HeightCache.key(id, variant), lines)
+  }
+
+  delete(id: number, variant = ''): void {
+    this.table.delete(HeightCache.key(id, variant))
   }
 
   get size(): number {
@@ -70,9 +84,14 @@ export class HeightCache {
 export function estimateLines(
   entry: TranscriptEntry,
   width: number,
-  options?: { expandThinking?: boolean },
+  options?: EstimateOptions,
 ): number {
   const usable = Math.max(8, width)
+  const expanded =
+    options?.expandedOverride !== undefined &&
+    (entry.kind === 'thinking' || entry.kind === 'tool')
+      ? options.expandedOverride
+      : isEntryExpanded(entry, options)
   switch (entry.kind) {
     // 题面：`❯ ` 前缀占两列（插话多一个 ` ↩`），前缀与正文同行；前面还留一行空
     // （见 ChatView 的 USER_TOP_GAP）；压缩分隔线与图片行各占一行（与 ChatView 同口径）。
@@ -93,7 +112,7 @@ export function estimateLines(
     // 思考块：折叠态 = 标签一行 + **恒定 3 行瀑布**（照 dsh 的 preview ticker：每行硬截到框宽、
     // 不折行，所以行数与宽度、与流到哪一句都无关）；展开态 = 标签一行 + 全文折行
     case 'thinking':
-      if (options?.expandThinking === true) {
+      if (expanded) {
         if (entry.text === '') return 1
         return (
           1 +
@@ -105,15 +124,25 @@ export function estimateLines(
       }
       return entry.text === '' ? 1 : 1 + WATERFALL_ROWS
     // 工具行：**默认折叠成一行**「⚙ 调用 xx 工具 · 状态」（点击才展开参数与结果行）。
-    // 展开是用户手动触发的少数情形：估算按折叠态，展开后那一帧量到真值就顶上
-    // （行高表每次渲染都重量，见 TranscriptViewport 的量测循环）。
-    case 'tool':
-      // 半截参数预览存在时，折叠态 = 标题行 + 预览行（`ToolCard` 同口径，不看状态）。
-      return entry.call.argsText === '' &&
-        entry.call.argsPreview !== undefined &&
-        entry.call.argsPreview !== ''
-        ? 2
-        : 1
+    // 展开态逐项对齐 `ToolCard` 的实际渲染顺序：预览行 → 参数 → 结果 → 改动 →
+    // 卡片 → 子调用（最多 20 + 隐藏提示）。以前展开后仍按折叠态估 1 行，点开的
+    // 那一帧布局与内容差十几行，视口会先跳再回来。
+    case 'tool': {
+      const call = entry.call
+      const hasPreview =
+        call.argsText === '' && call.argsPreview !== undefined && call.argsPreview !== ''
+      let lines = 1 + (hasPreview ? 1 : 0)
+      if (!expanded) return lines
+      if (!hasPreview) lines += expandedLineCount(call.argsText)
+      lines += expandedLineCount(call.resultText ?? '')
+      if (call.change !== undefined) lines += 1
+      const presentationCard = call.presentation?.result?.card ?? call.presentation?.call?.card
+      if (presentationCard !== undefined) lines += 1
+      const subCount = call.subCalls?.length ?? 0
+      lines += Math.min(subCount, MAX_SUB_CALLS)
+      if (subCount > MAX_SUB_CALLS) lines += 1
+      return lines
+    }
     // 子代理卡：标题一行；跑动中再挂一行「当前工具」（有才挂）+ 三行瀑布；失败再挂一行原因
     case 'subagent': {
       const working = entry.sub.state === 'working'
@@ -140,6 +169,19 @@ export function estimateLines(
 const WATERFALL_ROWS = 3
 /** 缩进列数（与 theme 的 `INDENT.detail` 同口径；本模块不引 UI 层，故复写常量）。 */
 const INDENT_DETAIL = 2
+/** 展开正文最多渲染的行数（与 `ToolCard` 的 `MAX_EXPANDED_LINES` 同口径）。 */
+const MAX_EXPANDED_LINES = 200
+/** 子调用最多渲染的条数（与 `ToolCard` 的 `subVisible` 同口径）。 */
+const MAX_SUB_CALLS = 20
+
+/** 展开正文渲染的行数（与 `ToolCard.linesOf` 同口径：空串 0 行，去掉末尾单个空行）。 */
+function expandedLineCount(text: string): number {
+  if (text === '') return 0
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+  if (lines.length === 0) return 0
+  return Math.min(lines.length, MAX_EXPANDED_LINES) + (lines.length > MAX_EXPANDED_LINES ? 1 : 0)
+}
 
 /** 多行文本折行总数（空行算一行，与 ink 的空行渲染一致；**空串算 0 行**）。 */
 function folded(text: string, usable: number, indent = 0): number {
@@ -279,21 +321,56 @@ export function rowOfAnchor(
   return walk + Math.max(0, Math.min(anchor.offset, Math.max(0, (rows[index] ?? 1) - 1)))
 }
 
-/** 每条的显示行数：量过就用真值，没量过用估算。 */
+/** 估算要跟着渲染口径走的那组开关（全局默认 + 逐条覆盖）。 */
+export interface EstimateOptions {
+  /** 思考块当前是不是展开的（展开态比折叠态高得多，估算必须跟着变）。 */
+  expandThinking?: boolean
+  /** 逐块思考的展开覆盖（与 App/视口同一份）。 */
+  thinkingOverrides?: ReadonlyMap<number, boolean>
+  /** 逐张工具卡的展开覆盖（与 App/视口同一份）。 */
+  toolOverrides?: ReadonlyMap<number, boolean>
+  /** 工具卡默认展开。 */
+  toolDefaultOpen?: boolean
+  /** 单条覆盖（开合瞬间估算目标态用；优先于上面的全局/逐条开关）。 */
+  expandedOverride?: boolean
+  /** 动画中的裁剪行高覆盖（id → 当前显示行数；优先级最高）。 */
+  rowOverrides?: ReadonlyMap<number, number>
+}
+
+/**
+ * 这条条目当前是否展开（只有思考块与工具卡可展开；其它条目恒 false）。
+ */
+export function isEntryExpanded(entry: TranscriptEntry, options?: EstimateOptions): boolean {
+  if (entry.kind !== 'thinking' && entry.kind !== 'tool') return false
+  if (options?.expandedOverride !== undefined) return options.expandedOverride
+  if (entry.kind === 'thinking') {
+    const override = options?.thinkingOverrides?.get(entry.id)
+    if (override !== undefined) return override
+    return options?.expandThinking === true
+  }
+  const override = options?.toolOverrides?.get(entry.id)
+  if (override !== undefined) return override
+  return options?.toolDefaultOpen === true
+}
+
+/** 行高缓存的展开态变体键：同一 id 的展开/折叠两份实测行数互不污染。 */
+export function disclosureVariant(entry: TranscriptEntry, options?: EstimateOptions): string {
+  if (entry.kind === 'thinking') return isEntryExpanded(entry, options) ? 'thinking:open' : 'thinking:closed'
+  if (entry.kind === 'tool') return isEntryExpanded(entry, options) ? 'tool:open' : 'tool:closed'
+  return ''
+}
+
+/** 每条的显示行数：动画裁剪覆盖 > 实测（按展开态变体）> 估算。 */
 function lineOf(
   entry: TranscriptEntry,
   heights: HeightCache,
   width: number,
   options?: EstimateOptions,
 ): number {
-  const measured = heights.get(entry.id)
+  const override = options?.rowOverrides?.get(entry.id)
+  if (override !== undefined) return Math.max(1, Math.round(override))
+  const measured = heights.get(entry.id, disclosureVariant(entry, options))
   return measured ?? estimateLines(entry, width, options)
-}
-
-/** 估算要跟着渲染口径走的那点开关（目前只有「思考块是不是展开的」）。 */
-export interface EstimateOptions {
-  /** 思考块当前是不是展开的（展开态比折叠态高得多，估算必须跟着变）。 */
-  expandThinking?: boolean
 }
 
 /**

@@ -491,11 +491,14 @@ export const Entry = memo(function Entry({
   themeRevision,
   onOpenLink,
   toolCardExtras,
+  expandedOverride,
   registerClick,
 }: {
   entry: TranscriptEntry
   streaming: boolean
   expandThinking: boolean
+  /** 开合补间期间视口强制的展开态（收起动画未完成时内容仍按展开渲染）。 */
+  expandedOverride?: boolean
   /** 当前内容列宽（视口扣掉刻度栏后的真宽；Markdown 折行与估算同源）。 */
   contentWidth?: number
   /** 搜索当前命中（只在命中这条条目时传）；文本条目按行号/字符区间反显。 */
@@ -567,7 +570,7 @@ export const Entry = memo(function Entry({
         <ThinkingEntry
           entry={entry}
           streaming={streaming}
-          expanded={expandThinking}
+          expanded={expandedOverride ?? expandThinking}
           seconds={seconds}
           animations={animations}
           width={contentWidth}
@@ -587,6 +590,7 @@ export const Entry = memo(function Entry({
             source={entry.text}
             cursor={streaming}
             streaming={streaming}
+            animations={animations}
             {...(contentWidth === undefined ? {} : { width: contentWidth })}
             {...(() => {
               const highlights = [
@@ -609,9 +613,10 @@ export const Entry = memo(function Entry({
           call={entry.call}
           animations={animations}
           expanded={
-            toolOverrides?.has(entry.id) === true
+            expandedOverride ??
+            (toolOverrides?.has(entry.id) === true
               ? toolOverrides.get(entry.id) === true
-              : expandedTools?.has(entry.id) === true || toolDefaultOpen === true
+              : expandedTools?.has(entry.id) === true || toolDefaultOpen === true)
           }
           {...(onToggleTool === undefined ? {} : { onToggle: () => onToggleTool(entry.id) })}
           {...(toolCardExtras === undefined ? {} : { extras: toolCardExtras(entry) })}
@@ -885,6 +890,7 @@ export function ChatView({
       thinkingOverrides={thinkingOverrides}
       toolOverrides={toolOverrides}
       toolDefaultOpen={toolDefaultOpen}
+      animations={liveAnimations}
       registerClick={registerClick}
       onAtTailChange={onAtTailChange}
       onUnseenActivityChange={onUnseenActivityChange}
@@ -909,19 +915,22 @@ export function ChatView({
           />
         )
       }}
-      renderEntry={(entry, contentWidth, selection) => (
+      renderEntry={(entry, contentWidth, selection, expandedOverride) => (
         <Entry
           entry={entry}
           streaming={entry.id === lastId && entry.id < 0 && (turnState === 'thinking' || turnState === 'working')}
           expandThinking={thinkingOverrides?.get(entry.id) ?? expandThinking}
+          expandedOverride={expandedOverride}
           contentWidth={contentWidth}
           {...(() => {
-            const expandedThinking = thinkingOverrides?.get(entry.id) ?? expandThinking
+            const expandedThinking =
+              expandedOverride ?? (thinkingOverrides?.get(entry.id) ?? expandThinking)
             const expandedTool =
               entry.kind === 'tool'
-                ? toolOverrides?.has(entry.id) === true
-                  ? toolOverrides.get(entry.id) === true
-                  : toolDefaultOpen === true
+                ? (expandedOverride ??
+                  (toolOverrides?.has(entry.id) === true
+                    ? toolOverrides.get(entry.id) === true
+                    : toolDefaultOpen === true))
                 : undefined
             const highlights = selectionMarkdownHighlights(
               entry,
