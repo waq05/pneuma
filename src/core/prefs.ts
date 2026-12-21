@@ -517,7 +517,7 @@ export function readPrefs(): DscPrefs {
       if (typeof ui.turnCompleteNotify === 'boolean') {
         prefs.ui.turnCompleteNotify = ui.turnCompleteNotify
       }
-      // 动效偏好：缺键/坏档回落默认（都开），读档只认布尔。
+      // 动效偏好：缺键/坏档回落默认（都开）；只有显式 false 才关（`source.animations !== false`）。
       prefs.ui.motion = normalizeMotionPrefs(ui.motion)
       // 状态栏段显隐（0.6.62）：逐键白名单归一，缺键/坏键回落出厂默认。
       prefs.ui.statusBar = normalizeStatusBarPrefs(ui.statusBar)

@@ -129,7 +129,9 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
     } else if (config.channel === 'volcengine') {
       fields.push(
         {
-          type: 'text',
+          // 火山凭据都是密钥（App ID 与 Access Token 成对、新版是 API Key）：
+          // 声明成 secret，设置页渲染密码框，values() 只回报「已设置」布尔。
+          type: 'secret',
           key: 'appId',
           label: t('field.appId.label'),
           placeholder: t('field.appId.placeholder'),
@@ -137,14 +139,14 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
           mono: true,
         },
         {
-          type: 'text',
+          type: 'secret',
           key: 'accessToken',
           label: t('field.accessToken.label'),
           help: t('field.accessToken.help'),
           mono: true,
         },
         {
-          type: 'text',
+          type: 'secret',
           key: 'apiKey',
           label: t('field.apiKey.label'),
           help: t('field.apiKey.help'),
@@ -212,17 +214,22 @@ export function createVoiceSection(deps: VoiceSectionDeps): SettingsSectionSpec 
 
   const values = (): SettingsValues => {
     const config = deps.getConfig()
-    return {
+    // 密钥原文（appId / accessToken / apiKey）永不回传，只给「已设置」布尔；
+    // 非密钥字段也只在当前通道用得到时返回，避免把别的通道的配置一并暴露出去。
+    const values: SettingsValues = {
       channel: config.channel,
       device: config.device,
-      model: config.model,
-      appId: config.appId,
-      accessToken: config.accessToken,
-      apiKey: config.apiKey,
-      resourceId: config.resourceId,
       language: config.language,
       maxSeconds: config.maxSeconds,
     }
+    if (config.channel === 'openai') values.model = config.model
+    if (config.channel === 'volcengine') {
+      values.appIdConfigured = config.appId !== ''
+      values.accessTokenConfigured = config.accessToken !== ''
+      values.apiKeyConfigured = config.apiKey !== ''
+      values.resourceId = config.resourceId
+    }
+    return values
   }
 
   /** 保存通道：只认四条，认不出的当场拒（静默回落会让人以为切成功了）。 */

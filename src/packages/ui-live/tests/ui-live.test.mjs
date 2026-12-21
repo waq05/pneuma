@@ -46,3 +46,18 @@ test('界面词典：中英键集完全一致，英文翻译没有汉字', () =>
   assert.ok(manifestEn.title.length > 0)
   assert.ok(manifestEn.description.length > 0)
 })
+
+test('胶囊默认位置在主屏右上角（避开浏览器顶栏），外部关闭会通知渲染层', () => {
+  const capsule = read('../../../../desktop/electron/main/live-capsule.ts')
+  assert.match(capsule, /area\.x \+ area\.width - CAPSULE_WIDTH - margin/)
+  assert.match(capsule, /topInset = 88/)
+  assert.match(capsule, /主屏工作区右上角/)
+  assert.ok(capsule.includes('dsc:live-capsule-closed'))
+})
+
+test('急停快捷键注册失败写 stderr 且不谎报可用', () => {
+  const overlay = read('../../../../desktop/electron/main/live-overlay.ts')
+  assert.ok(overlay.includes('急停快捷键注册失败'))
+  assert.ok(overlay.includes('stopShortcutRegistered: shortcutRegistered'))
+  assert.ok(overlay.includes("shortcutRegistered ? STOP_SHORTCUT : ''"))
+})

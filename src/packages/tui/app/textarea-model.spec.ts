@@ -6,6 +6,8 @@
  */
 import { describe, expect, test } from 'vitest'
 import {
+  backspaceGrapheme,
+  breakEditGroup,
   canRedo,
   canUndo,
   clampCaret,
@@ -398,5 +400,97 @@ describe('undo / redo 历史栈', () => {
     expect(current.value).toBe('50')
     const exhausted = undo(current, stack)
     expect(exhausted.state).toEqual(current)
+  })
+})
+
+describe('backspaceGrapheme 字符串退格', () => {
+  test('按字素删除：emoji 组合、肤色修饰、组合音标、CJK 都不劈开', () => {
+    expect(backspaceGrapheme('')).toBe('')
+    expect(backspaceGrapheme('abc')).toBe('ab')
+    expect(backspaceGrapheme('你好😀')).toBe('你好')
+    expect(backspaceGrapheme('👨‍👩‍👧‍👦')).toBe('')
+    expect(backspaceGrapheme('👍🏽x')).toBe('👍🏽')
+    expect(backspaceGrapheme('x👍🏽')).toBe('x')
+    expect(backspaceGrapheme('é')).toBe('')
+    expect(backspaceGrapheme('ab é')).toBe('ab ')
+  })
+})
+
+describe('E-07 撤销合并：光标移动 / 方向 / kill 分组', () => {
+  test('breakEditGroup 打断 type 合并；相邻性不符也不合并', () => {
+    let history = createTextAreaHistory()
+    const s0 = createTextAreaState('', 0)
+    const s1 = createTextAreaState('a', 1)
+    const s2 = createTextAreaState('ab', 2)
+    history = recordEdit(history, s0, s1, 'type')
+    history = recordEdit(history, s1, s2, 'type')
+    expect(history.undo).toHaveLength(1)
+    const broken = breakEditGroup(history)
+    expect(broken.lastKind).toBeNull()
+    expect(broken.lastAfter).toBeNull()
+    history = recordEdit(broken, s2, createTextAreaState('abx', 3), 'type')
+    expect(history.undo).toHaveLength(2)
+
+    // 光标跳到行首再输入（before.caret 与上一笔 lastAfter.caret 不相同）另起一步。
+    let jumped = recordEdit(createTextAreaHistory(), s0, s1, 'type')
+    jumped = recordEdit(jumped, { value: 'a', caret: 0 }, { value: 'Xa', caret: 1 }, 'type')
+    expect(jumped.undo).toHaveLength(2)
+    expect(undo({ value: 'Xa', caret: 1 }, jumped).state).toEqual({ value: 'a', caret: 0 })
+  })
+
+  test('delete 仅同方向且相邻才合并；反向 / kill 另起一步', () => {
+    // 连续向前删除（Delete）：光标位置不动，相邻合并。
+    let forward = recordEdit(
+      createTextAreaHistory(),
+      createTextAreaState('abc', 1),
+      createTextAreaState('ac', 1),
+      'delete',
+    )
+    forward = recordEdit(forward, createTextAreaState('ac', 1), createTextAreaState('a', 1), 'delete')
+    expect(forward.undo).toHaveLength(1)
+
+    // 连续退格（Backspace）：caret 递减但相邻，合并。
+    let backward = recordEdit(
+      createTextAreaHistory(),
+      createTextAreaState('abc', 3),
+      createTextAreaState('ab', 2),
+      'delete',
+    )
+    backward = recordEdit(backward, createTextAreaState('ab', 2), createTextAreaState('a', 1), 'delete')
+    expect(backward.undo).toHaveLength(1)
+
+    // 退格后 Ctrl+K（同起点但不同方向 / kill 组）不能并成一步。
+    let mixed = recordEdit(
+      createTextAreaHistory(),
+      createTextAreaState('abc', 2),
+      createTextAreaState('ac', 1),
+      'delete',
+    )
+    mixed = recordEdit(
+      mixed,
+      createTextAreaState('ac', 1),
+      createTextAreaState('a', 1),
+      'delete',
+      { group: 'killForward' },
+    )
+    expect(mixed.undo).toHaveLength(2)
+    expect(undo({ value: 'a', caret: 1 }, mixed).state).toEqual({ value: 'ac', caret: 1 })
+
+    // 连续同方向 kill 相邻仍可合并。
+    let kill = recordEdit(
+      createTextAreaHistory(),
+      createTextAreaState('abcdef', 2),
+      createTextAreaState('abef', 2),
+      'delete',
+      { group: 'killForward' },
+    )
+    kill = recordEdit(
+      kill,
+      createTextAreaState('abef', 2),
+      createTextAreaState('ab', 2),
+      'delete',
+      { group: 'killForward' },
+    )
+    expect(kill.undo).toHaveLength(1)
   })
 })

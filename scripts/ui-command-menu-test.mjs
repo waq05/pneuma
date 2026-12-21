@@ -355,7 +355,7 @@ console.log('\n[5] 壳侧接线')
   )
   check(
     'TUI 回车分支用 inputClaimOf（命中就补全返回）',
-    /inputClaimOf\(text\)[\s\S]{0,400}?update\(claim\.insert, claim\.insert\.length\)[\s\S]{0,40}?return/.test(tui),
+    /inputClaimOf\(text\)[\s\S]{0,400}?update\(claim\.insert, claim\.insert\.length(?:, [^)]+)?\)[\s\S]{0,40}?return/.test(tui),
     '',
   )
 }

@@ -1,10 +1,15 @@
 /**
- * 设置搜索匹配口径的纯逻辑测试：Pinyin / 首字母 / 英文 / 说明匹配与排序。
+ * 设置搜索匹配口径的纯逻辑测试：预生成拼音表 / 首字母 / 英文 / 说明匹配、防抖与结果上限。
  *
  * @module dsc-ui-settings/ui/search.spec
  */
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import {
+  MAX_SEARCH_RESULTS,
+  SEARCH_DEBOUNCE_MS,
   matchesSettingsDescription,
   matchesSettingsNavigation,
   normalizeSearchText,
@@ -12,6 +17,77 @@ import {
   settingsNavigationSearchKeys,
   type SettingsSearchEntry,
 } from './search.js'
+import SEARCH_PINYIN_KEYS from './search-pinyin-keys.json'
+
+describe('设置搜索：预生成拼音表、防抖与结果上限', () => {
+  test('拼音 key 来自预生成表：同步可用，表外标签只保留原文', () => {
+    const keys = settingsNavigationSearchKeys(['外观'])
+    expect(keys).toEqual(['外观', 'waiguan', 'wg'])
+    expect(matchesSettingsNavigation('waiguan', keys)).toBe(true)
+    // 表外标签不崩、退化为只按原文匹配。
+    expect(settingsNavigationSearchKeys(['龘龘'])).toEqual(['龘龘'])
+  })
+
+  test('预生成表覆盖所有语言包里的设置标签/标题（改标签后重跑生成脚本）', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
+    const packagesDir = join(repoRoot, 'src', 'packages')
+    const labels = new Set<string>()
+    const flatten = (value: unknown, prefix: string, out: Array<[string, string]>): Array<[string, string]> => {
+      if (typeof value === 'string') {
+        out.push([prefix, value])
+        return out
+      }
+      if (value !== null && typeof value === 'object') {
+        for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+          flatten(inner, prefix === '' ? key : `${prefix}.${key}`, out)
+        }
+      }
+      return out
+    }
+    for (const dir of readdirSync(packagesDir)) {
+      const localeDir = join(packagesDir, dir, 'locale')
+      if (!existsSync(localeDir)) continue
+      for (const file of readdirSync(localeDir)) {
+        if (!/zh\.json$/.test(file)) continue
+        const doc = JSON.parse(readFileSync(join(localeDir, file), 'utf8'))
+        for (const [key, value] of flatten(doc, '', [])) {
+          if (/(^|\.)(label|title)$/.test(key) && /\p{Script=Han}/u.test(value)) labels.add(value)
+        }
+      }
+    }
+    const uiSource = readFileSync(join(packagesDir, 'ui-settings', 'ui', 'ui.tsx'), 'utf8')
+    const zhLocale = JSON.parse(readFileSync(join(packagesDir, 'ui-settings', 'locale', 'ui.zh.json'), 'utf8'))
+    for (const match of uiSource.matchAll(/(?:labelKey|titleKey):\s*'([^']+)'/g)) {
+      const value = zhLocale[match[1]]
+      if (typeof value === 'string' && /\p{Script=Han}/u.test(value)) labels.add(value)
+    }
+    const missing = [...labels].filter((label) => !Object.hasOwn(SEARCH_PINYIN_KEYS, label))
+    expect(missing, '缺少拼音预生成条目：运行 node ui-shell/scripts/gen-settings-search-pinyin.mjs').toEqual([])
+    expect(labels.size).toBeGreaterThan(0)
+  })
+
+  test('防抖时长与结果上限是导出的确定值', () => {
+    expect(SEARCH_DEBOUNCE_MS).toBeGreaterThanOrEqual(80)
+    expect(SEARCH_DEBOUNCE_MS).toBeLessThanOrEqual(120)
+    expect(MAX_SEARCH_RESULTS).toBeGreaterThan(0)
+  })
+
+  test('超过上限时截断，保留排序后的前 MAX_SEARCH_RESULTS 条', () => {
+    const many: SettingsSearchEntry[] = Array.from({ length: MAX_SEARCH_RESULTS + 20 }, (_, index) => ({
+      key: `item-${String(index)}`,
+      pageId: 'general',
+      rowId: `row-${String(index)}`,
+      label: `设置项 ${String(index)}`,
+      sectionLabel: '通用',
+      kind: 'setting',
+    }))
+    const capped = searchSettingsEntries(many, '设置项')
+    expect(capped).toHaveLength(MAX_SEARCH_RESULTS)
+    expect(capped.map((entry) => entry.key)).toEqual(many.slice(0, MAX_SEARCH_RESULTS).map((entry) => entry.key))
+    expect(searchSettingsEntries(many, '设置项', 3).map((entry) => entry.key)).toEqual(['item-0', 'item-1', 'item-2'])
+    expect(searchSettingsEntries(many, '设置项', 0)).toEqual([])
+  })
+})
 
 describe('设置搜索：归一化与匹配', () => {
   test('归一化：NFKC、小写、去空白', () => {

@@ -259,8 +259,8 @@ export function ActivityLine({
   const meta = STATUS_META[status]
   const running = isRunning(status)
   const liveElapsed = running && elapsedMs === undefined && startedAt !== undefined
-  // 计时读数每秒跳一格（共享 1s 节拍；没给 startedAt / idle 时不订阅）。
-  useTick(SECONDS_MS, liveElapsed)
+  // 计时读数每秒跳一格（共享 1s 节拍；没给 startedAt / idle / 关动效时不订阅）。
+  useTick(SECONDS_MS, animations && liveElapsed)
   const effectiveElapsedMs =
     elapsedMs !== undefined
       ? elapsedMs
@@ -311,7 +311,7 @@ export function ActivityLine({
             <ShimmerText
               text={titleRow?.text ?? ''}
               color={titleColor}
-              animations={true}
+              animations={animations}
               bold
             />
           ) : (

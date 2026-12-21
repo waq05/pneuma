@@ -49,6 +49,12 @@ export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60 * 1000
 /** 拷贝被忽略文件时的并发数：太多会把磁盘打满，太少在大目录上慢得看不见进度。 */
 export const WORKTREE_COPY_CONCURRENCY = 16
 
+/** 工作树列表里互不依赖的 git 命令（逐棵查改动 / 提交说明 / 列仓库登记）的并发上限。 */
+export const WORKTREE_GIT_CONCURRENCY = 6
+
+/** 占用测量遍历目录时并发 `lstat` 的上限（限流：避免把网络盘 / 磁盘打满）。 */
+export const WORKTREE_MEASURE_CONCURRENCY = 16
+
 /**
  * 工作树操作的失败原因。
  *

@@ -85,6 +85,7 @@ interface AppHandle {
   frame: () => string
   raw: () => string
   snapshot: () => RuntimeSnapshot
+  setSnapshot: (patch: Partial<RuntimeSnapshot>) => void
   sideCalls: Array<{ question: string; id: string }>
   answeredQuestions: string[]
   unmount: () => void
@@ -94,6 +95,7 @@ async function mountApp(
   entries: TranscriptEntry[],
   extraSnapshot: Partial<RuntimeSnapshot> = {},
   clipboardCopier?: (text: string) => Promise<{ ok: boolean }>,
+  runtimePatch: Record<string, unknown> = {},
 ): Promise<AppHandle> {
   const { App } = await import('./App.js')
   let current = snapshotOf(entries, extraSnapshot)
@@ -174,6 +176,7 @@ async function mountApp(
         },
       ]),
     removeWorktree: () => Promise.resolve(),
+    ...runtimePatch,
   }
   const stdin = new PassThrough() as PassThrough & {
     isTTY: boolean
@@ -224,6 +227,10 @@ async function mountApp(
     frame,
     raw: () => output,
     snapshot: () => current,
+    setSnapshot: (patch: Partial<RuntimeSnapshot>) => {
+      current = { ...current, ...patch }
+      for (const listener of listeners) listener()
+    },
     sideCalls,
     answeredQuestions,
     unmount: () => instance.unmount(),
@@ -269,7 +276,9 @@ describe('Composer Vim 模式', () => {
       expect(app.frame()).toContain('abc')
       await app.press('\x1b')
       expect(app.frame()).toContain('NORMAL')
-      await app.press('dd')
+      // 两下单独的 d 才是 dd 命令；一次送入的 'dd' 视作粘贴整段插入（F-16 第 4 条）。
+      await app.press('d')
+      await app.press('d')
       expect(app.frame()).not.toContain('abc')
       await app.press('i')
       await app.press('xy')
@@ -451,12 +460,247 @@ describe('输入框鼠标选区', () => {
     try {
       await app.press('\x05') // Ctrl+E 进入笔记编辑
       await app.press('why')
-      await app.press('\r') // 保存笔记退出编辑
+      // 笔记行随输入更新（保存退出编辑没有画面变化，先在这里断言可见）。
       expect(app.frame()).toContain('why')
+      await app.press('\r') // 保存笔记退出编辑
       await app.press('\r') // 提交当前高亮选项 + 笔记
       expect(app.answeredQuestions).toEqual(['方案甲（备注：why）'])
     } finally {
       app.unmount()
+    }
+  })
+
+  test('Shift+点击：anchor 取当前 caret，扩选后 Ctrl+C 复制（E-09）', async () => {
+    const copied: string[] = []
+    const app = await mountApp(BASE_ENTRIES, {}, async (text) => {
+      copied.push(text)
+      return { ok: true }
+    })
+    try {
+      await app.press('hello')
+      const lines = app.frame().split('\n')
+      const rowIndex = lines.findIndex((line) => line.includes('❯ hello'))
+      expect(rowIndex, app.frame().slice(-400)).toBeGreaterThanOrEqual(0)
+      const firstCol = 9
+      const row = rowIndex + 1
+      // 光标在行尾（caret=5）；Shift+点击行首把 anchor 设在 5、active 移到 0 → 选中 hello。
+      await app.press(`\x1b[<4;${String(firstCol)};${String(row)}M`)
+      await app.press(`\x1b[<4;${String(firstCol)};${String(row)}m`)
+      await app.press('\x03')
+      expect(copied).toEqual(['hello'])
+    } finally {
+      app.unmount()
+    }
+  })
+})
+
+const worktreeRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  path: '/w/.numa/wt-1',
+  bucket: 'a1b2',
+  name: 'demo-feature',
+  repo: '/w',
+  head: 'abc1234',
+  commitSubject: '',
+  branch: 'feat/demo',
+  dirty: false,
+  missing: false,
+  sourceMissing: false,
+  createdAt: null,
+  sessions: [],
+  ...overrides,
+})
+
+const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+describe('工作树浮层：删除口径 / 三态 / 竞态 / 归档会话（F-30 · F-12 · F-34 · F-35）', () => {
+  test('F-30：有空闲会话的工作树可删，关联会话保留提示不再要求先归档', async () => {
+    const removeArgs: Array<Record<string, unknown>> = []
+    const row = worktreeRow({ sessions: ['/w/s.jsonl'], activeSessionCount: 1 })
+    const app = await mountApp(BASE_ENTRIES, {}, undefined, {
+      listWorktrees: () => Promise.resolve([row]),
+      removeWorktree: (input: Record<string, unknown>) => {
+        removeArgs.push(input)
+        return Promise.resolve()
+      },
+    })
+    try {
+      await app.press('/worktree')
+      await app.press('\r')
+      expect(app.frame()).toContain('demo-feature')
+      await app.press('d')
+      expect(app.frame()).toContain('删除工作树')
+      expect(app.frame()).not.toContain('先切走/归档')
+      await app.press('y')
+      expect(removeArgs).toEqual([{ path: '/w/.numa/wt-1', repo: '/w' }])
+      expect(app.frame()).toContain('关联 1 条会话保留')
+    } finally {
+      app.unmount()
+    }
+  })
+
+  test('F-12：dirty=null 显示无法读取改动，确认后带 force:true；missing 移除记录不带 force', async () => {
+    const unknownRemoves: Array<Record<string, unknown>> = []
+    const unknownRow = worktreeRow({ dirty: null, sessions: [], activeSessionCount: 0 })
+    const app = await mountApp(BASE_ENTRIES, {}, undefined, {
+      listWorktrees: () => Promise.resolve([unknownRow]),
+      removeWorktree: (input: Record<string, unknown>) => {
+        unknownRemoves.push(input)
+        return Promise.resolve()
+      },
+    })
+    try {
+      await app.press('/worktree')
+      await app.press('\r')
+      expect(app.frame()).toContain('无法读取改动')
+      await app.press('d')
+      expect(app.frame()).toContain('读不到未提交改动')
+      await app.press('y')
+      expect(unknownRemoves).toEqual([
+        { path: '/w/.numa/wt-1', repo: '/w', force: true },
+      ])
+    } finally {
+      app.unmount()
+    }
+
+    const missingRemoves: Array<Record<string, unknown>> = []
+    const missingRow = worktreeRow({ missing: true, dirty: false })
+    const missingApp = await mountApp(BASE_ENTRIES, {}, undefined, {
+      listWorktrees: () => Promise.resolve([missingRow]),
+      removeWorktree: (input: Record<string, unknown>) => {
+        missingRemoves.push(input)
+        return Promise.resolve()
+      },
+    })
+    try {
+      await missingApp.press('/worktree')
+      await missingApp.press('\r')
+      await missingApp.press('d')
+      expect(missingApp.frame()).toContain('失效记录')
+      await missingApp.press('y')
+      expect(missingRemoves).toEqual([{ path: '/w/.numa/wt-1', repo: '/w' }])
+    } finally {
+      missingApp.unmount()
+    }
+  })
+
+  test('F-12/F-30：sourceMissing 且还有未归档会话时前端先拦（activeSessionCount 优先）', async () => {
+    const removeArgs: Array<Record<string, unknown>> = []
+    const row = worktreeRow({
+      sourceMissing: true,
+      dirty: null,
+      sessions: ['/w/a.jsonl', '/w/b.jsonl'],
+      activeSessionCount: 1,
+    })
+    const app = await mountApp(BASE_ENTRIES, {}, undefined, {
+      listWorktrees: () => Promise.resolve([row]),
+      removeWorktree: (input: Record<string, unknown>) => {
+        removeArgs.push(input)
+        return Promise.resolve()
+      },
+    })
+    try {
+      await app.press('/worktree')
+      await app.press('\r')
+      await app.press('d')
+      expect(app.frame()).toContain('未归档会话')
+      expect(app.frame()).not.toContain('按 y 确认')
+      expect(removeArgs).toEqual([])
+    } finally {
+      app.unmount()
+    }
+  })
+
+  test('F-34：重开/换仓库清空旧列表、加载中显示读取态并忽略 Enter/d/y，回包核对 repo', async () => {
+    const calls: string[] = []
+    const resolvers: Array<(rows: unknown[]) => void> = []
+    const listWorktrees = (input: { repo: string }): Promise<unknown[]> => {
+      calls.push(input.repo)
+      return new Promise((resolve) => {
+        resolvers.push(resolve)
+      })
+    }
+    const rowA = worktreeRow({ name: 'repo-a-wt', path: '/w/.numa/a', repo: '/w' })
+    const rowB = worktreeRow({ name: 'repo-b-wt', path: '/w/.numa/b', repo: '/w2' })
+    const app = await mountApp(BASE_ENTRIES, {}, undefined, { listWorktrees })
+    try {
+      await app.press('/worktree')
+      await app.press('\r')
+      expect(app.frame()).toContain('正在读取工作树')
+      // 加载中 Enter / d / y 均被忽略（不打开、不进入确认）。
+      await app.press('\r')
+      await app.press('d')
+      await app.press('y')
+      expect(app.frame()).toContain('正在读取工作树')
+      expect(app.frame()).not.toContain('按 y 确认')
+
+      // 源仓库变了：旧回包即使晚到也不能覆盖新仓库视图。
+      app.setSnapshot({ status: { ...app.snapshot().status, cwd: '/w2' } })
+      await waitMs(300)
+      expect(calls).toEqual(['/w', '/w2'])
+      resolvers[0]?.([rowA])
+      await waitMs(250)
+      expect(app.frame()).not.toContain('repo-a-wt')
+      expect(app.frame()).toContain('正在读取工作树')
+      resolvers[1]?.([rowB])
+      await waitMs(300)
+      expect(app.frame()).toContain('repo-b-wt')
+    } finally {
+      app.unmount()
+    }
+  })
+
+  test('F-35：已归档会话先恢复再打开，成功后才关浮层；恢复失败留浮层并提示', async () => {
+    const restoreCalls: string[][] = []
+    const openCalls: string[] = []
+    const row = worktreeRow({ sessions: ['/w/arch.jsonl'], activeSessionCount: 0 })
+    const archived = {
+      id: '/w/arch.jsonl',
+      cwd: '/w',
+      createdAt: 1,
+      updatedAt: 2,
+      title: '旧会话',
+      archivedAt: 100,
+    }
+    const app = await mountApp(BASE_ENTRIES, { sessions: [archived] }, undefined, {
+      listWorktrees: () => Promise.resolve([row]),
+      restoreSessions: (paths: string[]) => {
+        restoreCalls.push(paths)
+        return Promise.resolve({ ok: true })
+      },
+      openSession: (path?: string) => {
+        if (path !== undefined) openCalls.push(path)
+      },
+    })
+    try {
+      await app.press('/worktree')
+      await app.press('\r')
+      await app.press('\r')
+      await waitMs(300)
+      expect(restoreCalls).toEqual([['/w/arch.jsonl']])
+      expect(openCalls).toEqual(['/w/arch.jsonl'])
+      expect(app.frame()).not.toContain('工作树 · /w')
+    } finally {
+      app.unmount()
+    }
+
+    const failOpenCalls: string[] = []
+    const failing = await mountApp(BASE_ENTRIES, { sessions: [archived] }, undefined, {
+      listWorktrees: () => Promise.resolve([row]),
+      restoreSessions: () => Promise.resolve({ ok: false, error: '归档会话不存在：/w/arch.jsonl' }),
+      openSession: (path?: string) => {
+        if (path !== undefined) failOpenCalls.push(path)
+      },
+    })
+    try {
+      await failing.press('/worktree')
+      await failing.press('\r')
+      await failing.press('\r')
+      await waitMs(300)
+      expect(failOpenCalls).toEqual([])
+      expect(failing.frame()).toContain('归档会话不存在')
+      expect(failing.frame()).toContain('工作树 · /w')
+    } finally {
+      failing.unmount()
     }
   })
 })

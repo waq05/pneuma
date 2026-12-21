@@ -347,14 +347,19 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
     return { down: MOUSEEVENTF_LEFTDOWN, up: MOUSEEVENTF_LEFTUP }
   }
 
-  const resolveKeyCode = (name: string): number => {
+  /** 键名 → 虚拟键码 + 是否需要隐式 Shift（例如 `?`、`plus` 在美式布局上要 Shift）。 */
+  const resolveKey = (name: string): { vk: number; shift: boolean } => {
     const direct = keyNameToCode(name)
-    if (direct !== null) return direct
-    // 单字符符号：问系统 VK（美式键盘布局下 `?` 要 shift，这里只取基础键码——
-    // 组合键里修饰键由调用方显式给；type 走 Unicode 不受影响）。
+    if (direct !== null) {
+      const lower = name.trim().toLowerCase()
+      // `plus` 别名在 KEY_CODES 里是基础键 0xbb（=），实际要按 Shift 才是 `+`
+      return { vk: direct, shift: lower === 'plus' }
+    }
     if (name.length === 1) {
       const scanned = bindings.vkKeyScanW(name.charCodeAt(0))
-      if (scanned !== -1) return scanned & 0xff
+      if (scanned !== -1) {
+        return { vk: scanned & 0xff, shift: (scanned & 0x0100) !== 0 }
+      }
     }
     throw new Error(`不认识的键名：${name}`)
   }
@@ -444,6 +449,14 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
 
   /** 按一串组合键（`ctrl+shift+esc`）发一次按下 / 抬起；失败时释放挂起键。 */
   const pressKeys = (keys: string): void => {
+    const trimmedKeys = keys.trim()
+    const singleChar = trimmedKeys.toLowerCase() === 'plus' ? '+' : trimmedKeys
+    if (singleChar.length === 1) {
+      // 单字符键（`+`、`?`、空格等）直接走 Unicode，避免按 `+` 切分或丢掉 Shift 标志
+      const code = singleChar.charCodeAt(0)
+      send([keyInput(0, code, KEYEVENTF_UNICODE), keyInput(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+      return
+    }
     const parts = keys
       .split('+')
       .map((part) => part.trim().toLowerCase())
@@ -452,17 +465,24 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
     const modifierParts: { name: string; vk: number }[] = []
     let mainName = ''
     let main: number | null = null
+    let mainShift = false
     for (const part of parts) {
       if (part in MODIFIER_CODES) {
         modifierParts.push({ name: part, vk: MODIFIER_CODES[part] ?? 0 })
       } else if (main === null) {
-        main = resolveKeyCode(part)
+        const resolved = resolveKey(part)
+        main = resolved.vk
+        mainShift = resolved.shift
         mainName = part
       } else {
         throw new Error(`组合键里出现了多个主键：${keys}`)
       }
     }
     if (main === null) throw new Error(`组合键里缺主键：${keys}`)
+    const hasShiftModifier = modifierParts.some((item) => item.name === 'shift' || item.name === 'lshift' || item.name === 'rshift')
+    if (mainShift && !hasShiftModifier) {
+      modifierParts.push({ name: 'shift', vk: MODIFIER_CODES['shift'] ?? 0x10 })
+    }
     const extended = EXTENDED_KEYS.has(main) ? KEYEVENTF_EXTENDEDKEY : 0
     const events: Buffer[] = []
     const tracked: string[] = []
@@ -662,7 +682,22 @@ export function createWinInput(bindings: WinInputBindings): WinInputApi {
         }
         case 'key':
         case 'hotkey': {
-          pressKeys(action.key ?? '')
+          const rawKey = action.key ?? ''
+          if (rawKey.length === 1) {
+            // 单字符键（`?`、`+`、空格、Unicode）走 Unicode 输入，避免丢 Shift 标志或按 `+` 切分出错
+            await typeText(rawKey, signal)
+            break
+          }
+          const trimmed = rawKey.trim()
+          if (trimmed.toLowerCase() === 'plus') {
+            await typeText('+', signal)
+            break
+          }
+          if (Array.from(trimmed).length === 1) {
+            await typeText(trimmed, signal)
+            break
+          }
+          pressKeys(rawKey)
           break
         }
         case 'wait': {

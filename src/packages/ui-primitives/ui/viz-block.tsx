@@ -50,18 +50,24 @@ function parse(json: string): Parsed {
  *
  * @param json - 围栏内容（模型写的 JSON）
  */
-export function VizBlock({ json }: { json: string }): JSX.Element {
+export function VizBlock({ json, streaming = false }: { json: string; streaming?: boolean }): JSX.Element {
   const [parsed, setParsed] = useState<Parsed | null>(null)
 
   useEffect(() => {
-    // 停顿后再解析：流式中的尾块每 30ms 变一次，半截 JSON 只会得到「没读懂」。
+    // 流式中（F-48 B2-8）：围栏还没定稿，停顿 250ms 不代表模型写完了——半截 JSON
+    // 解析失败会闪「没读懂」。流式期间只显示 pending/源码，等这一行定稿再解析。
+    if (streaming) {
+      setParsed(null)
+      return undefined
+    }
+    // 停顿后再解析：已定稿的块不会变；历史/定稿首帧同样等这一拍。
     const timer = window.setTimeout(() => {
       setParsed(parse(json))
     }, PARSE_IDLE_MS)
     return () => {
       window.clearTimeout(timer)
     }
-  }, [json])
+  }, [json, streaming])
 
   if (parsed === null) {
     return (

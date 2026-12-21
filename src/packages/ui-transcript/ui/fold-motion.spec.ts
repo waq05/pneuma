@@ -26,6 +26,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  delete document.documentElement.dataset.motion
   document.body.innerHTML = ''
 })
 
@@ -355,6 +356,23 @@ describe('fold-motion：减少动态与兜底', () => {
       removeListener: () => undefined,
       dispatchEvent: () => false,
     }))
+    const { motion, calls, batch } = mount()
+    const row = makeRow(100)
+    const commit = commitOf()
+
+    seenAndCollapse(motion, row, commit)
+    await flushMicrotasks()
+
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].durationMs).toBe(60)
+    expect(row.style.height).toBe('')
+    expect(batch.frame).toHaveBeenCalledTimes(1)
+    expect(batch.end).toHaveBeenCalledTimes(1)
+  })
+
+  test('应用内总开关 data-motion=reduced（系统未要求）：同样同步提交、不进动画', async () => {
+    document.documentElement.dataset.motion = 'reduced'
     const { motion, calls, batch } = mount()
     const row = makeRow(100)
     const commit = commitOf()

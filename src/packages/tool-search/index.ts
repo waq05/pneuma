@@ -438,7 +438,15 @@ export const toolSearchPlugin: Plugin.Object = {
             label: t('field.profile.label'),
             options: TOOL_SEARCH_PROFILE_NAMES.map((name) => ({
               value: name,
-              label: t(`field.profile.option.${name}`),
+              // 选项文案写成静态 t() 调用：本地化闸门只认字面量键，动态模板会被判成未用键。
+              label:
+                name === 'custom'
+                  ? t('field.profile.option.custom')
+                  : name === 'mcp-only'
+                    ? t('field.profile.option.mcp-only')
+                    : name === 'balanced'
+                      ? t('field.profile.option.balanced')
+                      : t('field.profile.option.aggressive'),
             })),
             help: t('field.profile.help'),
           },

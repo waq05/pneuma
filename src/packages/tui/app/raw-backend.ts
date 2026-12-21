@@ -35,6 +35,7 @@ import { loadHistory, recordHistory } from './history-store.js'
 import { clipToWidth } from './line-model.js'
 import { createScrollbackWriter, type ScrollbackWriter } from './scrollback-writer.js'
 import {
+  breakEditGroup,
   createTextAreaHistory,
   createTextAreaState,
   deleteBackward,
@@ -77,6 +78,8 @@ const PASTE_END = '\x1b[201~'
 const MAX_PASTE_LENGTH = 16_384
 /** 裸 ESC 等待后续字节的默认时长（ms），用于跨 chunk 拼接 CSI 序列。 */
 const ESCAPE_DELAY_MS = 30
+/** 草稿落盘默认防抖（ms）：每键同步写盘改为合并写最后一次。 */
+const DRAFT_SAVE_DELAY_MS = 150
 
 /** 注入的 stdin 形状（Node TTY / PassThrough 都满足）。 */
 export interface RawInputLike {
@@ -183,6 +186,8 @@ export interface RawBackendOptions {
   escapeDelayMs?: number
   /** 单次 bracketed paste 收集上限（字符，默认 16384）。 */
   maxPasteLength?: number
+  /** 草稿落盘防抖（ms，默认 150；0 = 每次改动同步写，测试用）。 */
+  draftSaveDelayMs?: number
 }
 
 /** 返回给宿主的句柄。 */
@@ -527,6 +532,7 @@ export class RawBackend implements RawBackendHandle {
   private readonly exitWindowMs: number
   private readonly escapeDelayMs: number
   private readonly maxPasteLength: number
+  private readonly draftSaveDelayMs: number
   private readonly writer: ScrollbackWriter
   private readonly decoder = new StringDecoder('utf8')
 
@@ -549,6 +555,9 @@ export class RawBackend implements RawBackendHandle {
   private pasteContent = ''
   private pasteTail = ''
   private escapeTimer: ReturnType<typeof setTimeout> | null = null
+  /** 草稿写盘防抖：每键同步写盘在大草稿/慢盘上卡输入，合并到一个短定时器里写最后一次。 */
+  private draftTimer: ReturnType<typeof setTimeout> | null = null
+  private draftDirty = false
 
   private rawModeEnabled = false
   private resumed = false
@@ -600,6 +609,10 @@ export class RawBackend implements RawBackendHandle {
       typeof options.maxPasteLength === 'number' && Number.isFinite(options.maxPasteLength)
         ? Math.max(1, Math.floor(options.maxPasteLength))
         : MAX_PASTE_LENGTH
+    this.draftSaveDelayMs =
+      typeof options.draftSaveDelayMs === 'number' && Number.isFinite(options.draftSaveDelayMs)
+        ? Math.max(0, Math.floor(options.draftSaveDelayMs))
+        : DRAFT_SAVE_DELAY_MS
     this.history = safeLoadHistory(this.historyStore)
 
     let initial: RuntimeSnapshot
@@ -689,7 +702,7 @@ export class RawBackend implements RawBackendHandle {
     if (this.disposed) return
     this.disposed = true
     this.clearEscapeTimer()
-    this.saveDraft()
+    this.flushDraftSave()
     this.eraseBottom()
     const stdin = this.stdin
     if (typeof stdin.removeListener === 'function') {
@@ -1123,9 +1136,9 @@ export class RawBackend implements RawBackendHandle {
 
     if (key.backspace === true || key.delete === true) {
       const state = this.value
-      const next =
-        key.delete === true && key.backspace !== true ? deleteForward(state) : deleteBackward(state)
-      this.updateState(next, 'delete')
+      const forward = key.delete === true && key.backspace !== true
+      const next = forward ? deleteForward(state) : deleteBackward(state)
+      this.updateState(next, 'delete', false, { group: forward ? 'deleteForward' : 'deleteBackward' })
       return true
     }
     if (key.leftArrow === true) {
@@ -1148,7 +1161,7 @@ export class RawBackend implements RawBackendHandle {
       const result = key.shift === true ? redo(this.value, this.editHistory) : undo(this.value, this.editHistory)
       this.editHistory = result.history
       this.value = result.state
-      this.saveDraft()
+      this.scheduleDraftSave()
       return true
     }
     if (key.ctrl === true && lower === 'y') {
@@ -1160,19 +1173,19 @@ export class RawBackend implements RawBackendHandle {
     if (key.ctrl === true && lower === 'u') {
       const result = killToStart(this.value)
       this.killBuffer = result.killed
-      this.updateState(result.state, 'delete')
+      this.updateState(result.state, 'delete', false, { group: 'killBackward' })
       return true
     }
     if (key.ctrl === true && lower === 'k') {
       const result = killToEnd(this.value)
       this.killBuffer = result.killed
-      this.updateState(result.state, 'delete')
+      this.updateState(result.state, 'delete', false, { group: 'killForward' })
       return true
     }
     if (key.ctrl === true && lower === 'w') {
       const result = killWordBack(this.value)
       this.killBuffer = result.killed
-      this.updateState(result.state, 'delete')
+      this.updateState(result.state, 'delete', false, { group: 'killBackward' })
       return true
     }
     if (key.upArrow === true || key.downArrow === true) {
@@ -1226,15 +1239,22 @@ export class RawBackend implements RawBackendHandle {
   private moveCaret(next: TextAreaState): void {
     if (next.caret === this.value.caret && next.value === this.value.value) return
     this.value = { value: this.value.value, caret: next.caret }
+    // 光标移动打断撤销合并组（E-07）。
+    this.editHistory = breakEditGroup(this.editHistory)
   }
 
-  private updateState(next: TextAreaState, kind: EditKind, keepHistoryCursor = false): void {
+  private updateState(
+    next: TextAreaState,
+    kind: EditKind,
+    keepHistoryCursor = false,
+    options?: { group?: string | null; breakGroup?: boolean },
+  ): void {
     const before = this.value
     if (next.value === before.value && next.caret === before.caret) return
-    this.editHistory = recordEdit(this.editHistory, before, next, kind)
+    this.editHistory = recordEdit(this.editHistory, before, next, kind, options)
     this.value = next
     if (!keepHistoryCursor) this.historyIndex = -1
-    this.saveDraft()
+    this.scheduleDraftSave()
   }
 
   private resetInputState(clearDraftFlag: boolean): void {
@@ -1259,8 +1279,10 @@ export class RawBackend implements RawBackendHandle {
     this.editHistory = createTextAreaHistory()
     this.historyIndex = -1
     this.historyDraft = ''
+    this.draftDirty = false
   }
 
+  /** 实际写盘（只在 flush / 同步路径调用）。 */
   private saveDraft(): void {
     if (this.draftKey === undefined) return
     try {
@@ -1270,7 +1292,39 @@ export class RawBackend implements RawBackendHandle {
     }
   }
 
+  /** 排一次防抖落盘；delay <= 0 时同步写（测试注入点）。 */
+  private scheduleDraftSave(): void {
+    if (this.draftKey === undefined) return
+    this.draftDirty = true
+    if (this.draftSaveDelayMs <= 0) {
+      this.flushDraftSave()
+      return
+    }
+    if (this.draftTimer !== null) return
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = null
+      this.flushDraftSave()
+    }, this.draftSaveDelayMs)
+    ;(this.draftTimer as { unref?: () => void }).unref?.()
+  }
+
+  /** 立刻结算挂起的草稿写盘（切会话 / 退出 / 提交清草稿前调用）。 */
+  private flushDraftSave(): void {
+    if (this.draftTimer !== null) {
+      clearTimeout(this.draftTimer)
+      this.draftTimer = null
+    }
+    if (!this.draftDirty) return
+    this.draftDirty = false
+    this.saveDraft()
+  }
+
   private clearCurrentDraft(): void {
+    if (this.draftTimer !== null) {
+      clearTimeout(this.draftTimer)
+      this.draftTimer = null
+    }
+    this.draftDirty = false
     if (this.draftKey === undefined) return
     try {
       if (typeof this.drafts.clear === 'function') this.drafts.clear(this.draftKey)
@@ -1288,7 +1342,7 @@ export class RawBackend implements RawBackendHandle {
       return
     }
     if (next === this.draftKey) return
-    this.saveDraft()
+    this.flushDraftSave()
     this.draftKey = next
     this.loadDraftFor(next)
   }

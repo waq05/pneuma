@@ -12,7 +12,27 @@
  *
  * @module dsc-tui/app/settings-model
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { SettingsField, SettingsSectionView, SettingsValues } from '@pneuma/runtime/contract.js'
+
+/** TUI 的 custom 分区指引文案（中英字典在 `locale/ui.zh.json` / `ui.en.json`）。 */
+function customHintText(key: string, fallback: string): string {
+  try {
+    const raw = process.env.NUMA_TUI_LANG ?? process.env.LANG ?? process.env.LC_ALL ?? ''
+    const lang = /^en(?:$|[-_.])/i.test(raw.trim()) ? 'en' : 'zh'
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(import.meta.dirname, '..', 'locale', `ui.${lang}.json`), 'utf8'),
+    )
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const value = (parsed as Record<string, unknown>)[key]
+      if (typeof value === 'string' && value.trim() !== '') return value
+    }
+  } catch {
+    // 读不到/.缓存坏：回落中文硬编码文案
+  }
+  return fallback
+}
 
 /** 当前展开的组子页（null/缺省 = 不在组子页）。 */
 export interface SettingsGroupRef {
@@ -151,6 +171,20 @@ const CUSTOM_HINTS: Record<string, { text: string; jump?: 'model-picker' | 'usag
   worktrees: [
     { text: '受管工作树的全局清点（占用 / 时间 / 清理）在桌面端设置里' },
     { text: '终端里可用 /worktree 查看、打开或删除当前仓库的工作树' },
+  ],
+  'local-asr': [
+    {
+      text: customHintText(
+        'settings.customHint.localAsr.1',
+        '本地语音识别的模型下载与路径配置在桌面端「设置 → 语音输入」里',
+      ),
+    },
+    {
+      text: customHintText(
+        'settings.customHint.localAsr.2',
+        '在终端里使用语音输入前，请先在桌面端下载并校验离线模型',
+      ),
+    },
   ],
 }
 

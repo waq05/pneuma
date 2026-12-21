@@ -7,7 +7,8 @@
  *
  * 每一行都挂 `SearchRow`：搜索跳转后滚动到行、拿焦点并高亮约 2 秒（见 search-target.tsx）。
  * 主题选择器只有一个下拉（跟随系统 / 浅色 / 深色 / Claude），选项来自契约主题表；
- * 以后加主题只改 `contract/theme.ts` 与 `tokens.css`，这里的列表自动多一项。
+ * 以后加主题改 `contract/theme.ts`（含 labelKey）、`ui-shell/public/theme.js` 与 `tokens.css`，
+ * 这里的列表自动多一项，标签也从契约的 `labelKey` 取，不再硬编兜底成 Claude。
  *
  * @module dsc-ui-shell/plugins/settings/appearance
  */
@@ -24,6 +25,7 @@ import {
   normalizeTextSizePx,
   normalizeThemeMode,
   textSizePxFromLegacy,
+  themeDefinitionOf,
   requestAppearance,
   useHostChannel,
   type AppearancePatch,
@@ -182,11 +184,20 @@ const THEME_ORDER: readonly ThemeMode[] = [
   ...THEME_IDS.filter((id) => id !== 'light' && id !== 'dark'),
 ]
 
+/**
+ * 已内置主题的展示名静态取词表：本地化门禁只认字面量 `t('...')`，这里补齐已知键；
+ * 契约新增主题时在字典与这里（或契约 labelKey 对应字典条目）补一项，动态 lookup 仍能取到。
+ */
+const KNOWN_THEME_LABELS: Readonly<Record<string, string>> = {
+  'settings.ui.theme.dark': t('settings.ui.theme.dark'),
+  'settings.ui.theme.light': t('settings.ui.theme.light'),
+  'settings.ui.theme.claude': t('settings.ui.theme.claude'),
+}
+
 function themeOptionLabel(mode: ThemeMode): string {
   if (mode === 'system') return t('settings.ui.theme.system')
-  if (mode === 'light') return t('settings.ui.theme.light')
-  if (mode === 'dark') return t('settings.ui.theme.dark')
-  return t('settings.ui.theme.claude')
+  const definition = themeDefinitionOf(mode)
+  return KNOWN_THEME_LABELS[definition.labelKey] ?? t(definition.labelKey)
 }
 
 /**

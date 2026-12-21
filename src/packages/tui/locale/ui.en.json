@@ -1,0 +1,4 @@
+{
+  "settings.customHint.localAsr.1": "Download local speech models and configure paths in desktop Settings → Voice input",
+  "settings.customHint.localAsr.2": "Download and verify the offline model on desktop before using voice input in the terminal"
+}

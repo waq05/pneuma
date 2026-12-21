@@ -2,21 +2,74 @@
  * 设置 → 语音输入 → 本地语音识别（宿主分区 `local-asr` 声明 `parent: 'voice'`）：
  * SenseVoiceSmall 模型的状态、下载进度与安装 / 取消。
  *
- * 数据走三个宿主方法：`localAsrStatus`（每 500ms 轮询）、`localAsrPrepare`（后台开始下载）、
- * `localAsrCancel`。面板只负责画状态与按钮；下载、校验、子进程回收都在宿主插件里。
+ * 数据走三个宿主方法：`localAsrStatus`（过渡态 500ms、稳定后退避到 3 秒轮询；页面不可见时暂停）、
+ * `localAsrPrepare`（后台开始下载）、`localAsrCancel`。面板只负责画状态与按钮；下载、校验、
+ * 子进程回收都在宿主插件里。
  *
  * @module dsc-ui-shell/plugins/settings/local-asr
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { createT, getHostNative, useHostChannel, type LocalAsrStatusView, type SettingsMutation } from '@dsc/ui'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  createT,
+  getHostNative,
+  useHostChannel,
+  type LocalAsrPhase,
+  type LocalAsrStatusView,
+  type SettingsMutation,
+} from '@dsc/ui'
 import { errText as text, humanErrorText } from '@dsc/ui-primitives'
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
 
 const t = createT({ zh, en })
 
-/** 轮询间隔：下载进度每 100ms 上报，面板 500ms 取一次足够顺滑又不会压垮界面通道。 */
-const POLL_MS = 500
+/** 过渡态轮询间隔：下载进度每 100ms 上报，面板 500ms 取一次足够顺滑又不会压垮界面通道。 */
+const POLL_ACTIVE_MS = 500
+/** 稳定态（未下载 / 就绪 / 失败 / 已取消）轮询间隔：退避到 3 秒，只保底发现状态变化。 */
+const POLL_IDLE_MS = 3000
+
+/** 需要高频轮询的阶段：正在检查、下载、校验或加载模型。 */
+const ACTIVE_PHASES: ReadonlySet<LocalAsrPhase> = new Set(['checking', 'downloading', 'verifying', 'loading'])
+
+function isTransitional(status: LocalAsrStatusView | null): boolean {
+  return status === null || status.preparing || ACTIVE_PHASES.has(status.phase)
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+/**
+ * 两次状态是否等价。
+ *
+ * `manager.status()` 每次返回新对象与新数组；内容没变就不 setState，避免稳定态轮询
+ * 每拍都让整块面板重渲染。
+ */
+function sameStatus(left: LocalAsrStatusView | null, right: LocalAsrStatusView): boolean {
+  if (left === null) return false
+  return (
+    left.pluginRunning === right.pluginRunning &&
+    left.phase === right.phase &&
+    left.ready === right.ready &&
+    left.preparing === right.preparing &&
+    left.step === right.step &&
+    left.resource === right.resource &&
+    left.completedBytes === right.completedBytes &&
+    left.totalBytes === right.totalBytes &&
+    left.percent === right.percent &&
+    left.modelDir === right.modelDir &&
+    left.modelPath === right.modelPath &&
+    left.vadPath === right.vadPath &&
+    left.problem === right.problem &&
+    sameStringList(left.languages, right.languages) &&
+    sameStringList(left.downloadSources, right.downloadSources)
+  )
+}
+
+/** 语音输入页上方的本地识别信息行只看这两项；变了才通知父页重取分区。 */
+function infoSignature(status: LocalAsrStatusView): string {
+  return `${String(status.ready)}|${status.problem ?? ''}`
+}
 
 /** 把状态机翻成一句给用户看的话。 */
 function phaseText(status: LocalAsrStatusView): string {
@@ -48,47 +101,123 @@ function fmtBytes(value: number | undefined): string {
   return `${String(Math.round(value))} B`
 }
 
-/** 本地语音识别设置面板（`SettingsSectionSpec.custom`，嵌入语音输入页末尾）。 */
-export function LocalAsrPanel(): ReactNode {
+/**
+ * 本地语音识别设置面板（`SettingsSectionSpec.custom`，嵌入语音输入页末尾）。
+ *
+ * @param onChanged - 状态里的就绪/失败信息变化时通知父页重取分区（上方语音输入页的
+ *   「本地模型」信息行由宿主 `fields()` 现算，不重取会一直停在「模型未就绪」）。
+ */
+export function LocalAsrPanel({ onChanged }: { onChanged?: () => void } = {}): ReactNode {
   const channel = useHostChannel()
   const [status, setStatus] = useState<LocalAsrStatusView | null>(null)
   const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [modelDirDraft, setModelDirDraft] = useState<string | null>(null)
   const [vadPathDraft, setVadPathDraft] = useState<string | null>(null)
+  /** 轮询调度读它判断过渡态/稳定态（不依赖闭包里的旧 status）。 */
+  const latestStatus = useRef<LocalAsrStatusView | null>(null)
+  /** 由轮询 effect 挂上：从稳定态切到过渡态（如点了下载）时立刻恢复高频轮询。 */
+  const kickPoll = useRef<(() => void) | null>(null)
+  const onChangedRef = useRef(onChanged)
+  const lastInfoSignature = useRef<string | null>(null)
+
+  useEffect(() => {
+    onChangedRef.current = onChanged
+  }, [onChanged])
+
+  /**
+   * 收下一次状态：内容没变不 setState；就绪/失败信息变了才通知父页重取分区。
+   *
+   * 第一次拿到状态时只在「已就绪或有失败原因」时通知一次（可能父页先取到了旧快照），
+   * 其余情况等真正变化再通知，避免刚打开页面就额外重取一轮分区。
+   */
+  const applyStatus = useCallback((next: LocalAsrStatusView): void => {
+    const previous = latestStatus.current
+    latestStatus.current = next
+    setStatus((current) => (sameStatus(current, next) ? current : next))
+    // 从稳定态进入过渡态：把还在等待的慢轮询叫醒，立刻按新状态排下一拍。
+    if (isTransitional(next) && !isTransitional(previous)) kickPoll.current?.()
+    const signature = infoSignature(next)
+    if (lastInfoSignature.current === signature) return
+    const first = lastInfoSignature.current === null
+    lastInfoSignature.current = signature
+    if (first && !next.ready && next.problem === undefined) return
+    onChangedRef.current?.()
+  }, [])
 
   const load = useCallback((): void => {
     void channel
       .invoke<LocalAsrStatusView>('localAsrStatus')
       .then((next) => {
-        setStatus(next)
+        applyStatus(next)
       })
       .catch((error: unknown) => {
         setNote({ tone: 'error', text: t('localAsr.loadFailed', { message: humanErrorText(error).text }) })
       })
-  }, [channel])
+  }, [channel, applyStatus])
 
   useEffect(() => {
     let alive = true
-    const tick = (): void => {
+    let timer: number | null = null
+    let inFlight = false
+
+    function clearTimer(): void {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+    }
+
+    function schedule(): void {
+      if (!alive || document.hidden) return
+      clearTimer()
+      // 过渡态 500ms 高频跟进度；稳定后退避到 3 秒，不再每 500ms 拉起一次整页重算。
+      const delay = isTransitional(latestStatus.current) ? POLL_ACTIVE_MS : POLL_IDLE_MS
+      timer = window.setTimeout(() => {
+        timer = null
+        tick()
+      }, delay)
+    }
+
+    function tick(): void {
+      if (!alive || document.hidden || inFlight) return
+      inFlight = true
       void channel
         .invoke<LocalAsrStatusView>('localAsrStatus')
         .then((next) => {
-          if (alive) setStatus(next)
+          if (alive) applyStatus(next)
         })
         .catch((error: unknown) => {
           if (alive) {
             setNote({ tone: 'error', text: t('localAsr.loadFailed', { message: humanErrorText(error).text }) })
           }
         })
+        .finally(() => {
+          inFlight = false
+          schedule()
+        })
     }
+
+    function onVisibilityChange(): void {
+      if (document.hidden) {
+        clearTimer()
+        return
+      }
+      // 重新可见：立刻取一次，再按当前状态安排下一拍。
+      clearTimer()
+      tick()
+    }
+
+    kickPoll.current = onVisibilityChange
     tick()
-    const timer = window.setInterval(tick, POLL_MS)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       alive = false
-      window.clearInterval(timer)
+      kickPoll.current = null
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [channel])
+  }, [channel, applyStatus])
 
   const startPrepare = (): void => {
     setNote(null)
@@ -96,7 +225,7 @@ export function LocalAsrPanel(): ReactNode {
     void channel
       .invoke<LocalAsrStatusView>('localAsrPrepare', [])
       .then((next) => {
-        setStatus(next)
+        applyStatus(next)
         setNote({ tone: 'ok', text: t('localAsr.started') })
       })
       .catch((error: unknown) => {
@@ -113,7 +242,7 @@ export function LocalAsrPanel(): ReactNode {
     void channel
       .invoke<LocalAsrStatusView>('localAsrCancel', [])
       .then((next) => {
-        setStatus(next)
+        applyStatus(next)
         setNote({ tone: 'ok', text: t('localAsr.cancelledNote') })
       })
       .catch((error: unknown) => {
@@ -153,7 +282,7 @@ export function LocalAsrPanel(): ReactNode {
           return
         }
         const next = await channel.invoke<LocalAsrStatusView>('localAsrStatus')
-        setStatus(next)
+        applyStatus(next)
         resetDraft()
         setNote({ tone: 'ok', text: t('localAsr.pathSaved') })
       } catch (error: unknown) {

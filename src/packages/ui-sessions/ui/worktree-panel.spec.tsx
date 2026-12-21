@@ -83,6 +83,7 @@ const TWO_TREES = [
 interface Invoke {
   method: string
   args: unknown[]
+  options?: unknown
 }
 
 interface HarnessOptions {
@@ -123,8 +124,8 @@ function harnessOf(options: HarnessOptions = {}): Harness {
     onPlugins: () => () => undefined,
     onAsk: () => () => undefined,
     subscribe: () => () => undefined,
-    invoke: (<T,>(method: string, args: unknown[] = []): Promise<T> => {
-      calls.push({ method, args })
+    invoke: (<T,>(method: string, args: unknown[] = [], invokeOptions?: unknown): Promise<T> => {
+      calls.push({ method, args, ...(invokeOptions === undefined ? {} : { options: invokeOptions }) })
       const reply = replies[method]
       // 配 `Error` 就是「这一次调用失败」：宿主抛错走的是 reject，不是 resolve 一个错误对象。
       if (reply instanceof Error) return Promise.reject(reply) as Promise<T>
@@ -304,6 +305,195 @@ describe('工作树管理弹窗', () => {
     expect(panel()).not.toBeNull()
     expect(toastText()).toContain('还有 1 条会话正在使用这棵工作树')
     // 失败之后要能再点：busy 必须清掉。
+    expect((treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  test('F-33：删除确认带会话保留提示与终端提醒；确认无改动时不传 force', async () => {
+    const harness = harnessOf()
+    const { container } = mount(harness)
+    await flush()
+    await openPanel(container)
+    fireEvent.click(treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLElement)
+    await flush()
+    const confirmText = textOf(document.querySelector('.dsc-confirm'))
+    expect(confirmText).toContain(zh['worktree.removeSessionsDetail'].replace('{count}', '1'))
+    expect(confirmText).toContain(zh['worktree.removeTerminalsDetail'])
+    fireEvent.click(confirmProceed())
+    await flush()
+    const removed = callsOf(harness, 'removeWorktree')
+    expect(removed).toHaveLength(1)
+    expect(removed[0]?.args[0]).toEqual({ path: 'D:/home/worktrees/ab12/demo', repo: 'D:/demo' })
+  })
+
+  test('F-33/F-37：源仓库已删时有未归档会话禁用删除；只有归档会话时可用且确认说明会话保留', async () => {
+    const blocked = {
+      ...TWO_TREES[0]!,
+      path: 'D:/home/worktrees/aa11/demo',
+      sourceMissing: true,
+      sessions: ['D:/demo/a.jsonl'],
+      activeSessionCount: 1,
+    }
+    const first = harnessOf({ replies: { listWorktrees: [blocked] } })
+    const firstPage = mount(first)
+    await flush()
+    await openPanel(firstPage.container)
+    const disabledDelete = treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLButtonElement
+    expect(disabledDelete.disabled).toBe(true)
+    expect(disabledDelete.title).toBe(zh['worktree.deleteBlockedSessions'])
+    cleanup()
+    document.body.innerHTML = ''
+
+    const onlyArchived = {
+      ...TWO_TREES[0]!,
+      path: 'D:/home/worktrees/aa12/demo',
+      sourceMissing: true,
+      sessions: ['D:/demo/a-old.jsonl'],
+      activeSessionCount: 0,
+    }
+    const second = harnessOf({ replies: { listWorktrees: [onlyArchived] } })
+    const secondPage = mount(second)
+    await flush()
+    await openPanel(secondPage.container)
+    const enabledDelete = treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLButtonElement
+    expect(enabledDelete.disabled).toBe(false)
+    fireEvent.click(enabledDelete)
+    await flush()
+    expect(textOf(document.querySelector('.dsc-confirm'))).toContain(zh['worktree.removeSourceDetail'])
+    expect(textOf(document.querySelector('.dsc-confirm'))).toContain(
+      zh['worktree.removeSessionsDetail'].replace('{count}', '1'),
+    )
+    fireEvent.click(confirmProceed())
+    await flush()
+    expect(callsOf(second, 'removeWorktree')[0]?.args[0]).toEqual({
+      path: 'D:/home/worktrees/aa12/demo',
+      repo: 'D:/demo',
+    })
+  })
+
+  test('F-12：dirty=null 显示无法读取改动；确认后按强制删除传 force', async () => {
+    const unknown = {
+      ...TWO_TREES[0]!,
+      path: 'D:/home/worktrees/ab12/unknown',
+      dirty: null,
+      sessions: [] as string[],
+    }
+    const harness = harnessOf({ replies: { listWorktrees: [unknown] } })
+    const { container } = mount(harness)
+    await flush()
+    await openPanel(container)
+    expect(textOf(treeRows()[0])).toContain(zh['worktree.dirtyUnknown'])
+    fireEvent.click(treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLElement)
+    await flush()
+    expect(textOf(document.querySelector('.dsc-confirm'))).toContain(zh['worktree.removeDirtyUnknownDetail'])
+    fireEvent.click(confirmProceed())
+    await flush()
+    expect(callsOf(harness, 'removeWorktree')[0]?.args[0]).toEqual({
+      path: 'D:/home/worktrees/ab12/unknown',
+      repo: 'D:/demo',
+      force: true,
+    })
+  })
+
+  test('F-29：列表与删除 RPC 带足超时（list 60–120 秒、remove ≥5 分钟）', async () => {
+    const harness = harnessOf()
+    const { container } = mount(harness)
+    await flush()
+    await openPanel(container)
+    const listTimeout = (callsOf(harness, 'listWorktrees')[0]?.options as { timeoutMs?: number } | undefined)?.timeoutMs
+    expect(listTimeout).toBeGreaterThanOrEqual(60_000)
+    expect(listTimeout).toBeLessThanOrEqual(120_000)
+    fireEvent.click(treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLElement)
+    await flush()
+    fireEvent.click(confirmProceed())
+    await flush()
+    const removeTimeout = (callsOf(harness, 'removeWorktree')[0]?.options as { timeoutMs?: number } | undefined)?.timeoutMs
+    expect(removeTimeout).toBeGreaterThanOrEqual(5 * 60_000)
+  })
+
+  test('F-32：旧弹窗的迟到回包 / 失败不覆盖也不关掉新弹窗', async () => {
+    const harness = harnessOf()
+    const originalInvoke = harness.channel.invoke.bind(harness.channel)
+    const pending: Array<{ resolve: (rows: unknown) => void; reject: (reason: unknown) => void }> = []
+    harness.channel.invoke = (<T,>(method: string, args: unknown[] = [], options?: unknown): Promise<T> => {
+      if (method === 'listWorktrees') {
+        return new Promise<T>((resolve, reject) => {
+          pending.push({ resolve: (rows) => resolve(rows as T), reject })
+        })
+      }
+      return originalInvoke<T>(method, args, options as never)
+    }) as HostChannel['invoke']
+    const { container } = mount(harness)
+    await flush()
+    await openPanel(container)
+    expect(pending).toHaveLength(1)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await flush()
+    expect(panel()).toBeNull()
+    await openPanel(container)
+    expect(pending).toHaveLength(2)
+
+    // 旧请求迟到成功：不能把旧列表写进新弹窗（新弹窗仍在读取态）。
+    pending[0]!.resolve([{ ...TWO_TREES[0]!, branch: 'old-branch' }])
+    await flush()
+    expect(panel()).not.toBeNull()
+    expect(textOf(panel())).toContain(zh['worktree.loading'])
+    expect(textOf(panel())).not.toContain('old-branch')
+
+    // 新请求成功：列表正常显示。
+    pending[1]!.resolve([{ ...TWO_TREES[0]!, branch: 'new-branch' }])
+    await flush()
+    expect(treeRows()).toHaveLength(1)
+    expect(textOf(panel())).toContain('new-branch')
+
+    // 再开一轮：旧请求失败不能关掉新弹窗，也不能弹 Toast。
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await flush()
+    await openPanel(container)
+    await flush()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await flush()
+    await openPanel(container)
+    expect(pending).toHaveLength(4)
+    pending[3]!.resolve(TWO_TREES)
+    await flush()
+    expect(panel()).not.toBeNull()
+    pending[2]!.reject(new Error('旧请求失败'))
+    await flush()
+    expect(panel()).not.toBeNull()
+    expect(toastText()).not.toContain('旧请求失败')
+    expect(treeRows().length).toBeGreaterThan(0)
+  })
+
+  test('F-32：删除后清单重读完成前 busy 不清（删除按钮保持禁用，不能并发重读）', async () => {
+    const harness = harnessOf()
+    const originalInvoke = harness.channel.invoke.bind(harness.channel)
+    let listCount = 0
+    const deferred: { resolve?: (rows: unknown) => void } = {}
+    harness.channel.invoke = (<T,>(method: string, args: unknown[] = [], options?: unknown): Promise<T> => {
+      if (method === 'listWorktrees') {
+        listCount += 1
+        if (listCount >= 2) {
+          return new Promise<T>((resolve) => {
+            deferred.resolve = (rows) => resolve(rows as T)
+          })
+        }
+      }
+      return originalInvoke<T>(method, args, options as never)
+    }) as HostChannel['invoke']
+    const { container } = mount(harness)
+    await flush()
+    await openPanel(container)
+    fireEvent.click(treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLElement)
+    await flush()
+    fireEvent.click(confirmProceed())
+    await flush()
+    // 第二次 listWorktrees 还没回来：busy 还在，删除按钮禁用。
+    expect((treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => {
+      deferred.resolve?.(TWO_TREES)
+      await Promise.resolve()
+    })
+    await flush()
     expect((treeRows()[0]!.querySelector('.worktree-act.danger') as HTMLButtonElement).disabled).toBe(false)
   })
 })

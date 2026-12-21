@@ -40,6 +40,7 @@ const ComposerBox = composerBox()
 interface Recorded {
   method: string
   args: unknown[]
+  options?: unknown
 }
 
 function harnessOf(): { channel: HostChannel; calls: Recorded[] } {
@@ -62,8 +63,8 @@ function harnessOf(): { channel: HostChannel; calls: Recorded[] } {
     onPlugins: () => () => undefined,
     onAsk: () => () => undefined,
     subscribe: () => () => undefined,
-    invoke: <T,>(method: string, args: unknown[] = []): Promise<T> => {
-      calls.push({ method, args })
+    invoke: <T,>(method: string, args: unknown[] = [], options?: unknown): Promise<T> => {
+      calls.push({ method, args, ...(options === undefined ? {} : { options }) })
       if (method === 'dock' && args[0] === 'git-branches') {
         return Promise.resolve({
           current: 'main',
@@ -136,5 +137,12 @@ describe('工作树起点选择', () => {
       ref: 'feat/ui',
       text: '开工',
     })
+    // F-29：建树 RPC 的客户端超时要盖住后端 10 分钟预算。
+    const timeoutMs = (
+      harness.calls.find((call) => call.method === 'createWorktreeSession')?.options as
+        | { timeoutMs?: number }
+        | undefined
+    )?.timeoutMs
+    expect(timeoutMs).toBeGreaterThanOrEqual(10 * 60_000)
   })
 })

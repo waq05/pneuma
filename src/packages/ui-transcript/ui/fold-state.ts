@@ -10,6 +10,7 @@
  *
  * @module dsc-ui-shell/plugins/transcript/fold-state
  */
+import type { TranscriptEntry } from '@dsc/ui'
 
 const folds = new Map<string, boolean>()
 
@@ -125,4 +126,123 @@ export function turnFoldKey(sessionId: string | null, roundIndex: number): strin
  */
 export function stepGroupFoldKey(sessionId: string | null, headStable: string): string {
   return `${sessionId ?? ''}:step:${headStable}`
+}
+
+/**
+ * 某一轮在存档里的行 / 阶段组前缀（`会话id:r<轮>:` 与 `会话id:step:r<轮>:`）。
+ *
+ * 为什么把拼法收在一处：重答清理、重放截断清理与探针都按这一份口径扫，
+ * 谁在调用点手拼一次，将来改键形就会漏清一路。
+ */
+export function roundFoldPrefixes(sessionId: string | null, roundIndex: number): string[] {
+  const sid = sessionId ?? ''
+  return [`${sid}:r${String(roundIndex)}:`, `${sid}:step:r${String(roundIndex)}:`]
+}
+
+/**
+ * 抹掉某条会话的整份存档（`dsc/session-open` 重放 / 重开时用）。
+ *
+ * 为什么整份抹：重放会把轮号从 0 重新数（压缩后原 `r3` 变 `r2`），旧键留着不是读不到，
+ * 而是落到另一轮头上「串轮」。键的前缀里带会话 id，按 `${sessionId}:` 一扫只清这一条。
+ */
+export function clearFoldSession(sessionId: string | null): number {
+  return clearFoldPrefix([`${sessionId ?? ''}:`])
+}
+
+/**
+ * 抹掉若干轮的整轮、行与阶段组存档（含两端）。
+ *
+ * 整轮那一格必须用精确键（`turn:1` 前缀会连 `turn:10` 一起清掉），行与阶段组按轮前缀扫。
+ * @returns 实际抹掉了几条（给探针 / 单测断言用）
+ */
+export function clearFoldRounds(sessionId: string | null, fromRound: number, toRound: number): number {
+  if (toRound < fromRound) return 0
+  let removed = 0
+  for (let round = fromRound; round <= toRound; round += 1) {
+    if (folds.delete(turnFoldKey(sessionId, round))) removed += 1
+    removed += clearFoldPrefix(roundFoldPrefixes(sessionId, round))
+  }
+  return removed
+}
+
+/** 一次重放 / 截断要把折叠存档清到什么范围。 */
+export type FoldReplayClear =
+  /** 重排过（压缩重开等）：轮号可能整体错位，整条会话清空。 */
+  | { kind: 'all' }
+  /** 严格前缀截断（编辑重发）：只清被截掉的轮范围。 */
+  | { kind: 'rounds'; fromRound: number; toRound: number }
+
+/** 是不是一条「人打的」开轮消息（与 rounds.ts 规则 1 / 2 / 3 同口径）。 */
+function opensRound(entry: TranscriptEntry | undefined): boolean {
+  return entry?.kind === 'user' && entry.steering !== true && entry.internal !== true
+}
+
+/** 一条开轮消息在它所在序列里的轮号（0 基）。 */
+function roundAt(entries: readonly TranscriptEntry[], at: number): number {
+  let round = -1
+  for (let index = 0; index <= at && index < entries.length; index += 1) {
+    if (opensRound(entries[index])) round += 1
+  }
+  return Math.max(0, round)
+}
+
+/** 序列里一共有几轮（人打的用户消息数）。 */
+function countRounds(entries: readonly TranscriptEntry[]): number {
+  let count = 0
+  for (const entry of entries) if (opensRound(entry)) count += 1
+  return count
+}
+
+/**
+ * 两条条目是不是「同一条」（重放/直播对账的稳定身份）。
+ *
+ * 只看 id + kind 与不会被后续事件改写的字段：工具卡的结果会把 status / resultText 刷掉，
+ * 文本/思考会在同一轮内追加，这些都算同一条、不算重放。
+ */
+function sameEntryIdentity(left: TranscriptEntry, right: TranscriptEntry): boolean {
+  if (left.id !== right.id || left.kind !== right.kind) return false
+  if (left.kind === 'tool' && right.kind === 'tool') {
+    return left.call.callId === right.call.callId && left.call.name === right.call.name
+  }
+  if (left.kind === 'user' && right.kind === 'user') {
+    return left.text === right.text
+      && (left.internal === true) === (right.internal === true)
+      && (left.steering === true) === (right.steering === true)
+  }
+  return true
+}
+
+/**
+ * 判定一次条目快照变化是不是重放 / 截断，返回要清掉的折叠存档范围；正常直播更新返回 null。
+ *
+ * 为什么要它（F-45）：折叠键绑的是「轮序号 + 行序号」，而宿主 `dsc/session-open` 会把
+ * 转录 `clear()` 后从 0 重新重放（压缩后轮号前移、编辑重发截断尾部）。渲染层没有收到
+ * 单独的 session-open 事件，只能从快照的条目变化里认出这两件事：
+ * - **严格前缀变短**：编辑重发把某几轮截掉了，只清被截掉的轮（不误伤前几轮）；
+ * - **其它不一致**：压缩重开等重排，整条会话的旧键都可能落错轮，整份清掉。
+ *
+ * @param previous 上一帧的定稿条目
+ * @param next 这一帧的定稿条目
+ */
+export function foldReplayTransition(
+  previous: readonly TranscriptEntry[],
+  next: readonly TranscriptEntry[],
+): FoldReplayClear | null {
+  if (previous === next) return null
+  if (previous.length === 0) return null
+  if (next.length === 0) return { kind: 'all' }
+  const common = Math.min(previous.length, next.length)
+  for (let index = 0; index < common; index += 1) {
+    const left = previous[index]
+    const right = next[index]
+    if (left === undefined || right === undefined || !sameEntryIdentity(left, right)) {
+      return { kind: 'all' }
+    }
+  }
+  if (next.length >= previous.length) return null
+  // 旧表严格前缀变短：被截掉的第一条所在轮起都作废。
+  const fromRound = roundAt(previous, next.length)
+  const toRound = Math.max(0, countRounds(previous) - 1)
+  if (fromRound > toRound) return null
+  return { kind: 'rounds', fromRound, toRound }
 }

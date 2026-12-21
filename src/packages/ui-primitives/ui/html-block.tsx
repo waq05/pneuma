@@ -103,10 +103,10 @@ async function uploadDocument(code: string): Promise<string | null> {
  *
  * @param code - 围栏内容（模型写的单文件 HTML）
  */
-export function HtmlBlock({ code }: { code: string }): JSX.Element {
+export function HtmlBlock({ code, streaming = false }: { code: string; streaming?: boolean }): JSX.Element {
   const [expanded, setExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
-  const [frame, setFrame] = useState<Frame | null>(null)
+  const [rawFrame, setFrame] = useState<Frame | null>(null)
   // 粗筛：UTF-8 最坏 3 字节/码元，码元数 ×3 都没超就一定不超——流式里每来一段就全量
   // 编码一次是 O(n²)，大文档会明显卡。
   const fragmentBytes = useMemo(() => {
@@ -118,7 +118,9 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
   useEffect(() => {
     // 换内容就先把旧图撤掉：留着上一个 iframe 会让人以为新内容已经画好了。
     setFrame(null)
-    if (tooLarge) return
+    // 流式中（F-48 B2-8）：未定稿的 HTML 停顿 350ms 不代表写完了——上传半截文档 / 建 Blob
+    // 挂 iframe 会在 delta 到来后再清掉重来。流式期间不传、不挂 iframe，只显示 pending/源码。
+    if (streaming || tooLarge) return undefined
     let cancelled = false
     let blobUrl: string | null = null
     const timer = window.setTimeout(() => {
@@ -139,8 +141,10 @@ export function HtmlBlock({ code }: { code: string }): JSX.Element {
       window.clearTimeout(timer)
       if (blobUrl !== null) URL.revokeObjectURL(blobUrl)
     }
-  }, [code, tooLarge])
+  }, [code, tooLarge, streaming])
 
+  // 流式期间即便 frame 状态还残留上一帧，也不挂 iframe（effect 下一拍才清）。
+  const frame = streaming ? null : rawFrame
   const sourceVisible = showSource || tooLarge || frame === null
   const hint = frame?.live === true ? t('primitives.htmlViz.liveHint') : t('primitives.htmlViz.staticHint')
 

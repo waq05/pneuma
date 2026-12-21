@@ -44,7 +44,10 @@ export interface LiveDisplayInfoView {
   displays: LiveDisplayView[]
   virtualBounds: LiveRect
   overlay: { shown: boolean; excludedFromCapture: boolean; excludeError?: string }
+  /** 已注册成功时的急停快捷键；未注册 / 注册失败为空串（不谎报可用）。 */
   stopShortcut: string
+  stopShortcutRegistered?: boolean
+  stopShortcutError?: string
 }
 
 /** 显示 / 隐藏 / 绘制的结果（native handler 直接回给界面）。 */
@@ -54,6 +57,8 @@ export interface LiveOverlayState {
   excludedFromCapture: boolean
   excludeError?: string
   stopShortcut: string
+  stopShortcutRegistered?: boolean
+  stopShortcutError?: string
 }
 
 const STOP_SHORTCUT = 'CommandOrControl+Shift+F12'
@@ -62,6 +67,7 @@ const WDA_EXCLUDEFROMCAPTURE = 0x11
 let overlayWindow: BrowserWindow | null = null
 let targetWindow: BrowserWindow | null = null
 let shortcutRegistered = false
+let shortcutError: string | undefined
 let excluded = false
 let excludeError: string | undefined
 let loaded = false
@@ -141,7 +147,9 @@ export function liveDisplayInfo(): LiveDisplayInfoView {
       excludedFromCapture: excluded,
       ...(excludeError === undefined ? {} : { excludeError }),
     },
-    stopShortcut: STOP_SHORTCUT,
+    stopShortcut: shortcutRegistered ? STOP_SHORTCUT : '',
+    stopShortcutRegistered: shortcutRegistered,
+    ...(shortcutError === undefined ? {} : { stopShortcutError: shortcutError }),
   }
 }
 
@@ -438,7 +446,9 @@ function overlayState(): LiveOverlayState {
     bounds: virtualBounds(),
     excludedFromCapture: excluded,
     ...(excludeError === undefined ? {} : { excludeError }),
-    stopShortcut: STOP_SHORTCUT,
+    stopShortcut: shortcutRegistered ? STOP_SHORTCUT : '',
+    stopShortcutRegistered: shortcutRegistered,
+    ...(shortcutError === undefined ? {} : { stopShortcutError: shortcutError }),
   }
 }
 
@@ -454,16 +464,25 @@ function pushOps(win: BrowserWindow, ops: unknown[]): void {
     })
 }
 
-/** 注册紧急停止快捷键（仅在叠加层显示期间持有）。 */
+/** 注册紧急停止快捷键（仅在叠加层显示期间持有）；失败写 stderr 并把失败状态带给界面。 */
 function registerStopShortcut(): void {
   if (shortcutRegistered) return
   try {
-    shortcutRegistered = globalShortcut.register(STOP_SHORTCUT, () => {
+    const registered = globalShortcut.register(STOP_SHORTCUT, () => {
       targetWindow?.webContents.send('dsc:live-stop-requested')
       hideLiveOverlay()
     })
-  } catch {
+    shortcutRegistered = registered === true
+    if (shortcutRegistered) {
+      shortcutError = undefined
+      return
+    }
+    shortcutError = `快捷键 ${STOP_SHORTCUT} 可能已被其它程序占用`
+    process.stderr.write(`[dsc-desktop] 急停快捷键注册失败：${shortcutError}\n`)
+  } catch (error) {
     shortcutRegistered = false
+    shortcutError = error instanceof Error ? error.message : String(error)
+    process.stderr.write(`[dsc-desktop] 急停快捷键注册异常：${shortcutError}\n`)
   }
 }
 
@@ -601,6 +620,7 @@ export function bannerLiveOverlay(payload: unknown): LiveOverlayState {
 /** 隐藏并销毁叠加层（停会话、退出、急停都走这里）。 */
 export function hideLiveOverlay(): LiveOverlayState {
   unregisterStopShortcut()
+  shortcutError = undefined
   const win = overlayWindow
   overlayWindow = null
   loaded = false
@@ -645,6 +665,7 @@ export function drawLiveOverlay(ops: unknown): LiveOverlayState {
 /** 进程退出时收干净（快捷键注销 + 窗口销毁）。 */
 export function disposeLiveOverlay(): void {
   unregisterStopShortcut()
+  shortcutError = undefined
   const win = overlayWindow
   overlayWindow = null
   targetWindow = null

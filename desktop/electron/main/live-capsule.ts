@@ -3,7 +3,7 @@
  *
  * ## 它做什么
  *
- * - 在主屏（或上次位置）顶部显示一枚透明圆角胶囊：状态点、状态文案、单行输入、
+ * - 在主屏（或上次位置）右上角显示一枚透明圆角胶囊：状态点、状态文案、单行输入、
  *   麦克风/看一眼/停止/展开按钮；展开后显示最新回复、活动日志、确认卡与设置入口。
  * - 窗口置顶、不进任务栏、可拖动、默认不抢焦点；用 koffi 调
  *   `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 把自己排除出屏幕采集。
@@ -126,13 +126,20 @@ function clampRect(x: number, y: number, width: number, height: number): LiveRec
   return { x: Math.round(clampedX), y: Math.round(clampedY), width, height }
 }
 
-/** 默认位置：主屏工作区顶部居中，距顶部 12px。 */
+/**
+ * 默认位置：主屏工作区右上角，距右 12px；下移 88px 避开浏览器标签栏 / 地址栏与右上角
+ * 窗口控制按钮（约 80–90 DIP）的常用区域，也避免默认挡住地址栏中间。
+ */
 function defaultRect(height: number): LiveRect {
   const primary = screen.getPrimaryDisplay()
   const area = primary.workArea
+  const margin = 12
+  const topInset = 88
+  const maxX = area.x + area.width - CAPSULE_WIDTH - margin
+  const maxY = area.y + area.height - height
   return {
-    x: Math.round(area.x + (area.width - CAPSULE_WIDTH) / 2),
-    y: Math.round(area.y + 12),
+    x: Math.round(Math.max(area.x, maxX)),
+    y: Math.round(Math.min(Math.max(area.y, area.y + topInset), Math.max(area.y, maxY))),
     width: CAPSULE_WIDTH,
     height,
   }
@@ -605,11 +612,22 @@ export function showLiveCapsule(target: BrowserWindow | null): LiveCapsuleWindow
     saveState({ x: bounds.x, y: bounds.y })
   })
   win.on('closed', () => {
-    if (capsuleWindow === win) capsuleWindow = null
-    excluded = false
-    excludeError = undefined
-    pendingState = null
-    loading = false
+    const wasLive = capsuleWindow === win
+    if (wasLive) {
+      capsuleWindow = null
+      excluded = false
+      excludeError = undefined
+      pendingState = null
+      loading = false
+      // 用户从外部关掉胶囊（如 Alt+F4）：通知渲染层收尾，别让会话在无胶囊时继续跑。
+      if (targetWindow !== null && !targetWindow.isDestroyed()) {
+        try {
+          targetWindow.webContents.send('dsc:live-capsule-closed', { at: Date.now() })
+        } catch {
+          // 主窗口正在销毁，忽略
+        }
+      }
+    }
   })
   win.webContents.once('did-finish-load', () => {
     loading = false

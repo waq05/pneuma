@@ -237,6 +237,21 @@ describe('代码块：高亮状态机与按钮', () => {
     expect(hl.highlightToLines).not.toHaveBeenCalled()
   })
 
+  test('无语言围栏保持块级 pre/code：换行与缩进不塌成一行（F-47）', () => {
+    const { container } = render(
+      <MarkdownView text={'```\n  indented\nline 2\n```\n\n行内 `code`'} path="" />,
+    )
+    const pre = container.querySelector('pre.md-code-plain')
+    expect(pre).not.toBeNull()
+    expect(pre?.querySelector('code')?.textContent).toBe('  indented\nline 2')
+    expect(pre?.getAttribute('data-line-start')).toBe('1')
+    // 行内 code 仍是行内（不在 pre 里），块级围栏也未被当成行内药丸。
+    expect(container.querySelector('p code')?.textContent).toBe('code')
+    expect(container.querySelectorAll('pre code')).toHaveLength(1)
+    expect(container.querySelector('pre.shiki')).toBeNull()
+    expect(hl.highlightToLines).not.toHaveBeenCalled()
+  })
+
   test('流式：等到代码停顿 120ms 才调用高亮；卸载会清掉定时器', async () => {
     vi.useFakeTimers()
     hl.highlightToLines.mockResolvedValue([[{ text: 'x', style: {} }]])

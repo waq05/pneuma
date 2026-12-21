@@ -71,6 +71,8 @@ export interface OpenLinkDeps {
   platform?: string
   /** 注入的打开器；不传则只做校验与命令构造，不执行。 */
   opener?: LinkOpener
+  /** 本地文件二次确认回调；返回 true 才允许交给 opener。 */
+  confirm?: (info: OpenLinkInfo) => boolean
 }
 
 export interface OpenLinkResult {
@@ -79,12 +81,71 @@ export interface OpenLinkResult {
   kind: LinkKind | null
   target?: string
   command?: OpenCommand | null
+  policy?: LinkOpenPolicy
+  code?: LinkPolicyCode
+  /** policy=confirm 但调用方未提供 confirm 回调（或确认被拒绝）。 */
+  needsConfirm?: boolean
   error?: string
 }
+
+/** 打开链接的裁决：远程链接直接放行；本地文件需确认；可执行文件 / UNC 直接拒绝。 */
+export type LinkOpenPolicy = 'allow' | 'confirm' | 'block'
+
+export interface LinkPolicyDecision {
+  policy: LinkOpenPolicy
+  code?: LinkPolicyCode
+  reason?: string
+}
+
+export type LinkPolicyCode = 'invalid' | 'unc' | 'executable' | 'local'
 
 const ALLOWED_SCHEMES = new Set(['http', 'https', 'mailto', 'file', 'agent'])
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/
+/**
+ * 本地文件里可直接执行 / 会被系统当作程序或脚本打开的扩展名（不区分大小写）。
+ * 模型输出里的本地链接一律先过 linkOpenPolicy：这些扩展名直接拒绝，不交给 ShellExecute。
+ */
+const EXECUTABLE_EXTENSIONS = new Set([
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.com',
+  '.pif',
+  '.scr',
+  '.msi',
+  '.msp',
+  '.mst',
+  '.lnk',
+  '.url',
+  '.ps1',
+  '.psm1',
+  '.psd1',
+  '.vbs',
+  '.vbe',
+  '.js',
+  '.jse',
+  '.wsf',
+  '.wsh',
+  '.hta',
+  '.cpl',
+  '.reg',
+  '.jar',
+  '.app',
+  '.command',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.fish',
+  '.py',
+  '.pl',
+  '.rb',
+  '.rbw',
+  '.vb',
+  '.dll',
+  '.sys',
+  '.ocx',
+])
 const BARE_URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`]+/gi
 const MARKDOWN_LINK_PATTERN =
   /\[([^\]\n]+)\]\(\s*((?:<[^<>\n]+>)|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
@@ -109,6 +170,9 @@ export function sanitizeLinkUrl(url: string): string | null {
   if (CONTROL_PATTERN.test(trimmed)) return null
   if (Buffer.byteLength(trimmed, 'utf8') > MAX_LINK_URL_BYTES) return null
   if (WINDOWS_DRIVE_PATH.test(trimmed)) return trimmed
+  // UNC / 扩展长度路径（\\host\share、\\?\C:\...、//host/share）先放行到
+  // linkOpenPolicy，由策略层给出明确的 UNC 拒绝原因（而不是按未知 scheme 拒绝）。
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return trimmed
 
   const schemeMatch = /^([^/?#]*):/.exec(trimmed)
   if (schemeMatch !== null) {
@@ -353,9 +417,76 @@ function openTargetFor(safeUrl: string, kind: LinkKind, platform: string): strin
   return safeUrl
 }
 
+/** `file://server/share/...` 这类带主机名的 file URL 实际走 UNC / 远程共享。 */
+function fileUrlHasRemoteHost(url: string): boolean {
+  const match = /^file:\/\/(.*)$/i.exec(url)
+  if (match === null) return false
+  const rest = match[1] ?? ''
+  // file://C:/... 是本地盘符（不是主机名）。
+  if (/^[A-Za-z]:[\\/]/.test(rest)) return false
+  const slash = rest.indexOf('/')
+  const host = slash < 0 ? rest : rest.slice(0, slash)
+  return host !== '' && host.toLowerCase() !== 'localhost'
+}
+
+/** 判断本地目标是不是 UNC 路径（含 `\\?\` / `\\.\` 扩展前缀与 `//host/share` 变体）。 */
+export function isUncPath(target: string): boolean {
+  if (typeof target !== 'string') return false
+  const trimmed = target.trim()
+  if (trimmed === '') return false
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return true
+  // fileUrlToPath 在 POSIX 下会保留 // 开头；Windows 下解码后同样以 \\ 开头。
+  return /^file:\/\/(?!\/|[A-Za-z]:[\\/]|[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt][\\/])/.test(trimmed)
+}
+
+function executableExtensionOf(target: string): string | null {
+  if (typeof target !== 'string' || target === '') return null
+  // 去掉 Windows 容忍的尾部空格 / 点（x.exe. 仍会被当 exe 执行）与 URL 查询 / 片段。
+  const withoutQuery = target.trim().replace(/[?#].*$/u, '')
+  const cleaned = withoutQuery.replace(/[\s.]+$/u, '')
+  const base = cleaned.split(/[\\/]/).pop() ?? cleaned
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0) return null
+  const ext = base.slice(dot).toLowerCase()
+  return EXECUTABLE_EXTENSIONS.has(ext) ? ext : null
+}
+
+/**
+ * 判断一次链接打开应该放行、二次确认还是拒绝（纯函数）。
+ *
+ * - `http/https/mailto/agent` 远程链接：`allow`；
+ * - 本地路径 / `file:`：可执行扩展名 → `block`（code=executable）；UNC / 远程 file 主机
+ *   → `block`（code=unc）；其余本地文件 → `confirm`（弹一次确认后才交给 opener）；
+ * - 非法 / 未知 scheme → `block`（code=invalid）。
+ */
+export function linkOpenPolicy(
+  url: string,
+  platform: string = process.platform,
+): LinkPolicyDecision {
+  const safe = sanitizeLinkUrl(url)
+  const kind = safe === null ? null : linkKind(safe)
+  if (safe === null || kind === null) {
+    return { policy: 'block', code: 'invalid', reason: '不支持的链接' }
+  }
+  if (kind !== 'document') return { policy: 'allow' }
+  if (/^file:/i.test(safe) && fileUrlHasRemoteHost(safe)) {
+    return { policy: 'block', code: 'unc', reason: '拒绝打开远程共享（UNC）路径' }
+  }
+  const target = openTargetFor(safe, kind, platform)
+  if (isUncPath(target) || isUncPath(safe)) {
+    return { policy: 'block', code: 'unc', reason: '拒绝打开远程共享（UNC）路径' }
+  }
+  const ext = executableExtensionOf(target) ?? executableExtensionOf(safe)
+  if (ext !== null) {
+    return { policy: 'block', code: 'executable', reason: `拒绝打开可执行文件（${ext}）` }
+  }
+  return { policy: 'confirm', code: 'local', reason: '本地文件，打开前需要确认' }
+}
+
 /**
  * 构造打开命令，不执行。
  *
+ * 可执行文件 / UNC 路径直接返回 null（见 linkOpenPolicy）；本地普通文件仍需调用方做确认。
  * darwin 用 `open`，win32 用 `rundll32.exe url.dll,FileProtocolHandler <target>`（不经
  * cmd/shell 解析，target 里的 `&`、`|` 等元字符只作为单个参数传递），其余平台用
  * `xdg-open`；本地文档（含 `file://` URL）会先解码成文件路径。
@@ -364,6 +495,7 @@ export function openCommandFor(url: string, platform: string = process.platform)
   const safe = sanitizeLinkUrl(url)
   const kind = safe === null ? null : linkKind(safe)
   if (safe === null || kind === null) return null
+  if (linkOpenPolicy(safe, platform).policy === 'block') return null
   const target = openTargetFor(safe, kind, platform)
   const p = platform.toLowerCase()
   if (p === 'darwin') return { command: 'open', args: [target], target, kind }
@@ -374,7 +506,7 @@ export function openCommandFor(url: string, platform: string = process.platform)
 }
 
 /**
- * 安全打开链接：校验 URL、解析目标、调用注入的 opener。
+ * 安全打开链接：校验 URL、按策略拦截 / 二次确认、解析目标、调用注入的 opener。
  *
  * 没有 opener 时不执行任何操作，只返回已构造的 `command` / `target` 供调用方自行执行。
  */
@@ -382,19 +514,92 @@ export function openLink(url: string, deps: OpenLinkDeps = {}): OpenLinkResult {
   const safe = sanitizeLinkUrl(url)
   const kind = safe === null ? null : linkKind(safe)
   if (safe === null || kind === null) {
-    return { ok: false, url: null, kind: null, error: 'invalid or unsupported link url' }
+    return {
+      ok: false,
+      url: null,
+      kind: null,
+      policy: 'block',
+      code: 'invalid',
+      error: 'invalid or unsupported link url',
+    }
   }
   const platform = deps.platform ?? process.platform
+  const decision = linkOpenPolicy(safe, platform)
+  if (decision.policy === 'block') {
+    return {
+      ok: false,
+      url: safe,
+      kind,
+      policy: 'block',
+      ...(decision.code === undefined ? {} : { code: decision.code }),
+      error: decision.reason ?? 'blocked link',
+    }
+  }
   const command = openCommandFor(safe, platform)
   const target = command?.target ?? safe
   const info: OpenLinkInfo = { url: safe, kind, target, command }
+  if (decision.policy === 'confirm') {
+    if (deps.confirm === undefined) {
+      return {
+        ok: false,
+        url: safe,
+        kind,
+        target,
+        command,
+        policy: 'confirm',
+        needsConfirm: true,
+        error: 'local file requires confirmation',
+      }
+    }
+    let confirmed = false
+    try {
+      confirmed = deps.confirm(info) === true
+    } catch (error) {
+      return {
+        ok: false,
+        url: safe,
+        kind,
+        target,
+        command,
+        policy: 'confirm',
+        error: `confirm failed: ${errorMessage(error)}`,
+      }
+    }
+    if (!confirmed) {
+      return {
+        ok: false,
+        url: safe,
+        kind,
+        target,
+        command,
+        policy: 'confirm',
+        error: 'local file opening cancelled',
+      }
+    }
+  }
   if (deps.opener === undefined) {
-    return { ok: false, url: safe, kind, target, command, error: 'no opener provided' }
+    return {
+      ok: false,
+      url: safe,
+      kind,
+      target,
+      command,
+      policy: decision.policy,
+      error: 'no opener provided',
+    }
   }
   try {
     const result = deps.opener(target, info)
     if (result === false) {
-      return { ok: false, url: safe, kind, target, command, error: 'opener returned false' }
+      return {
+        ok: false,
+        url: safe,
+        kind,
+        target,
+        command,
+        policy: decision.policy,
+        error: 'opener returned false',
+      }
     }
     if (result !== undefined && result !== null && typeof result === 'object' && result.ok === false) {
       return {
@@ -403,10 +608,11 @@ export function openLink(url: string, deps: OpenLinkDeps = {}): OpenLinkResult {
         kind,
         target,
         command,
+        policy: decision.policy,
         error: result.error ?? 'opener failed',
       }
     }
-    return { ok: true, url: safe, kind, target, command }
+    return { ok: true, url: safe, kind, target, command, policy: decision.policy }
   } catch (error) {
     return {
       ok: false,
@@ -414,6 +620,7 @@ export function openLink(url: string, deps: OpenLinkDeps = {}): OpenLinkResult {
       kind,
       target,
       command,
+      policy: decision.policy,
       error: `opener failed: ${errorMessage(error)}`,
     }
   }

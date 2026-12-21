@@ -121,7 +121,7 @@ const api = {
   },
 
   /** 弹一条系统通知（任务完成提醒；点击通知唤回主窗口）。返回是否真的创建了。 */
-  notify(payload: { title: string; body?: string }): Promise<boolean> {
+  notify(payload: { title: string; body?: string; sessionPath?: string }): Promise<boolean> {
     return ipcRenderer.invoke('dsc:notify', payload) as Promise<boolean>
   },
 

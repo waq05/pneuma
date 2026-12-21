@@ -798,7 +798,11 @@ function SettingsPanel(): ReactNode {
             ) : section === undefined ? (
               <div className="settings-empty">{t('settings.ui.sectionsFailed', { message: loadError === '' ? t('settings.ui.unknownSection') : loadError })}</div>
             ) : section.custom ? (
-              <CustomSection section={section} onClose={() => setSettingsOpen(false)} />
+              <CustomSection
+                section={section}
+                onChanged={loadSections}
+                onClose={() => setSettingsOpen(false)}
+              />
             ) : (
               // 权限那几项（permissionPreset / policy / reviewer）在宿主侧就是普通 select 字段
               // （见 `src/packages/settings/index.ts` 的 general 分区），走这套通用渲染即可，
@@ -806,6 +810,7 @@ function SettingsPanel(): ReactNode {
               <GenericFields
                 key={section.id}
                 section={section}
+                onChanged={loadSections}
                 onConfigFileChanged={loadSections}
                 extra={
                   <>
@@ -856,7 +861,7 @@ function GenericFields({
   section: SettingsSectionView
   extra?: ReactNode
   /**
-   * 保存或按钮动作成功后调一次。并进父页的分区用它重取分区清单：
+   * 保存或按钮动作成功后调一次。并进父页的分区与顶层声明式分区都用它重取分区清单：
    * 「检测结果」这类内容住在 fields() 里（每次投影现算），不重取就还是旧的那一行。
    */
   onChanged?(): void
@@ -1500,6 +1505,73 @@ function GenericFields({
         </SearchRow>
       )
     }
+    // secret：密钥字段。宿主 values() 永不回传原文，只给 `<key>Configured` 布尔；
+    // 密码框不回显旧值，留空表示不修改（失焦不回写），已设置时可显式清除（提交空串）。
+    if (field.type === 'secret') {
+      const configured = values[`${field.key}Configured`] === true
+      const secretDraft = draft[field.key] ?? ''
+      const clearDraft = (): void => {
+        setDraft((current) => {
+          const next = { ...current }
+          delete next[field.key]
+          return next
+        })
+      }
+      const commitSecret = (): void => {
+        const next = secretDraft.trim()
+        if (next === '') {
+          clearDraft()
+          return
+        }
+        clearDraft()
+        commit(field.key, next)
+      }
+      return (
+        <SearchRow id={rowId} className="setting-row" key={field.key}>
+          <div className="setting-text">
+            <div className="setting-label">{field.label}</div>
+            {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
+          </div>
+          <div
+            className="setting-control"
+            style={{ alignItems: 'center', flexDirection: 'row', gap: 6 }}
+          >
+            <input
+              className={`setting-input${field.mono === true ? ' mono' : ''}`}
+              style={{ flex: '1 1 auto', minWidth: 0 }}
+              type="password"
+              autoComplete="off"
+              aria-label={field.label}
+              value={secretDraft}
+              placeholder={field.placeholder}
+              onChange={(event) => {
+                const next = event.target.value
+                setDraft((current) => ({ ...current, [field.key]: next }))
+              }}
+              onBlur={commitSecret}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              }}
+            />
+            <span className="setting-help">
+              {configured ? t('settings.models.key.configured') : t('settings.models.key.notConfigured')}
+            </span>
+            {configured ? (
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => {
+                  clearDraft()
+                  commit(field.key, '')
+                }}
+              >
+                {t('settings.models.key.clear')}
+              </button>
+            ) : null}
+          </div>
+        </SearchRow>
+      )
+    }
     // text / number：失焦或回车才提交，避免边打字边写盘。
     const stored = values[field.key]
     const shown = draft[field.key] ?? (stored === undefined ? '' : String(stored))
@@ -1630,21 +1702,24 @@ function GenericFields({
  */
 function CustomSection({
   section,
+  onChanged,
   onClose,
 }: {
   section: SettingsSectionView
+  /** 子页里影响其它分区 `fields()` 现算内容的变化（换配置文件 / 本地识别就绪）后重取分区清单。 */
+  onChanged?(): void
   onClose?(): void
 }): ReactNode {
   return section.id === 'presets' ? (
     <PresetsGroup />
   ) : section.id === 'models' ? (
-    <ModelsGroup />
+    <ModelsGroup onChanged={onChanged} />
   ) : section.id === 'usage' ? (
     <UsageGroup />
   ) : section.id === 'archive' ? (
     <ArchiveGroup />
   ) : section.id === 'local-asr' ? (
-    <LocalAsrPanel />
+    <LocalAsrPanel onChanged={onChanged} />
   ) : section.id === 'worktrees' ? (
     <WorktreesGroup onClose={onClose} />
   ) : (
@@ -1677,7 +1752,7 @@ function EmbeddedSection({
       <div className="settings-group-title">{section.title}</div>
       {section.subtitle === undefined ? null : <p className="settings-section-subtitle">{section.subtitle}</p>}
       {section.custom ? (
-        <CustomSection section={section} onClose={onClose} />
+        <CustomSection section={section} onChanged={onChanged} onClose={onClose} />
       ) : (
         <GenericFields section={section} onChanged={onChanged} />
       )}

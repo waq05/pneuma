@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import type { TextAreaState } from './textarea-model.js'
 import {
   createVimState,
+  MAX_VIM_COUNT,
   vimReduce,
   type VimAction,
   type VimReduceOptions,
@@ -53,6 +54,8 @@ describe('createVimState', () => {
       pendingG: false,
       pendingReplace: false,
       pendingTextObject: null,
+      pendingFind: null,
+      lastFind: null,
       registers: {},
       visualAnchor: null,
       preferredColumn: null,
@@ -552,5 +555,234 @@ describe('Esc 取消待办前缀与退出模式', () => {
     const rEsc = vimReduce(r.state, 'Escape', r.model)
     expect(rEsc.state.pendingReplace).toBe(false)
     expect(rEsc.model).toEqual({ value: 'abc', caret: 0 })
+  })
+})
+
+describe('计数上限（F-16 第 4 条）', () => {
+  test('10 位计数被钳到 MAX_VIM_COUNT，9999999999p 不抛 RangeError', () => {
+    const yanked = feed(['y', 'y'], { value: 'abc', caret: 0 })
+    const big = feed(['9', '9', '9', '9', '9', '9', '9', '9', '9', '9'], { value: 'abc', caret: 0 }, yanked.state)
+    expect(big.state.count).toBe(String(MAX_VIM_COUNT))
+    let put: FeedResult | undefined
+    expect(() => {
+      put = feed(['p'], { value: 'abc', caret: 0 }, big.state)
+    }).not.toThrow()
+    expect(put?.model.value.startsWith('abc\nabc')).toBe(true)
+    expect(put?.model.value.length).toBeLessThan(1_000_000)
+  })
+
+  test('计数串不会无限增长；小计数粘贴语义不变', () => {
+    const yanked = feed(['y', 'y'], { value: 'x', caret: 0 })
+    const multi = feed(['2', 'p'], { value: 'x', caret: 0 }, yanked.state)
+    expect(multi.model.value).toBe('x\nx\nx')
+    const overflow = feed(['9', '9', '9', '9', '9', '9'], { value: 'x', caret: 0 }, yanked.state)
+    expect(overflow.state.count.length).toBeLessThanOrEqual(4)
+    expect(overflow.state.count).toBe(String(MAX_VIM_COUNT))
+  })
+})
+
+describe('E-05 f/F/t/T/;/, 与 J / ~ / C / s / S / 缩进', () => {
+  test('f/F/t/T 同行查找、计数、; / , 重复与反向', () => {
+    expect(feed(['f', 'x'], { value: 'abcxdefx', caret: 0 }).model.caret).toBe(3)
+    expect(feed(['2', 'f', 'x'], { value: 'abcxdefx', caret: 0 }).model.caret).toBe(7)
+    expect(feed(['t', 'x'], { value: 'abcxdef', caret: 0 }).model.caret).toBe(2)
+    expect(feed(['F', 'a'], { value: 'abcabc', caret: 5 }).model.caret).toBe(3)
+    expect(feed(['T', 'a'], { value: 'abcabc', caret: 5 }).model.caret).toBe(4)
+
+    const first = feed(['f', 'x'], { value: 'axbx', caret: 0 })
+    expect(first.model.caret).toBe(1)
+    const repeated = vimReduce(first.state, ';', first.model)
+    expect(repeated.model.caret).toBe(3)
+    const reversed = vimReduce(repeated.state, ',', repeated.model)
+    expect(reversed.model.caret).toBe(1)
+
+    const missed = feed(['f', 'd'], { value: 'ab\ncd', caret: 0 })
+    expect(missed.model.caret).toBe(0)
+    expect(missed.last.hint).toContain('未找到')
+    const pending = feed(['f'], { value: 'ab\ncd', caret: 0 })
+    expect(pending.state.pendingFind).toBe('f')
+    const cancelled = vimReduce(pending.state, 'Escape', pending.model)
+    expect(cancelled.state.pendingFind).toBeNull()
+  })
+
+  test('操作符 + find：df / dt / dF / dT 删除区间正确', () => {
+    expect(feed(['d', 'f', 'x'], { value: 'abcxdef', caret: 0 }).model).toEqual({
+      value: 'def',
+      caret: 0,
+    })
+    expect(feed(['d', 't', 'x'], { value: 'abcxdef', caret: 0 }).model).toEqual({
+      value: 'xdef',
+      caret: 0,
+    })
+    expect(feed(['d', 'F', 'b'], { value: 'abcd', caret: 3 }).model).toEqual({
+      value: 'ad',
+      caret: 1,
+    })
+    expect(feed(['d', 'T', 'b'], { value: 'abcd', caret: 3 }).model).toEqual({
+      value: 'abd',
+      caret: 2,
+    })
+    const missed = feed(['d', 'f', 'z'], { value: 'abc', caret: 0 })
+    expect(missed.model).toEqual({ value: 'abc', caret: 0 })
+    expect(missed.last.hint).toContain('未找到')
+  })
+
+  test('J 合并行（默认 / 计数 / 无下一行），~ 切换大小写（计数）', () => {
+    expect(feed(['J'], { value: 'one\ntwo', caret: 0 }).model.value).toBe('one two')
+    expect(feed(['3', 'J'], { value: 'a\nb\nc\nd', caret: 0 }).model.value).toBe('a b c\nd')
+    expect(feed(['J'], { value: 'one', caret: 0 }).model.value).toBe('one')
+    expect(feed(['~'], { value: 'abc', caret: 0 }).model).toEqual({ value: 'Abc', caret: 1 })
+    expect(feed(['3', '~'], { value: 'abc', caret: 0 }).model).toEqual({ value: 'ABC', caret: 2 })
+    expect(feed(['~'], { value: 'A', caret: 0 }).model).toEqual({ value: 'a', caret: 0 })
+  })
+
+  test('C / s / S 修改并进入 insert', () => {
+    const capC = feed(['C'], { value: 'hello world', caret: 5 })
+    expect(capC.state.mode).toBe('insert')
+    expect(capC.model).toEqual({ value: 'hello', caret: 5 })
+    expect(capC.state.registers['"']).toEqual({ text: ' world', linewise: false })
+
+    const changeChar = feed(['s'], { value: 'abc', caret: 1 })
+    expect(changeChar.state.mode).toBe('insert')
+    expect(changeChar.model).toEqual({ value: 'ac', caret: 1 })
+    expect(changeChar.state.registers['"']).toEqual({ text: 'b', linewise: false })
+
+    const twoChars = feed(['2', 's'], { value: 'abcd', caret: 1 })
+    expect(twoChars.model).toEqual({ value: 'ad', caret: 1 })
+    expect(twoChars.state.registers['"']).toEqual({ text: 'bc', linewise: false })
+
+    const changeLine = feed(['S'], { value: 'one\ntwo', caret: 4 })
+    expect(changeLine.state.mode).toBe('insert')
+    expect(changeLine.model).toEqual({ value: 'one\n', caret: 4 })
+    expect(changeLine.state.registers['"']).toEqual({ text: 'two', linewise: true })
+  })
+
+  test('> / < 行缩进与反缩进（>> / << / 计数 / 操作符动作 / visual）', () => {
+    const indent = feed(['>', '>'], { value: 'a\nb', caret: 0 })
+    expect(indent.model).toEqual({ value: '  a\nb', caret: 0 })
+    expect(indent.state.registers['"']).toBeUndefined()
+    expect(feed(['2', '>', '>'], { value: 'a\nb\nc', caret: 0 }).model.value).toBe('  a\n  b\nc')
+    expect(feed(['>', 'j'], { value: 'a\nb\nc', caret: 0 }).model.value).toBe('  a\n  b\nc')
+    expect(feed(['<', '<'], { value: '  a\n  b', caret: 0 }).model.value).toBe('a\n  b')
+    expect(feed(['V', 'j', '>'], { value: 'a\nb\nc', caret: 0 }).model.value).toBe('  a\n  b\nc')
+  })
+})
+
+describe('E-05 文本对象与 visual 大小写', () => {
+  test('i" / a" / i( / a( / i[ / i{ / iw / aw', () => {
+    expect(feed(['d', 'i', '"'], { value: 'say "hi" now', caret: 5 }).model.value).toBe(
+      'say "" now',
+    )
+    expect(feed(['d', 'a', '"'], { value: 'say "hi" now', caret: 5 }).model.value).toBe(
+      'say  now',
+    )
+    const changeQuote = feed(['c', 'i', '"'], { value: 'say "hi" now', caret: 5 })
+    expect(changeQuote.state.mode).toBe('insert')
+    expect(changeQuote.model).toEqual({ value: 'say "" now', caret: 5 })
+    expect(feed(['d', 'i', '('], { value: 'f(a,b)', caret: 4 }).model.value).toBe('f()')
+    expect(feed(['d', 'a', '('], { value: 'f(a,b)', caret: 4 }).model.value).toBe('f')
+    expect(feed(['d', 'i', '['], { value: 'x[y]z', caret: 2 }).model.value).toBe('x[]z')
+    expect(feed(['d', 'i', '{'], { value: 'x{y}z', caret: 2 }).model.value).toBe('x{}z')
+    expect(feed(['d', 'i', 'w'], { value: 'one two', caret: 1 }).model.value).toBe(' two')
+    expect(feed(['d', 'a', 'w'], { value: 'one two', caret: 0 }).model.value).toBe('two')
+    const missing = feed(['d', 'i', '"'], { value: 'no quotes', caret: 0 })
+    expect(missing.model.value).toBe('no quotes')
+    expect(missing.last.hint).toContain('未找到文本对象')
+  })
+
+  test('visual u / U / ~ 选区大小写', () => {
+    const upper = feed(['v', 'l', 'l', 'U'], { value: 'abc', caret: 0 })
+    expect(upper.state.mode).toBe('normal')
+    expect(upper.model).toEqual({ value: 'ABC', caret: 0 })
+    const lower = feed(['v', 'l', 'l', 'u'], { value: 'ABC', caret: 0 })
+    expect(lower.model.value).toBe('abc')
+    const toggled = feed(['v', 'l', 'l', '~'], { value: 'AbC', caret: 0 })
+    expect(toggled.model.value).toBe('aBc')
+  })
+
+  test('未实现键给出 hint 而不是静默吞键', () => {
+    for (const key of ['U', 'q', '@', '.', ':', 'm']) {
+      const result = vimReduce(createVimState(), key, { value: 'abc', caret: 0 })
+      expect(result.hint, key).toContain('未实现')
+      expect(result.model).toEqual({ value: 'abc', caret: 0 })
+    }
+  })
+})
+
+describe('E-06 寄存器：visual 保留 / 追加 / 非法名 / 黑洞', () => {
+  test('"av 进入 visual 保留已选寄存器；visual y 写入该寄存器', () => {
+    const visual = feed(['"', 'a', 'v', 'l', 'y'], { value: 'abcd', caret: 0 })
+    expect(visual.state.mode).toBe('normal')
+    expect(visual.state.registers['a']).toEqual({ text: 'ab', linewise: false })
+    expect(visual.action).toEqual({
+      type: 'yank',
+      register: 'a',
+      text: 'ab',
+      linewise: false,
+    })
+  })
+
+  test('"ayy 后 "Ayy 追加到 a；A–Z 不新建大写键', () => {
+    const first = feed(['"', 'a', 'y', 'y'], { value: 'one\ntwo', caret: 0 })
+    expect(first.state.registers['a']).toEqual({ text: 'one', linewise: true })
+    const appended = feed(['"', 'A', 'y', 'y'], first.model, first.state)
+    expect(appended.state.registers['a']).toEqual({ text: 'one\none', linewise: true })
+    expect(appended.state.registers['A']).toBeUndefined()
+
+    const charFirst = feed(['"', 'a', 'y', 'l'], { value: 'abc', caret: 0 })
+    const charAppended = feed(['"', 'A', 'y', 'l'], charFirst.model, charFirst.state)
+    expect(charAppended.state.registers['a']).toEqual({ text: 'aa', linewise: false })
+  })
+
+  test('非法寄存器名只取消等待并提示；"1y 的 1 不变成计数', () => {
+    const pending = feed(['"'], { value: 'abc', caret: 0 }).state
+    const invalid = vimReduce(pending, '1', { value: 'abc', caret: 0 })
+    expect(invalid.hint).toContain('无效寄存器')
+    expect(invalid.state.awaitingRegister).toBe(false)
+    expect(invalid.state.pendingRegister).toBeNull()
+    expect(invalid.model).toEqual({ value: 'abc', caret: 0 })
+
+    const sequence = feed(['"', '1', 'y'], { value: 'abc', caret: 0 })
+    expect(sequence.state.count).toBe('')
+    expect(sequence.state.operator).toBe('y')
+    expect(sequence.model).toEqual({ value: 'abc', caret: 0 })
+  })
+
+  test('"_ 黑洞寄存器：删除不写任何寄存器，默认寄存器也不被污染', () => {
+    const yanked = feed(['"', 'a', 'y', 'y'], { value: 'one', caret: 0 })
+    const deleted = feed(['"', '_', 'd', 'd'], { value: 'one\ntwo', caret: 0 }, yanked.state)
+    expect(deleted.model).toEqual({ value: 'two', caret: 0 })
+    expect(deleted.state.registers['a']).toEqual({ text: 'one', linewise: true })
+    expect(deleted.state.registers['"']).toBeUndefined()
+    expect(deleted.state.registers['_']).toBeUndefined()
+    const put = vimReduce(
+      feed(['"', '_'], { value: 'abc', caret: 0 }, deleted.state).state,
+      'p',
+      { value: 'abc', caret: 0 },
+    )
+    expect(put.model).toEqual({ value: 'abc', caret: 0 })
+  })
+})
+
+describe('F-52 tokenize 单遍 O(N) 与 1 万 / 10 万字符探针', () => {
+  test('1 万字符 w / dw 正确且耗时有界', () => {
+    const text = 'word '.repeat(2000)
+    const started = performance.now()
+    const moved = feed(['w'], { value: text, caret: 0 })
+    expect(moved.model.caret).toBe(5)
+    const deleted = feed(['d', 'w'], { value: text, caret: 0 })
+    expect(deleted.model.value).toBe(text.slice(5))
+    expect(performance.now() - started).toBeLessThan(2000)
+  })
+
+  test('10 万字符 w / dw 探针不回到 O(N²)', () => {
+    const text = 'word '.repeat(20_000)
+    const started = performance.now()
+    const moved = feed(['w'], { value: text, caret: 0 })
+    expect(moved.model.caret).toBe(5)
+    const deleted = feed(['d', 'w'], { value: text, caret: 0 })
+    expect(deleted.model.value).toBe(text.slice(5))
+    const elapsed = performance.now() - started
+    expect(elapsed).toBeLessThan(2000)
   })
 })

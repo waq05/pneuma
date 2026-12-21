@@ -93,6 +93,7 @@ const TREES: ManagedWorktreeView[] = [
 interface Recorded {
   method: string
   args: unknown[]
+  options?: unknown
 }
 
 interface HarnessOptions {
@@ -102,6 +103,8 @@ interface HarnessOptions {
   measure?: (path: string) => Promise<WorktreeUsageView | null>
   firstListError?: boolean
   creations?: WorktreeCreationView[]
+  /** true = openSession 正常 resolve 但快照不切会话（F-35：不能假称打开成功）。 */
+  openSessionStays?: boolean
 }
 
 function harnessOf(options: HarnessOptions = {}): {
@@ -113,9 +116,14 @@ function harnessOf(options: HarnessOptions = {}): {
   const onClose = vi.fn<() => void>()
   const state = { failNextList: options.firstListError === true }
   const trees = options.trees ?? TREES
+  const statusState: { sessionPath?: string } = {}
+  const listeners = new Set<() => void>()
+  const notify = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
   const snapshot = {
     sessions: SESSIONS,
-    status: {},
+    status: statusState,
     surfaces:
       options.creations === undefined
         ? {}
@@ -129,9 +137,14 @@ function harnessOf(options: HarnessOptions = {}): {
     getPluginsFrame: () => null,
     onPlugins: () => () => undefined,
     onAsk: () => () => undefined,
-    subscribe: () => () => undefined,
-    invoke: (<T,>(method: string, args: unknown[] = []): Promise<T> => {
-      calls.push({ method, args })
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    invoke: (<T,>(method: string, args: unknown[] = [], invokeOptions?: unknown): Promise<T> => {
+      calls.push({ method, args, ...(invokeOptions === undefined ? {} : { options: invokeOptions }) })
       if (method === 'listWorktrees') {
         if (options.listError !== undefined) return Promise.reject(options.listError) as Promise<T>
         if (state.failNextList) {
@@ -149,6 +162,13 @@ function harnessOf(options: HarnessOptions = {}): {
       }
       if (method === 'removeWorktree') {
         if (options.removeError !== undefined) return Promise.reject(options.removeError) as Promise<T>
+        return Promise.resolve(undefined as T)
+      }
+      if (method === 'openSession') {
+        if (options.openSessionStays !== true) {
+          statusState.sessionPath = String(args[0] ?? '')
+          notify()
+        }
         return Promise.resolve(undefined as T)
       }
       return Promise.resolve({ ok: true } as T)
@@ -276,7 +296,7 @@ describe('设置 → 工作树', () => {
     fireEvent.click(deleteButton)
     await waitFor(() => expect(document.querySelector('.dsc-confirm')).not.toBeNull())
     expect(document.querySelector('.dsc-confirm__detail')?.textContent).toBe(
-      `${zh['settings.worktrees.removeDetail'].replace('{path}', 'D:/home/worktrees/cd34/demo')}\n${zh['settings.worktrees.removeDirtyDetail']}`,
+      `${zh['settings.worktrees.removeDetail'].replace('{path}', 'D:/home/worktrees/cd34/demo')}\n${zh['settings.worktrees.removeDirtyDetail']}\n${zh['settings.worktrees.removeTerminalsDetail']}`,
     )
     // 无会话的脏工作树不写「会话会保留」那一行。
     // 确认按钮是页脚最后一个按钮（取消在前面）。
@@ -376,7 +396,7 @@ describe('设置 → 工作树', () => {
     fireEvent.click(allowedPage.container.querySelector('.worktrees-row button[aria-label="删除"]') as HTMLElement)
     await waitFor(() => expect(document.querySelector('.dsc-confirm')).not.toBeNull())
     expect(document.querySelector('.dsc-confirm__detail')?.textContent).toBe(
-      `${zh['settings.worktrees.removeDetail'].replace('{path}', 'D:/home/worktrees/aa12/orphan')}\n${zh['settings.worktrees.removeSourceMissingDetail']}`,
+      `${zh['settings.worktrees.removeDetail'].replace('{path}', 'D:/home/worktrees/aa12/orphan')}\n${zh['settings.worktrees.removeSourceMissingDetail']}\n${zh['settings.worktrees.removeTerminalsDetail']}`,
     )
     const buttons = [...document.querySelectorAll('.dsc-confirm__actions button')] as HTMLElement[]
     fireEvent.click(buttons.at(-1) as HTMLElement)
@@ -405,6 +425,11 @@ describe('设置 → 工作树', () => {
     expect(items).toHaveLength(3)
     const archived = items.find((item) => item.textContent?.includes('旧会话'))
     expect(archived?.textContent).toContain(zh['settings.worktrees.archived'])
+    // 已归档会话禁用并提示先恢复；点了不发 openSession（F-35）。
+    expect((archived as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(archived as HTMLElement)
+    await flush()
+    expect(callsOf(harness.calls, 'openSession')).toHaveLength(0)
     const second = items.find((item) => item.textContent?.includes('分叉会话'))
     fireEvent.click(second as HTMLElement)
     await waitFor(() => expect(callsOf(harness.calls, 'openSession')).toHaveLength(1))
@@ -426,6 +451,7 @@ describe('设置 → 工作树', () => {
     fireEvent.click(openButton as HTMLElement)
     await waitFor(() => expect(callsOf(harness.calls, 'openSession')).toHaveLength(1))
     expect(callsOf(harness.calls, 'openSession')[0]?.args[0]).toBe('D:/demo/a.jsonl')
+    await waitFor(() => expect(harness.onClose).toHaveBeenCalledTimes(1))
 
     const more = container.querySelector(
       '.worktrees-row button[aria-label="更多操作"]',
@@ -459,5 +485,129 @@ describe('设置 → 工作树', () => {
     expect(container.querySelector('.worktrees-row button[aria-label="删除"]')).toBeNull()
     await flush()
     expect(callsOf(harness.calls, 'measureWorktree')).toEqual([])
+  })
+
+  test('F-35：只有一条已归档会话时「打开会话」禁用并提示先恢复', async () => {
+    const tree: ManagedWorktreeView = { ...TREES[0]!, sessions: ['D:/demo/a-old.jsonl'] }
+    const harness = harnessOf({ trees: [tree] })
+    const { container } = await mount(harness)
+    await waitFor(() => expect(container.querySelectorAll('.worktrees-row')).toHaveLength(1))
+    const open = buttonByText(container, zh['settings.worktrees.openSession']) as HTMLButtonElement
+    expect(open.disabled).toBe(true)
+    expect(open.getAttribute('data-tip')).toBe(zh['settings.worktrees.archivedRestoreFirst'])
+    fireEvent.click(open)
+    await flush()
+    expect(callsOf(harness.calls, 'openSession')).toHaveLength(0)
+    expect(harness.onClose).not.toHaveBeenCalled()
+  })
+
+  test('F-35：openSession resolve 但快照没切过去时不关设置页，行内报错', async () => {
+    const harness = harnessOf({ trees: [TREES[0]!], openSessionStays: true })
+    const { container } = await mount(harness)
+    await waitFor(() => expect(container.querySelectorAll('.worktrees-row')).toHaveLength(1))
+    fireEvent.click(buttonByText(container, zh['settings.worktrees.openSession']) as HTMLElement)
+    await waitFor(() =>
+      expect(container.querySelector('.worktrees-row-error')?.textContent ?? '').toContain(
+        zh['settings.worktrees.openSessionNotSwitched'],
+      ),
+    { timeout: 3000 })
+    expect(harness.onClose).not.toHaveBeenCalled()
+  })
+
+  test('F-12：dirty=null 显示「无法读取改动」，删除确认说明未知改动并按强制确认传 force', async () => {
+    const tree: ManagedWorktreeView = {
+      ...TREES[0]!,
+      path: 'D:/home/worktrees/ab12/unknown',
+      name: 'unknown',
+      dirty: null,
+      sessions: [],
+    }
+    const harness = harnessOf({ trees: [tree] })
+    const { container } = await mount(harness)
+    await waitFor(() => expect(container.querySelectorAll('.worktrees-row')).toHaveLength(1))
+    expect(container.textContent).toContain(zh['settings.worktrees.statusDirtyUnknown'])
+    fireEvent.click(container.querySelector('.worktrees-row button[aria-label="删除"]') as HTMLElement)
+    await waitFor(() => expect(document.querySelector('.dsc-confirm')).not.toBeNull())
+    expect(document.querySelector('.dsc-confirm__detail')?.textContent).toContain(
+      zh['settings.worktrees.removeDirtyUnknownDetail'],
+    )
+    const buttons = [...document.querySelectorAll('.dsc-confirm__actions button')] as HTMLElement[]
+    fireEvent.click(buttons.at(-1) as HTMLElement)
+    await waitFor(() => expect(callsOf(harness.calls, 'removeWorktree')).toHaveLength(1))
+    expect(callsOf(harness.calls, 'removeWorktree')[0]?.args[0]).toEqual({
+      path: 'D:/home/worktrees/ab12/unknown',
+      repo: 'D:/demo',
+      force: true,
+    })
+  })
+
+  test('F-37：源仓库缺失但只有归档会话（activeSessionCount=0）：删除按钮可用', async () => {
+    const orphan: ManagedWorktreeView = {
+      ...TREES[2]!,
+      path: 'D:/home/worktrees/aa13/orphan',
+      bucket: 'aa13',
+      repo: 'D:/gone',
+      sourceMissing: true,
+      sessions: ['D:/demo/a-old.jsonl'],
+      activeSessionCount: 0,
+    }
+    const harness = harnessOf({ trees: [orphan] })
+    const { container } = await mount(harness)
+    await waitFor(() => expect(container.querySelectorAll('.worktrees-row')).toHaveLength(1))
+    const del = container.querySelector('.worktrees-row button[aria-label="删除"]') as HTMLButtonElement
+    expect(del.disabled).toBe(false)
+    fireEvent.click(del)
+    await waitFor(() => expect(document.querySelector('.dsc-confirm')).not.toBeNull())
+    const buttons = [...document.querySelectorAll('.dsc-confirm__actions button')] as HTMLElement[]
+    fireEvent.click(buttons.at(-1) as HTMLElement)
+    await waitFor(() => expect(callsOf(harness.calls, 'removeWorktree')).toHaveLength(1))
+    expect(callsOf(harness.calls, 'removeWorktree')[0]?.args[0]).toEqual({
+      path: 'D:/home/worktrees/aa13/orphan',
+      repo: 'D:/gone',
+    })
+  })
+
+  test('F-29：list / measure / remove 的 invoke 都带足超时（60–120 秒 / ≥5 分钟）', async () => {
+    const harness = harnessOf()
+    const { container } = await mount(harness)
+    await waitFor(() => expect(callsOf(harness.calls, 'measureWorktree')).toHaveLength(2))
+    const listTimeout = (callsOf(harness.calls, 'listWorktrees')[0]?.options as { timeoutMs?: number } | undefined)?.timeoutMs
+    expect(listTimeout).toBeGreaterThanOrEqual(60_000)
+    expect(listTimeout).toBeLessThanOrEqual(120_000)
+    for (const call of callsOf(harness.calls, 'measureWorktree')) {
+      const timeoutMs = (call.options as { timeoutMs?: number } | undefined)?.timeoutMs
+      expect(timeoutMs).toBeGreaterThanOrEqual(60_000)
+      expect(timeoutMs).toBeLessThanOrEqual(120_000)
+    }
+    const missingRow = [...container.querySelectorAll('.worktrees-row')].find((row) =>
+      row.textContent?.includes(zh['settings.worktrees.statusMissing']),
+    ) as HTMLElement
+    fireEvent.click(buttonByText(missingRow, zh['settings.worktrees.prune']) as HTMLElement)
+    await waitFor(() => expect(callsOf(harness.calls, 'removeWorktree')).toHaveLength(1))
+    const removeTimeout = (callsOf(harness.calls, 'removeWorktree')[0]?.options as { timeoutMs?: number } | undefined)?.timeoutMs
+    expect(removeTimeout).toBeGreaterThanOrEqual(5 * 60_000)
+  })
+
+  test('F-36：刷新保留在跑测量，不重复堆叠同一路径的 measureWorktree', async () => {
+    const deferred: { resolve?: (value: WorktreeUsageView | null) => void } = {}
+    const pending = new Promise<WorktreeUsageView | null>((resolve) => {
+      deferred.resolve = resolve
+    })
+    const harness = harnessOf({ measure: () => pending })
+    const { container } = await mount(harness)
+    await waitFor(() => expect(callsOf(harness.calls, 'measureWorktree')).toHaveLength(2))
+    const before = callsOf(harness.calls, 'measureWorktree').length
+    const refresh = buttonByText(container, zh['settings.worktrees.refresh']) as HTMLElement
+    fireEvent.click(refresh)
+    await flush()
+    fireEvent.click(refresh)
+    await flush()
+    expect(callsOf(harness.calls, 'measureWorktree')).toHaveLength(before)
+    await act(async () => {
+      deferred.resolve?.({ bytes: 100, modifiedAt: 1 })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(container.textContent).toContain('100 B'))
+    expect(callsOf(harness.calls, 'measureWorktree')).toHaveLength(before)
   })
 })

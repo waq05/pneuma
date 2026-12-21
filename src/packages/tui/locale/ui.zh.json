@@ -1,0 +1,4 @@
+{
+  "settings.customHint.localAsr.1": "本地语音识别的模型下载与路径配置在桌面端「设置 → 语音输入」里",
+  "settings.customHint.localAsr.2": "在终端里使用语音输入前，请先在桌面端下载并校验离线模型"
+}

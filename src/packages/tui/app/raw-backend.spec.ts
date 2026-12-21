@@ -228,6 +228,7 @@ interface SetupOptions {
   drafts?: TestDrafts
   escapeDelayMs?: number
   maxPasteLength?: number
+  draftSaveDelayMs?: number
 }
 
 function setup(options: SetupOptions = {}) {
@@ -255,6 +256,8 @@ function setup(options: SetupOptions = {}) {
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.escapeDelayMs === undefined ? {} : { escapeDelayMs: options.escapeDelayMs }),
     ...(options.maxPasteLength === undefined ? {} : { maxPasteLength: options.maxPasteLength }),
+    // 既有草稿断言在 await tick() 后立即读内存 map：测试默认关闭防抖，单独用例验证节流。
+    draftSaveDelayMs: options.draftSaveDelayMs ?? 0,
   })
   cleanups.push(() => {
     if (!backend.isDisposed()) backend.dispose()
@@ -426,6 +429,22 @@ describe('输入行：编辑 / 历史 / 草稿 / 多行', () => {
     expect(runtime.submitted).toEqual(['上次没发完的话'])
     expect(drafts.map.has('sess-1')).toBe(false)
     expect(backend.getValue()).toBe('')
+  })
+
+  test('草稿写盘防抖：连续输入只落最后一次，dispose 时强制 flush', async () => {
+    const { backend, stdin, drafts } = setup({ draftSaveDelayMs: 80 })
+    await send(stdin, 'a')
+    await send(stdin, 'b')
+    await send(stdin, 'c')
+    expect(backend.getValue()).toBe('abc')
+    expect(drafts.map.has('sess-1')).toBe(false)
+    await wait(140)
+    expect(drafts.map.get('sess-1')).toBe('abc')
+
+    await send(stdin, 'd')
+    expect(drafts.map.get('sess-1')).toBe('abc')
+    backend.dispose()
+    expect(drafts.map.get('sess-1')).toBe('abcd')
   })
 })
 

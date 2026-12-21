@@ -49,6 +49,18 @@ import {
 import { disposeLiveCapsule, hideLiveCapsule, showLiveCapsule, updateLiveCapsule } from './live-capsule.js'
 import { readSessionUsage } from './session-usage.js'
 import { applyNow, checkNow, downloadNow, ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
+import {
+  NotificationSessionStore,
+  deliverNotificationReply,
+  errorText,
+  languageFromConfigText,
+  notificationReplyPlaceholder,
+  notificationTagArguments,
+  openNotificationSessionForTag,
+  parseNotificationActivation,
+  parseNotificationPayload,
+} from './notification-policy.js'
+import { mainWindowPermissionAllowed } from './main-permissions.js'
 
 let mainWindow: BrowserWindow | null = null
 let protocol: HostProtocol | null = null
@@ -74,19 +86,45 @@ const liveNotifications = new Set<Notification>()
 const NOTIFICATION_KEEP = 20
 
 /**
- * 通知 id（Windows toast 的 tag）→ 产生它的会话路径。
+ * 通知 id（Windows toast 的 tag）→ 产生它的会话路径（最近 50 条 LRU，跨重启落盘）。
  *
- * 内联回复要投回原会话：激活参数里只有 `type=reply&tag=<id>`，把会话路径表留在主进程，
- * 回复时才能先 `openSession` 再 `submit`。上限留最近 50 条，长时间运行不攒无界表。
+ * 映射来自渲染层 `notify` 载荷里的 `sessionPath`，不再猜「主进程最新快照的会话」：
+ * 快照随时会被用户切会话覆盖，通知到达晚一拍就会投错。落盘文件只存随机 id 与
+ * 会话路径（不存标题 / 正文），权限 0600，解析时逐条校验，坏文件当空表。
  */
-const notificationSessions = new Map<string, string>()
-const NOTIFICATION_SESSION_LIMIT = 50
+const NOTIFICATION_SESSIONS_FILE = 'notification-sessions.json'
+let notificationSessionStore: NotificationSessionStore | null = null
 
-/** 写进通知的回复框占位文案（对齐 Codex 的 "Reply to ChatGPT"）。 */
-const NOTIFY_REPLY_PLACEHOLDER = 'Reply to Pneuma'
+function notificationSessionsPath(): string {
+  return join(dscHome(), NOTIFICATION_SESSIONS_FILE)
+}
 
-/** 最近一帧快照里的当前会话路径：发通知那一刻，它正好是产生通知的那条会话。 */
-let latestSessionPath: string | null = null
+function loadNotificationSessions(): NotificationSessionStore {
+  try {
+    return NotificationSessionStore.fromJSON(JSON.parse(readFileSync(notificationSessionsPath(), 'utf8')))
+  } catch {
+    // 文件不存在 / 坏 JSON：当成空表。
+    return new NotificationSessionStore()
+  }
+}
+
+function notificationSessions(): NotificationSessionStore {
+  if (notificationSessionStore === null) notificationSessionStore = loadNotificationSessions()
+  return notificationSessionStore
+}
+
+function persistNotificationSessions(): void {
+  if (notificationSessionStore === null) return
+  try {
+    mkdirSync(dscHome(), { recursive: true })
+    writeFileSync(notificationSessionsPath(), JSON.stringify(notificationSessionStore.toJSON()), {
+      encoding: 'utf8',
+      mode: 0o600,
+    })
+  } catch (error) {
+    process.stderr.write(`[dsc-desktop] 通知会话映射落盘失败：${errorText(error)}\n`)
+  }
+}
 
 /** `Notification.handleActivation` 的回调实参类型（Electron 的 ActivationArguments）。 */
 type NotificationActivationDetails = Parameters<Parameters<typeof Notification.handleActivation>[0]>[0]
@@ -463,15 +501,9 @@ function startHost(cwd: string): void {
     (homeRest === '' || homeRest.startsWith('\\') || homeRest.startsWith('/'))
   const cwdShown = underHome ? `~${homeRest}` : cwd
   bootNote(`拉起宿主：${entry}（cwd=${cwdShown}）`)
-  // 换宿主后第一帧快照到之前，上一任的会话路径不该被新通知拿去当归属。
-  latestSessionPath = null
   protocol = new HostProtocol(entry, cwd, hostEnv(assetsDir))
 
   protocol.onSnapshot((snapshot) => {
-    const status = (snapshot as { status?: unknown } | null)?.status
-    const sessionPath =
-      typeof status === 'object' && status !== null ? (status as { sessionPath?: unknown }).sessionPath : undefined
-    latestSessionPath = typeof sessionPath === 'string' && sessionPath !== '' ? sessionPath : null
     mainWindow?.webContents.send('dsc:snapshot', snapshot)
   })
   protocol.onUi((action) => {
@@ -1129,25 +1161,61 @@ function applyThemeSource(mode: unknown): void {
 }
 
 /**
+ * 通知回复框的占位符语言：先看宿主语言配置（settings.json 的 configFile 指向的那份
+ * config.yaml，或默认 ~/.dsc/config.yaml 的顶层 `language:`），没配就退回系统语言。
+ * 中文给中文占位符，其它给英文。
+ */
+function notificationReplyLanguage(): string {
+  try {
+    let configured: string | null = null
+    let file = join(dscHome(), 'config.yaml')
+    try {
+      const settings = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { configFile?: unknown }
+      const custom = typeof settings.configFile === 'string' ? settings.configFile.trim() : ''
+      if (custom !== '' && existsSync(custom)) file = custom
+    } catch {
+      // settings.json 不在 / 坏了：用默认 config.yaml。
+    }
+    if (existsSync(file)) configured = languageFromConfigText(readFileSync(file, 'utf8'))
+    if (configured !== null) return configured
+  } catch {
+    // 配置读不出来：退回系统语言。
+  }
+  try {
+    return app.getLocale()
+  } catch {
+    return ''
+  }
+}
+
+/** 通知相关的失败反馈：写日志，并在主窗口上给一条可见的警告（不让回复静默丢失）。 */
+function reportNotificationFailure(message: string): void {
+  if (isSelfCheck()) selfcheckNote(`[selfcheck] 通知失败：${message}\n`)
+  else process.stderr.write(`[dsc-desktop] 通知失败：${message}\n`)
+  const options = { type: 'warning' as const, title: 'Pneuma', message, buttons: ['好'] }
+  const win = mainWindow
+  if (win !== null && !win.isDestroyed()) void dialog.showMessageBox(win, options).catch(() => undefined)
+  else void dialog.showMessageBox(options).catch(() => undefined)
+}
+
+/**
  * 系统通知：点通知 = 回到主窗口（缩托盘/最小化时尤其实用）；带上 Reply 输入框，
  * 回复直接投回产生通知的会话。返回是否真的弹了。
+ *
+ * 会话归属来自渲染层载荷的 `sessionPath`；没带就不建映射，点击只唤回窗口、回复拒绝
+ * 并提示，绝不拿「当前会话」顶包。
  */
 function notifyUser(payload: unknown): boolean {
   if (mainWindow === null) return false
-  const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : null
-  const title = typeof record?.['title'] === 'string' ? record['title'].trim() : ''
-  if (title === '') return false
-  const rawBody = typeof record?.['body'] === 'string' ? record['body'].trim() : ''
+  const parsed = parseNotificationPayload(payload)
+  if (parsed === null) return false
+  const { title, body: rawBody, sessionPath } = parsed
   const iconDir = app.isPackaged ? process.resourcesPath : join(__dirname, '..', '..', 'build')
   const iconFile = [join(iconDir, 'icon.png'), join(iconDir, 'icon-tray.png')].find((p) => existsSync(p))
   const id = randomUUID()
-  if (latestSessionPath !== null) {
-    notificationSessions.set(id, latestSessionPath)
-    while (notificationSessions.size > NOTIFICATION_SESSION_LIMIT) {
-      const oldest = notificationSessions.keys().next().value
-      if (oldest === undefined) break
-      notificationSessions.delete(oldest)
-    }
+  if (sessionPath !== null) {
+    notificationSessions().remember(id, sessionPath)
+    persistNotificationSessions()
   }
   const supportsReply = process.platform === 'win32' || process.platform === 'darwin'
   const notification = new Notification({
@@ -1157,7 +1225,9 @@ function notifyUser(payload: unknown): boolean {
     ...(iconFile !== undefined ? { icon: iconFile } : {}),
     // 与 Codex 同款：Windows 11 在卡片底部画一个输入框 + Reply 按钮（回复事件走
     // handleActivation，文本由系统从 `reply` / `userInputs.reply` 带回）。
-    ...(supportsReply ? { hasReply: true, replyPlaceholder: NOTIFY_REPLY_PLACEHOLDER } : {}),
+    ...(supportsReply
+      ? { hasReply: true, replyPlaceholder: notificationReplyPlaceholder(notificationReplyLanguage()) }
+      : {}),
     silent: true,
   })
   if (isSelfCheck()) {
@@ -1175,10 +1245,12 @@ function notifyUser(payload: unknown): boolean {
   })
   if (!usesGlobalNotificationActivation()) {
     // Windows 44+ 统一走 handleActivation（对象被 GC、通知中心里的旧通知、冷启动都兜得住）；
-    // 其它平台（或没有这条 API 的 Electron）仍用实例事件。
-    notification.on('click', () => handleNotificationActivation({ type: 'click', arguments: '' }))
+    // 其它平台（或没有这条 API 的 Electron）仍用实例事件。实例事件本身不带 arguments，
+    // 直接把当前通知的 id 拼成 tag=… 走统一入口（否则 click / reply 找不到原会话）。
+    const tagArgs = notificationTagArguments(id)
+    notification.on('click', () => handleNotificationActivation({ type: 'click', arguments: tagArgs }))
     notification.on('reply', (details) =>
-      handleNotificationActivation({ type: 'reply', arguments: '', reply: details.reply }),
+      handleNotificationActivation({ type: 'reply', arguments: tagArgs, reply: details.reply }),
     )
   }
   notification.show()
@@ -1191,21 +1263,6 @@ function usesGlobalNotificationActivation(): boolean {
 }
 
 /**
- * 解析 Windows 通知激活参数里的 tag（Electron 生成的是 `type=reply&tag=<id>` 这类 query）。
- * @param raw - ActivationArguments.arguments 原文
- */
-function notificationTagOf(raw: string): string | null {
-  const match = /(?:^|&)tag=([^&]+)/.exec(raw)
-  if (match === null) return null
-  const value = match[1] ?? ''
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
-/**
  * 通知被点击 / 回复 / 按钮激活后的统一出口。
  *
  * 为什么统一走这里：Windows 的 toast 激活由系统回调到主进程（`Notification.handleActivation`），
@@ -1213,15 +1270,7 @@ function notificationTagOf(raw: string): string | null {
  * 文本投回产生通知的那条会话（先切会话再 submit，和界面上手输一样走同一套宿主方法）。
  */
 function handleNotificationActivation(details: NotificationActivationDetails): void {
-  const rawArgs = typeof details.arguments === 'string' ? details.arguments : ''
-  const tag = notificationTagOf(rawArgs)
-  const replyText =
-    typeof details.reply === 'string'
-      ? details.reply.trim()
-      : typeof details.userInputs?.['reply'] === 'string'
-        ? details.userInputs['reply'].trim()
-        : ''
-  const isReply = details.type === 'reply' || /(?:^|&)type=reply(?:&|$)/.test(rawArgs) || replyText !== ''
+  const { tag, isReply, replyText } = parseNotificationActivation(details)
   if (isSelfCheck()) {
     selfcheckNote(
       `[selfcheck] 通知激活：type=${details.type}${tag === null ? '' : ` tag=${tag}`}${replyText === '' ? '' : ` 回复=${replyText}`}\n`,
@@ -1236,35 +1285,37 @@ function handleNotificationActivation(details: NotificationActivationDetails): v
   if (tag !== null) void openNotificationSession(tag)
 }
 
-/** 把窗口切到这条通知对应的会话（拿不到映射就什么都不做）。 */
+/** 把窗口切到这条通知对应的会话（拿不到映射只记日志；openSession 失败给可见提示）。 */
 async function openNotificationSession(tag: string): Promise<void> {
-  const host = protocol
-  const sessionPath = notificationSessions.get(tag)
-  if (host === null || sessionPath === undefined || sessionPath === '') return
-  try {
-    await host.invoke('openSession', [sessionPath])
-  } catch (error) {
-    process.stderr.write(`[dsc-desktop] 通知切换会话失败：${error instanceof Error ? error.message : String(error)}\n`)
-  }
+  await openNotificationSessionForTag(tag, {
+    lookup: (id) => notificationSessions().lookup(id),
+    openSession: async (sessionPath) => {
+      const host = protocol
+      if (host === null) throw new Error('宿主进程未运行')
+      await host.invoke('openSession', [sessionPath])
+    },
+    log: (line) => process.stderr.write(`[dsc-desktop] ${line}\n`),
+    report: (message) => reportNotificationFailure(message),
+  })
 }
 
-/** 把内联回复投回通知所属会话：先切会话（同会话是 no-op），再走宿主的 submit。 */
+/** 把内联回复投回通知所属会话：校验长度与映射 → 切会话 → submit；失败给可见提示。 */
 async function replyToNotification(tag: string | null, text: string): Promise<void> {
-  const host = protocol
-  if (host === null) return
-  const sessionPath = tag === null ? undefined : notificationSessions.get(tag)
-  if (sessionPath !== undefined && sessionPath !== '') {
-    try {
+  await deliverNotificationReply(tag, text, {
+    lookup: (id) => notificationSessions().lookup(id),
+    openSession: async (sessionPath) => {
+      const host = protocol
+      if (host === null) throw new Error('宿主进程未运行')
       await host.invoke('openSession', [sessionPath])
-    } catch (error) {
-      process.stderr.write(`[dsc-desktop] 通知回复切会话失败：${error instanceof Error ? error.message : String(error)}\n`)
-    }
-  }
-  try {
-    await host.invoke('submit', [text])
-  } catch (error) {
-    process.stderr.write(`[dsc-desktop] 通知回复投递失败：${error instanceof Error ? error.message : String(error)}\n`)
-  }
+    },
+    submit: async (replyText) => {
+      const host = protocol
+      if (host === null) throw new Error('宿主进程未运行')
+      await host.invoke('submit', [replyText])
+    },
+    log: (line) => process.stderr.write(`[dsc-desktop] ${line}\n`),
+    report: (message) => reportNotificationFailure(message),
+  })
 }
 
 /**
@@ -1597,17 +1648,19 @@ function createWindow(): void {
   ;(globalThis as { __dscMainWindow?: BrowserWindow }).__dscMainWindow = mainWindow
 
   /**
-   * 主窗口权限白名单：只放 media（语音输入）与 clipboard-sanitized-write（复制按钮）。
+   * 主窗口权限白名单：只放 `media` 里的音频（麦克风，语音输入）、`display-capture`
+   * （实时看屏的 `getDisplayMedia`）与 `clipboard-sanitized-write`（复制按钮）。
    *
    * 为什么必须显式写：Electron 默认不弹权限框、也不放行 `getUserMedia` / 剪贴板写入——
    * 不注册这个处理器，页面里点麦克风或复制只会拿到一个 `NotAllowedError`，界面上表现为
    * 「点了没反应」。`navigator.clipboard.writeText` 也会先后走 `clipboard-sanitized-write`
    * 的请求与检查，漏了它代码块、轮尾、会话 ID 等所有复制入口都会静默失败。
    *
-   * 边界：只给**主窗口**、只放 `media` 与 `clipboard-sanitized-write`。摄像头、地理、通知、
-   * 剪贴板读取都走不到这里（同一个 session 里 dock 的浏览器视图另有自己的处理器，见
-   * `dock.ts` 那句「一律拒绝」）。`setPermissionCheckHandler` 也要一起给：`getUserMedia`
-   * 与剪贴板写入之前浏览器会先做一次同步检查，只注册请求处理器会在检查那一步就被拒。
+   * 边界：只给**主窗口**。`media` 按 details.mediaTypes / mediaType 只放 `audio`，摄像头
+   * （video）请求虽然也走 `media` 这条，但会被显式拒绝；地理、通知、剪贴板读取等不放行
+   * （同一个 session 里 dock 的浏览器视图另有自己的处理器，见 `dock.ts` 那句「一律拒绝」）。
+   * `setPermissionCheckHandler` 也要一起给：`getUserMedia` 与剪贴板写入之前浏览器会先做一次
+   * 同步检查，只注册请求处理器会在检查那一步就被拒。
    */
   const mainSession = mainWindow.webContents.session
   /**
@@ -1651,14 +1704,20 @@ function createWindow(): void {
         callback(null)
       })
   })
-  const allowedMainPermission = (contents: WebContents | null, permission: string): boolean =>
-    contents === mainWindow?.webContents &&
-    (permission === 'media' || permission === 'display-capture' || permission === 'clipboard-sanitized-write')
-  mainSession.setPermissionRequestHandler((contents, permission, callback) => {
-    callback(allowedMainPermission(contents, permission))
+  const allowedMainPermission = (
+    contents: WebContents | null,
+    permission: string,
+    media: string | readonly string[] | null | undefined,
+  ): boolean => contents === mainWindow?.webContents && mainWindowPermissionAllowed(permission, media)
+  mainSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    // media 请求要看 details.mediaTypes（如 ['audio'] / ['video'] / ['audio','video']）；
+    // 其它权限没有这一项。
+    const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined
+    callback(allowedMainPermission(contents, permission, mediaTypes))
   })
-  mainSession.setPermissionCheckHandler((contents, permission) => {
-    return allowedMainPermission(contents, permission)
+  mainSession.setPermissionCheckHandler((contents, permission, _requestingOrigin, details) => {
+    // 同步检查给单个 mediaType（'audio' / 'video' / 'unknown'）。
+    return allowedMainPermission(contents, permission, details.mediaType)
   })
 
   // 主窗口只跑界面，绝不许自己换页。

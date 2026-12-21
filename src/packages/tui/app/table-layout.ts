@@ -15,7 +15,7 @@
  *
  * @module dsc-tui/app/table-layout
  */
-import { displayWidth } from './display-width.js'
+import { displayWidth, splitDisplayGraphemes } from './display-width.js'
 import { plainTextOfLine, wrapSpans, type StyledSpan } from './line-model.js'
 import { themeByName, type ThemeTokens } from './theme-presets.js'
 
@@ -187,11 +187,29 @@ export function tableFrameWidth(columnCount: number): number {
   return Math.floor(columnCount) * 3 + 1
 }
 
+/** 单元格内制表符按 8 列制表位展开成空格：表格列宽与绝对列无关，渲染才不歪。 */
+function expandCellTabs(text: string): string {
+  if (!text.includes('\t')) return text
+  let out = ''
+  let column = 0
+  for (const segment of splitDisplayGraphemes(text)) {
+    if (segment === '\t') {
+      const spaces = 8 - (column % 8)
+      out += ' '.repeat(spaces)
+      column += spaces
+    } else {
+      out += segment
+      column += displayWidth(segment)
+    }
+  }
+  return out
+}
+
 /** 一个单元格的自然宽度（多行取最宽一行）。 */
 function cellNaturalWidth(cell: string): number {
   if (cell === '') return 0
   let max = 0
-  for (const line of cell.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const line of expandCellTabs(cell).replace(/\r\n?/g, '\n').split('\n')) {
     max = Math.max(max, displayWidth(line))
   }
   return max
@@ -311,7 +329,7 @@ function wrapPlainLines(text: string, width: number): string[] {
 
 function cellLinesOf(cell: string, width: number): string[] {
   if (cell === '') return ['']
-  const rows = wrapSpans([{ text: cell }], Math.max(1, width))
+  const rows = wrapSpans([{ text: expandCellTabs(cell) }], Math.max(1, width))
   if (rows.length === 0) return ['']
   return rows.map((row) => plainTextOfLine(row))
 }

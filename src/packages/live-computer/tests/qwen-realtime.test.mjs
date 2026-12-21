@@ -70,7 +70,7 @@ function fakeSocket() {
   return socket
 }
 
-test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段可读写，非法 provider 被拒', () => {
+test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段可读写，恢复的高级键可见，非法 provider 被拒', () => {
   const patches = []
   const section = createLiveSection({
     getConfig: () => resolveLiveConfig({}),
@@ -112,7 +112,9 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
     'frameFreshnessMs',
     'provider',
   ]) {
-    assert.ok(!fields.includes(key), `已移除的设置字段仍出现：${key}`)
+    const field = section.fields().find((item) => item.key === key)
+    assert.ok(field, `恢复的高级字段缺失：${key}`)
+    assert.equal(field.advanced, true, `${key} 应放在高级组`)
   }
   const actions = section.fields().filter((field) => field.type === 'button').map((field) => field.action)
   assert.deepEqual(actions, ['check-live'])
@@ -153,6 +155,8 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.equal(section.save('confirmTimeoutSeconds', 90), undefined)
   assert.deepEqual(patches.at(-1), { confirmTimeoutSeconds: 90 })
   assert.ok(section.save('frameFreshnessMs', 100))
+  assert.equal(section.save('frameFreshnessMs', ''), undefined)
+  assert.deepEqual(patches.at(-1), { frameFreshnessMs: null })
   assert.equal(section.save('frameFreshnessMs', 2500), undefined)
   assert.deepEqual(patches.at(-1), { frameFreshnessMs: 2500 })
   assert.equal(section.save('wakeWordEnabled', true), undefined)
@@ -161,6 +165,8 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   assert.deepEqual(patches.at(-1), { wakeWordPhrase: '嘿 看屏幕' })
   assert.equal(section.save('wakeWordPhrase', '   '), '唤醒词不能为空。')
   assert.equal(section.save('wakeWordPhrase', '  !!!  '), '唤醒词至少包含一个字母、数字或汉字（标点与空格不计）。')
+  assert.match(section.save('wakeWordPhrase', 'ok') ?? '', /至少需要 3/)
+  assert.match(section.save('wakeWordPhrase', '好') ?? '', /至少需要 3/)
   assert.ok(section.save('wakeWordAsr', 'bogus'))
   assert.equal(section.save('wakeWordAsr', 'local'), undefined)
   assert.deepEqual(patches.at(-1), { wakeWordAsr: 'local' })
@@ -171,14 +177,33 @@ test('设置分区：实时 provider / 模型 / 空间 / 音色 / 指令字段�
   const values = section.values()
   assert.equal(values.realtimeProvider, 'auto')
   assert.equal(values.realtimeModel, DEFAULT_QWEN_MODEL)
-  assert.equal(values.context, undefined)
+  assert.equal(values.context, '')
   assert.equal(values.videoFps, 15)
   assert.equal(values.idleTimeoutSeconds, 120)
   assert.equal(values.confirmTimeoutSeconds, 60)
-  assert.equal(values.frameFreshnessMs, undefined)
+  assert.equal(values.frameFreshnessMs, 1500)
   assert.equal(values.wakeWordEnabled, false)
   assert.equal(values.wakeWordPhrase, 'hey skydive')
   assert.equal(values.wakeWordAsr, 'auto')
+  for (const key of [
+    'provider',
+    'realtimeVoice',
+    'qwenWorkspaceId',
+    'qwenWsTemplate',
+    'realtimeInstructions',
+    'context',
+    'micDevice',
+    'frameFreshnessMs',
+  ]) {
+    assert.ok(key in values, `values() 缺少恢复的高级键 ${key}`)
+  }
+  // 恢复的键可编辑 / 可清空
+  assert.equal(section.save('provider', ''), undefined)
+  assert.deepEqual(patches.at(-1), { provider: '' })
+  assert.equal(section.save('qwenWorkspaceId', 'ws-2'), undefined)
+  assert.deepEqual(patches.at(-1), { qwenWorkspaceId: 'ws-2' })
+  assert.equal(section.save('context', ''), undefined)
+  assert.deepEqual(patches.at(-1), { context: '' })
 })
 
 test('配置默认值与 provider 选择（可自由更换模型）', () => {
@@ -190,6 +215,8 @@ test('配置默认值与 provider 选择（可自由更换模型）', () => {
   assert.equal(config.wakeWordPhrase, 'hey skydive')
   assert.equal(config.wakeWordAsr, 'auto')
   assert.equal(resolveLiveConfig({ wakeWordPhrase: '   ' }).wakeWordPhrase, 'hey skydive')
+  assert.equal(resolveLiveConfig({ wakeWordPhrase: 'ok' }).wakeWordPhrase, 'hey skydive')
+  assert.equal(resolveLiveConfig({ wakeWordPhrase: '小屏小屏' }).wakeWordPhrase, '小屏小屏')
   assert.equal(resolveLiveConfig({ wakeWordAsr: 'local' }).wakeWordAsr, 'local')
   assert.equal(resolveLiveConfig({ wakeWordAsr: 'bogus' }).wakeWordAsr, 'auto')
   assert.equal(resolveLiveConfig({ frameFreshnessMs: 50 }).frameFreshnessMs, 200)
@@ -265,19 +292,23 @@ test('session.update：16k 输入 / 24k 输出 / server VAD / live_computer 工�
   }
 })
 
-test('唤醒词：口令匹配（默认别名 / 自定义短语）与唤醒 session.update', () => {
+test('唤醒词：口令匹配（默认别名词边界 / 自定义短语）与唤醒 session.update', () => {
   assert.equal(normalizeWakeText(' Hey,  Sky-Dive!! '), 'heyskydive')
   assert.equal(matchWakePhrase('Hey Skydive!', 'hey skydive'), true)
   assert.equal(matchWakePhrase('hey, sky dive please', 'hey skydive'), true)
   assert.equal(matchWakePhrase('你好 skydive', 'hey skydive'), true)
   assert.equal(matchWakePhrase('嘿，斯盖戴夫', 'hey skydive'), false)
   assert.equal(matchWakePhrase('嘿 skydive', 'hey skydive'), true)
+  assert.equal(matchWakePhrase('They skydive every weekend', 'hey skydive'), false)
+  assert.equal(matchWakePhrase('theyskydive', 'hey skydive'), false)
   assert.equal(matchWakePhrase('sky diving is fun', 'hey skydive'), false)
   assert.equal(matchWakePhrase('hey there', 'hey skydive'), false)
   assert.equal(matchWakePhrase('Open the window', 'hey skydive'), false)
   assert.equal(matchWakePhrase('小屏小屏', '小屏小屏'), true)
   assert.equal(matchWakePhrase('请打开小屏小屏设置', '小屏小屏'), true)
   assert.equal(matchWakePhrase('Hey Skydive', '小屏小屏'), false)
+  assert.equal(matchWakePhrase('ok', 'ok'), false, '过短口令不生效')
+  assert.equal(wakePhraseCandidates('ok').length, 0)
   assert.equal(wakePhraseCandidates('hey skydive').includes('你好skydive'), true)
   assert.equal(wakePhraseCandidates('小屏小屏').includes('你好skydive'), false)
   const config = resolveLiveConfig({ realtimeVoice: 'Tina' })
@@ -374,10 +405,14 @@ test('normalizeQwenEvent：服务端事件归一成统一内部事件', () => {
   assert.equal(normalizeQwenEvent({ type: 'response.done', response: { usage: { total_tokens: 5 } } }, 10).type, 'usage')
 })
 
-test('音频/图片 base64 校验：去 data URL 前缀、拒绝超限与非法字符', () => {
+test('音频/图片 base64 校验：去 data URL 前缀、拒绝超限与非法字符；190KB JPEG 编码后可通过', () => {
   assert.equal(sanitizeImageBase64('data:image/jpeg;base64,QUJD'), 'QUJD')
   assert.throws(() => sanitizeImageBase64('not base64!!'), /base64/)
   assert.throws(() => sanitizeImageBase64('A'.repeat(260 * 1024)), /250KB/)
+  // 190KB 原始 JPEG → base64 约 253.3KB，低于 250KiB 上限（与 ui-methods 400KB JSON 规格一致）
+  const encoded190k = 'A'.repeat(4 * Math.ceil(190_000 / 3))
+  assert.equal(encoded190k.length, 253_336)
+  assert.equal(sanitizeImageBase64(encoded190k).length, 253_336)
   assert.equal(sanitizeAudioBase64('QUJD'), 'QUJD')
   assert.throws(() => sanitizeAudioBase64(''), /音频块/)
 })
@@ -635,6 +670,71 @@ test('sendContext：只追加会话上下文，不主动触发 response.create',
   assert.equal(socket.sent[0].type, 'conversation.item.create')
   assert.match(socket.sent[0].item.content[0].text, /我在写周报/)
   assert.equal(socket.sent.some((msg) => msg.type === 'response.create'), false)
+})
+
+test('连接边角：同步构造失败补 closed 事件；关闭后的迟到 error 被忽略', () => {
+  const events = []
+  const failed = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: (event) => events.push(event),
+    onToolCall: () => {},
+    socketFactory: () => {
+      throw new Error('非法 WebSocket 地址')
+    },
+  })
+  assert.throws(() => failed.connect(), /非法 WebSocket 地址/)
+  assert.equal(failed.state, 'closed')
+  assert.equal(events[0]?.type, 'error')
+  assert.equal(events.at(-1)?.type, 'closed')
+  assert.match(events.at(-1)?.message ?? '', /非法 WebSocket 地址/)
+
+  const socket = fakeSocket()
+  const late = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: (event) => late.push(event),
+    onToolCall: () => {},
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  session.close('用户停止')
+  const before = late.length
+  socket.emit('error', new Error('迟到的握手错误'))
+  socket.message({ type: 'error', error: { message: '迟到的服务端错误' } })
+  assert.equal(late.length, before, '关闭后的迟到事件不再转发')
+  assert.equal(late.some((event) => event.type === 'error'), false)
+})
+
+test('音频背压：socket 缓冲超过阈值时丢弃并计数、写 log 事件', () => {
+  const socket = fakeSocket()
+  const events = []
+  const session = new QwenRealtimeSession({
+    config: resolveLiveConfig({}),
+    apiKey: 'sk-test',
+    instructions: 'x',
+    onEvent: (event) => events.push(event),
+    onToolCall: () => {},
+    socketFactory: () => socket,
+  })
+  session.connect()
+  socket.emit('open')
+  socket.message({ type: 'session.updated' })
+  socket.sent.length = 0
+  socket.bufferedAmount = 300 * 1024
+  session.sendAudio('QUJD')
+  assert.equal(socket.sent.length, 0, '缓冲超限时不发送音频')
+  assert.equal(session.audioDropped, 1)
+  assert.equal(session.droppedAudio, 1)
+  assert.ok(events.some((event) => event.type === 'log' && event.message.includes('丢弃')))
+  socket.bufferedAmount = 0
+  session.sendAudio('QUJD')
+  assert.equal(socket.sent.length, 1)
+  assert.equal(session.audioDropped, 1)
 })
 
 test('清理临时目录与环境', () => {

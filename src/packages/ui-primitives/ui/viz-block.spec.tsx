@@ -60,6 +60,26 @@ test('形状不合格（比如没有 kind）退回源码', async () => {
   )
 })
 
+test('流式中不解析、不进入失败态：只显示 pending/源码，定稿后才出卡片（F-48 B2-8）', async () => {
+  const { container, rerender } = render(
+    <MarkdownView text={'```viz\n{"kind":"chart"'} path="" streaming />,
+  )
+  // 超过 250ms 停顿也不该解析半截 JSON 闪「没读懂」。
+  await new Promise((resolve) => setTimeout(resolve, 380))
+  expect(container.querySelector('.md-viz--pending')).not.toBeNull()
+  expect(container.querySelector('.md-viz-source')?.textContent).toContain('{"kind":"chart"')
+  expect(container.querySelector('.md-viz:not(.md-viz--pending)')).toBeNull()
+
+  // 定稿后（streaming=false）给完整围栏再解析成卡片。
+  rerender(<MarkdownView text={'```viz\n' + chartJson() + '\n```'} path="" streaming={false} />)
+  await waitFor(
+    () => {
+      expect(container.querySelector('rect.md-viz-bar')).not.toBeNull()
+    },
+    { timeout: 3000 },
+  )
+})
+
 test('不是 viz 的围栏仍走代码块', () => {
   const { container } = render(<MarkdownView text={'```json\n{"a":1}\n```'} path="" />)
   expect(container.querySelector('.md-viz')).toBeNull()

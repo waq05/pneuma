@@ -129,8 +129,11 @@ let systemText: string
 let sent: ChatMessage[]
 /** 第二次投影（可重建性）。 */
 let sent2: ChatMessage[]
+/** 本文件测四层投影链本身，关闭统一上下文门控（门控会让未达压力线的改写冻结）；结束后恢复环境。 */
+const previousContextGate = process.env['DSC_CONTEXT_GATE']
 
 beforeAll(async () => {
+  process.env['DSC_CONTEXT_GATE'] = '0'
   fake = await fakeLLM({ turns: ['收到'] })
   kernel = await bootKernel({
     providerBaseUrl: fake.baseUrl,
@@ -170,6 +173,8 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  if (previousContextGate === undefined) delete process.env['DSC_CONTEXT_GATE']
+  else process.env['DSC_CONTEXT_GATE'] = previousContextGate
   await kernel?.dispose()
   await fake?.close()
 })

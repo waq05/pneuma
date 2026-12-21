@@ -110,7 +110,11 @@ function rewrite(messages: readonly ChatMessage[]): ChatMessage[] {
   return services.prompt.rewrite(messages, services.session.current())
 }
 
+/** 本文件测 image-diet 投影本身，关闭统一上下文门控（门控会让未达压力线的改写冻结）；结束后恢复环境。 */
+const previousContextGate = process.env['DSC_CONTEXT_GATE']
+
 beforeAll(async () => {
+  process.env['DSC_CONTEXT_GATE'] = '0'
   imageDiet = await import('@pneuma/runtime/core/image-diet.js')
   // 全文件只有最后一段会发模型请求（前面的 rewrite / 设置 / 挂插件都不走网络）：
   // 剧本按请求序号发，所以第一条就是工具调用、第二条是收尾正文。
@@ -157,6 +161,8 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  if (previousContextGate === undefined) delete process.env['DSC_CONTEXT_GATE']
+  else process.env['DSC_CONTEXT_GATE'] = previousContextGate
   await kernel?.dispose()
   await llm?.close()
   home.restore()

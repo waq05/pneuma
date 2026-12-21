@@ -7,13 +7,16 @@ import { describe, expect, test } from 'vitest'
 import type { UsageStatsView } from '@pneuma/runtime/contract.js'
 import type { ManagedWorktreeView } from '@pneuma/runtime/contract.js'
 import {
+  worktreeActiveSessions,
   worktreeDeleteAllowed,
   worktreeDeleteConfirmText,
+  worktreeDeleteNeedsForce,
   worktreeRowText,
   worktreeVisibleRange,
 } from './WorktreeOverlay.js'
 import { cacheHitRate, compactCount, usageCardLines } from './UsageOverlay.js'
 import { sideAskLines } from './SideAskOverlay.js'
+import { displayWidth } from './display-width.js'
 
 const row: ManagedWorktreeView = {
   path: '/repo/.numa/wt-1',
@@ -31,15 +34,58 @@ const row: ManagedWorktreeView = {
 }
 
 describe('worktree overlay helpers', () => {
-  test('行文本包含分支/脏标记/占用，删除权限看会话与缺失', () => {
+  test('行文本包含分支/脏标记/占用，删除权限与后端口径一致', () => {
     expect(worktreeRowText(row)).toContain('feat/x')
     expect(worktreeRowText(row)).toContain('有改动')
     expect(worktreeDeleteAllowed(row)).toBe(true)
-    expect(worktreeDeleteAllowed({ ...row, sessions: ['/w/s.jsonl'] })).toBe(false)
+    // F-30：空闲 / 归档会话不挡删除；后端在运行中 / 终端占用时拒绝。
+    expect(worktreeDeleteAllowed({ ...row, sessions: ['/w/s.jsonl'] })).toBe(true)
+    // 源仓库缺失且还有未归档会话 → 后端必拒，前端先拦。
+    expect(
+      worktreeDeleteAllowed({
+        ...row,
+        sourceMissing: true,
+        dirty: null,
+        sessions: ['/w/s.jsonl'],
+        activeSessionCount: 1,
+      }),
+    ).toBe(false)
+    expect(
+      worktreeDeleteAllowed({
+        ...row,
+        sourceMissing: true,
+        dirty: null,
+        sessions: ['/w/s.jsonl'],
+        activeSessionCount: 0,
+      }),
+    ).toBe(true)
     // 目录缺失时仍允许清失效登记（与宿主 removeWorktree 的 prune 分支同口径）。
     expect(worktreeDeleteAllowed({ ...row, missing: true })).toBe(true)
     expect(worktreeDeleteConfirmText(row)).toContain('未提交改动')
     expect(worktreeDeleteConfirmText({ ...row, missing: true, dirty: false })).toContain('失效记录')
+  })
+
+  test('F-12 三态：dirty=null 显示无法读取改动 / 确认文案要求强删 / 关联会话说明', () => {
+    const unknown = { ...row, dirty: null as boolean | null, sessions: ['/w/a.jsonl'] }
+    expect(worktreeRowText(unknown)).toContain('无法读取改动')
+    expect(worktreeRowText(unknown)).not.toContain('有改动')
+    expect(worktreeRowText(unknown)).toContain('个会话')
+    const text = worktreeDeleteConfirmText(unknown)
+    expect(text).toContain('读不到未提交改动')
+    expect(text).toContain('强制删除')
+    expect(text).toContain('关联的 1 条会话')
+    expect(worktreeDeleteNeedsForce(unknown)).toBe(true)
+    expect(worktreeDeleteNeedsForce({ ...row, dirty: true })).toBe(true)
+    expect(worktreeDeleteNeedsForce({ ...row, dirty: false })).toBe(false)
+    // activeSessionCount 优先于 sessions.length 展示占用提示；旧宿主缺字段回落 sessions。
+    const archivedOnly = {
+      ...row,
+      sessions: ['/w/a.jsonl', '/w/b.jsonl'],
+      activeSessionCount: 0,
+    }
+    expect(worktreeRowText(archivedOnly)).toContain('0 未归档')
+    expect(worktreeActiveSessions(archivedOnly)).toBe(0)
+    expect(worktreeActiveSessions({ ...row, sessions: ['/w/a.jsonl', '/w/b.jsonl'] })).toBe(2)
   })
 
   test('worktreeVisibleRange：长列表按焦点居中且不超出总行数', () => {
@@ -126,5 +172,40 @@ describe('side ask overlay helpers', () => {
     expect(done.join('\n')).toContain('完成 · m · 12ms')
     const fail = sideAskLines({ question: 'q', quote: '', phase: 'error', requestId: 'r1', error: '超时' })
     expect(fail.join('\n')).toContain('失败：超时')
+  })
+})
+
+describe('side ask wrapping (F-16 #7)', () => {
+  test('长行按显示宽度折行，不劈代理对 / 不丢内容', () => {
+    const longCjk = '你'.repeat(30)
+    const lines = sideAskLines(
+      {
+        question: longCjk,
+        quote: '',
+        phase: 'done',
+        requestId: 'r-wrap',
+        result: { text: `${'😀'.repeat(12)}\n${'a'.repeat(50)}`, model: 'm', ms: 1, stopped: false },
+      },
+      20,
+    )
+    for (const line of lines) {
+      expect(displayWidth(line), line).toBeLessThanOrEqual(20)
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(line), line).toBe(false)
+    }
+    const joined = lines.join('')
+    expect(joined).toContain('你'.repeat(30))
+    expect(joined).toContain('😀'.repeat(12))
+    expect(joined).toContain('a'.repeat(50))
+  })
+
+  test('超长无换行错误文本也折行，不截断', () => {
+    const err = '很长的错误信息'.repeat(8)
+    const lines = sideAskLines(
+      { question: 'q', quote: '', phase: 'error', requestId: 'r', error: err },
+      12,
+    )
+    const joined = lines.join('')
+    expect(joined).toContain(err)
+    for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(12)
   })
 })

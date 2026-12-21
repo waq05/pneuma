@@ -16,6 +16,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { MarkdownView } from './markdown.js'
+import zh from '../locale/ui.zh.json'
 
 const renderSvg = vi.fn()
 
@@ -65,6 +66,46 @@ test('画不出来时源码铺出来，不是空白卡片', async () => {
     { timeout: 3000 },
   )
   expect(container.querySelector('.md-mermaid-body')).toBeNull()
+})
+
+test('流式中不画半截图：停顿超过 350ms 仍只显示 pending/源码，定稿后才画（F-48 B2-8）', async () => {
+  renderSvg.mockResolvedValue({ svg: '<svg data-fake="stream"></svg>' })
+  const { container, rerender } = render(
+    <MarkdownView text={'```mermaid\ngraph TD\nX-->Y\n```'} path="" streaming />,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 430))
+  expect(renderSvg).not.toHaveBeenCalled()
+  expect(container.querySelector('.md-mermaid--pending')).not.toBeNull()
+  expect(container.querySelector('.md-mermaid-source')?.textContent).toContain('X-->Y')
+  expect(container.textContent).not.toContain(zh['primitives.mermaid.failed'])
+
+  rerender(<MarkdownView text={'```mermaid\ngraph TD\nX-->Y\n```'} path="" streaming={false} />)
+  await waitFor(
+    () => {
+      expect(container.querySelector('.md-mermaid-body svg')).not.toBeNull()
+    },
+    { timeout: 3000 },
+  )
+  expect(renderSvg).toHaveBeenCalledTimes(1)
+})
+
+test('流式中坏语法也不提前进入失败态，定稿后才把失败原因铺出来（F-48 B2-8）', async () => {
+  renderSvg.mockRejectedValue(new Error('unsupported syntax'))
+  const { container, rerender } = render(
+    <MarkdownView text={'```mermaid\nbroken stream diagram\n```'} path="" streaming />,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 430))
+  expect(container.querySelector('.md-mermaid--pending')).not.toBeNull()
+  expect(container.querySelector('.md-mermaid-source')?.textContent).toContain('broken stream diagram')
+  expect(container.textContent).not.toContain(zh['primitives.mermaid.failed'])
+
+  rerender(<MarkdownView text={'```mermaid\nbroken stream diagram\n```'} path="" streaming={false} />)
+  await waitFor(
+    () => {
+      expect(container.textContent).toContain(zh['primitives.mermaid.failed'])
+    },
+    { timeout: 3000 },
+  )
 })
 
 test('不是 mermaid 的围栏仍走代码块', () => {

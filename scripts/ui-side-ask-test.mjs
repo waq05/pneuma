@@ -171,7 +171,10 @@ console.log('[5] 流式与模型选择')
   const plugin = read(resolveUiHalf('ask') + '/ui.tsx')
   const sessions = read('src/packages/ui-sessions/ui/ui.tsx')
 
-  check('通道另有 ask 事件（与 plugins 同级，不进帧 hub）', events.includes("writeEvent(res, 'ask', data)") && events.includes("subscribe((chunk) => {"))
+  check(
+    '通道另有 ask 事件（与 plugins 同级，不进帧 hub，走瞬时事件背压写入）',
+    events.includes("writeTransient(res, 'ask', data)") && events.includes("subscribe((chunk) => {"),
+  )
   check('webserver 把 dsc/side-ask-chunk 转成 ask 帧', webserver.includes("ctx.on('dsc/side-ask-chunk'") && webserver.includes('ask: {'))
   check('客户端订阅 event: ask', channel.includes("es.addEventListener('ask'") && channel.includes('onAsk(listener)'))
   check('插件 API 只暴露 useAskStream（不必认识 SSE）', api.includes('useAskStream') && api.includes('export type { AskChunk }'))

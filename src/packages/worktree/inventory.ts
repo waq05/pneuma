@@ -14,9 +14,11 @@
  *
  * @module dsc/plugins/worktree/inventory
  */
+import type { Dirent } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isManagedBucket } from '@pneuma/runtime/core/worktree.js'
+import { WORKTREE_MEASURE_CONCURRENCY, isManagedBucket } from '@pneuma/runtime/core/worktree.js'
+import { createLimiter, mapLimit } from './concurrency.js'
 
 /** 受管根下扫到的一条工作树目录（两级布局：`<bucket4>/<name>`）。 */
 export interface ScannedWorktree {
@@ -82,25 +84,57 @@ export async function measureWorktreeDirectory(root: string): Promise<WorktreeUs
   const bump = (mtimeMs: number): void => {
     if (modifiedAt === null || mtimeMs > modifiedAt) modifiedAt = mtimeMs
   }
-  const stack: string[] = [root]
-  while (stack.length > 0) {
-    const dir = stack.pop()!
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      const full = join(dir, entry.name)
-      const info = await lstat(full).catch(() => null)
-      if (info === null) continue
-      bytes += info.size
-      bump(info.mtimeMs)
-      // 不跟随软链：只统计链接自身，不进入它指向的目录。
-      if (info.isDirectory() && !info.isSymbolicLink()) stack.push(full)
+  // 全局 lstat 限流 + 目录队列：大仓库（node_modules 几万条）逐条 await 太慢，但也不能
+  // 无上限并发把磁盘 / 网络盘打满（F-38）。目录之间并发 4 路，目录内条目并发 16 路，
+  // lstat 本身全局最多 WORKTREE_MEASURE_CONCURRENCY 个在跑。
+  const limitLstat = createLimiter(WORKTREE_MEASURE_CONCURRENCY)
+  const dirWorkers = Math.min(4, WORKTREE_MEASURE_CONCURRENCY)
+  const queue: string[] = [root]
+  const waiters: Array<() => void> = []
+  let pending = 1
+  const wakeAll = (): void => {
+    for (const wake of waiters.splice(0)) wake()
+  }
+  const nextDir = async (): Promise<string | null> => {
+    for (;;) {
+      const dir = queue.pop()
+      if (dir !== undefined) return dir
+      if (pending === 0) return null
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve)
+      })
     }
   }
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const dir = await nextDir()
+      if (dir === null) return
+      let entries: Dirent[]
+      try {
+        entries = await readdir(dir, { withFileTypes: true })
+      } catch {
+        entries = []
+      }
+      if (entries.length > 0) {
+        await mapLimit(entries, WORKTREE_MEASURE_CONCURRENCY, async (entry) => {
+          const full = join(dir, entry.name)
+          const info = await limitLstat(() => lstat(full)).catch(() => null)
+          if (info === null) return
+          bytes += info.size
+          bump(info.mtimeMs)
+          // 不跟随软链：只统计链接自身，不进入它指向的目录。
+          if (info.isDirectory() && !info.isSymbolicLink()) {
+            pending += 1
+            queue.push(full)
+            wakeAll()
+          }
+        })
+      }
+      pending -= 1
+      if (pending === 0) wakeAll()
+    }
+  }
+  await Promise.all(Array.from({ length: dirWorkers }, () => worker()))
   return { bytes, modifiedAt }
 }
 

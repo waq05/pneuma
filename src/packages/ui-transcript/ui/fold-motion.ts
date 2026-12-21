@@ -160,8 +160,11 @@ function readEase(): string {
   return raw === '' ? 'cubic-bezier(0.4, 0, 0.2, 1)' : raw
 }
 
-/** 系统是不是要求「少动」。 */
+/** 系统或设置里的「总开关」是不是要求「少动」：两者是「或」关系（与 motion.tsx 同口径）。 */
 function prefersReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduced') {
+    return true
+  }
   return typeof globalThis.matchMedia === 'function'
     && globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches
 }

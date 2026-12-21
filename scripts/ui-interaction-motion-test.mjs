@@ -6,7 +6,7 @@
  *   1. 统一 Presence：show 转 false 保留上一帧 180ms 再卸载，无 CSS 动画环境立即卸载；
  *   2. 弹层/菜单/设置弹窗/搜索弹窗全部走 Presence，并有对应退场 keyframes；
  *   3. 页面/页签切换与按钮按压反馈的落点；
- *   4. 直播行：105 点球体↔Z 变形图标 + ZCode 同款流光渐变 + 运行中工具行扫光。
+ *   4. 直播行：105 点 n 字形变形图标 + ZCode 同款流光渐变 + 运行中工具行扫光。
  *
  * 运行：node scripts/ui-interaction-motion-test.mjs
  *

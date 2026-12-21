@@ -113,6 +113,7 @@ function fakeCtx() {
   const notes = []
   const provided = {}
   const cleanups = []
+  const handlers = new Map()
   const ctx = {
     settings: {
       about: () => ({ version: '0', apiVersion: 0, home: HOME, skillsDir: '', pluginsDir: '' }),
@@ -134,6 +135,15 @@ function fakeCtx() {
         },
       }),
     },
+    on: (name, handler) => {
+      if (!handlers.has(name)) handlers.set(name, [])
+      handlers.get(name).push(handler)
+      return () => {
+        const list = handlers.get(name) ?? []
+        const at = list.indexOf(handler)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
     provide: (name, value) => {
       provided[name] = value
     },
@@ -143,7 +153,7 @@ function fakeCtx() {
     },
     logger: { info() {}, warn() {} },
   }
-  return { ctx, sections, surfaces, notes, provided, cleanups }
+  return { ctx, sections, surfaces, notes, provided, cleanups, handlers }
 }
 
 /** 存一帧假 PNG 附件，返回它的引用。 */

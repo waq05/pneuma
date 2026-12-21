@@ -146,10 +146,6 @@ describe('KEY_ACTIONS 覆盖与默认键位表', () => {
       'Esc',
       'Enter',
       '?',
-      '/settings',
-      '/theme',
-      '/keymap',
-      '/statusline',
     ]) {
       expect(combos.has(parseKeyCombo(required)!.combo), required).toBe(true)
     }
@@ -174,10 +170,10 @@ describe('matchKeyCombo 上下文与按键匹配', () => {
     expect(matchKeyCombo({ pageUp: true }, actionById('chat.pageUp'))).toBe(true)
     expect(matchKeyCombo({ escape: true }, actionById('overlay.close'))).toBe(true)
     expect(matchKeyCombo({ input: '?' }, actionById('chat.help'))).toBe(true)
-    expect(matchKeyCombo({ input: '[' }, actionById('chat.prevTurn'))).toBe(true)
+    expect(matchKeyCombo({ input: 'v' }, actionById('chat.toggleDetail'))).toBe(true)
   })
 
-  test('Enter 与 Shift+Enter 区分；Ctrl+J 与 Ctrl+Shift+J 区分', () => {
+  test('Enter 与 Shift+Enter 区分；Ctrl+J（LF \\n）与 Enter（CR \\r）区分', () => {
     expect(matchKeyCombo({ return: true }, actionById('composer.submit'))).toBe(true)
     expect(matchKeyCombo({ return: true }, actionById('composer.newline'))).toBe(false)
     expect(matchKeyCombo({ return: true, shift: true }, actionById('composer.newline'))).toBe(true)
@@ -186,6 +182,12 @@ describe('matchKeyCombo 上下文与按键匹配', () => {
     expect(matchKeyCombo({ input: 'j', ctrl: true }, 'Ctrl+J')).toBe(true)
     expect(matchKeyCombo({ input: 'j', ctrl: true }, actionById('composer.newline'))).toBe(true)
     expect(matchKeyCombo({ input: 'J', ctrl: true }, 'Ctrl+J')).toBe(false)
+    // Ink 把 Ctrl+J 送成 input='\\n'（Ctrl 位为 false）：仍要归一成 Ctrl+J 而非 Enter 提交。
+    expect(matchKeyCombo({ input: '\n' }, 'Ctrl+J')).toBe(true)
+    expect(matchKeyCombo({ input: '\n' }, actionById('composer.newline'))).toBe(true)
+    expect(matchKeyCombo({ input: '\n' }, actionById('composer.submit'))).toBe(false)
+    expect(matchKeyCombo({ input: '\r' }, actionById('composer.submit'))).toBe(true)
+    expect(matchKeyCombo({ input: '\r' }, actionById('composer.newline'))).toBe(false)
   })
 
   test('上下文匹配：global 通配，特定上下文隔离', () => {
@@ -215,7 +217,6 @@ describe('matchKeyCombo 上下文与按键匹配', () => {
     expect(matchKeyCombo({ return: true, ctrl: true }, entry)).toBe(true)
     expect(matchKeyCombo({ return: true }, entry)).toBe(false)
     expect(matchKeyCombo({ return: true }, actionById('composer.submit'))).toBe(true)
-    expect(matchKeyCombo({ input: '/settings' }, actionById('composer.command.settings'), 'composer')).toBe(true)
   })
 })
 
@@ -261,6 +262,33 @@ describe('buildKeymap 覆盖与冲突检测', () => {
     const unbindOnlyInvalid = buildKeymap({ 'composer.submit': 'Ctrl+' })
     expect(unbindOnlyInvalid.byId['composer.submit']!.keys).toEqual([])
     expect(unbindOnlyInvalid.warnings).toHaveLength(1)
+  })
+
+  test('已删除的未消费动作不再接受绑定；聊天/全局动作拒绝裸字符键', () => {
+    // 旧表里只登记未接线的动作（composer.command.* / list.* / picker.* / editor.*）已删表，
+    // 再 /keymap set 它们时走 unknown-action，不会谎称「立即生效」。
+    for (const removed of ['composer.command.settings', 'list.up', 'picker.close', 'editor.save']) {
+      const result = buildKeymap({ [removed]: 'Ctrl+X' })
+      expect(result.warnings, removed).toEqual([
+        expect.objectContaining({ code: 'unknown-action', actionId: removed }),
+      ])
+    }
+
+    const bare = buildKeymap({ 'chat.search': 'g' })
+    expect(bare.byId['chat.search']!.keys).toEqual([])
+    expect(bare.warnings).toEqual([
+      expect.objectContaining({
+        code: 'invalid-combo',
+        actionId: 'chat.search',
+        combo: 'G',
+        context: 'chat',
+      }),
+    ])
+    // 默认的 chat.help '?' 仍是合法键位；带修饰键的覆盖不受影响。
+    expect(buildKeymap().warnings).toEqual([])
+    const modified = buildKeymap({ 'chat.search': 'Ctrl+Shift+F' })
+    expect(modified.warnings).toEqual([])
+    expect(modified.byId['chat.search']!.labels).toEqual(['Ctrl+Shift+F'])
   })
 
   test('同上下文重复键位冲突；同动作重复项去重', () => {

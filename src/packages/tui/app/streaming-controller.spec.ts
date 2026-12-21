@@ -234,3 +234,29 @@ describe('⑤ chunkText 与单帧分块提交', () => {
     expect(third.committedAt).toBe(20)
   })
 })
+
+describe('⑥ pendingCommit（节流/分块补刷信号）', () => {
+  test('被 maxCharsPerFrame / 节流挡住时为 true，排空与结构 holdback 时为 false', () => {
+    const controller = createStreamingController({ commitIntervalMs: 10, maxCharsPerFrame: 4 })
+    const full = 'abcdefgh\n'
+    expect(controller.push(full, 0).committedText).toBe('abcd')
+    expect(controller.pendingCommit).toBe(true)
+    controller.push(full, 5)
+    expect(controller.pendingCommit).toBe(true)
+    expect(controller.push(full, 10).committedText).toBe('abcdefgh')
+    expect(controller.pendingCommit).toBe(true)
+    expect(controller.push(full, 20).committedText).toBe(full)
+    expect(controller.pendingCommit).toBe(false)
+
+    const fence = createStreamingController({ commitIntervalMs: 50 })
+    const open = 'intro\n```js\nconst a = 1\n'
+    expect(fence.push(open, 0).holdback).toBe('fence')
+    expect(fence.pendingCommit).toBe(false)
+    fence.push('intro\n```js\nconst a = 1\n```\n', 100)
+    expect(fence.pendingCommit).toBe(false)
+
+    const partial = createStreamingController({ commitIntervalMs: 50 })
+    partial.push('no newline yet', 0)
+    expect(partial.pendingCommit).toBe(false)
+  })
+})

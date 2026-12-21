@@ -26,10 +26,14 @@
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 export type ClipboardResult =
-  | { kind: 'image'; path: string }
+  /**
+   * `temp` = 本进程（或本进程调用的剪贴板脚本）在临时目录里落盘的 PNG，清理时允许删除；
+   * `false` 表示用户磁盘上的原图（FileDrop），绝不能被 cleanup 删除。
+   */
+  | { kind: 'image'; path: string; temp: boolean }
   | { kind: 'text'; text: string }
   | { kind: 'none' }
 
@@ -345,13 +349,41 @@ function wslPathToWindowsPath(path: string, env: ClipboardEnv = {}): string | nu
 
 /** 剪贴板临时目录前缀（与 `mkdtemp` 创建的前缀一致，供清理函数识别）。 */
 const CLIPBOARD_TEMP_PREFIX = 'numa-clipboard-'
+/** 本进程落盘的剪贴板临时 PNG 文件名前缀（`tempImagePath` 与脚本里的 `muse-paste-`）。 */
+const CLIPBOARD_TEMP_FILE_PREFIXES = ['numa-paste-', 'muse-paste-'] as const
+
+function isPathInside(root: string, candidate: string): boolean {
+  const normRoot = process.platform === 'win32' ? root.toLowerCase() : root
+  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = relative(normRoot, normCandidate)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
 
 /**
- * 清理一次剪贴板贴图产生的临时文件：同步 unlink 文件，父目录名以 `numa-clipboard-`
- * 开头且已空时一并 rmdir。所有异常吞掉（文件可能已被移走/删除，或目录非空）。
+ * 只有「位于系统临时目录下、父目录是 `numa-clipboard-*`、文件名是 `numa-paste-*` /
+ * `muse-paste-*`」的路径才允许被清理。FileDrop 返回的用户原图路径（即使在临时目录里、
+ * 或名字带 `numa-paste-`）也不会通过目录前缀校验，清理函数对它是无操作。
+ */
+export function isClipboardTempFilePath(path: string, tempRoot: string = tmpdir()): boolean {
+  if (typeof path !== 'string' || path === '') return false
+  const resolved = resolve(path)
+  const parent = dirname(resolved)
+  if (!basename(parent).startsWith(CLIPBOARD_TEMP_PREFIX)) return false
+  if (!CLIPBOARD_TEMP_FILE_PREFIXES.some((prefix) => basename(resolved).startsWith(prefix))) {
+    return false
+  }
+  return isPathInside(resolve(tempRoot), resolved)
+}
+
+/**
+ * 清理一次剪贴板贴图产生的临时文件：先校验路径确实落在临时目录且是本进程前缀，
+ * 再同步 unlink；父目录名以 `numa-clipboard-` 开头且已空时一并 rmdir。
+ *
+ * 非临时路径（用户原图）直接返回，绝不删除。所有异常吞掉（文件可能已被移走/删除，
+ * 或目录非空）。
  */
 export function cleanupClipboardTempFile(path: string): void {
-  if (typeof path !== 'string' || path === '') return
+  if (!isClipboardTempFilePath(path)) return
   try {
     unlinkSync(path)
   } catch {
@@ -403,12 +435,13 @@ export function parseClipboardTaggedOutput(
   if (tag === 'IMAGE') {
     if (payload === '') return { kind: 'none' }
     const path = convertPath(payload)
-    return hasImageExtension(path) ? { kind: 'image', path } : { kind: 'none' }
+    // IMAGE 是脚本刚写出的位图临时文件；FILE 是用户剪贴板里原有的文件，绝不能当临时文件删。
+    return hasImageExtension(path) ? { kind: 'image', path, temp: true } : { kind: 'none' }
   }
   if (tag === 'FILE') {
     if (payload === '') return { kind: 'none' }
     const path = convertPath(payload)
-    return hasImageExtension(path) ? { kind: 'image', path } : { kind: 'text', text: path }
+    return hasImageExtension(path) ? { kind: 'image', path, temp: false } : { kind: 'text', text: path }
   }
   if (tag === 'TEXT') {
     return { kind: 'text', text: payload }
@@ -594,7 +627,7 @@ export async function readClipboardImageWith(
       } catch {
         continue
       }
-      return { kind: 'image', path }
+      return { kind: 'image', path, temp: true }
     }
     return { kind: 'none' }
   } catch {

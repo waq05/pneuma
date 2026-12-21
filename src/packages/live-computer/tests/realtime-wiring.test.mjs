@@ -47,6 +47,7 @@ function fakeCtx(locals = {}) {
   const notes = []
   const provided = {}
   const sections = []
+  const handlers = new Map()
   const ctx = {
     settings: {
       about: () => ({ version: '0', apiVersion: 0, home: HOME, skillsDir: '', pluginsDir: '' }),
@@ -61,7 +62,15 @@ function fakeCtx(locals = {}) {
         appendNote: (id, text) => notes.push({ id, text }),
       }),
     },
-    on: () => () => {},
+    on: (name, handler) => {
+      if (!handlers.has(name)) handlers.set(name, [])
+      handlers.get(name).push(handler)
+      return () => {
+        const list = handlers.get(name) ?? []
+        const at = list.indexOf(handler)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
     emit: (name, payload) => events.push({ name, payload }),
     provide: (name, value) => {
       provided[name] = value
@@ -73,7 +82,7 @@ function fakeCtx(locals = {}) {
     get: (name) => locals[name],
     logger: { info() {}, warn() {} },
   }
-  return { ctx, events, notes, provided, sections, locals }
+  return { ctx, events, notes, provided, sections, locals, handlers }
 }
 
 async function waitFor(predicate, timeoutMs = 3000) {
@@ -177,6 +186,12 @@ test('Qwen 实时链路：连接、音频/图片上行、工具调用、标注�
 
   // 敏感热键走确认：挂起 → 拒绝 → 回填拒绝结果
   received.length = 0
+  await live.realtimeImage({
+    image: 'QUJD',
+    screen: { x: 0, y: 0, width: 1920, height: 1080 },
+    frame: { epoch: 1, revision: 2, capturedAt: Date.now() },
+  })
+  received.length = 0
   socketRef.send(
     JSON.stringify({
       type: 'response.output_item.done',
@@ -187,6 +202,7 @@ test('Qwen 实时链路：连接、音频/图片上行、工具调用、标注�
         name: 'live_computer',
         arguments: JSON.stringify({
           say: '关闭窗口',
+          ingress: '1:2',
           annotations: [],
           actions: [{ type: 'hotkey', key: 'alt+f4' }],
         }),
@@ -476,7 +492,12 @@ test('帧新鲜度与 ingress：过期画面的指针动作被拒，过期 annot
         type: 'function_call',
         call_id: 'call_stale_click',
         name: 'live_computer',
-        arguments: JSON.stringify({ say: '点一下', annotations: [], actions: [{ type: 'click', x: 10, y: 10 }] }),
+        arguments: JSON.stringify({
+          say: '点一下',
+          ingress: '1:1',
+          annotations: [],
+          actions: [{ type: 'click', x: 10, y: 10 }],
+        }),
       },
     }),
   )

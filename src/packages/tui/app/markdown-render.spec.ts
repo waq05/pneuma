@@ -18,7 +18,7 @@
  * @module dsc/packages/tui/app/markdown-render.spec
  */
 import { PassThrough } from 'node:stream'
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { render } from 'ink'
 import { describe, expect, test } from 'vitest'
 import { parseInline, parseMarkdown } from './markdown.js'
@@ -54,8 +54,8 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?<]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '')
 }
 
-/** 渲一帧再收回（等输出长度连续几拍不变，最多 3 秒）。 */
-async function renderFrame(source: string): Promise<string> {
+/** 渲一个元素一帧再收回（等输出长度连续几拍不变，最多 3 秒）。 */
+async function renderElementFrame(element: ReactElement): Promise<string> {
   const stdout = new PassThrough() as PassThrough & { columns: number; rows: number }
   stdout.columns = 100
   stdout.rows = 40
@@ -63,7 +63,7 @@ async function renderFrame(source: string): Promise<string> {
   stdout.on('data', (chunk: Buffer) => {
     output += String(chunk)
   })
-  const instance = render(createElement(MarkdownView, { source }), {
+  const instance = render(element, {
     stdout: stdout as unknown as NodeJS.WriteStream,
     exitOnCtrlC: false,
     patchConsole: false,
@@ -83,6 +83,10 @@ async function renderFrame(source: string): Promise<string> {
   }
   instance.unmount()
   return stripAnsi(output)
+}
+
+async function renderFrame(source: string): Promise<string> {
+  return renderElementFrame(createElement(MarkdownView, { source }))
 }
 
 describe('① 行内解析', () => {
@@ -332,5 +336,33 @@ describe('⑤ 0.7.x 扩展：任务列表/删除线/标题层级/嵌套/代码�
     expect(text).toContain('[ ] 还没做')
     expect(text).toContain('子步骤')
     expect(lines.every((line) => displayWidth(line.text) <= 24 || line.text.includes('sub'))).toBe(true)
+  })
+})
+
+describe('⑥ 流式未闭合围栏预览与节流补刷', () => {
+  test('未闭合 ``` 围栏不再整块空白：流式期间能看到代码内容', async () => {
+    const frame = await renderElementFrame(
+      createElement(MarkdownView, {
+        source: ['前文', '```js', 'const streaming = 1', 'const more = 2', ''].join('\n'),
+        streaming: true,
+        width: 60,
+      }),
+    )
+    expect(frame).toContain('前文')
+    expect(frame).toContain('const streaming = 1')
+    expect(frame).toContain('const more = 2')
+  })
+
+  test('闭合后内容连续；普通代码块不受影响', async () => {
+    const frame = await renderElementFrame(
+      createElement(MarkdownView, {
+        source: ['前文', '```js', 'const a = 1', '```', '后文'].join('\n'),
+        streaming: true,
+        width: 60,
+      }),
+    )
+    expect(frame).toContain('前文')
+    expect(frame).toContain('const a = 1')
+    expect(frame).toContain('后文')
   })
 })

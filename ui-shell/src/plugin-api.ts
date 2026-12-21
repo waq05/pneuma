@@ -468,7 +468,8 @@ export {
 export { DEFAULT_MOTION_PREFS, normalizeMotionPrefs } from '@dsc/ui-core'
 /**
  * 主题注册表与纯函数（设置页列主题选项、壳归一化与首帧校验共用契约里那一份）。
- * 加一套主题只改 `contract/theme.ts` 与 `tokens.css`，这里不再列白名单。
+ * 加一套主题要改 `contract/theme.ts`、`tokens.css` 与 `ui-shell/public/theme.js`（并按契约补
+ * `labelKey` 对应的界面字典条目），这里不再列白名单。
  */
 export {
   DEFAULT_THEME_MODE,

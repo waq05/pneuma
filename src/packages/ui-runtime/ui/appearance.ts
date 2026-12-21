@@ -261,7 +261,14 @@ function readChromeColors(): string | null {
  * @returns 缓存的外观，或默认值
  */
 export function loadCachedAppearance(): Appearance {
-  const boot = bootTheme()
+  let boot: ThemeMode | null = null
+  try {
+    boot = bootTheme()
+  } catch (error) {
+    // 读取地址参数本身失败也按无参数处理：首帧外观只是增强，不该把启动流程带崩。
+    console.warn('[ui-shell] 外观地址参数读取失败，按无参数处理', error)
+    boot = null
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw !== null) {
@@ -290,8 +297,15 @@ function bootTheme(): ThemeMode | null {
   if (typeof window === 'undefined') return null
   const match = /[?&]theme=([^&]+)/.exec(window.location.search)
   if (match === null) return null
-  const raw = decodeURIComponent(match[1] ?? '')
-  // 认不出的值不覆盖本地镜像；白名单来自 contract/theme.ts，新增主题自动生效。
+  let raw: string
+  try {
+    raw = decodeURIComponent(match[1] ?? '')
+  } catch {
+    // 坏百分号编码（如 ?theme=%）按无参数处理，不让首帧抛 URIError 变成未处理 reject。
+    return null
+  }
+  // 认不出的值（含 constructor 这类原型键）不覆盖本地镜像；白名单来自 contract/theme.ts，
+  // isThemeMode 用 Map.has 查表，不会撞 Object.prototype。
   return isThemeMode(raw) ? raw : null
 }
 

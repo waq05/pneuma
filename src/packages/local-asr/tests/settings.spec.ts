@@ -63,6 +63,7 @@ describe('local-asr 插件装配', () => {
     const sections: Array<{ id: string }> = []
     const sectionOptions: Array<{ inSettings?: boolean }> = []
     const effects: Array<() => void> = []
+    const listeners = new Map<string, () => void>()
     const ctx = {
       settings: {
         about: () => ({ version: '0', apiVersion: 0, home, skillsDir: '', pluginsDir: '' }),
@@ -74,6 +75,12 @@ describe('local-asr 插件装配', () => {
       },
       provide: (name: string, value: unknown) => {
         provided[name] = value
+      },
+      on: (event: string, listener: () => void) => {
+        listeners.set(event, listener)
+        return () => {
+          listeners.delete(event)
+        }
       },
       effect: (fn: () => unknown) => {
         const off = fn()
@@ -103,7 +110,11 @@ describe('local-asr 插件装配', () => {
     await expect(service.transcribe({ audio: new Uint8Array(10) })).rejects.toMatchObject({ code: 'unavailable' })
     const cancelled = await service.cancel()
     expect(typeof cancelled.phase).toBe('string')
+    // 宿主退出必须挂了同步收尾监听（否则子进程会变成孤儿）。
+    expect(listeners.has('dsc/exit')).toBe(true)
+    expect(() => listeners.get('dsc/exit')?.()).not.toThrow()
     for (const off of effects) off()
+    expect(listeners.has('dsc/exit')).toBe(false)
     await service.dispose()
   })
 })

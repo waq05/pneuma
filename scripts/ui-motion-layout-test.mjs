@@ -53,6 +53,8 @@ const tuiMotion = read('src/packages/tui/app/motion.tsx')
 const tuiHome = read('src/packages/tui/app/Home.tsx')
 const tuiComposer = read('src/packages/tui/app/Composer.tsx')
 const tuiChat = read('src/packages/tui/app/ChatView.tsx')
+const tuiActivity = read('src/packages/tui/app/ActivityLine.tsx')
+const tuiApp = read('src/packages/tui/app/App.tsx')
 
 console.log('\n[1] 动效令牌唯一真源')
 {
@@ -119,8 +121,14 @@ console.log('\n[5] codex 特色特效（无宠物）')
     starfield.includes('IDLE_TIMEOUT_MS = 15_000') && starfield.includes('FADE_MS = 1000') && starfield.includes("dataset.starfield !== 'off'"))
   check('TUI 品牌/节拍：BigWord 扫光 + StarTagline 明灭 + 空格星光，非 TTY 不启',
     tuiHome.includes('function BigWord') && tuiHome.includes("stdout?.isTTY === true") && tuiMotion.includes('export function StarTagline') && tuiMotion.includes('export function StarfieldSpaces') && tuiHome.includes('<StarfieldSpaces'))
-  check('TUI 标题扫光 / 档位点火 / 非 TTY 不启',
-    tuiChat.includes('<ShimmerText text="思考中"') && tuiChat.includes("stdout?.isTTY === true") && tuiComposer.includes('ignitionActive') && tuiComposer.includes("stdout?.isTTY === true"))
+  // 思考行不再是 ShimmerText（46208eb5 改为静态 Text）；扫光真正落在 ActivityLine 且听动效总开关，
+  // TTY 门统一在 App 的 animationsActive 与 Home/ChatView/Composer 的 stdout?.isTTY 判断上。
+  check('TUI 标题扫光在 ActivityLine 且听总开关 / 档位点火 / 非 TTY 不启',
+    tuiActivity.includes('<ShimmerText') && tuiActivity.includes('animations={animations}') &&
+    tuiApp.includes("stdout?.isTTY === true") && tuiHome.includes("stdout?.isTTY === true") &&
+    tuiChat.includes("stdout?.isTTY === true") &&
+    tuiComposer.includes('ignitionActive') && tuiComposer.includes("stdout?.isTTY === true"))
+  check('ChatView 不再引用 ShimmerText 死代码', !tuiChat.includes("from './motion.js'"))
   check('TUI 动效共享节拍器（useTick）且无独立 setInterval',
     tuiMotion.includes("from './ticker.js'") && !tuiMotion.includes('setInterval'))
 }

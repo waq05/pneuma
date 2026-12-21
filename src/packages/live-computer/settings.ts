@@ -1,6 +1,9 @@
 /**
  * 设置分区 `live-computer`：模型端点 / 模型、应用白名单、禁用动作、敏感确认、会话上限、
- * 动作间隔、审计开关，以及「急停」「检查规划器状态」两颗按钮。
+ * 动作间隔、审计开关，以及「急停」「检查规划器状态」两颗按钮；旧版精简掉的
+ * `provider` / `qwenWorkspaceId` / `qwenWsTemplate` / `realtimeVoice` /
+ * `realtimeInstructions` / `context` / `micDevice` / `frameFreshnessMs` 收进「高级」组
+ * 恢复可编辑与可清空。
  *
  * @module @pneuma/live-computer/settings
  */
@@ -9,7 +12,7 @@ import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import { splitList } from '@pneuma/runtime/core/strings.js'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import type { SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
-import { CONFIG_KEY, type LiveComputerConfig } from './config.js'
+import { CONFIG_KEY, MIN_WAKE_PHRASE_LENGTH, isValidWakePhrase, type LiveComputerConfig } from './config.js'
 import { DISABLABLE_ACTIONS, disabledNameOf } from './safety.js'
 import { normalizeWakeText } from './wake.js'
 import type { LiveActionType } from '@pneuma/runtime/contract.js'
@@ -208,6 +211,72 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         help: t('field.auditEnabled.help'),
       },
       {
+        type: 'text',
+        key: 'provider',
+        label: t('field.provider.label'),
+        placeholder: t('field.provider.placeholder'),
+        help: t('field.provider.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'realtimeVoice',
+        label: t('field.realtimeVoice.label'),
+        placeholder: t('field.realtimeVoice.placeholder'),
+        help: t('field.realtimeVoice.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'qwenWorkspaceId',
+        label: t('field.qwenWorkspaceId.label'),
+        placeholder: t('field.qwenWorkspaceId.placeholder'),
+        help: t('field.qwenWorkspaceId.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'qwenWsTemplate',
+        label: t('field.qwenWsTemplate.label'),
+        placeholder: t('field.qwenWsTemplate.placeholder'),
+        help: t('field.qwenWsTemplate.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'realtimeInstructions',
+        label: t('field.realtimeInstructions.label'),
+        placeholder: t('field.realtimeInstructions.placeholder'),
+        help: t('field.realtimeInstructions.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'context',
+        label: t('field.context.label'),
+        placeholder: t('field.context.placeholder'),
+        help: t('field.context.help'),
+        advanced: true,
+      },
+      {
+        type: 'text',
+        key: 'micDevice',
+        label: t('field.micDevice.label'),
+        placeholder: t('field.micDevice.placeholder'),
+        help: t('field.micDevice.help'),
+        advanced: true,
+      },
+      {
+        type: 'number',
+        key: 'frameFreshnessMs',
+        label: t('field.frameFreshnessMs.label'),
+        min: 200,
+        max: 10_000,
+        step: 100,
+        help: t('field.frameFreshnessMs.help'),
+        advanced: true,
+      },
+      {
         type: 'button',
         action: 'check-live',
         label: t('field.check.label'),
@@ -239,6 +308,14 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
       maxSessionMinutes: config.maxSessionMinutes,
       actionDelayMs: config.actionDelayMs,
       auditEnabled: config.auditEnabled,
+      provider: config.provider,
+      realtimeVoice: config.realtimeVoice,
+      qwenWorkspaceId: config.qwenWorkspaceId,
+      qwenWsTemplate: config.qwenWsTemplate,
+      realtimeInstructions: config.realtimeInstructions,
+      context: config.context,
+      micDevice: config.micDevice,
+      frameFreshnessMs: config.frameFreshnessMs,
     }
   }
 
@@ -316,6 +393,11 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         return
       }
       case 'frameFreshnessMs': {
+        if (value === '' || value === null || value === undefined) {
+          // 清空 = 删掉这条配置，读取端回落到默认 1500ms
+          saveConfig({ frameFreshnessMs: null })
+          return
+        }
         const ms = Number(value)
         if (!Number.isFinite(ms) || !Number.isInteger(ms) || ms < 200 || ms > 10_000) {
           return t('save.badFrameFreshness')
@@ -330,6 +412,7 @@ export function createLiveSection(deps: LiveSectionDeps): SettingsSectionSpec {
         const phrase = String(value ?? '').trim().slice(0, 80)
         if (phrase === '') return t('save.wakePhraseEmpty')
         if (normalizeWakeText(phrase) === '') return t('save.wakePhraseInvalid')
+        if (!isValidWakePhrase(phrase)) return t('save.wakePhraseTooShort', { min: MIN_WAKE_PHRASE_LENGTH })
         saveConfig({ wakeWordPhrase: phrase })
         return
       }

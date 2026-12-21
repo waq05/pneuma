@@ -202,15 +202,18 @@ describe('主题门：浅色块必须与深色块不同', () => {
 
   test('Claude 档的具体色值锚（暖米白侧栏、Slate 正文、发丝线、陶土选中底）', () => {
     expect(claudeBlock).toContain('--dsc-bg-side: rgb(240 238 230);')
-    expect(claudeBlock).toContain('--dsc-text-primary: rgb(20 20 19 / 0.94);')
+    expect(claudeBlock).toContain('--dsc-text-primary: rgb(20 20 19);')
+    expect(claudeBlock).toContain('--dsc-text-secondary: rgb(20 20 19 / 0.76);')
     expect(claudeBlock).toContain('--dsc-stroke-3: rgb(20 20 19 / 0.07);')
     expect(claudeBlock).toContain('--dsc-selection-bg: rgb(217 119 87 / 0.22);')
   })
 
-  test('深色与浅色的侧栏底色、文字主色、浅色独有的 composer 填充都在', () => {
+  test('深色与浅色的侧栏底色、文字主色、浅色纯白底与次级文字都在', () => {
     expect(darkBlock).toContain('--dsc-bg-side: rgb(27 27 28);')
-    expect(lightBlock).toContain('--dsc-bg-side: rgb(243 247 255);')
-    expect(lightBlock).toContain('--dsc-text-primary: rgb(23 23 26 / 0.94);')
-    expect(lightBlock).toContain('--dsc-composer-fill: rgb(253 253 253 / 0.88);')
+    expect(lightBlock).toContain('--dsc-bg-side: rgb(246 247 249);')
+    expect(lightBlock).toContain('--dsc-text-primary: rgb(23 23 26);')
+    expect(lightBlock).toContain('--dsc-bg-page: rgb(255 255 255);')
+    expect(lightBlock).toContain('--dsc-bg-card: rgb(255 255 255);')
+    expect(lightBlock).toContain('--dsc-text-secondary: rgb(23 23 26 / 0.76);')
   })
 })

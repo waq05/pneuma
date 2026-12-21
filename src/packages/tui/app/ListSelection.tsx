@@ -21,7 +21,7 @@ import { Box, Text } from 'ink'
 import type { DOMElement } from 'ink'
 import type { JSX, ReactNode } from 'react'
 import { measuredSpan, useClickRegion, type RegisterClick } from './click.js'
-import { createListState, type ListFilterField } from './list-selection.js'
+import { createListState, setFilter, type ListFilterField } from './list-selection.js'
 import { settingsWindowStart } from './settings-model.js'
 import { PickerFrame } from './PickerFrame.js'
 import { ACCENT, BORDER, MARK, PAD, SEP, STATUS_COLOR, TEXT } from './theme.js'
@@ -150,7 +150,8 @@ export function buildListSelectionModel<T extends ListSelectionItem>(
     fields !== undefined && fields.length > 0
       ? fields
       : ([listSelectionSearchText] as readonly ListFilterField<T>[])
-  const state = createListState({ items, filter: query, fields: effectiveFields })
+  const base = createListState({ items, fields: effectiveFields })
+  const state = query === '' ? base : setFilter(base, query)
   const rows: ListSelectionRow<T>[] = []
   const itemRowIndices: number[] = []
   let lastSection: string | undefined

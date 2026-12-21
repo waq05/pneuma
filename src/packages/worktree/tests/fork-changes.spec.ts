@@ -138,3 +138,30 @@ test('readCommitSubject：读得到 HEAD 的提交说明，空 SHA / 无效 SHA 
   expect(await readCommitSubject(repo, '')).toBe('')
   expect(await readCommitSubject(repo, '0'.repeat(40))).toBe('')
 })
+
+test('F-39：用户的 diff.noprefix / color.diff / diff.external 配置不影响带改动分叉', async () => {
+  const repo = committedRepo('dsc-wt-diffconfig-')
+  gitIn(repo, ['config', 'diff.noprefix', 'true'])
+  gitIn(repo, ['config', 'diff.mnemonicPrefix', 'true'])
+  gitIn(repo, ['config', 'color.diff', 'always'])
+  // 一个不存在的外部 diff 助手：没有 --no-ext-diff 时 git diff 会直接失败。
+  gitIn(repo, ['config', 'diff.external', 'definitely-missing-diff-helper-9f3a'])
+  writeFileSync(join(repo, 'a.txt'), 'two\n', 'utf8')
+  gitIn(repo, ['add', 'a.txt'])
+  writeFileSync(join(repo, 'tracked.txt'), 'changed\n', 'utf8')
+  writeFileSync(join(repo, 'new.txt'), 'new\n', 'utf8')
+  const wt = join(tempRoot('dsc-wt-diffconfig-linked-'), 'wt')
+  addLinkedWorktree(repo, wt)
+
+  const changes = await readWorktreeChanges(repo)
+  // 补丁头固定 a/b（不受 diff.noprefix 影响）、不带颜色转义。
+  expect(changes.staged).toContain('a/a.txt')
+  expect(changes.staged).toContain('b/a.txt')
+  expect(changes.staged).not.toContain('\u001b[')
+  const carried = await applyWorktreeChanges(wt, changes, copyUntrackedFiles)
+  expect(carried).toBe(3)
+  expect(readFileSync(join(wt, 'a.txt'), 'utf8')).toBe('two\n')
+  expect(readFileSync(join(wt, 'tracked.txt'), 'utf8')).toBe('changed\n')
+  expect(readFileSync(join(wt, 'new.txt'), 'utf8')).toBe('new\n')
+  expect(gitIn(wt, ['diff', '--cached', '--name-only'])).toContain('a.txt')
+})

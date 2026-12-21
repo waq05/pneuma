@@ -41,6 +41,7 @@ vi.mock('./audio', () => {
     PcmPlayer,
     WakeWordListener,
     blobToBase64: async () => '',
+    shouldMuteLoopback: () => false,
   }
 })
 
@@ -69,10 +70,17 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 afterEach(() => {
   audioMocks.wakeStarts = 0
   audioMocks.wakeStops = 0
+  delete (globalThis as unknown as { dscNative?: unknown }).dscNative
 })
 
 describe('LiveController 唤醒设置热更新', () => {
   test('修改唤醒词口令后自动重启监听，状态与侧栏口令同步更新', async () => {
+    // 桌面壳才有原生桥（refreshStatus 在浏览器 / 远程壳静默跳过，见 D-10）
+    ;(globalThis as unknown as { dscNative?: unknown }).dscNative = {
+      version: 1,
+      call: async () => ({}),
+      on: () => () => undefined,
+    }
     const { liveController } = await import('./controller')
     let phrase = 'hey skydive'
     let engine: 'auto' | 'local' | 'qwen' = 'local'

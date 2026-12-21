@@ -26,12 +26,20 @@ export const REVEAL_GAIN_CPS = 8
 /** 单帧最多按这么多毫秒积分：切后台回来不一次倒完所有积压。 */
 const MAX_FRAME_DT_MS = 64
 
+/** 模块级字素切分单例：rAF 每帧调用，不能每帧 new 一个 Intl.Segmenter 复用。 */
+type SegmenterCtor = new (locales?: string, options?: { granularity: string }) => {
+  segment(input: string): Iterable<{ segment: string }>
+}
+const SegmenterImpl = (Intl as unknown as { Segmenter?: SegmenterCtor }).Segmenter
+const GRAPHEME_SEGMENTER = typeof SegmenterImpl === 'function'
+  ? new SegmenterImpl(undefined, { granularity: 'grapheme' })
+  : null
+
 /** 按字素切；Intl.Segmenter 缺席时退回码点数组。 */
 function graphemes(text: string): string[] {
-  const Segmenter = (Intl as unknown as { Segmenter?: new (locales?: string, options?: { granularity: string }) => { segment(input: string): Iterable<{ segment: string }> } }).Segmenter
-  if (typeof Segmenter === 'function') {
+  if (GRAPHEME_SEGMENTER !== null) {
     const parts: string[] = []
-    for (const item of new Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) parts.push(item.segment)
+    for (const item of GRAPHEME_SEGMENTER.segment(text)) parts.push(item.segment)
     return parts
   }
   return Array.from(text)
@@ -52,18 +60,39 @@ export interface RevealStep {
  */
 export function stepReveal(shown: string, target: string, carry: number, dtMs: number): RevealStep {
   if (shown === target) return { shown, carry: 0, done: true }
-  const shownParts = graphemes(shown)
+  // 每帧只切 target 一次（F-48 B2-9）：常见路径下 shown 一定是 target 的字素前缀，
+  // 直接在 targetParts 上数出 shown 占了几段，不再每帧把 shown 也重切一遍。
   const targetParts = graphemes(target)
-  const common = Math.min(shownParts.length, targetParts.length)
-  let prefix = 0
-  while (prefix < common && shownParts[prefix] === targetParts[prefix]) prefix += 1
-  // 目标被改写（换段）：退回公共前缀，下一拍从那里重新流式展开。
-  if (prefix < shownParts.length) {
-    shownParts.length = prefix
-    carry = 0
-    if (prefix === targetParts.length) return { shown: target, carry: 0, done: true }
+  let shownCount = 0
+  if (shown !== '') {
+    if (target.startsWith(shown)) {
+      let units = 0
+      for (const part of targetParts) {
+        if (units >= shown.length) break
+        units += part.length
+        shownCount += 1
+      }
+      if (units !== shown.length) {
+        // 边界没对齐（外接的 shown 不是字素前缀）：退回按字素切一次 shown。
+        const shownParts = graphemes(shown)
+        shownCount = 0
+        while (shownCount < shownParts.length && shownCount < targetParts.length && shownParts[shownCount] === targetParts[shownCount]) {
+          shownCount += 1
+        }
+        if (shownCount < shownParts.length) carry = 0
+      }
+    } else {
+      // 目标被改写（换段）：退回公共前缀，下一拍从那里重新流式展开。
+      const shownParts = graphemes(shown)
+      let prefix = 0
+      const common = Math.min(shownParts.length, targetParts.length)
+      while (prefix < common && shownParts[prefix] === targetParts[prefix]) prefix += 1
+      shownCount = prefix
+      if (prefix < shownParts.length) carry = 0
+      if (prefix === targetParts.length) return { shown: target, carry: 0, done: true }
+    }
   }
-  const backlog = targetParts.length - shownParts.length
+  const backlog = targetParts.length - shownCount
   if (backlog <= 0) return { shown: target, carry: 0, done: true }
   const speed = Math.min(REVEAL_MAX_CPS, REVEAL_BASE_CPS + backlog * REVEAL_GAIN_CPS)
   const dt = Math.min(MAX_FRAME_DT_MS, Math.max(0, Number.isFinite(dtMs) ? dtMs : 0))
@@ -71,7 +100,7 @@ export function stepReveal(shown: string, target: string, carry: number, dtMs: n
   const whole = Math.floor(total)
   const nextCarry = total - whole
   const take = Math.min(backlog, whole)
-  const next = targetParts.slice(0, shownParts.length + take).join('')
+  const next = targetParts.slice(0, shownCount + take).join('')
   return { shown: next, carry: nextCarry, done: next === target }
 }
 

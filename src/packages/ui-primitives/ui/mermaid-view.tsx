@@ -122,7 +122,7 @@ function enqueue(task: () => Promise<SvgResult>): Promise<SvgResult> {
  * 两态共用同一份外层骨架：还在画（或画失败）时铺源码，画好了换成 SVG 并把源码收进
  * 「查看源码」。切换时容器宽度不变，高度按内容走——不必为两种状态各写一套布局。
  */
-export function MermaidView({ code }: { code: string }): JSX.Element {
+export function MermaidView({ code, streaming = false }: { code: string; streaming?: boolean }): JSX.Element {
   const [theme, setTheme] = useState<Theme>(themeOf)
   const [result, setResult] = useState<SvgResult | null>(() => CACHE.get(cacheKey(code, themeOf())) ?? null)
   const [showSource, setShowSource] = useState(false)
@@ -138,6 +138,12 @@ export function MermaidView({ code }: { code: string }): JSX.Element {
   }, [])
 
   useEffect(() => {
+    // 流式中（F-48 B2-8）：未定稿的围栏停顿 350ms 不代表写完了，画半截会闪「画不出来」。
+    // 流式期间不画、不进入失败态，只显示 pending/源码；等定稿（streaming=false）再画。
+    if (streaming) {
+      setResult(null)
+      return undefined
+    }
     const key = cacheKey(code, theme)
     const hit = CACHE.get(key)
     if (hit !== undefined) {
@@ -145,7 +151,7 @@ export function MermaidView({ code }: { code: string }): JSX.Element {
       return
     }
     let on = true
-    // 每次 code 变化都把计时器往后推：流式中的尾块会一直推，落定才画一次。
+    // 每次 code 变化都把计时器往后推：实时尾块会一直推，落定才画一次。
     const timer = window.setTimeout(() => {
       void enqueue(() => draw(code, theme)).then((value) => {
         if (!on) return
@@ -157,9 +163,9 @@ export function MermaidView({ code }: { code: string }): JSX.Element {
       on = false
       window.clearTimeout(timer)
     }
-  }, [code, theme])
+  }, [code, theme, streaming])
 
-  if (result === null) {
+  if (streaming || result === null) {
     // 还没画出来：先把源码铺上，让读者有东西看，同时给一句「正在画」。
     return (
       <div className="md-mermaid md-mermaid--pending">

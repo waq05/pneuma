@@ -880,6 +880,12 @@
       "builtin": false
     },
     {
+      "id": "context",
+      "title": "上下文",
+      "order": 37,
+      "builtin": true
+    },
+    {
       "id": "desktop-dock-workspaces",
       "title": "工作区",
       "order": 42,

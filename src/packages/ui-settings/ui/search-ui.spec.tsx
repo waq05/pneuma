@@ -11,6 +11,7 @@ import type { ReactNode } from 'react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import type { SettingsSectionView, SettingsValues, UiPluginApi } from '@dsc/ui'
 import plugin from './ui.js'
+import { SEARCH_DEBOUNCE_MS } from './search'
 
 /** SettingsPanel 不直接导出：照生产壳装载插件那条路，收下 `shell.header` 的登记。 */
 function panelComponent(): () => ReactNode {
@@ -141,6 +142,15 @@ async function typeQuery(query: string): Promise<void> {
   await act(async () => {
     fireEvent.change(searchInput(), { target: { value: query } })
     await Promise.resolve()
+  })
+  // 搜索有 100ms 防抖：等防抖计时器走完再冲刷微任务。
+  await act(async () => {
+    if (vi.isFakeTimers()) {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 30))
+    }
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
   })
 }
 
@@ -332,5 +342,49 @@ describe('设置搜索：打开、匹配与定位', () => {
     })
     expect(searchInput().value).toBe('qxys')
     expect(document.querySelector('.settings-search-dialog')).not.toBeNull()
+  })
+
+  test('输入有防抖：键入后结果标 aria-busy，等防抖落地才更新；无匹配显示空提示', async () => {
+    vi.useFakeTimers()
+    const { container } = await openPanel()
+    await openSearch(container)
+    const results = (): HTMLElement => container.querySelector('#settings-search-results') as HTMLElement
+
+    await act(async () => {
+      fireEvent.change(searchInput(), { target: { value: 'zzzz-no-such-setting' } })
+      await Promise.resolve()
+    })
+    // 防抖期间保留上一次（空查询）的结果并标忙碌，不立刻变成空态。
+    expect(results().getAttribute('aria-busy')).toBe('true')
+    expect(results().getAttribute('data-searching')).toBe('1')
+    expect([...container.querySelectorAll('.settings-search-item-label')].map((node) => node.textContent)).toContain('权限预设')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+      for (let index = 0; index < 8; index += 1) await Promise.resolve()
+    })
+    expect(results().getAttribute('aria-busy')).toBe('false')
+    expect(results().getAttribute('data-searching')).toBeNull()
+    expect(container.querySelector('.settings-search-empty')).not.toBeNull()
+    expect(container.querySelectorAll('.settings-search-item')).toHaveLength(0)
+  })
+
+  test('防抖未落地就按 Enter：按当前输入立即算一次再选中，不选上一轮结果', async () => {
+    vi.useFakeTimers()
+    const { container } = await openPanel()
+    await openSearch(container)
+    await act(async () => {
+      fireEvent.change(searchInput(), { target: { value: 'qxys' } })
+      await Promise.resolve()
+    })
+    // 不等 100ms 防抖，直接回车。
+    await act(async () => {
+      fireEvent.keyDown(searchInput(), { key: 'Enter' })
+      for (let index = 0; index < 8; index += 1) await Promise.resolve()
+    })
+    expect(document.querySelector('.settings-search-dialog')).toBeNull()
+    const row = container.querySelector('[data-search-id="general:permissionPreset"]') as HTMLElement
+    expect(row).not.toBeNull()
+    expect(row.classList.contains('search-highlight')).toBe(true)
   })
 })

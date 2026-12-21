@@ -35,7 +35,7 @@ import { IconChevronDown, IconSpark, createT, defineUiPlugin, getHostNative, toa
 import { buildRoundFolds, processFoldPolicy, useFoldMemory, type ProcessFold } from './round-fold'
 import { liveActivity, turnStartedAt } from './timing'
 import { internalLabel, splitRounds } from './rounds'
-import { turnFoldKey } from './fold-state'
+import { foldReplayTransition, roundFoldPrefixes, turnFoldKey } from './fold-state'
 import { groupSteps, type StepGrouping } from './process-groups'
 import { JumpRail, previewText } from './jump-rail'
 import { pageStartRound } from './paging'
@@ -195,7 +195,20 @@ function TranscriptFlow({
    * 行 key 的会话那一半：优先用会话文件路径，没有就用会话 uuid，都没有就空串
    * （空串只出现在「宿主还没接上」那一瞬间，此时也还没有条目）。
    */
-  const sessionKey = sessionPath ?? sessionId ?? ''
+  const baseSessionKey = sessionPath ?? sessionId ?? ''
+  /**
+   * 折叠复位代次：同一条会话重放（压缩重开 / 编辑重发）后，轮内键名不变但内容换过，
+   * React 会把新内容挂到旧行实例上（本地展开态跟着留下）。代次一进键，整排行重挂、
+   * 读清除后的存档与默认态（F-45）。初值 0 时保持原有键形不变。
+   */
+  const [foldEpoch, setFoldEpoch] = useState(0)
+  /** 会话标识（通知 / 等人卡 / 分页等领域语义仍按原口径，不带折叠代次）。 */
+  const sessionKey = baseSessionKey
+  /**
+   * 座位与行 key 的会话半段：只在折叠重放时带 `#fold<n>`，让重放后同号键的行
+   * 真正重挂（否则 React 复用旧行实例、本地展开态会跨过重放）。
+   */
+  const seatSessionKey = foldEpoch === 0 ? baseSessionKey : `${baseSessionKey}#fold${String(foldEpoch)}`
   const seats = useMemo(() => buildSeats(entries, live), [entries, live])
   /**
    * 座位注册表（S2 彻底方案，2026-11-10）：按行的稳定身份索引，「内容没变」的行**沿用上一帧
@@ -206,7 +219,7 @@ function TranscriptFlow({
    */
   const [seatStore] = useState(() => createSeatStore(keyOf))
   // 渲染期登记这一帧的座位（只写 pending，不通知：新挂载的行要能立刻读到这一帧的数据）。
-  seatStore.stage(sessionKey, seats)
+  seatStore.stage(seatSessionKey, seats)
   /**
    * 提交并通知。**必须是 layout effect**：通知就是让「这一帧被 memo 跳过、但数据变了」的那几行
    * 重渲染，摆在 layout 阶段才能在浏览器绘制前落地，用户看不到一帧旧内容。
@@ -272,18 +285,27 @@ function TranscriptFlow({
   // 按结局挑一条文案（完成 / 失败 / 输出超长），按偏好播一声提示音；页面不在前台时
   // 再弹一条系统通知（只有桌面原生桥有）。用户主动中断（aborted）既不响也不弹——
   // `turnEndNotice` 对那一轮直接给 null，这里照 null 收手就是。
-  const prevState = useRef<string>(turnState)
+  /**
+   * 上一帧的 `{ turn, session }`（F-63）。
+   *
+   * 为什么不只记 turn、为什么 sessionRef 不能只初始化一次：`sessionRef` 以前从不更新，
+   * 切到会话 B 之后它仍是初始那个 null / A，`sessionRef.current !== sessionPath` 恒成立，
+   * B 跑完的提示音与系统通知全被挡掉。这里每帧把「当前是谁、跑没跑完」一起写回，
+   * 判定只认「同一会话上一帧非 idle、这一帧 idle」；换会话那一帧先重置 turn，不把旧会话
+   * 的收工算到新会话头上。初值 turn/session 都是 null：首帧不误触发。
+   */
+  const prevTurnRef = useRef<{ turn: string | null; session: string | null }>({ turn: null, session: null })
   const behaviorRef = useRef(behavior)
   behaviorRef.current = behavior
   const sessionsRef = useRef(sessions)
   sessionsRef.current = sessions
-  const sessionRef = useRef(sessionPath)
   useEffect(() => {
-    const was = prevState.current
-    prevState.current = turnState
-    if (was === 'idle' || turnState !== 'idle') return
-    // 会话换了不算完成（切走时那个会话跑完是后台事件，侧栏状态点已经说过它）。
-    if (sessionRef.current !== sessionPath) return
+    const previous = prevTurnRef.current
+    prevTurnRef.current = { turn: turnState, session: sessionPath }
+    // 换会话那一帧不触发（切走时那个会话跑完是后台事件，侧栏状态点已经说过它）；
+    // 同时把上一帧记成新会话的当前状态，相当于重置 turn，下一帧同会话再走 running→idle。
+    if (previous.session !== sessionPath) return
+    if (previous.turn === null || previous.turn === 'idle' || turnState !== 'idle') return
     // 只看刚跑完的这一轮：上一轮的轮尾标记不该替这一轮说话（同一会话里连续跑很多轮）。
     const rows = seats.rounds[seats.rounds.length - 1]?.rows ?? []
     const notice = turnEndNotice(rows)
@@ -298,8 +320,10 @@ function TranscriptFlow({
       // 失败 / 超长这类需要强调结局的仍用状态标题，别把「任务失败」藏进正文。
       const title =
         notice.kind === 'done' ? titleOfSession(sessionsRef.current, sessionPath) || statusTitle : statusTitle
+      // 带上产生通知的会话路径（F-64）：主进程据此建 tag→会话映射，点击 / 回复才投得回去；
+      // 缺省空串（会话还没落盘）由主进程按「没有映射」处理。
       void native
-        .invoke('notify', [{ title, body: notice.body }])
+        .invoke('notify', [{ title, body: notice.body, sessionPath: sessionPath ?? '' }])
         .catch(() => undefined)
     }
   }, [turnState, sessionPath, seats])
@@ -336,9 +360,9 @@ function TranscriptFlow({
     if (behaviorNow.sound) playCompletionSound(behaviorNow.variant)
     const title = NOTICE_TITLES[notice.titleKey] ?? t(notice.titleKey)
     void native
-      .invoke('notify', [{ title, body: notice.body }])
+      .invoke('notify', [{ title, body: notice.body, sessionPath: sessionPath ?? '' }])
       .catch(() => undefined)
-  }, [waitingCard, sessionKey])
+  }, [waitingCard, sessionKey, sessionPath])
 
   // 分页（口径见 paging.ts）：默认只画尾部一页，更早的点「加载更早」再放出来；一页按
   // 条目数算——「至少 50 条且至少 2 轮，最多 500 条封顶」，边界对齐轮起点。按轮分页
@@ -422,6 +446,31 @@ function TranscriptFlow({
 
   // 整轮折叠：四档能力表 + 每轮的折叠预算 + 用户手动开合（双层记忆：当场重画 + 重挂读回）。
   const foldMemory = useFoldMemory()
+  /**
+   * 折叠存档的重放对账（F-45）：折叠键绑「轮序号 + 行序号」，而 `dsc/session-open` 会把
+   * 转录清空后从 0 重放（压缩后轮号前移、编辑重发截断尾部）。渲染层拿不到单独的
+   * session-open 事件，从快照的两样变化里认：
+   * - 会话标识变了（切走 / 重开）：清掉新会话自己上次留下的存档（按 `${sessionId}:` 前缀）；
+   * - 同会话条目被重放（不是直播追加）：整份清或按被截掉的轮范围清，并推进折叠代次让
+   *   已挂载的行按清除后的默认态重挂。
+   * 必须在渲染期判定并清——等到 effect 时子行已经按旧键读过一遍存档了。
+   */
+  const foldScopeRef = useRef<{ scope: string; entries: readonly TranscriptEntry[] } | null>(null)
+  const foldScope = `${sessionPath ?? ''}\u0000${sessionId ?? ''}`
+  const previousFoldScope = foldScopeRef.current
+  foldScopeRef.current = { scope: foldScope, entries }
+  if (previousFoldScope !== null) {
+    if (previousFoldScope.scope !== foldScope) {
+      foldMemory.clearSession(sessionId)
+    } else {
+      const transition = foldReplayTransition(previousFoldScope.entries, entries)
+      if (transition !== null) {
+        if (transition.kind === 'all') foldMemory.clearSession(sessionId)
+        else foldMemory.clearRounds(sessionId, transition.fromRound, transition.toRound)
+        setFoldEpoch((current) => current + 1)
+      }
+    }
+  }
   // 轮元信息与座位切分是同一次 splitRounds 的两半（buildSeats 里跑的），所以座位序号
   // 与这里的下标恒一致——别再单独调一次 roundInfos，那会重新引入两处真值。
   const rounds = seats.infos
@@ -552,13 +601,21 @@ function TranscriptFlow({
         }
         // 同一轮重答：轮序号不变（rewind 之后新回答还是第 keep 轮），折叠存档的键因此完全一样，
         // 上一次的展开选择会被新内容继承——包括这一轮里每一行、每个阶段组的键（它们也带轮号）。
-        // 参考实现靠「回答代次」让旧选择自然失效；本仓没有代次，就在重答这一拍把这一轮的存档清掉。
-        // 清的是 keep 这一轮：`keep` 是「这条消息之前有几条人打的用户消息」，也就是它的轮序号。
+        // rewind 还会作废这条之后的轮次：后面几轮若在新回答里重新长出来（同号），残留的旧键
+        // 同样会落到它们头上（F-45）。所以清的是 keep..当前最大轮，不只是 keep 这一轮。
+        // `keep` 是「这条消息之前有几条人打的用户消息」，也就是它的轮序号。
         const sid = sessionId ?? ''
-        // 整轮那一格用精确键：`turn:1` 当前缀会把 `turn:10` 一起清掉。
-        foldMemory.clear([turnFoldKey(sid || null, keep)])
-        // 行与阶段组的键按轮内身份拼（`…:r3:…` / `…:step:r3:…`），只能按前缀扫。
-        foldMemory.clearPrefixes([`${sid}:r${String(keep)}:`, `${sid}:step:r${String(keep)}:`])
+        const lastRound = Math.max(keep, seats.infos.length - 1)
+        const turnKeys: string[] = []
+        const prefixes: string[] = []
+        for (let round = keep; round <= lastRound; round += 1) {
+          // 整轮那一格用精确键：`turn:1` 当前缀会把 `turn:10` 一起清掉。
+          turnKeys.push(turnFoldKey(sid || null, round))
+          // 行与阶段组的键按轮内身份拼（`…:r3:…` / `…:step:r3:…`），只能按前缀扫。
+          prefixes.push(...roundFoldPrefixes(sid || null, round))
+        }
+        foldMemory.clear(turnKeys)
+        foldMemory.clearPrefixes(prefixes)
         await channel.invoke('submit', [text])
         // 标题、排序都跟最后一条消息走：改完重扫一次，侧栏立刻对上（现在这一步是缓存命中）。
         await channel.invoke('refreshSessions', [])
@@ -757,7 +814,7 @@ function TranscriptFlow({
         </button>
       ) : null}
       {seats.leading.map((row) => {
-        const key = keyOf(row, sessionKey)
+        const key = keyOf(row, seatSessionKey)
         return (
           <SeatFrame
             key={key}
@@ -777,7 +834,7 @@ function TranscriptFlow({
             round={rounds[seat.round]}
             running={turnState !== 'idle' && seat.round === rounds.length - 1}
             sessionId={sessionId}
-            sessionKey={sessionKey}
+            sessionKey={seatSessionKey}
             cwd={cwd}
             roundFolds={roundFolds}
             foldMemory={foldMemory}

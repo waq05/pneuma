@@ -26,38 +26,68 @@ function firstLineOf(text: string): string {
   return newline === -1 ? text : text.slice(0, newline)
 }
 
-/** 行首可能是堆叠的引用 / 标题 / 列表记号（`> ## - foo`），逐层剥掉。 */
+/**
+ * 行首可能是堆叠的引用 / 标题 / 列表记号（`> ## - foo`），逐层剥掉。
+ *
+ * 标题与引用都**要求后面有空格**（F-48 B2-6）：`#include <stdio.h>`、`#1 问题`、`>5 个`
+ * 不是 markdown 记号，是代码或数量比较；旧正则 `^#{1,6}\s*` / `^>\s*` 会把它们剥掉。
+ */
 const LEADING_MARKERS: readonly RegExp[] = [
-  /^#{1,6}\s*/u,
-  /^>\s*/u,
+  /^#{1,6}(?:\s+|$)/u,
+  /^>\s+/u,
   /^[-*+]\s+/u,
   /^\d+[.)]\s+/u,
   /^\d+、\s*/u,
 ]
 
+/** 行内代码段：清理都跳过它，免得 `` `__init__` `` / `` `**x**` `` 被当 markdown 记号剥掉。 */
+const CODE_SPAN = /`[^`]*`/gu
+/** 代码段占位符（清理完再还原）。 */
+const CODE_SLOT = /\u0000(\d+)\u0000/gu
+
 /**
  * 把一行 markdown 摘成可读文字：
  *   - 逐层去掉行首 `#` 标题、`>` 引用、`-`/`*`/`+` 列表、`1.`/`1)`/`1、` 序号；
- *   - 去掉行内加粗记号 `**` / `__`（与旧版 `.replaceAll('**', '')` 同口径，另补 `__`）；
- *   - 其余文字保持原样（不吞下标 / 代码等有信息量的内容）。
+ *   - 只去掉**成对**的加粗记号 `**…**` / `__…__`（注释里的 `#include`、代码里的
+ *     `__init__` 这类不能撕坏）；
+ *   - 行内代码段整体保留（`` `#include <stdio.h>` `` 原样显示）。
  */
 export function cleanSummaryLine(line: string): string {
-  let value = line.trimStart()
+  const codes: string[] = []
+  let value = line.trimStart().replace(CODE_SPAN, (span) => {
+    codes.push(span)
+    return `\u0000${String(codes.length - 1)}\u0000`
+  })
   for (;;) {
     let next = value
     for (const marker of LEADING_MARKERS) next = next.replace(marker, '').trimStart()
     if (next === value) break
     value = next
   }
-  return value.replace(/\*\*|__/gu, '').trim()
+  value = value
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    // 成对 `__…__` 才算加粗；但 `__init__` 这类「整段是标识符」的内容不是加粗，保留原样
+    //（否则 Python 双下划线名会被撕成 init，F-48 B2-6）。
+    .replace(/__([^_]+?)__/gu, (match: string, content: string) =>
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(content) ? match : content)
+    .trim()
+  return value.replace(CODE_SLOT, (_, index: string) => codes[Number(index)] ?? '')
 }
 
-/** 按字素切（有 Intl.Segmenter 用它，没有退成码点数组）；截断时按段边界切。 */
+/** 模块级字素切分单例（Intl.Segmenter 构造一次复用，不按帧新建；缺席退成码点数组）。 */
+type SegmenterCtor = new (locales?: string, options?: { granularity: string }) => {
+  segment(input: string): Iterable<{ segment: string }>
+}
+const SegmenterImpl = (Intl as unknown as { Segmenter?: SegmenterCtor }).Segmenter
+const GRAPHEME_SEGMENTER = typeof SegmenterImpl === 'function'
+  ? new SegmenterImpl(undefined, { granularity: 'grapheme' })
+  : null
+
+/** 按字素切（复用模块级 Segmenter 单例，没有退成码点数组）；截断时按段边界切。 */
 function splitGraphemes(text: string): string[] {
-  const Segmenter = (Intl as unknown as { Segmenter?: new (locales?: string, options?: { granularity: string }) => { segment(input: string): Iterable<{ segment: string }> } }).Segmenter
-  if (typeof Segmenter === 'function') {
+  if (GRAPHEME_SEGMENTER !== null) {
     const segments: string[] = []
-    for (const part of new Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) segments.push(part.segment)
+    for (const part of GRAPHEME_SEGMENTER.segment(text)) segments.push(part.segment)
     return segments
   }
   return Array.from(text)

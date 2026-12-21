@@ -60,7 +60,7 @@ pnpm run law
 - 没有统一调度器（`gate-run` 属第 3 批），是「多条命令 + CI 多个 step」，不是一条命令跑全部。
 - 不做增量，每次全量扫；`check:ui`、真机 e2e、P0 那 19 条不在这五条里。
 - `law` 已知漏报面：`(channel).invoke`、`(channel as any).invoke`、`channel['invoke']()`、别名接收者——这些不算覆盖，别拿来当证据。
-- `docs-check` 第一批只报不拦，转阻塞条件是基线命中占比 < 5% 且一周无新增；`loop-owner` 只警告，2026-12-02 后转阻塞。
+- `docs-check` 第一批只报不拦，转阻塞条件是基线命中占比 < 5% 且一周无新增；`loop-owner` 目前仍是警告（`scripts/law/rules/loop-owner.mjs` 的 `severity: 'warn'`，原计划 2026-12-02 转阻塞，脚本尚未改，改规则前只打印 WARN、不改变退出码）。
 
 ## 8 文件索引
 

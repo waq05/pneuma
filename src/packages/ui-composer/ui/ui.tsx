@@ -71,7 +71,7 @@ import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
 import { formatBytes, ImageLightbox, Presence, readTurnState, sameGitSurface as sameGit } from '@dsc/ui-primitives'
 import { listWorkspaceFiles, useMention } from './mention'
-import { buildAddSections, flattenAddRows, insertIntoDraft, type AddRow, type AddSkill, type AddTool } from './add-menu'
+import { applyAddRow, buildAddSections, flattenAddRows, type AddRow, type AddSkill, type AddTool } from './add-menu'
 import { useCommandMenu } from './command-menu'
 import { blockedNow, commandQuery } from './commands'
 import { commandGlyph } from './command-face'
@@ -112,6 +112,11 @@ const PROTOCOL_DENIED_MARKS: readonly string[] = [t('error.protocolDenied'), zh[
 const MAX_INPUT_HEIGHT = 200
 /** 本机历史输入留多少条（旧界面用会话历史；壳这边先本地记一份）。 */
 const HISTORY_LIMIT = 50
+/**
+ * 建树 RPC 的客户端超时（F-29）：后端 `git worktree add` 预算 10 分钟（之后还有拷贝
+ * 被忽略文件与开会话），默认 30 秒会先报超时而后端仍在建树 / 发首条消息。
+ */
+const WORKTREE_CREATE_TIMEOUT_MS = 15 * 60_000
 
 /**
  * 「往输入框写一段话」的对外口子：首屏四张能力卡（transcript 插件）经服务表调它。
@@ -306,13 +311,18 @@ function ComposerBox(): ReactNode {
    * 跨半屏的暗约定——2026-12-14 现场就是它挂了整整一轮，工作树报错旁边还站着声音设置入口。
    */
   const [voiceFaultTarget, setVoiceFaultTarget] = useState<VoiceSettingsTarget | null>(null)
+  /** 这次失败值不值得给一颗「重试」：与设备无关且可能重试的失败才给（F-31）。 */
+  const [voiceRetryable, setVoiceRetryable] = useState(false)
   /**
-   * 报错行唯一的口子：除了麦克风自己那几条，任何新报错都先把上一颗「打开系统设置」撤掉。
+   * 报错行唯一的口子：除了麦克风自己那几条，任何新报错都先把上一颗「打开系统设置」与
+   * 「重试」撤掉（F-31）。
    *
-   * 麦克风的三条失败路径直接调 `setFault` 并同时设置 `voiceFaultTarget`（它们才该有那颗钮）。
+   * 麦克风的三条失败路径直接调 `setFault` 并同时设置 `voiceFaultTarget` / `voiceRetryable`
+   * （它们才该有那两颗钮），顺序在 setFault 之后写回。
    */
   const showFault = useCallback((message: string | null) => {
     setVoiceFaultTarget(null)
+    setVoiceRetryable(false)
     setFault(message)
   }, [])
   const [sending, setSending] = useState(false)
@@ -335,7 +345,12 @@ function ComposerBox(): ReactNode {
    * 开这一张就把权限 / 分支 / 模型浮层与 `/`、`@` 面板都收掉。
    */
   const [addOpen, setAddOpen] = useState(false)
-  const [addAt, setAddAt] = useState(0)
+  /**
+   * 当前高亮的行 key（不是下标）：命令 / 工具 / 技能等分组异步到达、行集合变短变长后，
+   * 存下标会让高亮漂到别的行上（F-10）。渲染与键盘都用 key 找回当前下标。
+   */
+  const [addAtKey, setAddAtKey] = useState<string | null>(null)
+  const addPopRef = useRef<HTMLDivElement | null>(null)
   const [addCommands, setAddCommands] = useState<readonly UiCommandView[] | null>(null)
   const [addSkills, setAddSkills] = useState<readonly AddSkill[] | null>(null)
   const [addSkillsLoading, setAddSkillsLoading] = useState(false)
@@ -488,6 +503,14 @@ function ComposerBox(): ReactNode {
     }
   }, [worktreeVisible, worktreeOn])
 
+  // 仓库没有 HEAD（或换到了这种仓库）：置灰的勾选态点不掉，一并撤掉（F-28）。
+  useEffect(() => {
+    if (worktreeBlocked && (worktreeOn || worktreeRef !== null)) {
+      setWorktreeOn(false)
+      setWorktreeRef(null)
+    }
+  }, [worktreeBlocked, worktreeOn, worktreeRef])
+
   /**
    * 挂回来时先捡回进程存档里那一份（只捡一次）。
    *
@@ -547,6 +570,26 @@ function ComposerBox(): ReactNode {
     setAttachments([...(next.attachments ?? [])])
     setHistoryAt(null)
   }, [draftScope.key, draftScope.sessionId, draftScope.unsaved, text, attachments])
+
+  /**
+   * 工作树开关与起点按会话隔离（F-28）：换到另一条会话时撤掉，别把仓库 A 的勾选 /
+   * 起点带到仓库 B。同一条未落盘会话刚发出第一条消息（key 从 `new:<cwd>` 变 sessionPath）
+   * 不算换会话——判据与 carryDraft 的 sameSessionSettled 一致。
+   */
+  const worktreeScopeRef = useRef(draftScope)
+  useEffect(() => {
+    const previous = worktreeScopeRef.current
+    if (previous.key === draftScope.key) return
+    worktreeScopeRef.current = draftScope
+    const sameSessionSettled =
+      previous.unsaved &&
+      !draftScope.unsaved &&
+      previous.sessionId !== '' &&
+      previous.sessionId === draftScope.sessionId
+    if (sameSessionSettled) return
+    setWorktreeOn(false)
+    setWorktreeRef(null)
+  }, [draftScope.key, draftScope.sessionId, draftScope.unsaved])
 
   // 输入框跟着内容长高，封顶 200px（超出在框内滚）。
   useEffect(() => {
@@ -644,15 +687,19 @@ function ComposerBox(): ReactNode {
       showFault(null)
       void (async () => {
         try {
-          await channel.invoke('createWorktreeSession', [
-            {
-              repo: draftCwd,
-              ...(worktreeRef === null ? {} : { ref: worktreeRef }),
-              text: value,
-              ...(payload.images.length > 0 ? { images: payload.images } : {}),
-              ...(payload.files.length > 0 ? { files: payload.files } : {}),
-            },
-          ])
+          await channel.invoke(
+            'createWorktreeSession',
+            [
+              {
+                repo: draftCwd,
+                ...(worktreeRef === null ? {} : { ref: worktreeRef }),
+                text: value,
+                ...(payload.images.length > 0 ? { images: payload.images } : {}),
+                ...(payload.files.length > 0 ? { files: payload.files } : {}),
+              },
+            ],
+            { timeoutMs: WORKTREE_CREATE_TIMEOUT_MS },
+          )
           // 首条消息已经跟着建树一起发出去了：这里只清输入框，会话由宿主切过去。
           if (value !== '') {
             history.current = [...history.current.filter((item) => item !== value), value].slice(-HISTORY_LIMIT)
@@ -805,6 +852,24 @@ function ComposerBox(): ReactNode {
       })
     : []
   const addRows = flattenAddRows(addSections)
+  /** 当前高亮行的下标：按 key 找回，分组异步到达 / 行重排后不会漂到别的行（F-10）。 */
+  const addAtFound = addAtKey === null ? -1 : addRows.findIndex((row) => row.key === addAtKey)
+  const addAt = addAtFound >= 0 ? addAtFound : addRows.length > 0 ? 0 : -1
+
+  /** 收起添加菜单并把焦点还给输入框（F-10：遮罩 / Esc / + 钮 / 选中行都走这里）。 */
+  const closeAddMenu = useCallback((): void => {
+    setAddOpen(false)
+    area.current?.focus()
+  }, [])
+
+  // 高亮行始终滚进可视区：键盘上下移动、异步分组到达让高亮行下标变化时都触发（F-10）。
+  useEffect(() => {
+    if (!addOpen) return
+    const node = addPopRef.current?.querySelector<HTMLElement>('.add-item.on')
+    if (node === null || node === undefined) return
+    const scrollable = node as HTMLElement & { scrollIntoView?: (options?: ScrollIntoViewOptions) => void }
+    scrollable.scrollIntoView?.({ block: 'nearest' })
+  }, [addOpen, addAt, addAtKey])
 
   const openAddMenu = (): void => {
     const node = area.current
@@ -816,7 +881,7 @@ function ComposerBox(): ReactNode {
     controls.close()
     command.hide()
     mention.close()
-    setAddAt(0)
+    setAddAtKey(null)
     setAddOpen(true)
     const request = ++addRequest.current
     setAddCommands(null)
@@ -879,12 +944,13 @@ function ComposerBox(): ReactNode {
   }
 
   const moveAddMenu = (delta: number): void => {
-    if (addRows.length === 0) return
+    if (addRows.length === 0 || addAt < 0) return
     let next = addAt
     for (let step = 0; step < addRows.length; step += 1) {
       next = (next + delta + addRows.length) % addRows.length
-      if (addRows[next]?.disabled !== true) {
-        setAddAt(next)
+      const row = addRows[next]
+      if (row !== undefined && row.disabled !== true) {
+        setAddAtKey(row.key)
         return
       }
     }
@@ -893,12 +959,12 @@ function ComposerBox(): ReactNode {
   const runAddRow = (row: AddRow): void => {
     if (row.disabled === true) return
     if (row.kind === 'attach') {
-      setAddOpen(false)
+      closeAddMenu()
       fileInputRef.current?.click()
       return
     }
     if (row.kind === 'plan') {
-      setAddOpen(false)
+      closeAddMenu()
       void channel.invoke('setMode', [row.value]).catch((reason: unknown) => {
         showFault(t('add.error.mode', { message: reason instanceof Error ? reason.message : String(reason) }))
       })
@@ -907,8 +973,8 @@ function ComposerBox(): ReactNode {
       })
       return
     }
-    const applied = insertIntoDraft(text, addSelection.current.start, addSelection.current.end, row.value)
-    setAddOpen(false)
+    const applied = applyAddRow(row, text, addSelection.current)
+    closeAddMenu()
     setHistoryAt(null)
     setText(applied.value)
     window.requestAnimationFrame(() => {
@@ -925,13 +991,13 @@ function ComposerBox(): ReactNode {
     const onKey = (event: globalThis.KeyboardEvent): void => {
       if (event.defaultPrevented || event.key !== 'Escape') return
       event.preventDefault()
-      setAddOpen(false)
+      closeAddMenu()
     }
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)
     }
-  }, [addOpen])
+  }, [addOpen, closeAddMenu])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     // `+` 添加菜单开着时，↑↓/Tab/Enter/Space/Esc 先归它（不进历史、不发送、不插空格）。
@@ -951,7 +1017,7 @@ function ComposerBox(): ReactNode {
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        setAddOpen(false)
+        closeAddMenu()
         return
       }
     }
@@ -1041,7 +1107,7 @@ function ComposerBox(): ReactNode {
     textRef.current = value
     setText(value)
     setHistoryAt(null)
-    if (addOpen) setAddOpen(false)
+    if (addOpen) closeAddMenu()
     command.track(value, caret)
     if (commandQuery(value, caret) === null) mention.track(value, caret)
     else mention.close()
@@ -1077,8 +1143,7 @@ function ComposerBox(): ReactNode {
       voiceLevelListenersRef.current.delete(listener)
     }
   }, [])
-  /** 这次失败值不值得给一颗「重录」：端点没接口 / 额度用完这类，重试只会再错一次。 */
-  const [voiceRetryable, setVoiceRetryable] = useState(false)
+  /** 语音是否配好（`surfaces.voice.configured`）：没配好不画麦克风钮。 */
   const voiceAvailable = voice?.configured === true
   /** 实时流式识别可用吗（宿主 `surfaces.voice.realtime`）：true 走流式，false 走批量。 */
   const voiceRealtime = voice?.realtime === true
@@ -1664,7 +1729,7 @@ function ComposerBox(): ReactNode {
           }}
           git={git}
           channel={channel}
-          onFault={setFault}
+          onFault={showFault}
           // 勾上独立工作树后，分支钮变成「从哪个起点检出」：只改工作树起点，不切当前分支。
           worktree={worktreeOn ? { ref: worktreeRef, onChange: setWorktreeRef } : undefined}
           // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
@@ -1961,11 +2026,12 @@ function ComposerBox(): ReactNode {
                   className="pop-mask"
                   data-leaving={leaving ? '1' : undefined}
                   onClick={() => {
-                    setAddOpen(false)
+                    closeAddMenu()
                   }}
                 />
                 <div
                   className="add-pop"
+                  ref={addPopRef}
                   data-leaving={leaving ? '1' : undefined}
                   role="menu"
                   aria-label={t('add.menu.aria')}
@@ -1999,7 +2065,7 @@ function ComposerBox(): ReactNode {
                             disabled={row.disabled === true}
                             title={row.note ?? row.description}
                             onMouseEnter={() => {
-                              if (row.disabled !== true) setAddAt(index)
+                              if (row.disabled !== true) setAddAtKey(row.key)
                             }}
                             onMouseDown={(event) => {
                               // mousedown 而不是 click：抢在 textarea 失焦之前把内容插回去。
@@ -2046,7 +2112,7 @@ function ComposerBox(): ReactNode {
                 aria-expanded={addOpen}
                 onClick={() => {
                   if (addOpen) {
-                    setAddOpen(false)
+                    closeAddMenu()
                     return
                   }
                   openAddMenu()

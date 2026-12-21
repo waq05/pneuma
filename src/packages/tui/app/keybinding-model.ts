@@ -16,24 +16,13 @@
  */
 
 /** 键位上下文。 */
-export type KeyContext =
-  | 'global'
-  | 'chat'
-  | 'composer'
-  | 'editor'
-  | 'list'
-  | 'overlay'
-  | 'picker'
-  | 'approval'
+export type KeyContext = 'global' | 'chat' | 'composer' | 'overlay' | 'approval'
 
 export const KEY_CONTEXTS: readonly KeyContext[] = [
   'global',
   'chat',
   'composer',
-  'editor',
-  'list',
   'overlay',
-  'picker',
   'approval',
 ]
 
@@ -339,6 +328,9 @@ function normalizeEvent(event: KeyEventLike): ParsedKeyCombo | null {
   const input = typeof event.input === 'string' ? event.input : ''
   let key = ''
   let uppercaseLetter = false
+  // 终端原始模式下 Enter 发 CR（\r），Ctrl+J 发 LF（\n）：把 \n 归一成 Ctrl+J，
+  // 否则裸 Ctrl+J 会被当成 Enter 直接提交，Windows Terminal 这类没有换行键的终端无法换行。
+  let newlineAsCtrlJ = false
   if (typeof event.key === 'string' && event.key.trim() !== '') {
     key = canonicalKey(event.key)
   } else if (event.return === true) key = 'enter'
@@ -354,8 +346,11 @@ function normalizeEvent(event: KeyEventLike): ParsedKeyCombo | null {
   else if (event.pageDown === true) key = 'pagedown'
   else if (event.home === true) key = 'home'
   else if (event.end === true) key = 'end'
-  else if (input === '\r' || input === '\n') key = 'enter'
-  else if (input === '\t') key = 'tab'
+  else if (input === '\r') key = 'enter'
+  else if (input === '\n') {
+    key = 'j'
+    newlineAsCtrlJ = true
+  } else if (input === '\t') key = 'tab'
   else if (input === '\x1b') key = 'escape'
   else if (input === '\x7f' || input === '\b') key = 'backspace'
   else if (input === ' ') key = 'space'
@@ -367,7 +362,7 @@ function normalizeEvent(event: KeyEventLike): ParsedKeyCombo | null {
     }
   }
   if (key === '') return null
-  const ctrl = event.ctrl === true
+  const ctrl = event.ctrl === true || newlineAsCtrlJ
   const alt = event.alt === true
   const meta = event.meta === true
   const shift = event.shift === true || uppercaseLetter
@@ -452,66 +447,12 @@ export const KEY_ACTIONS: readonly KeyBindingAction[] = [
     defaultKeys: ['Ctrl+T'],
     group: '全局',
   },
-  {
-    id: 'composer.command.settings',
-    title: '打开设置',
-    context: 'composer',
-    defaultKeys: ['/settings'],
-    description: '输入并发送 /settings 命令',
-    group: '命令',
-  },
-  {
-    id: 'composer.command.theme',
-    title: '切换主题',
-    context: 'composer',
-    defaultKeys: ['/theme'],
-    description: '输入并发送 /theme 命令',
-    group: '命令',
-  },
-  {
-    id: 'composer.command.keymap',
-    title: '查看/修改键位',
-    context: 'composer',
-    defaultKeys: ['/keymap'],
-    description: '输入并发送 /keymap 命令',
-    group: '命令',
-  },
-  {
-    id: 'composer.command.statusline',
-    title: '配置状态栏',
-    context: 'composer',
-    defaultKeys: ['/statusline'],
-    description: '输入并发送 /statusline 命令',
-    group: '命令',
-  },
-  {
-    id: 'composer.command.model',
-    title: '切换模型',
-    context: 'composer',
-    defaultKeys: ['/model'],
-    group: '命令',
-  },
-
   // ── chat ──
   {
     id: 'chat.help',
     title: '快捷键帮助',
     context: 'chat',
     defaultKeys: ['?'],
-    group: '会话',
-  },
-  {
-    id: 'chat.scrollUp',
-    title: '向上滚动一行',
-    context: 'chat',
-    defaultKeys: ['Up', 'k'],
-    group: '会话',
-  },
-  {
-    id: 'chat.scrollDown',
-    title: '向下滚动一行',
-    context: 'chat',
-    defaultKeys: ['Down', 'j'],
     group: '会话',
   },
   {
@@ -540,20 +481,6 @@ export const KEY_ACTIONS: readonly KeyBindingAction[] = [
     title: '回到会话底部',
     context: 'chat',
     defaultKeys: ['Ctrl+End'],
-    group: '会话',
-  },
-  {
-    id: 'chat.prevTurn',
-    title: '跳到上一轮',
-    context: 'chat',
-    defaultKeys: ['['],
-    group: '会话',
-  },
-  {
-    id: 'chat.nextTurn',
-    title: '跳到下一轮',
-    context: 'chat',
-    defaultKeys: [']'],
     group: '会话',
   },
   {
@@ -848,131 +775,6 @@ export const KEY_ACTIONS: readonly KeyBindingAction[] = [
     group: '编辑',
   },
 
-  // ── 其余斜杠命令 ──
-  {
-    id: 'composer.command.agents',
-    title: '查看子代理',
-    context: 'composer',
-    defaultKeys: ['/agents'],
-    group: '命令',
-  },
-  {
-    id: 'composer.command.copy',
-    title: '复制最后回复',
-    context: 'composer',
-    defaultKeys: ['/copy'],
-    group: '命令',
-  },
-  {
-    id: 'composer.command.help',
-    title: '帮助',
-    context: 'composer',
-    defaultKeys: ['/help'],
-    group: '命令',
-  },
-  {
-    id: 'composer.command.exit',
-    title: '退出',
-    context: 'composer',
-    defaultKeys: ['/exit'],
-    group: '命令',
-  },
-
-  // ── 内嵌编辑面 ──
-  {
-    id: 'editor.save',
-    title: '保存并关闭',
-    context: 'editor',
-    defaultKeys: ['Ctrl+S'],
-    group: '编辑面',
-  },
-  {
-    id: 'editor.cancel',
-    title: '取消编辑',
-    context: 'editor',
-    defaultKeys: ['Esc'],
-    group: '编辑面',
-  },
-  {
-    id: 'editor.newline',
-    title: '换行',
-    context: 'editor',
-    defaultKeys: ['Enter'],
-    group: '编辑面',
-  },
-
-  // ── list ──
-  {
-    id: 'list.up',
-    title: '上一项',
-    context: 'list',
-    defaultKeys: ['Up', 'k'],
-    group: '列表',
-  },
-  {
-    id: 'list.down',
-    title: '下一项',
-    context: 'list',
-    defaultKeys: ['Down', 'j'],
-    group: '列表',
-  },
-  {
-    id: 'list.pageUp',
-    title: '上一页',
-    context: 'list',
-    defaultKeys: ['PgUp'],
-    group: '列表',
-  },
-  {
-    id: 'list.pageDown',
-    title: '下一页',
-    context: 'list',
-    defaultKeys: ['PgDn'],
-    group: '列表',
-  },
-  {
-    id: 'list.home',
-    title: '第一项',
-    context: 'list',
-    defaultKeys: ['Home'],
-    group: '列表',
-  },
-  {
-    id: 'list.end',
-    title: '最后一项',
-    context: 'list',
-    defaultKeys: ['End'],
-    group: '列表',
-  },
-  {
-    id: 'list.select',
-    title: '确认选择',
-    context: 'list',
-    defaultKeys: ['Enter'],
-    group: '列表',
-  },
-  {
-    id: 'list.toggle',
-    title: '切换多选',
-    context: 'list',
-    defaultKeys: ['Space'],
-    group: '列表',
-  },
-  {
-    id: 'list.filter',
-    title: '筛选列表',
-    context: 'list',
-    defaultKeys: ['/'],
-    group: '列表',
-  },
-  {
-    id: 'list.close',
-    title: '关闭列表',
-    context: 'list',
-    defaultKeys: ['Esc', 'q'],
-    group: '列表',
-  },
-
   // ── overlay ──
   {
     id: 'overlay.close',
@@ -1052,78 +854,6 @@ export const KEY_ACTIONS: readonly KeyBindingAction[] = [
     group: '浮层',
   },
 
-  // ── picker ──
-  {
-    id: 'picker.up',
-    title: '上一项',
-    context: 'picker',
-    defaultKeys: ['Up', 'k'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.down',
-    title: '下一项',
-    context: 'picker',
-    defaultKeys: ['Down', 'j'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.pageUp',
-    title: '上一页',
-    context: 'picker',
-    defaultKeys: ['PgUp'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.pageDown',
-    title: '下一页',
-    context: 'picker',
-    defaultKeys: ['PgDn'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.home',
-    title: '第一项',
-    context: 'picker',
-    defaultKeys: ['Home'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.end',
-    title: '最后一项',
-    context: 'picker',
-    defaultKeys: ['End'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.select',
-    title: '确认选择',
-    context: 'picker',
-    defaultKeys: ['Enter'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.close',
-    title: '关闭选择器',
-    context: 'picker',
-    defaultKeys: ['Esc', 'q'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.nextTab',
-    title: '下一个标签页',
-    context: 'picker',
-    defaultKeys: ['Tab'],
-    group: '选择器',
-  },
-  {
-    id: 'picker.prevTab',
-    title: '上一个标签页',
-    context: 'picker',
-    defaultKeys: ['Shift+Tab'],
-    group: '选择器',
-  },
-
   // ── approval ──
   {
     id: 'approval.approve',
@@ -1166,6 +896,19 @@ function normalizeOverride(value: readonly string[] | string | null | undefined)
   if (value === null || value === undefined) return []
   if (typeof value === 'string') return [value]
   return value
+}
+
+/**
+ * chat / global 动作在主界面上与输入框同时收到同一按键：若绑定到裸可打印字符（或
+ * 裸空格），打字会同时触发动作（/keymap set chat.search g 后每个 g 都会打开搜索）。
+ * 这类覆盖拒绝并给 warning，避免产生「说生效、实际把输入搞坏」的键位。
+ */
+function clashesWithTextInput(action: KeyBindingAction, combo: ParsedKeyCombo): boolean {
+  if (action.context !== 'chat' && action.context !== 'global') return false
+  if (combo.ctrl || combo.alt || combo.meta) return false
+  if (combo.key.length > 1 && combo.key !== 'space') return false
+  // 与默认键位相同的显式设置不算新冲突（例如把 chat.help 重置回 ?）。
+  return !action.defaultKeys.some((raw) => parseKeyCombo(raw)?.combo === combo.combo)
 }
 
 /**
@@ -1292,6 +1035,16 @@ export function buildKeymap(overrides: KeybindingOverrides = {}): Keymap {
         continue
       }
       if (seen.has(parsed.combo)) continue
+      if (clashesWithTextInput(action, parsed)) {
+        warnings.push({
+          code: 'invalid-combo',
+          actionId: action.id,
+          combo: parsed.combo,
+          context: action.context,
+          message: `动作「${action.id}」在聊天/全局上下文不能绑定裸字符「${parsed.combo}」（会与输入框打字冲突）`,
+        })
+        continue
+      }
       seen.add(parsed.combo)
       keys.push(parsed)
     }

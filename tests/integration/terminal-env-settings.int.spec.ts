@@ -172,7 +172,7 @@ describe('⑤ 坏值不落盘', () => {
     const before = JSON.stringify(configOf('tools-default'))
     const bogus = await services.settings.save('terminal-env', 'bashShell', 'fish')
     expect(bogus.ok).toBe(false)
-    expect(bogus.error).toContain('不认识的终端')
+    expect(bogus.error).toContain('不支持的终端')
     // 拒绝必须是真的没写：写一半再报错，下次启动会读到一个坏档。
     expect(JSON.stringify(configOf('tools-default'))).toBe(before)
   })

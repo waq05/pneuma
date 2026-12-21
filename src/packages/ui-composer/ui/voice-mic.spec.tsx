@@ -55,7 +55,7 @@ interface VoiceHarness {
 let harnessSeq = 0
 
 /** 装一份假快照：语音可用、模型与命令给空表；可选实时通道模式。 */
-function makeVoiceHarness(voice: { device: string; maxSeconds?: number; realtime?: boolean }): VoiceHarness {
+function makeVoiceHarness(voice: { device: string; maxSeconds?: number; realtime?: boolean; gitRepo?: boolean }): VoiceHarness {
   harnessSeq += 1
   const invokes: Array<{ method: string; args: unknown[] }> = []
   const voiceListeners = new Set<(event: { requestId: string; type: string; text?: string; code?: string; message?: string }) => void>()
@@ -75,6 +75,9 @@ function makeVoiceHarness(voice: { device: string; maxSeconds?: number; realtime
         device: voice.device,
         realtime: voice.realtime === true,
       },
+      ...(voice.gitRepo === true
+        ? { git: { repo: true, branch: 'main', detached: false, dirtyFileCount: 0 } }
+        : {}),
     },
   } as unknown as HostSnapshot
   const channel = {
@@ -95,6 +98,16 @@ function makeVoiceHarness(voice: { device: string; maxSeconds?: number; realtime
     invoke: (<T,>(method: string, args: unknown[] = []): Promise<T> => {
       invokes.push({ method, args })
       if (method === 'listModels' || method === 'listSlashCommands') return Promise.resolve([] as unknown as T)
+      if (method === 'dock' && args[0] === 'git-branches') {
+        return Promise.resolve({
+          current: 'main',
+          detached: false,
+          branches: [
+            { name: 'main', current: true },
+            { name: 'feat/ui', current: false },
+          ],
+        } as unknown as T)
+      }
       return Promise.resolve({ ok: true } as T)
     }) as HostChannel['invoke'],
     reconnect: () => undefined,
@@ -246,6 +259,44 @@ describe('麦克风打不开：错误行与系统设置按钮', () => {
       t('voice.error.permissionDenied'),
     )
     expect(container.querySelector('.shell-composer-link')).not.toBeNull()
+  })
+
+  test('F-31：语音失败留下的链接与「重试」会被后续分支失败清掉', async () => {
+    ;(Element.prototype as unknown as { scrollIntoView?: (arg?: unknown) => void }).scrollIntoView = vi.fn()
+    installMedia([], 'NotReadableError')
+    const harness = makeVoiceHarness({ device: '', gitRepo: true })
+    const baseInvoke = harness.channel.invoke
+    harness.channel.invoke = (<T,>(method: string, args: unknown[] = []): Promise<T> => {
+      if (method === 'dock' && args[0] === 'git-checkout') {
+        return Promise.reject(new Error('分支切换失败')) as Promise<T>
+      }
+      return baseInvoke<T>(method, args)
+    }) as HostChannel['invoke']
+    const { container } = mount(harness.channel)
+    await flush()
+    fireEvent.click(micOf(container))
+    await flush()
+    const fault = container.querySelector('.shell-composer-fault')
+    expect(fault?.textContent).toContain(t('voice.error.deviceBusy'))
+    // 麦克风失败同时留下「打开系统设置」与「重试」。
+    expect([...container.querySelectorAll('.shell-composer-link')].map((node) => node.textContent)).toEqual([
+      t('voice.openSettings'),
+      t('voice.retry'),
+    ])
+
+    // 随后切分支失败（BranchMenu 走 showFault）：旧的语音专属按钮必须一起撤掉。
+    fireEvent.click(container.querySelector('.git-btn') as HTMLElement)
+    await flush()
+    const feat = [...document.querySelectorAll('.git-row')].find((row) =>
+      row.textContent?.includes('feat/ui'),
+    ) as HTMLElement
+    expect(feat).toBeDefined()
+    fireEvent.click(feat)
+    await flush()
+    await flush()
+    const after = container.querySelector('.shell-composer-fault')
+    expect(after?.textContent).toContain('分支切换失败')
+    expect(container.querySelectorAll('.shell-composer-link')).toHaveLength(0)
   })
 })
 

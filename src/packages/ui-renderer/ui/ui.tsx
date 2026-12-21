@@ -90,7 +90,13 @@ interface LayoutFailure {
  * @param prefs - 已经发出去的那次 `getUiPrefs`
  */
 async function syncAppearance(prefs: Promise<UiPrefsView | null>): Promise<void> {
-  applyAppearance(loadCachedAppearance())
+  try {
+    applyAppearance(loadCachedAppearance())
+  } catch (error) {
+    // 缓存镜像读不出来（存储不可用 / 恢复出畸形值）就先用默认外观，别让首帧变成未处理 reject。
+    console.warn('[ui-shell] 读取首帧外观失败，先用默认外观', error)
+    applyAppearance(DEFAULT_APPEARANCE)
+  }
   const loaded = await prefs
   if (loaded === null) return
   appearance = appearanceFromPrefs(loaded)
@@ -307,7 +313,9 @@ export async function start(api: UiRendererApi): Promise<void> {
     console.warn('[ui-shell] 读界面偏好失败，沿用上次的外观镜像与默认宽度', error)
     return null
   })
-  void syncAppearance(prefs)
+  void syncAppearance(prefs).catch((error: unknown) => {
+    console.warn('[ui-shell] 应用外观失败，沿用当前配色', error)
+  })
 
   // 3. 装**第一批**（early）。第二批（application）不在这里装：画完首帧后由
   //    session.startApplication() 推到空闲时刻。骨架这一行也在第一批里（`phase: early`）——

@@ -74,11 +74,13 @@ export interface TranscriptOverlayProps {
   rowExtras?: (entry: TranscriptEntry) => ReactNode
   /** 浮层内选区提示（快捷键标签来自 keymap，缺省用内置文案）。 */
   copyHint?: string
+  /** 动效总开关（透传给 Entry 的 spinner/扫光；缺省开）。 */
+  animations?: boolean
 }
 
 export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOverlayProps>(
   function TranscriptOverlay(
-    { entries, total, title, columns, viewportLines, hint, registerClick, expandedTools, toolOverrides, toolDefaultOpen, onToggleTool, thinkingOverrides, expandThinking = false, onToggleThinking, searchBar, searchHighlight, themeRevision, onOpenLink, toolCardExtras, rowExtras, copyHint },
+    { entries, total, title, columns, viewportLines, hint, registerClick, expandedTools, toolOverrides, toolDefaultOpen, onToggleTool, thinkingOverrides, expandThinking = false, onToggleThinking, searchBar, searchHighlight, themeRevision, onOpenLink, toolCardExtras, rowExtras, copyHint, animations = true },
     ref,
   ): JSX.Element {
     const [hasSelection, setHasSelection] = useState(false)
@@ -146,6 +148,7 @@ export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOve
               entry={entry}
               streaming={false}
               expandThinking={expandedThinking}
+              animations={animations}
               contentWidth={contentWidth}
               {...(highlights.length === 0 ? {} : { selectionHighlights: highlights })}
               expandedTools={expandedTools}

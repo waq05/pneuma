@@ -330,6 +330,31 @@ describe('拖拽与尺寸', () => {
     expect(onResize).toHaveBeenLastCalledWith(420)
   })
 
+  test('拖拽起点用实际渲染宽：存档 800 被 CSS 夹到 684 时，向右拖立即变窄（无死区）', () => {
+    expandedSession()
+    setViewport(1440)
+    const sidebar = document.createElement('div')
+    sidebar.className = 'sidebar'
+    sidebar.getBoundingClientRect = () =>
+      ({ width: 264, height: 800, top: 0, left: 0, right: 264, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    document.body.append(sidebar)
+    const onResize = vi.fn()
+    const { container } = render(<Dock width={800} onResize={onResize} />)
+    const dock = container.querySelector('.dock') as HTMLElement
+    dock.getBoundingClientRect = () =>
+      ({ width: 684, height: 800, top: 0, left: 756, right: 1440, bottom: 800, x: 756, y: 0, toJSON: () => ({}) }) as DOMRect
+    const resizer = container.querySelector('.dock-resizer') as HTMLElement
+
+    // 1440 - 264（侧栏）- 480 - 12 = 684，渲染宽与上限同为 684。
+    fireEvent.mouseDown(resizer, { clientX: 500 })
+    fireEvent.mouseMove(window, { clientX: 530 })
+    expect(onResize).toHaveBeenLastCalledWith(654)
+    // 向左拖（想变宽）被上限 684 夹住，不会超过上限。
+    fireEvent.mouseMove(window, { clientX: 470 })
+    expect(onResize).toHaveBeenLastCalledWith(684)
+    fireEvent.mouseUp(window)
+  })
+
   test('分栏拖拽条按指针比例改 fraction（夹到 0.2–0.8），双击收回分栏', () => {
     expandedSession()
     register('terminal', { label: '终端' })

@@ -76,6 +76,16 @@ describe('DockTransition：底部停靠卡进出场', () => {
     )
     expect(container.innerHTML).toBe('')
   })
+
+  test('data-motion=reduced 优先于系统 matchMedia=false（两者是「或」关系）', () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }))
+    document.documentElement.dataset.motion = 'reduced'
+    expect(prefersReducedMotion()).toBe(true)
+  })
 })
 
 describe('Presence：浮层/弹窗退场延迟卸载', () => {

@@ -70,11 +70,12 @@ import {
   resolveRealtimeModel,
 } from './providers.js'
 import { QwenRealtimeSession, type QwenToolCall } from './qwen-realtime.js'
-import { buildWakeInstructions, matchWakePhrase } from './wake.js'
+import { buildWakeInstructions, isPermanentWakeError, matchWakePhrase } from './wake.js'
 import {
   ALLOWLIST_EXEMPT_TYPES,
   CONTROL_ACTION_TYPES,
   FRESHNESS_GUARDED_TYPES,
+  MAX_SESSION_ACTIONS,
   classifyAction,
   describeAction,
   disabledNameOf,
@@ -182,8 +183,8 @@ function buildRealtimeInstructions(config: LiveComputerConfig, extra: string): s
     '- drag：x,y 到 toX,toY（可选 durationMs）；scroll：x,y,amount（正数向上），axis=vertical|horizontal；type：text（支持中文）；',
     '- key：单个键名；hotkey：组合键（如 ctrl+c / alt+tab）；wait：waitMs（毫秒，最长 30 秒，可被停止打断）。',
     '- release：释放挂起键鼠；inspect：只读查看前台窗口信息；stop / hangup：结束本次会话。',
-    '- 可选顶层字段：label（顶部短标签，3–5 秒）、clearAnnotations（先清空叠加层）、confirm:{title,detail}（先让用户确认再执行 actions）。',
-    '- 可选顶层字段 ingress（你依据的画面帧标识 epoch:revision / 帧号 / 时间戳）、hold（true 暂停新动作 / false 恢复 Planner Hold）、directive（顶部短提示）；画面帧过期时指针/键盘动作与清层请求会被拒绝，release/inspect/stop/hangup 始终放行。',
+    '- 可选顶层字段 label（顶部短标签，3–5 秒）、clearAnnotations（先清空叠加层）、confirm:{title,detail}（先让用户确认再执行 actions）。',
+    '- 指针/键盘动作必须带 ingress（你依据的画面帧标识 epoch:revision / 帧号 / 时间戳）并指向已记录的帧，缺省或过期会被拒绝；release/inspect/stop/hangup 控制动作始终放行。可选顶层字段 hold（true 暂停新动作 / false 恢复 Planner Hold）、directive（顶部短提示）。',
     '- 一次工具调用最多 8 个动作；先看清画面再决定，不确定时只标注并说明。',
     '',
     '## 行为与安全',
@@ -227,6 +228,7 @@ export const liveComputerPlugin: Plugin.Object = {
       state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
       problem?: string
       engine?: 'local' | 'qwen'
+      permanent?: boolean
     } = { state: 'idle' }
     /** 本地唤醒单个片段缓存上限（正常 VAD 片段最长 12 秒约 384KB）。 */
     const WAKE_LOCAL_MAX_BYTES = 4 * 1024 * 1024
@@ -249,8 +251,20 @@ export const liveComputerPlugin: Plugin.Object = {
       wakeInfo = { state: 'idle' }
     }
 
-    const cfg = (): LiveComputerConfig => resolveLiveConfig(passed)
+    /** 解析后的配置缓存：保存设置 / 偏好事件时失效，避免定时器与状态查询反复读盘。 */
+    let cachedConfig: LiveComputerConfig | null = null
+    const invalidateConfig = (): void => {
+      cachedConfig = null
+    }
+    const cfg = (): LiveComputerConfig => {
+      if (cachedConfig === null) cachedConfig = resolveLiveConfig(passed)
+      return cachedConfig
+    }
     const home = (): string => ctx.settings.about().home
+    // 运行偏好广播（设置保存等）时让配置缓存失效，下一轮读取磁盘上的最新值。
+    ctx.on('dsc/live-event', (event: LiveRealtimeEvent) => {
+      if (event?.type === 'preferences') invalidateConfig()
+    })
 
     /** 把统一内部实时事件推给界面（SSE `event: live`）；没有订阅者也不影响会话。 */
     const emitLive = (event: Omit<LiveRealtimeEvent, 'at'> & { at?: number }): void => {
@@ -261,23 +275,30 @@ export const liveComputerPlugin: Plugin.Object = {
       }
     }
 
-    /** 写一行独立审计（失败吞掉：审计不该卡住动作）。 */
+    /** 写一行独立审计（失败吞掉：审计不该卡住动作）；出口再统一脱敏兜底。 */
     const audit = (record: Omit<LiveAuditRecord, 'ts'>): void => {
       const config = cfg()
       if (!config.auditEnabled) return
       try {
         const file = liveAuditFilePath(home())
         mkdirSync(dirname(file), { recursive: true })
-        appendFileSync(file, `${JSON.stringify({ ts: Date.now(), ...record })}\n`, 'utf8')
+        const safe: Record<string, unknown> = { ts: Date.now() }
+        for (const [key, value] of Object.entries(record)) {
+          if (typeof value === 'string') safe[key] = redact(value)
+          else if (Array.isArray(value)) {
+            safe[key] = value.map((item) => (typeof item === 'string' ? redact(item) : item))
+          } else safe[key] = value
+        }
+        appendFileSync(file, `${JSON.stringify(safe)}\n`, 'utf8')
       } catch {
         // 磁盘问题不影响会话
       }
     }
 
-    /** 把模型可见的一步摘要落进当前会话日志（不落原始画面字节）。 */
+    /** 把模型可见的一步摘要落进当前会话日志（不落原始画面字节）；出口统一脱敏兜底。 */
     const note = (text: string): void => {
       try {
-        ctx.session.current().appendNote('live-computer', text)
+        ctx.session.current().appendNote('live-computer', redact(text))
       } catch {
         // 会话忙或不可写时不影响当前步骤
       }
@@ -369,8 +390,8 @@ export const liveComputerPlugin: Plugin.Object = {
       current.frames.revisionSeq = Math.max(current.frames.revisionSeq, revision)
       let capturedAt =
         typeof meta?.capturedAt === 'number' && Number.isFinite(meta.capturedAt) ? meta.capturedAt : now
-      // 界面与宿主在同一台机器上：时钟偏差过大时按接收时刻兜底
-      if (Math.abs(now - capturedAt) > 60_000) capturedAt = now
+      // 界面与宿主在同一台机器上：时钟偏差过大或来自未来的时间戳按接收时刻兜底
+      if (capturedAt > now + 1000 || now - capturedAt > 60_000) capturedAt = now
       const record: FrameRecord = { epoch, revision, capturedAt, receivedAt: now }
       if (previous !== null && previous.epoch !== epoch) {
         current.frames.byToken.clear()
@@ -392,9 +413,31 @@ export const liveComputerPlugin: Plugin.Object = {
       return record
     }
 
+    /** 按时间戳在已记录帧里找匹配项（±1ms）；找不到返回 null。 */
+    const findRecordedFrameAt = (current: LiveSession, timestamp: number): FrameRecord | null => {
+      const seen = new Set<FrameRecord>()
+      const check = (record: FrameRecord | null | undefined): FrameRecord | null => {
+        if (record === null || record === undefined || seen.has(record)) return null
+        seen.add(record)
+        return Math.abs(record.capturedAt - timestamp) <= 1 ? record : null
+      }
+      const latest = check(current.frames.latest)
+      if (latest !== null) return latest
+      for (const record of current.frames.byToken.values()) {
+        const hit = check(record)
+        if (hit !== null) return hit
+      }
+      for (const record of current.frames.byRevision.values()) {
+        const hit = check(record)
+        if (hit !== null) return hit
+      }
+      return null
+    }
+
     /**
-     * 画面新鲜度校验：`ingress` 支持 `epoch:revision`、帧号（revision）、时间戳毫秒或省略
-     * （按最新一帧）。超过 `windowMs` 或找不到对应帧时返回过期原因。
+     * 画面新鲜度校验：`ingress` 支持 `epoch:revision`、帧号（revision）、时间戳毫秒。
+     * 缺省（无 ingress）直接拒绝输入类动作；时间戳只认已记录帧的 capturedAt（±1ms），
+     * 不合成未来时间戳。超过 `windowMs` 或找不到对应帧时返回过期原因。
      */
     const resolveFreshness = (
       current: LiveSession,
@@ -402,23 +445,27 @@ export const liveComputerPlugin: Plugin.Object = {
       now: number,
       windowMs: number,
     ): { ok: true; ageMs: number } | { ok: false; reason: string } => {
-      let record: FrameRecord | null = null
       if (ingress === undefined) {
-        record = current.frames.latest
-        if (record === null) return { ok: false, reason: '还没有收到画面帧（screen 未知）' }
-      } else {
-        const text = String(ingress).trim()
-        const numeric = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN
-        if (Number.isFinite(numeric) && numeric > 1e12) {
-          record = { epoch: 0, revision: 0, capturedAt: numeric, receivedAt: numeric }
-        } else if (current.frames.byToken.has(text)) {
-          record = current.frames.byToken.get(text) ?? null
-        } else if (Number.isFinite(numeric)) {
-          record = current.frames.byRevision.get(String(Math.trunc(numeric))) ?? null
+        return { ok: false, reason: '动作没有标明依据的画面帧（缺少 ingress），无法确认基于哪一帧' }
+      }
+      let record: FrameRecord | null = null
+      const text = String(ingress).trim()
+      const numeric = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN
+      if (Number.isFinite(numeric) && numeric > 1e12) {
+        if (numeric > now + 1000) {
+          return { ok: false, reason: `画面帧时间戳 ingress=${text.slice(0, 60)} 超出允许范围` }
         }
+        record = findRecordedFrameAt(current, numeric)
         if (record === null) {
-          return { ok: false, reason: `画面帧 ingress=${text.slice(0, 60)} 已过期或无法识别` }
+          return { ok: false, reason: `画面帧 ingress=${text.slice(0, 60)} 没有对应的已记录帧` }
         }
+      } else if (current.frames.byToken.has(text)) {
+        record = current.frames.byToken.get(text) ?? null
+      } else if (Number.isFinite(numeric)) {
+        record = current.frames.byRevision.get(String(Math.trunc(numeric))) ?? null
+      }
+      if (record === null) {
+        return { ok: false, reason: `画面帧 ingress=${text.slice(0, 60)} 已过期或无法识别` }
       }
       const ageMs = Math.max(0, now - record.capturedAt)
       if (ageMs > windowMs) {
@@ -444,6 +491,25 @@ export const liveComputerPlugin: Plugin.Object = {
       return { ok: false, reason: `清空标注（annotations.clear）已过期：${fresh.reason}` }
     }
 
+    /** 会话期间才启用的 1 秒到期 / 空闲检查定时器（无会话时完全不跑，unref 不钉住事件循环）。 */
+    let expiryTimer: ReturnType<typeof setInterval> | null = null
+    const stopExpiryTimer = (): void => {
+      if (expiryTimer === null) return
+      clearInterval(expiryTimer)
+      expiryTimer = null
+    }
+    const ensureExpiryTimer = (): void => {
+      if (expiryTimer !== null) return
+      expiryTimer = setInterval(() => {
+        try {
+          expireIfNeeded()
+        } catch {
+          // 定时器里出错不影响下一轮
+        }
+      }, 1000)
+      ;(expiryTimer as unknown as { unref?: () => void }).unref?.()
+    }
+
     /** 释放可能挂起的键鼠（停止、超时、插件停用时兜底）。 */
     const releaseHeldInputs = (): void => {
       const inputLoad = tryLoadWinInput()
@@ -460,6 +526,7 @@ export const liveComputerPlugin: Plugin.Object = {
       const old = session
       if (old === null) return null
       old.abort.abort()
+      stopExpiryTimer()
       releaseHeldInputs()
       if (realtimeSession !== null) {
         const rt = realtimeSession
@@ -473,28 +540,29 @@ export const liveComputerPlugin: Plugin.Object = {
       return old
     }
 
-    /** 会话到点/空闲自动收摊；同时清掉过期的待确认动作。 */
+    /** 会话到点/空闲自动收摊；同时清掉过期的待确认动作。无会话时不读配置直接返回。 */
     const expireIfNeeded = (): void => {
+      const current = session
+      if (current === null) return
       const now = Date.now()
       const config = cfg()
-      if (session !== null && now >= session.expiresAt) {
+      if (now >= current.expiresAt) {
         finishSession('timeout', '实时看屏会话到点自动结束')
         emitLive({ type: 'closed', message: '会话到点自动结束' })
         return
       }
       if (
-        session !== null &&
         realtimeSession !== null &&
         config.idleTimeoutSeconds > 0 &&
-        session.pending === null &&
-        now - session.lastActivityAt >= config.idleTimeoutSeconds * 1000
+        current.pending === null &&
+        now - current.lastActivityAt >= config.idleTimeoutSeconds * 1000
       ) {
         finishSession('idle-timeout', '实时看屏会话空闲超时自动结束')
         emitLive({ type: 'closed', message: '空闲超时，会话已结束' })
         return
       }
-      const pending = session?.pending
-      if (pending !== null && pending !== undefined && now > pending.expiresAt) {
+      const pending = current.pending
+      if (pending !== null && now > pending.expiresAt) {
         if (pending.realtime !== undefined) {
           realtimeSession?.sendToolOutput(pending.realtime.callId, {
             ok: false,
@@ -502,7 +570,7 @@ export const liveComputerPlugin: Plugin.Object = {
           })
           emitLive({ type: 'pending-confirm', message: '确认超时' })
         }
-        session!.pending = null
+        current.pending = null
       }
     }
 
@@ -555,6 +623,7 @@ export const liveComputerPlugin: Plugin.Object = {
           state: wakeActive() ? (wakeInfo.state === 'idle' ? 'connecting' : wakeInfo.state) : wakeInfo.state,
           ...(wakeInfo.engine === undefined ? {} : { engine: wakeInfo.engine }),
           ...(wakeInfo.problem === undefined ? {} : { problem: wakeInfo.problem }),
+          ...(wakeInfo.permanent === undefined ? {} : { permanent: wakeInfo.permanent }),
         },
         realtime: {
           active: realtimeSession !== null,
@@ -562,6 +631,7 @@ export const liveComputerPlugin: Plugin.Object = {
           model: realtimeInfo.model || (plan.planner === 'realtime' ? plan.model : ''),
           state: realtimeSession === null && realtimeInfo.state === 'ready' ? 'closed' : realtimeInfo.state,
           ...(realtimeInfo.problem === undefined ? {} : { problem: realtimeInfo.problem }),
+          ...(realtimeSession === null ? {} : { droppedAudio: realtimeSession.audioDropped }),
         },
       }
     }
@@ -623,6 +693,20 @@ export const liveComputerPlugin: Plugin.Object = {
         if (!inputLoad.ok) {
           blocked.push(`koffi 原生输入不可用：${inputLoad.problem}`)
           break
+        }
+        if (!CONTROL_ACTION_TYPES.has(action.type) && current.actionsExecuted >= MAX_SESSION_ACTIONS) {
+          const limitMessage = `本会话已执行 ${String(current.actionsExecuted)} 个动作，达到上限 ${String(MAX_SESSION_ACTIONS)}；已自动进入 Planner Hold，后续输入动作不再执行`
+          blocked.push(limitMessage)
+          applyPlannerHold(current, true, 'action-limit')
+          audit({
+            kind: 'action',
+            sessionId: current.id,
+            action: describeAction(action),
+            result: 'blocked',
+            detail: 'action-limit',
+          })
+          // 继续扫描后续动作：同一批里的控制动作（stop/hangup/release/inspect）仍放行
+          continue
         }
         try {
           if (action.type === 'inspect') {
@@ -712,11 +796,12 @@ export const liveComputerPlugin: Plugin.Object = {
     function evaluateActions(
       actions: LiveAction[],
       current: LiveSession,
-    ): { allowed: LiveAction[]; blocked: string[]; confirmReason: string | null } {
+    ): { allowed: LiveAction[]; blocked: string[]; confirmReason: string | null; overBudget: boolean } {
       const config = cfg()
       const allowed: LiveAction[] = []
       const blocked: string[] = []
       let confirmReason: string | null = null
+      let overBudget = false
       for (const action of actions) {
         if (isActionDisabled(action.type, current.disabledActions)) {
           blocked.push(`动作「${describeAction(action)}」被禁用清单关掉了`)
@@ -727,10 +812,17 @@ export const liveComputerPlugin: Plugin.Object = {
           blocked.push(verdict.reason)
           continue
         }
+        if (!CONTROL_ACTION_TYPES.has(action.type) && current.actionsExecuted >= MAX_SESSION_ACTIONS) {
+          overBudget = true
+          blocked.push(
+            `本会话动作数已达上限（${String(MAX_SESSION_ACTIONS)}），${describeAction(action)} 未执行`,
+          )
+          continue
+        }
         allowed.push(action)
         if (verdict.verdict === 'confirm' && confirmReason === null) confirmReason = verdict.reason
       }
-      return { allowed, blocked, confirmReason }
+      return { allowed, blocked, confirmReason, overBudget }
     }
 
     /** 开一场显式会话（已有会话先收掉）。 */
@@ -769,6 +861,7 @@ export const liveComputerPlugin: Plugin.Object = {
         abort: new AbortController(),
         frames: { latest: null, byToken: new Map(), byRevision: new Map(), revisionSeq: 0 },
       }
+      ensureExpiryTimer()
       const allowText = session.allowlist.length > 0 ? session.allowlist.join('、') : '不限应用'
       const disabledText = disabled.size > 0 ? `；禁用动作 ${[...disabled].join('、')}` : ''
       audit({
@@ -855,14 +948,28 @@ export const liveComputerPlugin: Plugin.Object = {
         frameDataUrl,
         allowlist: [...current.allowlist],
         disabledActions: [...current.disabledActions],
+        context: current.context,
         previousMessage: current.lastMessage,
-        signal: new AbortController().signal,
+        signal: current.abort.signal,
       }
+      const cancelledResult = (): LiveStepResult => ({
+        ok: false,
+        message: '实时看屏会话已停止，本轮规划已取消',
+        annotations: [],
+        actions: [],
+        executed: [],
+        blocked: '实时看屏会话已停止，本轮规划已取消',
+        pendingConfirm: null,
+        ...base,
+        ms: Date.now() - started,
+      })
+      const stale = (): boolean => current.abort.signal.aborted || session !== current
       let plan: LiveModelPlan
       try {
         const realtime = registry.pickAvailable()
         if (realtime !== null) {
           const raw = await realtime.plan(request)
+          if (stale()) return cancelledResult()
           const parsed = parsePlanArgs(raw)
           plan = {
             say: parsed.say === '' ? '（模型没有说明）' : parsed.say,
@@ -880,8 +987,10 @@ export const liveComputerPlugin: Plugin.Object = {
           const resolution = resolvePlannerEndpoint(config)
           if (!resolution.ok) throw new Error(resolution.problem)
           plan = await deepSeekPlan({ ...request, endpoint: resolution.endpoint })
+          if (stale()) return cancelledResult()
         }
       } catch (error) {
+        if (stale()) return cancelledResult()
         const message = error instanceof Error ? error.message : String(error)
         audit({ kind: 'error', sessionId: current.id, instruction: redact(text).slice(0, 1000), detail: message })
         note(`实时看屏规划失败：${message}`)
@@ -897,12 +1006,16 @@ export const liveComputerPlugin: Plugin.Object = {
           ms: Date.now() - started,
         }
       }
+      if (stale()) return cancelledResult()
       current.lastMessage = plan.say.slice(0, 1000)
       if (plan.hold !== undefined || plan.directive !== undefined) {
         applyPlannerHold(current, plan.hold ?? current.plannerHold, 'model', plan.directive)
       }
       const plannedActions = observe ? [] : plan.actions
       const evaluation = evaluateActions(plannedActions, current)
+      if (evaluation.overBudget && !current.plannerHold) {
+        applyPlannerHold(current, true, 'action-limit')
+      }
       const blockedReasons = [...evaluation.blocked]
       const clearCheck = checkClearFreshness(
         current,
@@ -914,9 +1027,9 @@ export const liveComputerPlugin: Plugin.Object = {
       )
       if (!clearCheck.ok) blockedReasons.push(clearCheck.reason)
       const clearAllowed = plan.clearAnnotations === true && clearCheck.ok
-      if (current.plannerHold && evaluation.allowed.length > 0) {
+      if (current.plannerHold && evaluation.allowed.some((action) => !CONTROL_ACTION_TYPES.has(action.type))) {
         blockedReasons.push('Planner Hold 开启中，动作未执行')
-        evaluation.allowed = []
+        evaluation.allowed = evaluation.allowed.filter((action) => CONTROL_ACTION_TYPES.has(action.type))
         evaluation.confirmReason = null
       }
       const explicitConfirm = observe ? undefined : plan.confirm
@@ -931,7 +1044,7 @@ export const liveComputerPlugin: Plugin.Object = {
 
       if (observe) {
         // 观察模式不执行任何动作
-      } else if (confirmReason !== null && (evaluation.allowed.length > 0 || explicitConfirm !== undefined)) {
+      } else if (confirmReason !== null && evaluation.allowed.length > 0) {
         const token = randomUUID()
         const expiresAt = Date.now() + config.confirmTimeoutSeconds * 1000
         current.pending = {
@@ -1080,10 +1193,10 @@ export const liveComputerPlugin: Plugin.Object = {
         if (pendingRealtime.label !== undefined && pendingRealtime.label !== '') {
           emitLive({ type: 'label-updated', text: pendingRealtime.label })
         }
-        if (outcome.stopRequested) {
-          finishSession('model-stop', '模型请求结束会话')
-          emitLive({ type: 'closed', message: '模型请求结束会话' })
-        }
+      }
+      if (outcome.stopRequested) {
+        finishSession('model-stop', '模型请求结束会话')
+        emitLive({ type: 'closed', message: '模型请求结束会话' })
       }
       return {
         ok: true,
@@ -1109,12 +1222,16 @@ export const liveComputerPlugin: Plugin.Object = {
         applyPlannerHold(current, parsed.hold ?? current.plannerHold, 'model', parsed.directive)
       }
       const evaluation = evaluateActions(parsed.actions, current)
+      if (evaluation.overBudget && !current.plannerHold) {
+        applyPlannerHold(current, true, 'action-limit')
+      }
       const blockedReasons = [...evaluation.blocked]
       let allowed = evaluation.allowed
       const screen: LiveScreenRect = parsedScreen ?? { x: 0, y: 0, width: 1920, height: 1080 }
       if (current.plannerHold && allowed.some((action) => !CONTROL_ACTION_TYPES.has(action.type))) {
         blockedReasons.push('Planner Hold 开启中，动作未执行')
         allowed = allowed.filter((action) => CONTROL_ACTION_TYPES.has(action.type))
+        evaluation.confirmReason = null
       }
       if (parsedScreen === null && allowed.length > 0) {
         const needsScreen = allowed.filter((action) => !ALLOWLIST_EXEMPT_TYPES.has(action.type))
@@ -1154,7 +1271,7 @@ export const liveComputerPlugin: Plugin.Object = {
             ? `${explicitConfirm.title}：${explicitConfirm.detail}`
             : explicitConfirm.title
           : evaluation.confirmReason
-      if (confirmReason !== null && (allowed.length > 0 || explicitConfirm !== undefined)) {
+      if (confirmReason !== null && allowed.length > 0) {
         const token = randomUUID()
         const expiresAt = Date.now() + config.confirmTimeoutSeconds * 1000
         current.pending = {
@@ -1307,6 +1424,8 @@ export const liveComputerPlugin: Plugin.Object = {
         apiKey: cred.value,
         instructions,
         onEvent: (event) => {
+          if ((event.type === 'error' || event.type === 'ready') && realtimeSession !== sessionRef) return
+          if (event.type === 'closed' && realtimeSession !== null && realtimeSession !== sessionRef) return
           if (
             event.type === 'ready' ||
             event.type === 'speech-started' ||
@@ -1333,7 +1452,14 @@ export const liveComputerPlugin: Plugin.Object = {
       realtimeSession = sessionRef
       audit({ kind: 'realtime', sessionId: current.id, detail: `provider=qwen model=${model} voice=${voice}` })
       note(`实时看屏连接模型：${model}（qwen）`)
-      sessionRef.connect()
+      try {
+        sessionRef.connect()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (realtimeSession === sessionRef) realtimeSession = null
+        realtimeInfo = { active: false, provider: 'qwen', model, state: 'error', problem: message }
+        throw new Error(message)
+      }
       emitLive({ type: 'info', message: `正在连接实时模型 ${model}` })
       return statusView()
     }
@@ -1381,6 +1507,7 @@ export const liveComputerPlugin: Plugin.Object = {
     async function setContext(input: LiveContextInput): Promise<LiveStatusView> {
       const text = typeof input?.text === 'string' ? input.text.trim().slice(0, 8000) : ''
       writePluginConfig(CONFIG_KEY, { context: text })
+      invalidateConfig()
       const current = session
       if (current !== null) {
         current.context = text
@@ -1425,6 +1552,7 @@ export const liveComputerPlugin: Plugin.Object = {
       }
       const value = input?.value === true
       writePluginConfig(CONFIG_KEY, { [key]: value })
+      invalidateConfig()
       const current = session
       if (current !== null) {
         touch(current)
@@ -1469,8 +1597,28 @@ export const liveComputerPlugin: Plugin.Object = {
     async function wakeStart(): Promise<LiveStatusView> {
       expireIfNeeded()
       const config = cfg()
+      /** 记录唤醒配置 / 权限错误并抛出（带 permanent 标记，界面据此停止自动重试）。 */
+      const failWake = (message: string, engine?: 'local' | 'qwen'): never => {
+        const permanent = isPermanentWakeError(message)
+        wakeInfo = {
+          state: 'error',
+          problem: message,
+          ...(engine === undefined ? {} : { engine }),
+          ...(permanent ? { permanent: true } : {}),
+        }
+        const error = new Error(message) as Error & { permanent?: boolean }
+        error.permanent = permanent
+        emitLive({
+          type: 'wake-state',
+          active: false,
+          error: message,
+          message,
+          ...(permanent ? { permanent: true } : {}),
+        })
+        throw error
+      }
       if (!config.wakeWordEnabled) {
-        throw new Error('设置里没有开启唤醒词监听（wakeWordEnabled），先在设置里打开')
+        return failWake('设置里没有开启唤醒词监听（wakeWordEnabled），先在设置里打开')
       }
       if (session !== null) {
         throw new Error('实时看屏会话进行中，唤醒词监听会等会话结束后恢复')
@@ -1482,15 +1630,17 @@ export const liveComputerPlugin: Plugin.Object = {
       let engine: 'local' | 'qwen'
       if (engineChoice === 'local') {
         if (localService === undefined) {
-          throw new Error(
+          return failWake(
             '唤醒词识别设成了本地离线，但本地语音识别插件（local-asr）没开：去插件中心把它打开，或把识别引擎改成自动 / Qwen',
+            'local',
           )
         }
         if (!localReady) {
           const status = localService.status()
           const detail = status.problem === undefined ? '' : `（${status.problem}）`
-          throw new Error(
+          return failWake(
             `唤醒词识别设成了本地离线，但本地语音识别模型还没准备好${detail}：请先到 设置 → 语音输入 → 本地语音识别 下载模型`,
+            'local',
           )
         }
         engine = 'local'
@@ -1499,7 +1649,7 @@ export const liveComputerPlugin: Plugin.Object = {
       } else {
         const choice = normalizeRealtimeProvider(config.realtimeProvider)
         if (choice === 'fallback') {
-          throw new Error(
+          return failWake(
             engineChoice === 'auto'
               ? '唤醒词监听需要本地离线语音模型或实时模型（Qwen）：本地模型还没下载，当前实时来源又是回退模式（fallback）'
               : '唤醒词监听需要实时模型（Qwen）；当前设置是回退模式（fallback）',
@@ -1507,7 +1657,7 @@ export const liveComputerPlugin: Plugin.Object = {
         }
         const cred = providerCredential(config)
         if (cred.problem !== undefined) {
-          throw new Error(
+          return failWake(
             engineChoice === 'auto'
               ? `唤醒词监听需要本地离线语音模型或实时模型凭据：本地模型还没下载，且 ${cred.problem}`
               : `唤醒词监听需要实时模型凭据：${cred.problem}`,
@@ -1528,7 +1678,7 @@ export const liveComputerPlugin: Plugin.Object = {
       }
       const cred = providerCredential(config)
       if (cred.problem !== undefined) {
-        throw new Error(`唤醒词监听需要实时模型凭据：${cred.problem}`)
+        return failWake(`唤醒词监听需要实时模型凭据：${cred.problem}`)
       }
       const model = resolveRealtimeModel(config)
       wakeInfo = { state: 'connecting', engine: 'qwen' }
@@ -1542,6 +1692,7 @@ export const liveComputerPlugin: Plugin.Object = {
           if (wakeSession !== sessionRef) return
           if (event.type === 'ready') {
             wakeInfo = { state: 'ready', engine: 'qwen' }
+            audit({ kind: 'realtime', detail: `wake-listening engine=qwen model=${model} phrase=${redact(targetPhrase)}` })
             emitLive({ type: 'wake-state', active: true, text: targetPhrase })
             return
           }
@@ -1560,10 +1711,22 @@ export const liveComputerPlugin: Plugin.Object = {
           }
           if (event.type === 'error') {
             const message = event.error ?? event.message ?? '唤醒词监听失败'
+            const permanent = isPermanentWakeError(message)
             wakeSession = null
-            wakeInfo = { state: 'error', problem: message, engine: 'qwen' }
+            wakeInfo = {
+              state: 'error',
+              problem: message,
+              engine: 'qwen',
+              ...(permanent ? { permanent: true } : {}),
+            }
             sessionRef?.close('唤醒词监听出错')
-            emitLive({ type: 'wake-state', active: false, error: message, message })
+            emitLive({
+              type: 'wake-state',
+              active: false,
+              error: message,
+              message,
+              ...(permanent ? { permanent: true } : {}),
+            })
             return
           }
           if (event.type === 'closed') {
@@ -1580,8 +1743,17 @@ export const liveComputerPlugin: Plugin.Object = {
         onToolCall: () => undefined,
       })
       wakeSession = sessionRef
-      audit({ kind: 'realtime', detail: `wake-listening engine=qwen model=${model} phrase=${redact(targetPhrase)}` })
-      sessionRef.connect()
+      try {
+        sessionRef.connect()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (wakeSession === sessionRef) wakeSession = null
+        const permanent = isPermanentWakeError(message)
+        wakeInfo = { state: 'error', problem: message, engine: 'qwen', ...(permanent ? { permanent: true } : {}) }
+        const wrapped = new Error(message) as Error & { permanent?: boolean }
+        wrapped.permanent = permanent
+        throw wrapped
+      }
       return statusView()
     }
 
@@ -1651,9 +1823,16 @@ export const liveComputerPlugin: Plugin.Object = {
             local.abort = null
             wakeLocal = null
             const message = error instanceof Error ? error.message : String(error)
-            wakeInfo = { state: 'error', problem: message, engine: 'local' }
+            const permanent = isPermanentWakeError(message)
+            wakeInfo = { state: 'error', problem: message, engine: 'local', ...(permanent ? { permanent: true } : {}) }
             audit({ kind: 'error', detail: `wake-local ${redact(message)}` })
-            emitLive({ type: 'wake-state', active: false, error: message, message })
+            emitLive({
+              type: 'wake-state',
+              active: false,
+              error: message,
+              message,
+              ...(permanent ? { permanent: true } : {}),
+            })
           }
         })
         .catch((error: unknown) => {
@@ -1692,20 +1871,35 @@ export const liveComputerPlugin: Plugin.Object = {
     }
     ctx.provide('liveComputer', service)
 
-    // 周期检查：会话时长上限、空闲超时与待确认过期（即使界面没轮询状态也能自动收尾）。
-    ctx.effect(() => {
-      const timer = setInterval(() => {
-        try {
-          expireIfNeeded()
-        } catch {
-          // 定时器里出错不影响下一轮
-        }
-      }, 1000)
-      ;(timer as unknown as { unref?: () => void }).unref?.()
-      return () => {
-        clearInterval(timer)
-      }
+    // 周期检查：仅在会话进行中启用（无会话时完全不走定时器，也不读配置）。
+    ctx.effect(() => () => {
+      stopExpiryTimer()
     }, 'live-computer: expiry timer')
+
+    // 宿主退出（dsc/exit）同步收尾：先抬键（即使没有会话），再结束会话 / 关实时连接 / 唤醒监听。
+    const cleanupOnHostExit = (): void => {
+      releaseHeldInputs()
+      const current = session
+      if (current !== null) finishSession('host-exit', '宿主退出，实时看屏已停止')
+      if (realtimeSession !== null) {
+        const rt = realtimeSession
+        realtimeSession = null
+        rt.close('宿主退出')
+        realtimeInfo = { ...realtimeInfo, active: false, state: 'closed' }
+      }
+      closeWake('宿主退出')
+      stopExpiryTimer()
+    }
+    ctx.on('dsc/exit', cleanupOnHostExit)
+    ctx.effect(() => {
+      const onProcessExit = (): void => {
+        releaseHeldInputs()
+      }
+      process.on('exit', onProcessExit)
+      return () => {
+        process.off('exit', onProcessExit)
+      }
+    }, 'live-computer: process exit safety')
 
     // 快照面：界面侧栏 / 诊断读它；缺席时（插件关着）界面按「未启动」画。
     ctx.effect(
@@ -1746,6 +1940,7 @@ export const liveComputerPlugin: Plugin.Object = {
       },
       saveConfig: (patch) => {
         writePluginConfig(CONFIG_KEY, patch)
+        invalidateConfig()
         // 设置页保存后通知界面刷新 liveStatus（唤醒词开关等运行偏好即时生效）
         emitLive({ type: 'preferences' })
       },

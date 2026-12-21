@@ -397,6 +397,8 @@
   /* 浮动输入区：压在正文与刻度条之上，浮层菜单（40）之下。 */
   --dsc-z-composer: 30;
   --dsc-z-menu: 40;
+  /* 输入区内的候选 / 附加浮层（提及、斜杠、加号菜单）：只在输入区局部层叠上下文内比较。 */
+  --dsc-z-pop: 50;
   --dsc-z-backdrop: 120;
   --dsc-z-modal: 130;
   --dsc-z-modal-popover: 140;

@@ -5,7 +5,7 @@
  * @module dsc/packages/tui/app/table-layout.spec
  */
 import { describe, expect, test } from 'vitest'
-import { displayWidth } from './display-width.js'
+import { displayWidth, setAmbiguousWidthMode } from './display-width.js'
 import { themeByName } from './theme-presets.js'
 import {
   allocateColumnWidths,
@@ -109,6 +109,29 @@ describe('② allocateColumnWidths 列宽分配（CJK 显示宽度 / 最小宽 /
     expect(allocateColumnWidths(cells, ['left', 'left'], 13)).toEqual([3, 3])
     expect(allocateColumnWidths(cells, ['left', 'left'], 12)).toEqual([])
     expect(allocateColumnWidths([], [], 40)).toEqual([])
+  })
+
+  test('显式 ambiguous 宽度模式下：制表符按 8 列制表位、框线字符固定按 1 列算', () => {
+    setAmbiguousWidthMode(true)
+    try {
+      // 「─│」占 2 列后制表符推进到下一个 8 列制表位（+6）。
+      expect(displayWidth('─│\t')).toBe(8)
+      expect(displayWidth('…')).toBe(2)
+      const cells = [
+        ['─\t│…', 'x'],
+        ['a', 'b'],
+      ]
+      // 制表符展开：─(1)+tab(7)+│(1)+…(2)=11；框线仍固定 1 列；第二列最小宽 3。
+      expect(allocateColumnWidths(cells, ['left', 'left'], 40)).toEqual([11, 3])
+      const lines = renderTableSpans(
+        { header: ['─\t│…', 'x'], aligns: ['left', 'left'], rows: [['a', 'b']] },
+        30,
+      )
+      const widths = new Set(lines.map((line) => displayWidth(line.text)))
+      expect(widths.size).toBe(1)
+    } finally {
+      setAmbiguousWidthMode(false)
+    }
   })
 })
 

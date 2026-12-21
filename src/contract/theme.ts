@@ -11,9 +11,11 @@
  * 宿主、桌面主进程和原样执行的 `ui-shell/public/theme.js` 都能消费同一套描述。
  *
  * 新增一套主题的最小步骤：
- *   1. 在本文件的 `THEME_DEFINITIONS` 加一项（id / kind / 首帧颜色）；
- *   2. 在 `tokens.css` 加 `:root[data-theme='<id>']` 的完整 token 块；
- *   3. 重跑 `node ui-shell/scripts/build-color-fallback.mjs` 生成老内核兜底色。
+ *   1. 在本文件的 `THEME_DEFINITIONS` 加一项（id / kind / 展示名 labelKey / 首帧颜色）；
+ *   2. 在 `ui-shell/public/theme.js` 的 `themes` 加同一项（kind / 首帧颜色；首帧脚本
+ *      同步执行且不能 import，这份颜色表只能手写，漂移由 `scripts/ui-color-fallback-test.mjs` 拦）；
+ *   3. 在 `tokens.css` 加 `:root[data-theme='<id>']` 的完整 token 块；
+ *   4. 重跑 `node ui-shell/scripts/build-color-fallback.mjs` 生成老内核兜底色。
  *
  * `ui-shell/public/theme.js` 在样式之前同步执行，不能 import 模块；它的颜色表由
  * `scripts/ui-color-fallback-test.mjs` 与这里逐项比对，漂移会直接红。
@@ -26,17 +28,21 @@ export const THEME_DEFINITIONS = [
   {
     id: 'dark',
     kind: 'dark',
+    /** 设置页主题下拉的展示名（i18n key；新增主题在界面字典里补同名条目即可）。 */
+    labelKey: 'settings.ui.theme.dark',
     /** `ink` 是启动占位上的文字色（RGB 三段，不带 alpha）：深色底用白字，浅色底用黑字。 */
     boot: { page: '#151517', accent: '#5686fe', symbol: '#b7babf', ink: '255,255,255' },
   },
   {
     id: 'light',
     kind: 'light',
+    labelKey: 'settings.ui.theme.light',
     boot: { page: '#f8f9fe', accent: '#0053fd', symbol: '#515154', ink: '0,0,0' },
   },
   {
     id: 'claude',
     kind: 'light',
+    labelKey: 'settings.ui.theme.claude',
     boot: { page: '#faf9f5', accent: '#d97757', symbol: '#504d48', ink: '0,0,0' },
   },
 ] as const
@@ -66,6 +72,8 @@ export interface ThemeBootPaint {
 export interface ThemeDefinition {
   id: ThemeId
   kind: ThemeKind
+  /** 设置页下拉等界面处的展示名 i18n key（与 `settings.ui.theme.*` 复用同一套文案）。 */
+  labelKey: string
   boot: ThemeBootPaint
 }
 

@@ -104,6 +104,11 @@ export interface SearchPager {
   loadNextPage(): SearchPageResult
   /** 切换查询并重置分页 / 匹配 / 当前匹配 / 待办调度。 */
   setQuery(query: string): void
+  /**
+   * 增量更新条目表（流式快照）：只重扫「引用变化」的已扫描尾段，不重置整轮分页扫描。
+   * 返回是否可能改变了匹配 / 完成状态（调用方据此刷新与继续翻页）。
+   */
+  updateEntries(entries: readonly TranscriptEntry[]): boolean
   /** 按当前查询从第 0 页重新扫描一页（不改变查询字符串）。 */
   runSearch(): SearchPageResult
   /**
@@ -140,7 +145,7 @@ function cloneMatch(match: SearchMatch): SearchMatch {
  * 从第 0 页启动。
  */
 export function createSearchPager(options: SearchPagerOptions): SearchPager {
-  const entries: readonly TranscriptEntry[] = [...options.entries]
+  let entries: readonly TranscriptEntry[] = [...options.entries]
   const width = options.width
   const pageSize = normalizePageSize(options.pageSize)
   const caseSensitive = options.caseSensitive === true
@@ -151,6 +156,8 @@ export function createSearchPager(options: SearchPagerOptions): SearchPager {
   let currentQuery = normalizeQuery(options.query)
   let scannedEntries = 0
   let matches: SearchMatch[] = []
+  /** 每个已扫描条目的匹配组（与 entries[0..scannedEntries) 对齐；增量重扫用）。 */
+  let matchesByEntry: SearchMatch[][] = []
   let done = currentQuery === '' || entries.length === 0
   let currentIndex = -1
   let page = 0
@@ -187,6 +194,7 @@ export function createSearchPager(options: SearchPagerOptions): SearchPager {
   const resetScan = (): void => {
     scannedEntries = 0
     matches = []
+    matchesByEntry = []
     currentIndex = -1
     page = 0
     done = currentQuery === '' || entries.length === 0
@@ -210,6 +218,7 @@ export function createSearchPager(options: SearchPagerOptions): SearchPager {
       for (let index = start; index < end; index += 1) {
         const entry = entries[index]!
         const found = searchVisualLines(linesOfEntry(entry), currentQuery, caseSensitive)
+        matchesByEntry[index] = found
         if (found.length > 0) matches.push(...found)
       }
       scannedEntries = end
@@ -246,6 +255,51 @@ export function createSearchPager(options: SearchPagerOptions): SearchPager {
     pendingSearch = false
     resetScan()
     notify()
+  }
+
+  const updateEntries = (nextEntries: readonly TranscriptEntry[]): boolean => {
+    const previous = entries
+    const maxCommon = Math.min(previous.length, nextEntries.length)
+    let common = 0
+    while (common < maxCommon && previous[common] === nextEntries[common]) common += 1
+    if (common === previous.length && nextEntries.length === previous.length) {
+      entries = [...nextEntries]
+      return false
+    }
+    entries = [...nextEntries]
+    let changed = false
+    if (common < scannedEntries) {
+      const rescanEnd = Math.min(scannedEntries, entries.length)
+      const kept = matchesByEntry.slice(0, common)
+      matchesByEntry = kept
+      for (let index = common; index < rescanEnd; index += 1) {
+        const entry = entries[index]
+        if (entry === undefined) {
+          matchesByEntry[index] = []
+          continue
+        }
+        matchesByEntry[index] =
+          currentQuery === ''
+            ? []
+            : searchVisualLines(linesOfEntry(entry), currentQuery, caseSensitive)
+      }
+      scannedEntries = rescanEnd
+      matches = []
+      for (const group of matchesByEntry) {
+        if (group !== undefined && group.length > 0) matches.push(...group)
+      }
+      changed = true
+    }
+    const wasDone = done
+    done = currentQuery === '' || scannedEntries >= entries.length
+    if (matches.length === 0) currentIndex = -1
+    else if (currentIndex >= matches.length) currentIndex = matches.length - 1
+    else if (currentIndex < 0) currentIndex = 0
+    if (changed || wasDone !== done || previous.length !== entries.length) {
+      notify()
+      return true
+    }
+    return false
   }
 
   const runSearch = (): SearchPageResult => {
@@ -364,6 +418,7 @@ export function createSearchPager(options: SearchPagerOptions): SearchPager {
     matchesFor,
     loadNextPage,
     setQuery,
+    updateEntries,
     runSearch,
     scheduleSearch,
     flushScheduledSearch,

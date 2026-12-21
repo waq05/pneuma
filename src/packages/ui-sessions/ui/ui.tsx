@@ -97,6 +97,14 @@ const t = createT({ zh, en })
 /** 每组默认露几条（旧界面同款），「展开剩余」按这个数加量。 */
 const PREVIEW_COUNT = 5
 
+/**
+ * 工作树重操作的客户端超时（F-29）：后端 `git worktree add` 预算 10 分钟、remove 5 分钟，
+ * 默认 30 秒会先判失败而后端仍在执行（界面再点一次会重复建树 / 删树）。
+ */
+const WORKTREE_FORK_TIMEOUT_MS = 15 * 60_000
+const WORKTREE_LIST_TIMEOUT_MS = 120_000
+const WORKTREE_REMOVE_TIMEOUT_MS = 6 * 60_000
+
 export default defineUiPlugin({
   name: t('plugin.name'),
   apply(ui) {
@@ -272,6 +280,15 @@ function SessionList({
    * （`listWorktrees`），不是快照——树会在 numa 之外被人改动，读一次算一次更靠得住。
    */
   const [worktrees, setWorktrees] = useState<{ repo: string; rows: ManagedWorktreeView[] | null; busy: string | null } | null>(null)
+  /**
+   * 工作树清单请求序号（F-32）：旧请求的迟到回包 / 报错一律丢弃，不能覆盖或关掉新弹窗。
+   * 关闭弹窗也递增，避免关掉后回来的失败再弹一条 Toast。
+   */
+  const worktreeRequestSeq = useRef(0)
+  const closeWorktrees = (): void => {
+    worktreeRequestSeq.current += 1
+    setWorktrees(null)
+  }
   /** 界面偏好（分组/排序/筛选/别名/展开态）：mount 时读宿主，选项改动写回。 */
   const [prefs, setPrefs] = useState<SidebarPrefs>(DEFAULT_PREFS)
   /** 搜索框：开关 + 关键词。 */
@@ -516,15 +533,20 @@ function SessionList({
   /**
    * 读一次某个仓库下的受管工作树。
    *
-   * 写回时核对仓库名：读是异步的，用户完全可能在回包之前关掉弹窗、又打开另一个仓库的。
-   * 只比 `current.repo` 不看时刻表，是因为同一仓库连按两次刷新也只需要最后一次的结果。
+   * 写回时核对请求序号与仓库名（F-32）：读是异步的，用户完全可能在回包之前关掉弹窗、
+   * 又打开另一个（或同一个）仓库的；旧回包不能覆盖新列表，旧请求失败也不能把新弹窗关掉。
    */
-  const loadWorktrees = (repo: string): void => {
-    void (async () => {
+  const loadWorktrees = (repo: string): Promise<void> => {
+    const seq = ++worktreeRequestSeq.current
+    return (async () => {
       try {
-        const rows = await channel.invoke<ManagedWorktreeView[]>('listWorktrees', [{ repo }])
+        const rows = await channel.invoke<ManagedWorktreeView[]>('listWorktrees', [{ repo }], {
+          timeoutMs: WORKTREE_LIST_TIMEOUT_MS,
+        })
+        if (seq !== worktreeRequestSeq.current) return
         setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, rows }))
       } catch (reason) {
+        if (seq !== worktreeRequestSeq.current) return
         setWorktrees((current) => (current === null || current.repo !== repo ? current : null))
         toastErr(t('worktree.listFailed', { message: humanErrorLine(reason) }))
       }
@@ -533,7 +555,7 @@ function SessionList({
 
   const openWorktrees = (repo: string): void => {
     setWorktrees({ repo, rows: null, busy: null })
-    loadWorktrees(repo)
+    void loadWorktrees(repo)
   }
 
   /**
@@ -541,29 +563,48 @@ function SessionList({
    *
    * 脏树要 `force` 才放行，所以这里先问一次——但这个问题只是让用户知道自己在删什么，
    * 不是许可：宿主那边会独立再判一遍（有会话在跑就一律拒），界面说了不算。
+   * 读不到改动（dirty=null）走强制确认（后端要 force 才放行，不留下死路）；归档会话
+   * 不算占用，源仓库已删但还有未归档会话时按钮禁用（F-33/F-37）。
    */
   const removeWorktreeRow = (repo: string, row: ManagedWorktreeView): void => {
     void (async () => {
       const prune = row.missing && !row.sourceMissing
-      const ok = await confirmAction({
-        title: prune ? t('worktree.removePruneTitle', { name: row.name }) : t('worktree.removeTitle', { name: row.name }),
-        detail: prune
+      const activeSessions = row.activeSessionCount ?? row.sessions.length
+      if (row.sourceMissing && activeSessions > 0) return
+      const detail = [
+        prune
           ? t('worktree.removePruneDetail')
           : row.sourceMissing
             ? t('worktree.removeSourceDetail')
-            : row.dirty
+            : row.dirty === true
               ? t('worktree.removeDirtyDetail')
-              : t('worktree.removeDetail', { path: row.path }),
+              : row.dirty === null
+                ? t('worktree.removeDirtyUnknownDetail')
+                : t('worktree.removeDetail', { path: row.path }),
+        !prune && row.sessions.length > 0
+          ? t('worktree.removeSessionsDetail', { count: row.sessions.length })
+          : '',
+        prune ? '' : t('worktree.removeTerminalsDetail'),
+      ]
+        .filter((line) => line !== '')
+        .join('\n')
+      const ok = await confirmAction({
+        title: prune ? t('worktree.removePruneTitle', { name: row.name }) : t('worktree.removeTitle', { name: row.name }),
+        detail,
         confirmLabel: prune ? t('worktree.removePrune') : t('common.delete'),
       })
       if (!ok) return
       setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, busy: row.path }))
       try {
-        await channel.invoke('removeWorktree', [
-          { path: row.path, repo: row.repo, ...(row.dirty ? { force: true } : {}) },
-        ])
+        const force = row.dirty === true || (row.dirty === null && !row.sourceMissing)
+        await channel.invoke(
+          'removeWorktree',
+          [{ path: row.path, repo: row.repo, ...(force ? { force: true } : {}) }],
+          { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
+        )
         toastOk(t('worktree.removeDone'))
-        loadWorktrees(repo)
+        // busy 覆盖到清单重读完，避免重读期间连点删除并发重读 / 乱序（F-32）。
+        await loadWorktrees(repo)
       } catch (reason) {
         toastErr(t('worktree.removeFailed', { message: humanErrorLine(reason) }))
       } finally {
@@ -583,7 +624,7 @@ function SessionList({
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.stopPropagation()
-      setWorktrees(null)
+      closeWorktrees()
     }
     document.addEventListener('keydown', onKeyDown, true)
     return () => document.removeEventListener('keydown', onKeyDown, true)
@@ -660,6 +701,7 @@ function SessionList({
         const result = await channel.invoke<{ ok: boolean; path?: string; error?: string }>(
           'forkSession',
           intoWorktree ? [id, index, { worktree: { carryChanges: true } }] : [id, index],
+          intoWorktree ? { timeoutMs: WORKTREE_FORK_TIMEOUT_MS } : undefined,
         )
         if (result.ok !== true) {
           setFault(result.error ?? t('fork.failed'))
@@ -1630,7 +1672,7 @@ function SessionList({
       {/* 工作树管理（分组右键 →「工作树…」）：列出这个仓库下 numa 建的树，可跳会话、可删。 */}
       {worktrees === null ? null : (
         <>
-          <div className="menu-backdrop" onClick={() => setWorktrees(null)} />
+          <div className="menu-backdrop" onClick={closeWorktrees} />
           <div className="worktree-picker" role="dialog" aria-label={t('worktree.title')}>
             <div className="fork-head">{t('worktree.title')}</div>
             <div className="worktree-repo" title={worktrees.repo}>
@@ -1642,7 +1684,10 @@ function SessionList({
               <p className="fork-note">{t('worktree.empty')}</p>
             ) : (
               <div className="worktree-list">
-                {worktrees.rows.map((row) => (
+                {worktrees.rows.map((row) => {
+                  const activeSessions = row.activeSessionCount ?? row.sessions.length
+                  const deleteBlocked = row.sourceMissing && activeSessions > 0
+                  return (
                   <div className="worktree-row" key={row.path}>
                     <div className="worktree-main">
                       {/* 主标题给分支名。同一个仓库下的多棵树，目录名永远都等于仓库名（弹窗顶上
@@ -1651,7 +1696,10 @@ function SessionList({
                       <span className="worktree-name">{row.branch ?? t('worktree.detached')}</span>
                       <span className="worktree-meta" title={row.path}>
                         {row.name} · {row.head}
-                        {row.dirty ? ` · ${t('worktree.dirty')}` : ''}
+                        {row.dirty === true ? ` · ${t('worktree.dirty')}` : ''}
+                        {row.dirty === null && !row.missing && !row.sourceMissing
+                          ? ` · ${t('worktree.dirtyUnknown')}`
+                          : ''}
                         {row.sessions.length > 0 ? ` · ${t('worktree.sessionCount', { count: row.sessions.length })}` : ''}
                         {row.missing ? ` · ${t('worktree.missing')}` : ''}
                       </span>
@@ -1662,7 +1710,7 @@ function SessionList({
                         className="worktree-act"
                         onClick={() => {
                           const target = row.sessions[0]
-                          setWorktrees(null)
+                          closeWorktrees()
                           if (target !== undefined) open(target)
                         }}
                       >
@@ -1673,7 +1721,8 @@ function SessionList({
                       type="button"
                       className="worktree-act danger"
                       aria-label={t('worktree.remove')}
-                      disabled={worktrees.busy !== null}
+                      title={deleteBlocked ? t('worktree.deleteBlockedSessions') : undefined}
+                      disabled={worktrees.busy !== null || deleteBlocked}
                       onClick={() => {
                         removeWorktreeRow(worktrees.repo, row)
                       }}
@@ -1681,7 +1730,8 @@ function SessionList({
                       <IconTrash size={14} />
                     </button>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
             <p className="fork-note">{t('worktree.note')}</p>

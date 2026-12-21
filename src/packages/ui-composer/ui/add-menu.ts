@@ -137,6 +137,21 @@ export function insertIntoDraft(
   return { value: next, caret: from + insert.length }
 }
 
+/**
+ * 选中一条添加菜单行后插回草稿（F-10）。
+ *
+ * 技能是 `/技能名 ` 命令前缀：草稿非空时必须插到行首，否则落在光标处会变成普通消息、
+ * 发送时技能不生效；其余行仍按打开菜单那刻的选区插入（替换选中内容）。
+ */
+export function applyAddRow(
+  row: Pick<AddRow, 'kind' | 'value'>,
+  text: string,
+  selection: { start: number; end: number },
+): { value: string; caret: number } {
+  if (row.kind === 'skill' && text !== '') return insertIntoDraft(text, 0, 0, row.value)
+  return insertIntoDraft(text, selection.start, selection.end, row.value)
+}
+
 /** 工作区文件：按路径字典序（与 ZCode 文件分组排序一致），取前 10 条。 */
 export function pickAddFiles(files: readonly string[]): string[] {
   return [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, ADD_FILE_LIMIT)

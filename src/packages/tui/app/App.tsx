@@ -67,7 +67,7 @@ import { Composer, PANEL_RESERVE_ROWS, type ComposerAttachment, type DirLister }
 import { renderImageBlock, type ImageSource } from './image-blocks.js'
 import { HINT } from './keymap.js'
 import { copyText } from './clipboard.js'
-import { openLink } from './links.js'
+import { linkOpenPolicy, openLink } from './links.js'
 import { ModelPicker } from './ModelPicker.js'
 import { parseMouse } from './mouse.js'
 import { PlanReviewCard, type PlanAction } from './PlanReviewCard.js'
@@ -92,17 +92,24 @@ import {
   type SettingsGroupRef,
   type SettingsRow,
 } from './settings-model.js'
+import { filterItems, listMoveIndex } from './list-selection.js'
 import { shortId, StatusBar, type StatusBarLayout } from './StatusBar.js'
 import { StatusCard } from './StatusCard.js'
 import { ActivityLine, type ActivityLineStatus } from './ActivityLine.js'
 import { RAIL_MIN_COLUMNS, RAIL_WIDTH } from './scroll-model.js'
 import { QueueStrip } from './QueueStrip.js'
 import { SearchBar } from './SearchBar.js'
-import { SideAskOverlay, type SideAskState } from './SideAskOverlay.js'
+import {
+  SideAskOverlay,
+  sideAskContentWidth,
+  sideAskLines,
+  sideAskViewportLines,
+  type SideAskState,
+} from './SideAskOverlay.js'
 import { MAX_PROTOCOL_BYTES, detectImageProtocol, resolveImageRenderer } from './image-protocol.js'
 import { decodePngToRgba } from './png-decode.js'
 import { UsageOverlay } from './UsageOverlay.js'
-import { WorktreeOverlay } from './WorktreeOverlay.js'
+import { WorktreeOverlay, worktreeActiveSessions, worktreeDeleteAllowed, worktreeDeleteNeedsForce } from './WorktreeOverlay.js'
 import { stepMatch, type SearchMatch } from './transcript-search.js'
 import { createSearchPager } from './transcript-search-pager.js'
 import { TaskStrips } from './TaskStrips.js'
@@ -142,6 +149,8 @@ import {
 } from './capabilities.js'
 import { notifyTerminal } from './notifications.js'
 import { createTitleRenderer, type TitleController } from './terminal-title.js'
+import { focusInputKind, isBracketedPasteEnd, isBracketedPasteStart } from './terminal-input.js'
+import { backspaceGrapheme } from './textarea-model.js'
 
 /** 双击 Ctrl+C 的判定窗口。 */
 const EXIT_WINDOW_MS = 2000
@@ -329,6 +338,15 @@ export function App({
   )
   /** 终端焦点（focus tracking 1004 事件更新；通知按失焦条件过滤）。 */
   const focusedRef = useRef(false)
+  /** Composer 的 Esc 归属回执（单一入口：Composer 消费 Esc 时 App 不重复处理）。 */
+  const composerEscapeClaimRef = useRef<(() => boolean) | null>(null)
+  /** 外部编辑器占用期间 App 忽略全部按键（终端已交还给编辑器）。 */
+  const externalEditorBusyRef = useRef(false)
+  const handleExternalEditorBusyChange = useCallback((busy: boolean): void => {
+    externalEditorBusyRef.current = busy
+  }, [])
+  /** 括弧粘贴期间 App 顶层忽略按键（正文由 Composer 累积并整段插入）。 */
+  const bracketedPasteRef = useRef(false)
   const titleRef = useRef<TitleController | null>(null)
   const [picker, setPicker] = useState(false)
   const [pickerIndex, setPickerIndex] = useState(0)
@@ -402,6 +420,8 @@ export function App({
   }, [sessionKey, hasConversation])
   const home = homeOpen && !hasConversation
   const [notice, setNotice] = useState<string | null>(null)
+  /** 本地文件链接的二次确认（一次点击弹一次；y 打开 / n 或 Esc 取消）。 */
+  const [linkConfirm, setLinkConfirm] = useState<{ url: string } | null>(null)
   /** 审批卡内嵌 diff 的展开态（v 切换；换卡即复位）。 */
   const [approvalExpanded, setApprovalExpanded] = useState(false)
   /** 审批卡长命令/参数原文的滚动偏移（↑↓/PgUp/PgDn；越界由组件夹紧）。 */
@@ -434,6 +454,8 @@ export function App({
   const agentPeekSeqRef = useRef(0)
   /** 工作树列表请求代际号（旧 reload 不能覆盖新列表）。 */
   const worktreeRequestRef = useRef(0)
+  /** 当前工作树列表对应的源仓库（回包核对 repo，跨仓库旧列表必须丢弃）。 */
+  const worktreeRepoRef = useRef('')
   /** 聊天视口手柄（滚动状态在 TranscriptViewport 里，按行）。 */
   const chatRef = useRef<TranscriptViewportApi | null>(null)
   /** 滚离最新时记下当时的条数（回到底部那颗胶囊的「N 条新」）；null = 贴着最新。 */
@@ -462,6 +484,11 @@ export function App({
   /** 设置页「用量」跳转用的直通入口（绕开命令文本实现，直接开 UI 浮层）。 */
   const openUsageRef = useRef<() => void>(() => {})
   const [sideAsk, setSideAsk] = useState<SideAskState | null>(null)
+  const [sideAskScroll, setSideAskScroll] = useState(0)
+  // 换一次旁问请求（或结果到达）把滚动位置归零。
+  useEffect(() => {
+    setSideAskScroll(0)
+  }, [sideAsk?.requestId])
   const [worktreeOpen, setWorktreeOpen] = useState(false)
   const [worktrees, setWorktrees] = useState<ManagedWorktreeView[]>([])
   const [worktreeIndex, setWorktreeIndex] = useState(0)
@@ -711,13 +738,27 @@ export function App({
   const attachmentSeq = useRef(0)
   const attachmentsRef = useRef<ComposerAttachment[]>([])
   attachmentsRef.current = attachments
+  /** 清掉附件芯片：只有本进程临时 PNG 才删文件，用户原图（temp=false）原样保留。 */
+  const clearAttachments = useCallback((): void => {
+    for (const att of attachmentsRef.current) {
+      if (att.temp === true) cleanupClipboardTempFile(att.path)
+    }
+    attachmentsRef.current = []
+    setAttachments((current) => (current.length === 0 ? current : []))
+  }, [])
   useEffect(
     () => () => {
-      for (const att of attachmentsRef.current) cleanupClipboardTempFile(att.path)
+      for (const att of attachmentsRef.current) {
+        if (att.temp === true) cleanupClipboardTempFile(att.path)
+      }
       attachmentsRef.current = []
     },
     [],
   )
+  // 切会话清掉附件芯片：贴图不能跟着新会话走。
+  useEffect(() => {
+    clearAttachments()
+  }, [sessionKey, clearAttachments])
   /** 剪贴板读取防重入（多平台读取可能 8s 超时，期间再按粘贴不叠请求）。 */
   const pastePending = useRef(false)
   /** 上一次发出的 OSC 22 指针形状（去重）。 */
@@ -852,12 +893,9 @@ export function App({
 
   /** 模型浮层的筛选结果（value/description 子串匹配）。 */
   const modelList = useMemo(() => {
-    const q = modelQuery.trim().toLowerCase()
+    const q = modelQuery.trim()
     if (q === '') return models
-    return models.filter(
-      (choice) =>
-        choice.value.toLowerCase().includes(q) || choice.description.toLowerCase().includes(q),
-    )
+    return filterItems(models, q, ['value', 'description'])
   }, [models, modelQuery])
 
   /** 模式投影（浮层开着才算：listPresets 是同步读盘）。 */
@@ -868,14 +906,9 @@ export function App({
   /** 模式浮层的筛选结果（显示名/名字/说明子串匹配）。 */
   const presetList = useMemo(() => {
     if (presetSurface === null) return []
-    const q = presetQuery.trim().toLowerCase()
+    const q = presetQuery.trim()
     if (q === '') return presetSurface.options
-    return presetSurface.options.filter(
-      (preset) =>
-        preset.label.toLowerCase().includes(q) ||
-        preset.name.toLowerCase().includes(q) ||
-        preset.description.toLowerCase().includes(q),
-    )
+    return filterItems(presetSurface.options, q, ['label', 'name', 'description'])
   }, [presetSurface, presetQuery])
 
   /** 技能投影（浮层开着才算）。 */
@@ -885,14 +918,9 @@ export function App({
   )
   /** 技能浮层的筛选结果（名字/描述/来源子串匹配）。 */
   const skillsList = useMemo(() => {
-    const q = skillsQuery.trim().toLowerCase()
+    const q = skillsQuery.trim()
     if (q === '') return skillsSurface
-    return skillsSurface.filter(
-      (skill) =>
-        skill.name.toLowerCase().includes(q) ||
-        skill.description.toLowerCase().includes(q) ||
-        skill.source.toLowerCase().includes(q),
-    )
+    return filterItems(skillsSurface, q, ['name', 'description', 'source'])
   }, [skillsSurface, skillsQuery])
 
   /** 回合跑动 → 空闲时响一声 BEL：长任务跑完人不在终端前也能听见。 */
@@ -1041,8 +1069,12 @@ export function App({
     })
   }, [plan, stdout, tuiPrefs, capabilities])
 
-  /** 动效总闸：设置开关 × 系统 reduced-motion / 屏幕阅读器。 */
-  const animationsActive = motionPrefs.animations && !capabilities.reducedMotion && !capabilities.screenReader
+  /** 动效总闸：设置开关 × 系统 reduced-motion / 屏幕阅读器 × 真 TTY（管道/快照不空转）。 */
+  const animationsActive =
+    motionPrefs.animations &&
+    !capabilities.reducedMotion &&
+    !capabilities.screenReader &&
+    stdout?.isTTY === true
   const starfieldActive = motionPrefs.starfield && animationsActive
 
   // 鼠标跟踪全时开启：1000 点击/滚轮、1002 按住拖动、1003 纯移动（悬停）。
@@ -1053,12 +1085,15 @@ export function App({
   // 喂给 `pointer` 那个小 store，且只在指针位于右侧刻度列时才通知（见 pointer.ts）。
   useEffect(() => {
     const isTTY = stdout?.isTTY === true
+    const bracketedPaste = isTTY && !rawMode && capabilities.supportsBracketedPaste
+    const focusEvents = isTTY && !rawMode && capabilities.supportsFocusEvents
     try {
       // 鼠标保持「全时开启」旧行为（测试/旧终端依赖）；括弧粘贴、focus 与 Kitty 键盘增强
       // 只在真 TTY 且能力探测支持时开启，避免往管道/重定向输出里灌协议序列。
       const enter =
         (rawMode ? '' : mouseEnable('all')) +
-        (isTTY && !rawMode ? bracketedPasteEnable() + focusEnable() : '') +
+        (bracketedPaste ? bracketedPasteEnable() : '') +
+        (focusEvents ? focusEnable() : '') +
         (isTTY && capabilities.supportsKittyKeyboard ? '\x1b[>1u' : '') +
         (isTTY ? '\x1b[?25h' : '')
       stdout?.write(enter)
@@ -1069,7 +1104,8 @@ export function App({
       try {
         const leave =
           mouseDisable() +
-          (isTTY ? bracketedPasteDisable() + focusDisable() : '') +
+          (bracketedPaste ? bracketedPasteDisable() : '') +
+          (focusEvents ? focusDisable() : '') +
           (isTTY && capabilities.supportsKittyKeyboard ? '\x1b[<u' : '') +
           '\x1b[0 q' +
           '\x1b[?25h' +
@@ -1399,15 +1435,57 @@ export function App({
       : Math.max(20, columns - PAD.page * 2 - (columns >= RAIL_MIN_COLUMNS ? RAIL_WIDTH : 0))
   /** 搜索分页结果（先节流 30ms 再按页增量扫描，避免长会话每个按键卡一帧）。 */
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([])
+  /** 当前分页扫描器的实时条目来源（流式更新走增量 updateEntries，不重建扫描器）。 */
+  const searchEntriesRef = useRef<TranscriptEntry[]>(EMPTY_ENTRIES)
+  searchEntriesRef.current = searchEntries
+  const searchRunRef = useRef<{
+    pager: ReturnType<typeof createSearchPager>
+    timer: ReturnType<typeof setTimeout> | null
+    cancelled: boolean
+  } | null>(null)
+  const pumpSearchPager = useCallback(
+    (run: { pager: ReturnType<typeof createSearchPager>; timer: ReturnType<typeof setTimeout> | null; cancelled: boolean }) => {
+      if (run.cancelled || run.timer !== null) return
+      const step = (): void => {
+        run.timer = null
+        if (run.cancelled) return
+        const result = run.pager.loadNextPage()
+        setSearchMatches(run.pager.getMatches())
+        if (!result.done) {
+          run.timer = setTimeout(step, 0)
+          ;(run.timer as { unref?: () => void }).unref?.()
+        }
+      }
+      run.timer = setTimeout(step, 30)
+      ;(run.timer as { unref?: () => void }).unref?.()
+    },
+    [],
+  )
+  const searchSourceKey =
+    transcriptOpen
+      ? 'transcript'
+      : agentView !== null && agentView.mode === 'transcript'
+        ? `agent:${agentView.file}`
+        : 'chat'
+  // 只在查询 / 宽度 / 折叠态 / 搜索来源变化时新建分页器；流式快照换 entries 引用不重启整轮扫描。
   useEffect(() => {
-    if (!searchOpen || searchQuery.trim() === '') setSearchMatches([])
-  }, [searchOpen, searchQuery])
-  useEffect(() => {
-    if (!searchOpen || searchQuery.trim() === '') return undefined
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | null = null
+    if (!searchOpen || searchQuery.trim() === '') {
+      const previous = searchRunRef.current
+      if (previous !== null) {
+        previous.cancelled = true
+        if (previous.timer !== null) clearTimeout(previous.timer)
+        searchRunRef.current = null
+      }
+      setSearchMatches([])
+      return undefined
+    }
+    const previous = searchRunRef.current
+    if (previous !== null) {
+      previous.cancelled = true
+      if (previous.timer !== null) clearTimeout(previous.timer)
+    }
     const pager = createSearchPager({
-      entries: searchEntries,
+      entries: searchEntriesRef.current,
       width: searchWidth,
       query: searchQuery,
       pageSize: 60,
@@ -1417,18 +1495,33 @@ export function App({
       toolOverrides,
       toolDefaultOpen,
     })
-    const step = (): void => {
-      if (cancelled) return
-      const result = pager.loadNextPage()
-      setSearchMatches(pager.getMatches())
-      if (!result.done) timer = setTimeout(step, 0)
-    }
-    timer = setTimeout(step, 30)
+    const run = { pager, timer: null as ReturnType<typeof setTimeout> | null, cancelled: false }
+    searchRunRef.current = run
+    pumpSearchPager(run)
     return () => {
-      cancelled = true
-      if (timer !== null) clearTimeout(timer)
+      run.cancelled = true
+      if (run.timer !== null) clearTimeout(run.timer)
+      if (searchRunRef.current === run) searchRunRef.current = null
     }
-  }, [searchOpen, searchQuery, searchEntries, searchWidth, expandThinking, thinkingOverrides, toolOverrides, toolDefaultOpen])
+  }, [
+    searchOpen,
+    searchQuery,
+    searchWidth,
+    expandThinking,
+    thinkingOverrides,
+    toolOverrides,
+    toolDefaultOpen,
+    searchSourceKey,
+    pumpSearchPager,
+  ])
+  // 流式快照 / 子代理 peek 更新：增量合入（只重扫引用变了的已扫描尾段），不重置分页进度。
+  useEffect(() => {
+    const run = searchRunRef.current
+    if (run === null || run.cancelled || !searchOpen || searchQuery.trim() === '') return
+    const changed = run.pager.updateEntries(searchEntries)
+    if (changed) setSearchMatches(run.pager.getMatches())
+    if (!run.pager.done) pumpSearchPager(run)
+  }, [searchEntries, searchOpen, searchQuery, pumpSearchPager])
   const activeMatch =
     searchOpen && searchMatches.length > 0
       ? searchMatches[Math.max(0, Math.min(searchIndex, searchMatches.length - 1))]
@@ -1600,7 +1693,11 @@ export function App({
   /** 打开当前选中会话（Enter 与「点击已选中行」共用）：归档页先恢复回活动区，成功后再打开。 */
   const openSelectedSession = (): void => {
     const selected = pickerList[pickerIndex]
-    if (selected === undefined) return
+    if (selected === undefined) {
+      setPicker(false)
+      setNotice('没有可打开的会话（列表为空或筛选无匹配）')
+      return
+    }
     setPicker(false)
     chatRef.current?.toTail()
     if (pickerPage === 'archived') {
@@ -1629,7 +1726,11 @@ export function App({
   /** 应用当前选中的模型（Enter 与「点击已选中项」共用）。 */
   const applyModel = (): void => {
     const choice = modelList[modelIndex]
-    if (choice === undefined) return
+    if (choice === undefined) {
+      setModelPicker(false)
+      setNotice('没有匹配的模型（列表为空或筛选无匹配）')
+      return
+    }
     setModelPicker(false)
     void runtime.setModel(choice.value)
   }
@@ -1637,7 +1738,11 @@ export function App({
   /** 应用当前选中的模式（Enter 与「点击已选中项」共用）：回执走 notice。 */
   const applyPreset = (): void => {
     const preset = presetList[presetIndex]
-    if (preset === undefined) return
+    if (preset === undefined) {
+      setPresetPicker(false)
+      setNotice('没有匹配的模式（列表为空或筛选无匹配）')
+      return
+    }
     setPresetPicker(false)
     const mutation = runtime.usePreset(preset.name)
     setNotice(mutation.ok ? mutation.notice ?? `已切换到模式「${preset.label}」` : mutation.error)
@@ -1646,7 +1751,11 @@ export function App({
   /** 应用当前选中的技能（Enter 与「点击已选中项」共用）：把 /技能名 灌回输入行。 */
   const applySkill = (): void => {
     const skill = skillsList[skillsIndex]
-    if (skill === undefined) return
+    if (skill === undefined) {
+      setSkillsPicker(false)
+      setNotice('没有匹配的技能（列表为空或筛选无匹配）')
+      return
+    }
     if (!skill.userInvocable) {
       setNotice(`技能 ${skill.name} 没注册成命令（不进模型目录），不能这样调用`)
       return
@@ -1667,10 +1776,20 @@ export function App({
           setSettingsNotice({ ok: false, text: mutation.error })
           return
         }
-        setSettingsValues((current) => ({
-          ...current,
-          [sectionId]: { ...current[sectionId], [key]: value },
-        }))
+        setSettingsValues((current) => {
+          const nextSection = { ...(current[sectionId] ?? {}) }
+          const section = settingsSections.find((entry) => entry.id === sectionId)
+          const secret =
+            section?.fields.some((field) => field.type === 'secret' && field.key === key) === true
+          if (secret) {
+            // 密钥原文永不驻留 TUI 状态：只更新 <key>Configured 布尔。
+            delete nextSection[key]
+            nextSection[`${key}Configured`] = typeof value === 'string' && value.trim() !== ''
+          } else {
+            nextSection[key] = value
+          }
+          return { ...current, [sectionId]: nextSection }
+        })
         setSettingsNotice({ ok: true, text: mutation.notice ?? '已保存' })
         // 思考块默认展开除了新会话语义，当前会话也当场跟着切
         if (sectionId === 'tui' && key === 'reasoningDefaultOpen') setExpandThinking(value === true)
@@ -1909,6 +2028,11 @@ export function App({
       setSettingsEdit({ sectionId, key: field.key, draft: current === undefined ? '' : String(current) })
       return
     }
+    if (field.type === 'secret') {
+      // 永不回显旧值：草稿从空串开始，留空 Enter 表示不修改。
+      setSettingsEdit({ sectionId, key: field.key, draft: '' })
+      return
+    }
     if (field.type === 'button') {
       runSettingsAction(sectionId, field.action)
       return
@@ -1962,6 +2086,16 @@ export function App({
       applySetting(hit.sectionId, hit.field.key, parsed)
       return
     }
+    if (hit.field.type === 'secret') {
+      const next = settingsEdit.draft.trim()
+      setSettingsEdit(null)
+      if (next === '') {
+        setSettingsNotice({ ok: true, text: '未输入新密钥，已保持原配置不变' })
+        return
+      }
+      applySetting(hit.sectionId, hit.field.key, next)
+      return
+    }
     setSettingsEdit(null)
     if (hit.field.type === 'text') applySetting(hit.sectionId, hit.field.key, settingsEdit.draft)
   }
@@ -1988,8 +2122,7 @@ export function App({
         await runtime.openSession(fork.path)
         setComposerPreset((current) => ({ text: last, token: current.token + 1 }))
         chatRef.current?.toTail()
-        for (const att of attachmentsRef.current) cleanupClipboardTempFile(att.path)
-        setAttachments([])
+        clearAttachments()
         return '已撤回上一轮，原话已放回输入框（原会话保留在 /resume）'
       })
       .then((message) => {
@@ -2018,6 +2151,7 @@ export function App({
               id,
               path: result.path,
               name: result.path.split(/[\\/]/).pop() ?? result.path,
+              temp: result.temp === true,
             },
           ])
           setNotice(`已附加图片 #${id}（点击芯片预览，Enter 随消息发送）`)
@@ -2041,7 +2175,7 @@ export function App({
   /** 摘下一枚附件芯片。 */
   const removeAttachment = (id: number): void => {
     const removed = attachmentsRef.current.find((att) => att.id === id)
-    if (removed !== undefined) cleanupClipboardTempFile(removed.path)
+    if (removed !== undefined && removed.temp === true) cleanupClipboardTempFile(removed.path)
     setAttachments((current) => current.filter((att) => att.id !== id))
   }
 
@@ -2219,9 +2353,10 @@ export function App({
     setKeymapOpen(true)
   }, [])
 
-  /** 打开链接（Markdown 点击）：安全过滤后交给系统 opener；失败上 notice。 */
-  const openExternalLink = useCallback((url: string) => {
+  /** 真正调用系统 opener（仅在策略放行或用户已确认后调用）。 */
+  const launchExternalLink = useCallback((url: string, confirmed: boolean) => {
     const result = openLink(url, {
+      confirm: () => confirmed,
       opener: (target, info) => {
         // 平台 opener 由 links.ts 统一构造（Windows 走 rundll32，不过 cmd /c start，避免
         // URL 查询串里的 & | 被 shell 解析成额外命令）。
@@ -2245,6 +2380,23 @@ export function App({
     if (!result.ok) setNotice(`打开链接失败：${result.error ?? '不支持的链接'}`)
     else setNotice(`已打开链接：${result.url ?? url}`)
   }, [])
+
+  /** 打开链接（Markdown 点击）：安全策略拦截可执行 / UNC；本地文件弹一次确认；远程放行。 */
+  const openExternalLink = useCallback(
+    (url: string) => {
+      const decision = linkOpenPolicy(url)
+      if (decision.policy === 'block') {
+        setNotice(`已拒绝打开链接：${decision.reason ?? '不安全的链接'}`)
+        return
+      }
+      if (decision.policy === 'confirm') {
+        setLinkConfirm({ url })
+        return
+      }
+      launchExternalLink(url, false)
+    },
+    [launchExternalLink],
+  )
 
   /** 打开设置页（/settings [搜索词] 命令入口）：同步拿分区表，值表逐分区异步装填。 */
   const openSettings = useCallback((query = '') => {
@@ -2353,11 +2505,13 @@ export function App({
   /** 拉取当前仓库的工作树列表（工作树浮层打开/刷新用）。 */
   const reloadWorktrees = useCallback(
     (repo: string) => {
+      worktreeRepoRef.current = repo
       const list = (runtime as {
         listWorktrees?: (input: { repo: string }) => Promise<ManagedWorktreeView[]>
       }).listWorktrees
       if (typeof list !== 'function') {
         setWorktrees([])
+        setWorktreeLoading(false)
         setWorktreeError('当前宿主不支持工作树管理')
         return
       }
@@ -2368,13 +2522,13 @@ export function App({
       void list
         .call(runtime, { repo })
         .then((rows) => {
-          if (worktreeRequestRef.current !== requestId) return
+          if (worktreeRequestRef.current !== requestId || worktreeRepoRef.current !== repo) return
           setWorktrees(rows)
           setWorktreeIndex((current) => Math.max(0, Math.min(current, Math.max(0, rows.length - 1))))
           setWorktreeLoading(false)
         })
         .catch((cause: unknown) => {
-          if (worktreeRequestRef.current !== requestId) return
+          if (worktreeRequestRef.current !== requestId || worktreeRepoRef.current !== repo) return
           setWorktrees([])
           setWorktreeLoading(false)
           setWorktreeError(cause instanceof Error ? cause.message : String(cause))
@@ -2384,12 +2538,55 @@ export function App({
   )
 
   const openWorktreeOverlay = useCallback(() => {
+    const repo = snapshot.status.cwd ?? ''
+    worktreeRepoRef.current = repo
     setWorktreeOpen(true)
+    // 清掉上一个仓库的旧列表，加载期间显示读取态（F-34）。
+    setWorktrees([])
     setWorktreeIndex(0)
     setWorktreeConfirm(null)
     setWorktreeError(null)
-    reloadWorktrees(snapshot.status.cwd ?? '')
+    reloadWorktrees(repo)
   }, [reloadWorktrees, snapshot.status.cwd])
+
+  /** 工作树浮层开着时源仓库变了：清旧列表并按新仓库重拉（F-34）。 */
+  const worktreeRepoNow = snapshot.status.cwd ?? ''
+  useEffect(() => {
+    if (worktreeRepoRef.current === worktreeRepoNow) return
+    worktreeRepoRef.current = worktreeRepoNow
+    if (!worktreeOpen) return
+    setWorktrees([])
+    setWorktreeIndex(0)
+    setWorktreeConfirm(null)
+    setWorktreeError(null)
+    reloadWorktrees(worktreeRepoNow)
+  }, [worktreeRepoNow, worktreeOpen, reloadWorktrees])
+
+  /**
+   * 打开某条工作树关联会话（Enter / 点击共用）：已归档会话先恢复再打开；
+   * 只有真正调用 openSession 之后才关闭浮层，失败留在列表上（F-35）。
+   */
+  const openWorktreeSession = useCallback(
+    (session: string): void => {
+      const known = snapshot.sessions.find((item) => item.id === session)
+      const archived = known?.archivedAt !== undefined
+      const run = async (): Promise<void> => {
+        if (archived) {
+          const restored = await runtime.restoreSessions([session])
+          if (restored.ok === false) {
+            setNotice(restored.error ?? '恢复归档会话失败')
+            return
+          }
+        }
+        await Promise.resolve(runtime.openSession(session))
+        setWorktreeOpen(false)
+      }
+      void run().catch((cause: unknown) => {
+        setNotice(cause instanceof Error ? cause.message : String(cause))
+      })
+    },
+    [runtime, snapshot.sessions],
+  )
 
   /** 会话选择器右侧预览加载器（按页读 peekTranscript 并投影为预览行）。 */
   const sessionPreviewLoader = useCallback(
@@ -2472,13 +2669,13 @@ export function App({
    * 返回**这次按下的去向**：认拖动的区（刻度列）被按下时要把拖动会话开在它
    * 身上（见 `dragTarget`）——按住划 = 一连串跳到那一行，且只有从那个区上按下去的才认。
    */
-  function dispatchMouseClick(col: number, row: number): ClickEntry | null {
+  function dispatchMouseClick(col: number, row: number, shift = false): ClickEntry | null {
     const tryRegions = (): ClickEntry | null => {
       for (const entry of clickRegions.current) {
         const top = absoluteTop(entry.node.current)
         const height = measuredHeight(entry.node.current)
         if (top === null || height === null) continue
-        if (entry.hit(col - 1, row - 1, top, height)) return entry
+        if (entry.hit(col - 1, row - 1, top, height, shift)) return entry
       }
       return null
     }
@@ -2535,7 +2732,7 @@ export function App({
       const top = absoluteTop(entry.node.current)
       const height = measuredHeight(entry.node.current)
       if (top === null || height === null) continue
-      if (entry.hit(col - 1, row - 1, top, height)) return entry
+      if (entry.hit(col - 1, row - 1, top, height, shift)) return entry
     }
     return null
   }
@@ -2569,8 +2766,27 @@ export function App({
 
   useInput((input, key) => {
     // 终端焦点事件（DECSET 1004）：`ESC [ I` 聚焦、`ESC [ O` 失焦（Ink 剥掉前导 ESC）。
-    if (input === '[I' || input === '\x1b[I' || input === '[O' || input === '\x1b[O') {
-      focusedRef.current = input.endsWith('I')
+    const focusKind = focusInputKind(input)
+    if (focusKind !== null) {
+      focusedRef.current = focusKind === 'focus-in'
+      return
+    }
+    // 外部编辑器占用（终端已交还）：App 不处理 Esc / 全局键（Esc 取消归 Composer）。
+    if (externalEditorBusyRef.current) return
+    // 括弧粘贴（DECSET 2004）：起止标记之间 App 顶层不处理任何键（Composer 负责整段插入）。
+    if (isBracketedPasteStart(input)) {
+      bracketedPasteRef.current = true
+      return
+    }
+    if (bracketedPasteRef.current) {
+      if (isBracketedPasteEnd(input)) bracketedPasteRef.current = false
+      return
+    }
+    if (isBracketedPasteEnd(input)) return
+    // Esc 单一归属：Composer 子状态（搜索 / 补全面板 / 选区 / 外编 / Vim）消费时 App 直接返回，
+    // 不打断回合、不进入双击撤回。Vim 不再依赖「草稿是否为空」判断。
+    if (key.escape && composerEscapeClaimRef.current?.() === true) {
+      lastEsc.current = 0
       return
     }
     // SGR 鼠标事件最顶层拦截：滚轮按状态路由，左键点击派发给命中区，纯移动喂刻度列的悬停。
@@ -2707,7 +2923,8 @@ export function App({
         }
         clearPointer()
         // 按下：派发点击，并「就手」把拖动会话开给认拖动的区（按住划 = 一连串跳到那一行）
-        const consumed = dispatchMouseClick(col, row)
+        const shiftHeld = (event.button & 4) !== 0
+        const consumed = dispatchMouseClick(col, row, shiftHeld)
         dragTarget.current = consumed !== null && consumed.drag === true ? consumed : null
         if (consumed === null && !picker && !modelPicker && !presetPicker && !skillsPicker && !settingsOpen && preview === null && !(agentView !== null && agentView.mode === 'list') && !searchOpen) {
           const now = Date.now()
@@ -2728,6 +2945,18 @@ export function App({
             resetComposerSelection()
           }
         }
+      }
+      return
+    }
+    // 本地文件链接二次确认：独占按键，y/Enter 打开，n/Esc 取消。
+    if (linkConfirm !== null) {
+      if (input === 'y' || input === 'Y' || key.return) {
+        const pending = linkConfirm
+        setLinkConfirm(null)
+        launchExternalLink(pending.url, true)
+      } else if (input === 'n' || input === 'N' || key.escape) {
+        setLinkConfirm(null)
+        setNotice('已取消打开本地文件链接')
       }
       return
     }
@@ -2793,7 +3022,7 @@ export function App({
         return
       }
       if (key.backspace || key.delete) {
-        setSearchQuery((current) => current.slice(0, -1))
+        setSearchQuery((current) => backspaceGrapheme(current))
         setSearchIndex(0)
         return
       }
@@ -2870,12 +3099,17 @@ export function App({
       return
     }
     if (worktreeOpen) {
+      // 加载中只允许 Esc/q 关闭：忽略 Enter / d / y，避免对旧行或半加载列表操作（F-34）。
+      if (worktreeLoading) {
+        if (key.escape || input === 'q') setWorktreeOpen(false)
+        return
+      }
       if (worktreeConfirm !== null) {
         if (input === 'y' || input === 'Y') {
           const target = worktrees.find((row) => row.path === worktreeConfirm)
           setWorktreeConfirm(null)
           const remove = (runtime as {
-            removeWorktree?: (input: { path: string; force?: boolean }) => Promise<void>
+            removeWorktree?: (input: { path: string; force?: boolean; repo?: string }) => Promise<void>
           }).removeWorktree
           if (target === undefined) {
             setNotice('这个工作树已不在列表里，请重新打开 /worktree')
@@ -2886,9 +3120,17 @@ export function App({
             return
           }
           void remove
-            .call(runtime, { path: target.path, repo: target.repo, ...(target.dirty ? { force: true } : {}) })
+            .call(runtime, {
+              path: target.path,
+              repo: target.repo,
+              ...(worktreeDeleteNeedsForce(target) ? { force: true } : {}),
+            })
             .then(() => {
-              setNotice(`已删除工作树：${target.name}`)
+              const kept =
+                target.sessions.length > 0
+                  ? `（关联 ${target.sessions.length} 条会话保留；目录缺失后打开按只读处理）`
+                  : ''
+              setNotice(`已删除工作树：${target.name}${kept}`)
               reloadWorktrees(snapshot.status.cwd ?? '')
             })
             .catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)))
@@ -2902,20 +3144,26 @@ export function App({
       else if (key.downArrow) setWorktreeIndex((current) => Math.min(Math.max(0, worktrees.length - 1), current + 1))
       else if (key.return) {
         const target = worktrees[worktreeIndex]
-        if (target !== undefined) {
+        if (target === undefined) {
+          setNotice(worktrees.length === 0 ? '还没有受管的工作树' : '没有选中的工作树')
+        } else {
           const session = target.sessions[0]
           if (session !== undefined) {
-            setWorktreeOpen(false)
-            void Promise.resolve(runtime.openSession(session)).catch((cause: unknown) =>
-              setNotice(cause instanceof Error ? cause.message : String(cause)),
-            )
+            openWorktreeSession(session)
           } else setNotice('这个工作树里还没有会话（可用 /worktree new 新建）')
         }
       } else if (input === 'd' || input === 'D') {
         const target = worktrees[worktreeIndex]
-        if (target !== undefined) {
-          if (target.sessions.length > 0) setNotice('有会话正在使用这个工作树，先切走/归档会话再删')
-          else setWorktreeConfirm(target.path)
+        if (target === undefined) {
+          setNotice('没有选中的工作树')
+        } else if (!worktreeDeleteAllowed(target)) {
+          // 仅剩「源仓库已不存在 + 还有未归档会话」会被后端必拒；正常有空闲/归档会话的树可删。
+          const active = worktreeActiveSessions(target)
+          setNotice(
+            `源仓库已不存在，还有 ${active} 条未归档会话在使用这棵工作树；先归档或删除这些会话再删（归档会话不计入占用）`,
+          )
+        } else {
+          setWorktreeConfirm(target.path)
         }
       }
       return
@@ -2925,6 +3173,25 @@ export function App({
       return
     }
     if (sideAsk !== null) {
+      const totalLines = sideAskLines(sideAsk, sideAskContentWidth(columns)).length
+      const viewport = sideAskViewportLines(frameRows, statusbarLines)
+      const maxScroll = Math.max(0, totalLines - viewport)
+      if (key.upArrow) {
+        setSideAskScroll((current) => Math.max(0, Math.min(current, maxScroll) - 1))
+        return
+      }
+      if (key.downArrow) {
+        setSideAskScroll((current) => Math.min(maxScroll, Math.min(current, maxScroll) + 1))
+        return
+      }
+      if (key.pageUp) {
+        setSideAskScroll((current) => Math.max(0, Math.min(current, maxScroll) - viewport))
+        return
+      }
+      if (key.pageDown) {
+        setSideAskScroll((current) => Math.min(maxScroll, Math.min(current, maxScroll) + viewport))
+        return
+      }
       if (key.escape) {
         if (sideAsk.phase === 'loading') {
           const cancel = (runtime as { sideAskCancel?: (requestId: string) => Promise<boolean> }).sideAskCancel
@@ -2983,7 +3250,7 @@ export function App({
           return
         }
         if (key.backspace || key.delete) {
-          setAskNotes((current) => withAskNote(current, askIndex, (current[askIndex] ?? '').slice(0, -1)))
+          setAskNotes((current) => withAskNote(current, askIndex, backspaceGrapheme(current[askIndex] ?? '')))
           return
         }
         if (!key.ctrl && !key.meta) {
@@ -3014,9 +3281,10 @@ export function App({
           }
         }
       } else if (key.backspace || key.delete) {
-        setAskText((current) => current.slice(0, -1))
-      } else if (input === ' ' && optionCount > 0 && currentQuestion !== undefined) {
-        // 空格在选择题里是「选定/勾选」；有自由文本需求时打字即可（数字不占用）。
+        setAskText((current) => backspaceGrapheme(current))
+      } else if (input === ' ' && askText === '' && optionCount > 0 && currentQuestion !== undefined) {
+        // 空格在选择题里是「选定/勾选」；已经开始写自由文本时（askText 非空）空格归文本，
+        // 否则英文答案打到第一个空格就会被当成选定提交。
         if (currentQuestion.multiSelect) {
           setAskChecked((current) =>
             current.includes(askHighlight)
@@ -3039,10 +3307,17 @@ export function App({
       return
     }
     if (plan !== null) {
+      const planToggleAction = routeKey(keymap, 'chat', input, key)
       if (input === 'y' || input === 'Y') runtime.answerPlan('approved')
       else if (input === 'n' || input === 'N' || key.escape) runtime.answerPlan('rejected')
       else if (input === 'e' || input === 'E') setPlanFeedback(true)
-      else if (input === 'v' || input === 'V') setPlanExpanded((current) => !current)
+      else if (
+        planToggleAction === 'chat.toggleDetail' ||
+        (input === 'V' &&
+          routeKey(keymap, 'chat', 'v', { ...key, shift: false }) === 'chat.toggleDetail')
+      ) {
+        setPlanExpanded((current) => !current)
+      }
       return
     }
     // 图片预览浮层：Esc / 点击关闭，←→ 在同一批图里切换。
@@ -3100,7 +3375,7 @@ export function App({
             return
           }
           if (key.backspace || key.delete) {
-            setAgentPrompt({ ...agentPrompt, text: agentPrompt.text.slice(0, -1) })
+            setAgentPrompt({ ...agentPrompt, text: backspaceGrapheme(agentPrompt.text) })
             return
           }
           if (!key.ctrl && !key.meta) {
@@ -3154,8 +3429,11 @@ export function App({
       else if (agentAction === 'overlay.scrollDown') peekRef.current?.scrollLines(-1)
       else if (agentAction === 'overlay.pageUp') peekRef.current?.scrollLines(peekRef.current.page())
       else if (agentAction === 'overlay.pageDown') peekRef.current?.scrollLines(-peekRef.current.page())
+      else if (agentAction === 'overlay.scrollTop') peekRef.current?.toTop()
+      else if (agentAction === 'overlay.scrollBottom') peekRef.current?.toTail()
       else if (agentAction === 'overlay.prevTurn') peekRef.current?.jumpTurn('up')
       else if (agentAction === 'overlay.nextTurn') peekRef.current?.jumpTurn('down')
+      else if (agentAction === 'overlay.help') openKeymap('快捷键指南（?）')
       return
     }
     if (transcriptOpen) {
@@ -3175,8 +3453,11 @@ export function App({
       else if (overlayAction === 'overlay.scrollDown') overlayRef.current?.scrollLines(-1)
       else if (overlayAction === 'overlay.pageUp') overlayRef.current?.scrollLines(overlayRef.current.page())
       else if (overlayAction === 'overlay.pageDown') overlayRef.current?.scrollLines(-overlayRef.current.page())
+      else if (overlayAction === 'overlay.scrollTop') overlayRef.current?.toTop()
+      else if (overlayAction === 'overlay.scrollBottom') overlayRef.current?.toTail()
       else if (overlayAction === 'overlay.prevTurn') overlayRef.current?.jumpTurn('up')
       else if (overlayAction === 'overlay.nextTurn') overlayRef.current?.jumpTurn('down')
+      else if (overlayAction === 'overlay.help') openKeymap('快捷键指南（?）')
       return
     }
     if (picker) {
@@ -3190,7 +3471,7 @@ export function App({
             pickerAction(() => runtime.renameSession(selected.id, title))
           }
           setPickerBuffer(null)
-        } else if (key.backspace || key.delete) setPickerBuffer((current) => (current ?? '').slice(0, -1))
+        } else if (key.backspace || key.delete) setPickerBuffer((current) => backspaceGrapheme(current ?? ''))
         else if (!key.ctrl && !key.meta) {
           const printable = input.replace(/[\r\n]+/g, '')
           if (printable !== '') setPickerBuffer((current) => (current ?? '') + printable)
@@ -3221,6 +3502,14 @@ export function App({
       }
       if (key.downArrow) {
         setPickerIndex((current) => Math.max(0, Math.min(pickerRowCount - 1, current + 1)))
+        return
+      }
+      if (key.home) {
+        setPickerIndex(0)
+        return
+      }
+      if (key.end) {
+        setPickerIndex(Math.max(0, pickerRowCount - 1))
         return
       }
       if (key.pageUp) {
@@ -3268,7 +3557,7 @@ export function App({
       }
       // 普通字符：筛选输入
       if (key.backspace || key.delete) {
-        setPickerQuery((current) => current.slice(0, -1))
+        setPickerQuery((current) => backspaceGrapheme(current))
         setPickerIndex(0)
         return
       }
@@ -3286,11 +3575,20 @@ export function App({
       if (key.escape) setModelPicker(false)
       else if (key.return) {
         applyModel()
-      } else if (key.upArrow) setModelIndex((current) => Math.max(0, current - 1))
-      else if (key.downArrow)
-        setModelIndex((current) => Math.max(0, Math.min(modelList.length - 1, current + 1)))
-      else if (key.backspace || key.delete) {
-        setModelQuery((current) => current.slice(0, -1))
+      } else if (key.upArrow) {
+        setModelIndex((current) => listMoveIndex(current, modelList.length, 'up'))
+      } else if (key.downArrow) {
+        setModelIndex((current) => listMoveIndex(current, modelList.length, 'down'))
+      } else if (key.pageUp) {
+        setModelIndex((current) => listMoveIndex(current, modelList.length, 'pageUp'))
+      } else if (key.pageDown) {
+        setModelIndex((current) => listMoveIndex(current, modelList.length, 'pageDown'))
+      } else if (key.home) {
+        setModelIndex((current) => listMoveIndex(current, modelList.length, 'home'))
+      } else if (key.end) {
+        setModelIndex((current) => listMoveIndex(current, modelList.length, 'end'))
+      } else if (key.backspace || key.delete) {
+        setModelQuery((current) => backspaceGrapheme(current))
         setModelIndex(0)
       } else if (!key.ctrl && !key.meta) {
         const printable = input.replace(/[\r\n\t]+/g, '')
@@ -3305,11 +3603,14 @@ export function App({
     if (presetPicker) {
       if (key.escape) setPresetPicker(false)
       else if (key.return) applyPreset()
-      else if (key.upArrow) setPresetIndex((current) => Math.max(0, current - 1))
-      else if (key.downArrow)
-        setPresetIndex((current) => Math.max(0, Math.min(presetList.length - 1, current + 1)))
+      else if (key.upArrow) setPresetIndex((current) => listMoveIndex(current, presetList.length, 'up'))
+      else if (key.downArrow) setPresetIndex((current) => listMoveIndex(current, presetList.length, 'down'))
+      else if (key.pageUp) setPresetIndex((current) => listMoveIndex(current, presetList.length, 'pageUp'))
+      else if (key.pageDown) setPresetIndex((current) => listMoveIndex(current, presetList.length, 'pageDown'))
+      else if (key.home) setPresetIndex((current) => listMoveIndex(current, presetList.length, 'home'))
+      else if (key.end) setPresetIndex((current) => listMoveIndex(current, presetList.length, 'end'))
       else if (key.backspace || key.delete) {
-        setPresetQuery((current) => current.slice(0, -1))
+        setPresetQuery((current) => backspaceGrapheme(current))
         setPresetIndex(0)
       } else if (!key.ctrl && !key.meta) {
         const printable = input.replace(/[\r\n\t]+/g, '')
@@ -3324,11 +3625,14 @@ export function App({
     if (skillsPicker) {
       if (key.escape) setSkillsPicker(false)
       else if (key.return) applySkill()
-      else if (key.upArrow) setSkillsIndex((current) => Math.max(0, current - 1))
-      else if (key.downArrow)
-        setSkillsIndex((current) => Math.max(0, Math.min(skillsList.length - 1, current + 1)))
+      else if (key.upArrow) setSkillsIndex((current) => listMoveIndex(current, skillsList.length, 'up'))
+      else if (key.downArrow) setSkillsIndex((current) => listMoveIndex(current, skillsList.length, 'down'))
+      else if (key.pageUp) setSkillsIndex((current) => listMoveIndex(current, skillsList.length, 'pageUp'))
+      else if (key.pageDown) setSkillsIndex((current) => listMoveIndex(current, skillsList.length, 'pageDown'))
+      else if (key.home) setSkillsIndex((current) => listMoveIndex(current, skillsList.length, 'home'))
+      else if (key.end) setSkillsIndex((current) => listMoveIndex(current, skillsList.length, 'end'))
       else if (key.backspace || key.delete) {
-        setSkillsQuery((current) => current.slice(0, -1))
+        setSkillsQuery((current) => backspaceGrapheme(current))
         setSkillsIndex(0)
       } else if (!key.ctrl && !key.meta) {
         const printable = input.replace(/[\r\n\t]+/g, '')
@@ -3350,7 +3654,7 @@ export function App({
         } else if (key.return) {
           commitSettingsEdit()
         } else if (key.backspace || key.delete) {
-          setSettingsEdit({ ...settingsEdit, draft: settingsEdit.draft.slice(0, -1) })
+          setSettingsEdit({ ...settingsEdit, draft: backspaceGrapheme(settingsEdit.draft) })
         } else if (!key.ctrl && !key.meta) {
           const printable = input.replace(/[\r\n\t]+/g, '')
           if (printable !== '') {
@@ -3371,6 +3675,15 @@ export function App({
             cell.records.filter((_, index) => index !== cell.rowIndex),
           )
           return
+        }
+        const secretHit = settingsFieldAt(settingsRows[focusRow])
+        if (secretHit !== null && secretHit.field.type === 'secret') {
+          const configured = settingsValues[secretHit.sectionId]?.[`${secretHit.field.key}Configured`] === true
+          if (configured) {
+            // 显式清除：提交空串由宿主清掉密钥。
+            applySetting(secretHit.sectionId, secretHit.field.key, '')
+            return
+          }
         }
       }
       if (input === ' ') {
@@ -3442,7 +3755,11 @@ export function App({
                   : chatAction === 'chat.selectLineStart'
                     ? 'lineStart'
                     : 'lineEnd'
-        if (viewport.extendSelection(direction)) return
+        if (viewport.extendSelection(direction)) {
+          // 同一按键 Composer 也可能在扩自己的选区：转录选区接管时清掉输入框选区（E-09）。
+          resetComposerSelection()
+          return
+        }
       }
     }
     if (chatAction === 'chat.copyMode' && !modal && !panelOpen) {
@@ -3540,7 +3857,7 @@ export function App({
       setNotice('已取消编辑排队消息')
       return
     }
-    if (escapePressed && !panelOpen && !(vimMode && draftRef.current !== '')) {
+    if (escapePressed && !panelOpen) {
       // 回看模式（离开了尾部）下 Esc 先回底；回到底部后再按才进入打断 / 双击撤回。
       if (draftRef.current === '' && chatAwayFrom !== null) {
         chatRef.current?.toTail()
@@ -4168,10 +4485,11 @@ export function App({
       } catch {
         failedChips.push(att.name)
       } finally {
-        // 芯片已消费成 data URL，临时 PNG 留在系统 temp 只会越攒越多。
-        cleanupClipboardTempFile(att.path)
+        // 芯片已消费成 data URL；只有本进程落在临时目录的 PNG 才清理，用户原图不动。
+        if (att.temp === true) cleanupClipboardTempFile(att.path)
       }
     }
+    attachmentsRef.current = []
     setAttachments([])
     const attached = extractImages(text)
     const failed = [...failedChips, ...attached.failed]
@@ -4185,6 +4503,7 @@ export function App({
   const modal =
     searchOpen ||
     copyMode !== null ||
+    linkConfirm !== null ||
     statusOpen ||
     worktreeOpen ||
     usageOpen ||
@@ -4386,6 +4705,10 @@ export function App({
       footerExtras={tuiComposerFooterExtras}
       working={snapshot.status.turnState !== 'idle'}
       animations={animationsActive}
+      rawMode={rawMode}
+      escapeClaimRef={composerEscapeClaimRef}
+      onExternalEditorBusyChange={handleExternalEditorBusyChange}
+      escapeOwnedByParent={planFeedback}
       ignition={effortIgnition}
       registerClick={registerClick}
       onSubmit={handleSubmit}
@@ -4405,7 +4728,16 @@ export function App({
 
   return (
     <Box height={frameRows} width="100%" flexDirection="column" overflow="hidden" paddingX={PAD.page}>
-      {statusOpen ? (
+      {linkConfirm !== null ? (
+        <Box borderStyle="single" borderColor={BORDER.frame} paddingX={PAD.inline} flexDirection="column">
+          <Text {...TEXT.label} color={STATUS_COLOR.waiting}>
+            打开本地文件？y 确认 / n 取消
+          </Text>
+          <Text {...TEXT.secondary} wrap="truncate-end">
+            {linkConfirm.url}
+          </Text>
+        </Box>
+      ) : statusOpen ? (
         <Box flexDirection="column" alignItems="center" gap={GAP.tight}>
           <StatusCard view={statusCardView} width={Math.max(24, columns - PAD.page * 2)} />
           <Text {...TEXT.secondary}>Esc 关闭 · /usage 看用量统计</Text>
@@ -4417,10 +4749,12 @@ export function App({
           index={worktreeIndex}
           loading={worktreeLoading}
           error={worktreeError}
+          notice={notice}
           confirmRemove={worktreeConfirm}
           viewportLines={worktreeViewportLines}
           registerClick={registerClick}
           onRowClick={(index) => {
+            if (worktreeLoading) return
             if (index !== worktreeIndex) {
               setWorktreeIndex(index)
               return
@@ -4429,10 +4763,7 @@ export function App({
             if (target === undefined) return
             const session = target.sessions[0]
             if (session !== undefined) {
-              setWorktreeOpen(false)
-              void Promise.resolve(runtime.openSession(session)).catch((cause: unknown) =>
-                setNotice(cause instanceof Error ? cause.message : String(cause)),
-              )
+              openWorktreeSession(session)
             } else setNotice('这个工作树里还没有会话（可用 /worktree new 新建）')
           }}
         />
@@ -4444,7 +4775,12 @@ export function App({
           width={columns}
         />
       ) : sideAsk !== null ? (
-        <SideAskOverlay state={sideAsk} width={columns} />
+        <SideAskOverlay
+          state={sideAsk}
+          width={columns}
+          scroll={sideAskScroll}
+          viewportLines={sideAskViewportLines(frameRows, statusbarLines)}
+        />
       ) : themePicker ? (
         <ThemePicker themes={listThemes()} index={themeIndex} activeId={themeName} previewing />
       ) : keymapOpen ? (
@@ -4501,6 +4837,7 @@ export function App({
           onOpenLink={openExternalLink}
           toolCardExtras={tuiToolCardExtras}
           rowExtras={tuiTranscriptRowExtras}
+          animations={animationsActive}
         />
       ) : picker ? (
         <SessionPicker
@@ -4543,6 +4880,7 @@ export function App({
           onOpenLink={openExternalLink}
           toolCardExtras={tuiToolCardExtras}
           rowExtras={tuiTranscriptRowExtras}
+          animations={animationsActive}
         />
       ) : modelPicker ? (
         <ModelPicker

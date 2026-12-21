@@ -632,9 +632,48 @@ describe('尺寸存档与拖拽', () => {
     act(() => {
       window.dispatchEvent(new Event('resize'))
     })
-    // 900 - 0（jsdom 量不到侧栏）- 480 - 12（布局 B 外沿与 gap）= 408。
-    expect(dock.style.width).toBe('408px')
+    // 900 - 264（未拖过侧栏按样式表默认宽）- 480 - 12（布局 B 外沿与 gap）= 144，
+    // 下限 300（与 CSS max(300px, …) 同源）。
+    expect(dock.style.width).toBe('300px')
     expect(localStorage.getItem(PANEL_KEYS.dockWidth)).toBe('800')
+  })
+
+  test('右栏上限与 CSS 同源：未拖过侧栏按 264 算（1440 → 684），折叠态按 56 算（1440 下 800 保留）', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+    store(PANEL_KEYS.dockWidth, '800')
+    const expanded = mount(makeChannel({ snapshot: { sessionId: nextSessionId() } }))
+    expect((expanded.container.querySelector('.dock') as HTMLElement).style.width).toBe('684px')
+    expect(localStorage.getItem(PANEL_KEYS.dockWidth)).toBe('800')
+    expanded.unmount()
+
+    store(PANEL_KEYS.sidebarCollapsed, '1')
+    const collapsed = mount(makeChannel({ snapshot: { sessionId: nextSessionId() } }))
+    expect((collapsed.container.querySelector('.dock') as HTMLElement).style.width).toBe('800px')
+    // 展开侧栏后同一窗口下上限落回 684，立刻夹紧。
+    fireEvent.click(collapsed.container.querySelector('.rail-logo') as HTMLElement)
+    expect((collapsed.container.querySelector('.dock') as HTMLElement).style.width).toBe('684px')
+  })
+
+  test('浮动输入区高度写入夹到正文区高度（--dsc-composer-h 不超过正文区减 8px）', () => {
+    const { container } = mount(makeChannel())
+    const area = container.querySelector('.thread-main') as HTMLElement
+    const zone = container.querySelector('.composer-zone') as HTMLElement
+    let zoneHeight = 300
+    let areaHeight = 500
+    area.getBoundingClientRect = () => new DOMRect(0, 0, 400, areaHeight)
+    zone.getBoundingClientRect = () => new DOMRect(0, 0, 400, zoneHeight)
+
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(area.style.getPropertyValue('--dsc-composer-h')).toBe('300px')
+
+    zoneHeight = 600
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    // 正文区 500 减 8px 间隙 = 492。
+    expect(area.style.getPropertyValue('--dsc-composer-h')).toBe('492px')
   })
 })
 

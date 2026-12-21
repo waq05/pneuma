@@ -9,8 +9,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { access, mkdir, rename, rm, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { access, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { LocalAsrStep } from '@pneuma/runtime/contract.js'
@@ -38,13 +38,25 @@ export interface PrepareProgress {
   totalBytes?: number
 }
 
+/**
+ * 路径不存在 / 不是可遍历目录 / 文件名过长都按「没有这个文件」处理。
+ *
+ * 不能把原始 errno 文案（含本机绝对路径）抛给界面：自定义路径填成某个文件下的子路径时，
+ * Linux / macOS 的 stat 会抛 ENOTDIR，超长文件名抛 ENAMETOOLONG，都是用户填错路径的正常
+ * 结果，应该走「模型缺失 / 需要下载」分支而不是把 `stat '/home/...'` 甩到设置面板。
+ */
+export function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG'
+}
+
 /** 文件是否存在且是普通文件。 */
 export async function fileExists(path: string): Promise<boolean> {
   try {
     const info = await stat(path)
     return info.isFile()
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    if (isMissingPathError(error)) return false
     throw error
   }
 }
@@ -60,9 +72,42 @@ export async function matchesAsset(path: string, asset: LocalAsrAsset, signal: A
     for await (const chunk of createReadStream(path, { signal })) digest.update(chunk as Buffer)
     return digest.digest('hex') === asset.sha256
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    if (isMissingPathError(error)) return false
     throw error
   }
+}
+
+/**
+ * 清掉上次下载中断留下的 `.part` 临时文件（准备 / 检查模型目录时顺手做）。
+ *
+ * 只删本插件资源名派生出的临时文件（`<资源文件名>.<...>.part`）：目录是用户自定义路径时
+ * 里面可能还有别的程序的文件，`*.part` 全删会误伤。删除失败不挡检查与下载。
+ */
+async function removeStaleParts(paths: LocalAsrRuntimePaths): Promise<void> {
+  const byDirectory = new Map<string, string[]>()
+  for (const target of [paths.model, paths.tokens, paths.vad]) {
+    const directory = dirname(target)
+    const names = byDirectory.get(directory) ?? []
+    names.push(basename(target))
+    byDirectory.set(directory, names)
+  }
+  await Promise.all(
+    [...byDirectory.entries()].map(async ([directory, names]) => {
+      let entries: string[]
+      try {
+        entries = await readdir(directory)
+      } catch {
+        return
+      }
+      await Promise.all(
+        entries.map(async (entry) => {
+          if (!entry.endsWith('.part')) return
+          if (!names.some((name) => entry.startsWith(`${name}.`))) return
+          await rm(join(directory, entry), { force: true }).catch(() => undefined)
+        }),
+      )
+    }),
+  )
 }
 
 /** 每个资源落盘的目标文件与目录，以及它是否由本插件管理（自定义路径跳过下载与哈希）。 */
@@ -84,6 +129,7 @@ export async function inspectRuntime(
   signal: AbortSignal,
 ): Promise<LocalAsrRuntimePaths | undefined> {
   signal.throwIfAborted()
+  await removeStaleParts(paths)
   const checks: { path: string; asset?: LocalAsrAsset }[] = [
     { path: paths.model, ...(config.customModelDirectory ? {} : { asset: SENSEVOICE_MODEL }) },
     { path: paths.tokens, ...(config.customModelDirectory ? {} : { asset: SENSEVOICE_TOKENS }) },
@@ -223,7 +269,8 @@ async function downloadFromOrigins(
   signal: AbortSignal,
   report: (state: PrepareProgress) => void,
 ): Promise<void> {
-  await mkdir(dirname(destination), { recursive: true })
+  // 目标目录由 downloadAsset 在 try 内创建并把失败折成结构化下载错误（ENOTDIR / EEXIST 等
+  // 不会把原始系统报错带本机路径甩给界面）。
   const urls = await orderModelSources(asset.url, origins, config.probeTimeoutMs, signal)
   for (const [index, url] of urls.entries()) {
     try {
@@ -266,6 +313,7 @@ export async function prepareRuntime(
   origins: readonly string[] = config.downloadOrigins,
 ): Promise<LocalAsrRuntimePaths> {
   signal.throwIfAborted()
+  await removeStaleParts(paths)
   // 自定义路径：已有文件直接信任（保持离线部署跳过哈希校验的口径）；缺失的才下载到该位置。
   if (config.customModelDirectory) {
     for (const asset of SENSEVOICE_ASSETS) {

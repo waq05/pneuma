@@ -49,7 +49,8 @@ const PROMPT_GUIDE =
   'workflow(action=start, title, goal, steps) 提交 1–12 步计划（每步给 title 与可直接执行的 prompt）。' +
   '宿主会在本轮正常结束后按顺序自动把每一步 prompt 作为新的输入投给你：一次只完成当前这一步，' +
   '正常结束本轮，宿主会接着发下一步；不要自己在一条回复里模拟多步，也不要假装已经启动了工作流。' +
-  '查看 / 中止 / 恢复用 workflow(action=status|stop|resume)。每一步必须能独立验收，后一步可以依赖前一步留下的上下文与结果。'
+  '查看 / 中止 / 恢复用 workflow(action=status|stop|resume)；resume 在回合内调用只会标记「本回合结束后恢复当前步」，不会当场插队。' +
+  '每一步必须能独立验收，后一步可以依赖前一步留下的上下文与结果。'
 
 /** 状态展示的中文短名。 */
 const PHASE_LABEL: Record<WorkflowPhase, string> = {
@@ -179,6 +180,14 @@ export const workflowPlugin: Plugin.Object = {
   apply(ctx) {
     const stateOf = (session: Session): WorkflowState | null => asWorkflowState(session.state('workflow'))
 
+    /**
+     * 本进程里真正投递出去的步骤下标（按会话 id）：turn-end 推进前用它校验这一回合
+     * 确由 dispatch 发起。-1 = 规划回合创建了工作流、还没投第一步。
+     */
+    const dispatchedStep = new Map<string, number>()
+    /** 工具路径 `resume` 的「本回合结束后恢复当前步」标记（按会话 id）。 */
+    const pendingResume = new Set<string>()
+
     const touch = (): void => {
       ctx.emit('dsc/changed')
     }
@@ -206,11 +215,13 @@ export const workflowPlugin: Plugin.Object = {
       }
       delete next.error
       persist(session, next)
+      dispatchedStep.set(session.meta.id, index)
       const text = stepMessageOf(next, index)
       try {
         ctx.agent.followup(text, undefined, session.meta.id, 'notice')
         notify(session, `工作流「${state.title}」第 ${String(index + 1)}/${String(state.steps.length)} 步：${step.title}`)
       } catch (error) {
+        dispatchedStep.delete(session.meta.id)
         const failed: WorkflowState = {
           ...next,
           phase: 'failed',
@@ -221,6 +232,10 @@ export const workflowPlugin: Plugin.Object = {
         notify(session, `工作流「${state.title}」第 ${String(index + 1)} 步没能投递：${failed.error ?? ''}`)
       }
     }
+
+    /** 把下标夹进当前计划范围（-1 也表示从第 1 步开始）。 */
+    const stepIndex = (state: WorkflowState): number =>
+      Math.max(0, Math.min(state.index < 0 ? 0 : state.index, state.steps.length - 1))
 
     /** 新建并登记一份工作流；步骤从第一步开始由 turn-end 引擎推进。 */
     const start = (
@@ -239,6 +254,8 @@ export const workflowPlugin: Plugin.Object = {
         updatedAt: now,
       }
       persist(session, state)
+      pendingResume.delete(session.meta.id)
+      dispatchedStep.set(session.meta.id, -1)
       return state
     }
 
@@ -247,6 +264,8 @@ export const workflowPlugin: Plugin.Object = {
       if (state === null) return null
       if (state.phase === 'completed' || state.phase === 'cancelled') return state
       const next: WorkflowState = { ...state, phase: 'cancelled', updatedAt: Date.now(), error: reason }
+      dispatchedStep.delete(session.meta.id)
+      pendingResume.delete(session.meta.id)
       persist(session, next)
       notify(session, `已停止工作流「${state.title}」`)
       return next
@@ -254,6 +273,7 @@ export const workflowPlugin: Plugin.Object = {
 
     const fail = (session: Session, state: WorkflowState, reason: string): WorkflowState => {
       const next: WorkflowState = { ...state, phase: 'failed', updatedAt: Date.now(), error: reason }
+      dispatchedStep.delete(session.meta.id)
       persist(session, next)
       notify(session, `工作流「${state.title}」失败：${reason}（/workflow resume 重试当前步，或 /workflow stop 停止）`)
       return next
@@ -261,6 +281,7 @@ export const workflowPlugin: Plugin.Object = {
 
     const pause = (session: Session, state: WorkflowState, reason: string): WorkflowState => {
       const next: WorkflowState = { ...state, phase: 'paused', updatedAt: Date.now(), error: reason }
+      dispatchedStep.delete(session.meta.id)
       persist(session, next)
       notify(session, `工作流「${state.title}」已暂停：${reason}（/workflow resume 继续当前步，或 /workflow stop 停止）`)
       return next
@@ -274,9 +295,22 @@ export const workflowPlugin: Plugin.Object = {
         updatedAt: Date.now(),
       }
       delete next.error
+      dispatchedStep.delete(session.meta.id)
       persist(session, next)
       notify(session, `工作流「${state.title}」已完成（${String(state.steps.length)} 步）`)
       return next
+    }
+
+    /**
+     * 宿主重启后会话状态里可能还留着 `running`：打开/启动时若那条会话并没有 agent 在跑，
+     * 对账成 `paused`（原因写明宿主重启），免得下一条普通消息答完被引擎当成「当前步完成」
+     * 往后跳步。
+     */
+    const reconcile = (session: Session): void => {
+      const state = stateOf(session)
+      if (state === null || state.phase !== 'running') return
+      if (ctx.agent.isRunning(session.filePath)) return
+      pause(session, state, '宿主重启，当前步未完成')
     }
 
     /** 恢复：从当前步（没开始过就从第 1 步）重新投递。 */
@@ -293,15 +327,31 @@ export const workflowPlugin: Plugin.Object = {
       if (ctx.agent.isRunning(session.filePath)) {
         return { ok: false, text: '当前回合还在跑：等它结束或打断后再恢复工作流' }
       }
-      if (state.phase === 'running') {
-        // 运行中却没人跑（宿主重启 / 回合早已结束）：从当前步接着来。
-        const index = Math.max(0, Math.min(state.index < 0 ? 0 : state.index, state.steps.length - 1))
-        dispatch(session, state, index)
-        return { ok: true, text: `继续工作流「${state.title}」第 ${String(index + 1)} 步` }
-      }
-      const index = Math.max(0, Math.min(state.index < 0 ? 0 : state.index, state.steps.length - 1))
+      const index = stepIndex(state)
       dispatch(session, state, index)
       return { ok: true, text: `继续工作流「${state.title}」第 ${String(index + 1)} 步` }
+    }
+
+    /**
+     * 工具路径的恢复：工具只能在回合内被调用（此时 isRunning 恒为真），所以不查它、
+     * 也不当场 throw，只记下「本回合结束后恢复当前步」，由 turn-end 引擎真正投递。
+     */
+    const requestResume = (session: Session): { ok: boolean; text: string } => {
+      const state = stateOf(session)
+      if (state === null) return { ok: false, text: '当前没有工作流' }
+      if (state.phase === 'completed') return { ok: false, text: `工作流「${state.title}」已经完成` }
+      if (state.phase === 'cancelled') return { ok: false, text: `工作流「${state.title}」已停止：用 /workflow 重新发起` }
+      const live = dispatchedStep.get(session.meta.id)
+      const active = state.phase === 'running' && live === state.index
+      if (active) {
+        return { ok: true, text: `工作流「${state.title}」正在运行，本回合结束后会按计划继续，无需恢复` }
+      }
+      pendingResume.add(session.meta.id)
+      const index = stepIndex(state)
+      return {
+        ok: true,
+        text: `已安排在本回合结束后恢复工作流「${state.title}」第 ${String(index + 1)} 步（当前回合结束后由宿主投递）`,
+      }
     }
 
     /** 一轮结束的推进：完成 → 下一步 / 结束；打断 → 暂停；出错 → 失败。 */
@@ -315,15 +365,38 @@ export const workflowPlugin: Plugin.Object = {
         (ctx.session.current().meta.id === signal.sessionId ? ctx.session.current() : undefined)
       if (target === undefined) return
       const state = stateOf(target)
-      if (state === null || state.phase !== 'running') return
+      const wantsResume = pendingResume.delete(target.meta.id)
+      if (state === null) {
+        dispatchedStep.delete(target.meta.id)
+        return
+      }
       if (reason === 'aborted') {
-        pause(target, state, '回合被打断')
+        dispatchedStep.delete(target.meta.id)
+        if (state.phase === 'running') pause(target, state, '回合被打断')
         return
       }
       if (reason === 'error') {
-        fail(target, state, '回合出错')
+        dispatchedStep.delete(target.meta.id)
+        if (state.phase === 'running') fail(target, state, '回合出错')
         return
       }
+      if (wantsResume && state.phase !== 'completed' && state.phase !== 'cancelled') {
+        dispatch(target, state, stepIndex(state))
+        return
+      }
+      if (state.phase !== 'running') {
+        dispatchedStep.delete(target.meta.id)
+        return
+      }
+      const live = dispatchedStep.get(target.meta.id)
+      const expected = state.index < 0 ? -1 : state.index
+      if (live !== expected) {
+        // 状态说 running，但这一回合不是本进程 dispatch 发起的（典型：宿主重启后
+        // 状态还卡在 running）：先暂停在当前步，不让普通对话的结束把进度往后跳。
+        pause(target, state, '宿主重启，当前步未完成')
+        return
+      }
+      dispatchedStep.delete(target.meta.id)
       const nextIndex = state.index + 1
       if (nextIndex >= state.steps.length) {
         complete(target, state)
@@ -333,6 +406,11 @@ export const workflowPlugin: Plugin.Object = {
     }
 
     ctx.on('dsc/turn-end', onTurnEnd)
+    ctx.on('dsc/session-open', ({ session }) => {
+      reconcile(session)
+    })
+    // 宿主启动恢复的当前会话不会发 session-open：启动时也对账一次。
+    reconcile(ctx.session.current())
 
     // ── 服务面（给别的插件/探针读状态与驱动，不依赖界面）──────────────────────
     const service = {
@@ -369,7 +447,7 @@ export const workflowPlugin: Plugin.Object = {
       description:
         '多步工作流：用户明确要工作流或多步自动推进时，用 action=start 提交 1–12 步计划' +
         '（steps: [{ title, prompt }]），宿主会在本轮结束后按顺序自动执行每一步并保留全部上下文。' +
-        'action=status 查看当前工作流；action=stop 停止；action=resume 重试/继续当前步。',
+        'action=status 查看当前工作流；action=stop 停止；action=resume 标记在本回合结束后恢复/重试当前步（不会打断当前回合）。',
       parameters: {
         type: 'object',
         properties: {
@@ -411,7 +489,7 @@ export const workflowPlugin: Plugin.Object = {
           return stopped === null ? '当前没有工作流' : `已停止工作流「${stopped.title}」`
         }
         if (action === 'resume') {
-          const result = resume(session)
+          const result = requestResume(session)
           if (!result.ok) throw new Error(result.text)
           return result.text
         }

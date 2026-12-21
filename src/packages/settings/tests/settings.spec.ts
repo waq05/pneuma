@@ -1,5 +1,5 @@
 /**
- * settings 包级测试：插件对象 + 八个内置分区的 id/order/字段。
+ * settings 包级测试：插件对象 + 九个内置分区的 id/order/字段。
  *
  * 原来这五条里有三条读 `index.ts` 源码正则（注册循环那一行、`order: N`、`key: 'x'`）。
  * 现在改成真的调一遍 `apply()`，从 `settings` 服务的 `sections()` 拿注册结果再断言——
@@ -70,7 +70,7 @@ test('插件对象：名字、提供服务、三个注入', () => {
   expect(typeof settingsPlugin.apply).toBe('function')
 })
 
-test('八个内置分区按固定顺序注册', () => {
+test('九个内置分区按固定顺序注册', () => {
   expect(service.sections().map((section) => section.id)).toEqual([
     'general',
     'models',
@@ -79,13 +79,14 @@ test('八个内置分区按固定顺序注册', () => {
     'usage',
     'archive',
     'tui',
+    'context',
     'about',
   ])
 })
 
 test('分区 id 与 order 对得上（通用 0 到关于 900）', () => {
   const orders = Object.fromEntries(service.sections().map((section) => [section.id, section.order]))
-  expect(orders).toEqual({ general: 0, models: 10, presets: 15, skills: 20, usage: 25, archive: 30, tui: 35, about: 900 })
+  expect(orders).toEqual({ general: 0, models: 10, presets: 15, skills: 20, usage: 25, archive: 30, tui: 35, context: 37, about: 900 })
 })
 
 test('通用分区的四个字段按顺序：预设、思考、温度、托盘', () => {
@@ -113,4 +114,22 @@ test('五个分区由桌面端自画（custom），关于分区有检查更新',
   } finally {
     fetchStub.mockRestore()
   }
+})
+
+test('上下文分区字段：门控开关 / 三个数字区间 / 思考重放策略选项', () => {
+  const context = sectionOf('context')
+  expect(context.fields.map((field) => ('key' in field ? field.key : ''))).toEqual([
+    'enabled',
+    'pressureRatio',
+    'idleMinutes',
+    'pressureAdvanceChars',
+    'reasoningReplay',
+  ])
+  const select = context.fields.find((field) => field.type === 'select')
+  expect(select?.type === 'select' ? select.options.map((option) => option.value) : []).toEqual([
+    'all',
+    'last-turn',
+    'last-assistant',
+    'none',
+  ])
 })

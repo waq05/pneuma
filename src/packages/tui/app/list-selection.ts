@@ -295,6 +295,48 @@ export function selectItem<T>(state: ListState<T>, index: number, total?: number
   return followFocus({ ...state, selectedIndex, total: effectiveTotal }, effectiveTotal)
 }
 
+/** 列表导航键（真实 picker 的 ↑↓ / PgUp·PgDn / Home·End 共用）。 */
+export type ListMoveKey = 'up' | 'down' | 'pageUp' | 'pageDown' | 'home' | 'end'
+
+/**
+ * 键盘导航后的焦点下标：复用 `moveSelection` / `pageMove` / `selectItem` 的边界口径。
+ * `total <= 0` 返回 0（调用方列表为空时做空操作/提示）。
+ */
+export function listMoveIndex(
+  current: number,
+  total: number,
+  key: ListMoveKey,
+  pageSize = 10,
+): number {
+  const count = Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0
+  if (count <= 0) return 0
+  const items = Array.from({ length: count }, (_, index) => index)
+  let state = createListState({ items, pageSize })
+  state = selectItem(state, current, count)
+  switch (key) {
+    case 'home':
+      state = selectItem(state, 0, count)
+      break
+    case 'end':
+      state = selectItem(state, count - 1, count)
+      break
+    case 'pageUp':
+      state = pageMove(state, -1, count)
+      break
+    case 'pageDown':
+      state = pageMove(state, 1, count)
+      break
+    case 'up':
+      state = moveSelection(state, -1, count)
+      break
+    case 'down':
+    default:
+      state = moveSelection(state, 1, count)
+      break
+  }
+  return Math.max(0, state.selectedIndex)
+}
+
 /**
  * 切换多选：`index` 是过滤后下标（默认当前焦点）。集合里存的是**原始 items 下标**，
  * 过滤词变化后已选项不会丢。

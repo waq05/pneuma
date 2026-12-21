@@ -16,10 +16,11 @@
 - **`.worktreeinclude` 里列大目录会很慢**：逐个文件拷，只有支持写时复制的文件系统（APFS / btrfs）才省空间，Windows 上是完整拷贝。
 - **建树失败不留任何东西**：失败时回滚目录与 git 登记，并把错误抛给界面（输入框下面那行提示里带 git 原文尾部）。所以没有「重试」按钮——重试就是再点一次发送。
 - **起点解析不到时先把话说清楚**：起点默认 HEAD，仓库里一个提交都没有（刚 `git init`，或 clone / fetch 半途失败、HEAD 停在 `refs/heads/.invalid`）时建不出树。宿主在 `resolveCommit` 里先按 `--quiet` 探一次、再不带 `--quiet` 问原因、查一次 `symbolic-ref --short HEAD`，由 `core/worktree.ts` 的 `startPointErrorText` 拼出一句能照做的话；界面同时读 git 读数里的 `headMissing`，把输入区那颗工作树开关置灰并说明原因，不等发送才失败（2026-12-14 现场）。
-- **有会话正在跑 / 有终端开着时不允许删**：`removalRefusal` 先看有没有在跑的回合，再看 dock 终端（`desktop-dock` 的 `terminalsUnder`，按初始目录判）；干净但空闲的树可以删，用完它的会话之后按「目录不存在」降级（只读降级不在本包，见 `packages/session` 的 `usableDir`）。
+- **有会话正在跑 / 有终端开着时不允许删**：`removalRefusal` 先看有没有未归档会话在跑（归档会话仍展示但不算占用），再看 dock 终端（`desktop-dock` 的 `terminalsUnder`：Linux / macOS 读子进程实际 cwd，其它平台按 `term-input` 里的简单 `cd` 追踪；应用外终端与持久终端检测不到，确认框会提示先关闭）；干净但空闲的树可以删，用完它的会话之后按「目录不存在」降级（只读降级不在本包，见 `packages/session` 的 `usableDir`）。
+- **读不到改动不会静默删目录**：`git status` 失败 / 超时 / `.git` 损坏时列表 `dirty` 是三态里的 `null`（不是 `false`，也不等于目录缺失）；删除默认拒 `git-failed`，只有显式 `force`（界面确认框里写明「读不到改动、可能丢失」）才走强制清理，清理后会复核目录确实消失，残留则报错。归档会话只进展示列表，不算 `sourceMissing` 的占用。
 - **monorepo 只支持「项目主目录在仓库内」这一种**：会话 cwd 落在 `<工作树>/<主目录相对仓库的路径>`；起点里没有这个子目录时直接拒（`invalid-start-ref`），不留半成品。
 - **设置区的设备维度没有**：ZCode 的设置页能切本机 / 远端设备；numa 是单宿主进程，设置 → 工作树只列本机的受管工作树（远端控制手机端另说，也不在手机遥控放行面上）。
-- **占用测量逐棵进行、不跟随符号链接**：`measureWorktree` 只算 `lstat` 大小，Windows 上大仓库依赖目录会慢一些；设置页一次只算一棵，合计在全部算完后才出现。
+- **占用测量并发有上限、不跟随符号链接**：`measureWorktree` 只算 `lstat` 大小（目录遍历与 `lstat` 按 `WORKTREE_MEASURE_CONCURRENCY` 限流，结果按 root mtime / TTL 缓存），Windows 上大仓库依赖目录会慢一些；设置页并发两棵、保留在跑测量，刷新不堆叠同一路径的后端遍历。
 
 ## 界面入口
 

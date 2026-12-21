@@ -4,7 +4,7 @@
  * @module @pneuma/local-asr/tests/runtime.spec
  */
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +13,10 @@ import { resolveLocalAsrConfig, resolveRuntimePaths, type LocalAsrConfig } from 
 import { LocalAsrDownloadError } from '../download-error.js'
 import {
   downloadAsset,
+  fileExists,
   inspectRuntime,
+  isMissingPathError,
+  matchesAsset,
   orderModelSources,
   prepareRuntime,
   type PrepareProgress,
@@ -230,5 +233,54 @@ describe('自定义模型目录（离线部署）', () => {
         expect((error as LocalAsrDownloadError).message).toContain('HTTP 404')
       },
     )
+  })
+
+  test('检查与准备模型目录时清理遗留的 .part 临时文件（只清本插件资源，不误伤别的 .part）', async () => {
+    const root = makeTemp()
+    const config = customConfig(root)
+    const paths = resolveRuntimePaths(config)
+    mkdirSync(paths.modelDirectory, { recursive: true })
+    mkdirSync(paths.vadDirectory, { recursive: true })
+    writeFileSync(paths.model, 'dummy-model')
+    writeFileSync(paths.tokens, 'dummy-tokens')
+    writeFileSync(paths.vad, 'dummy-vad')
+    const staleModel = join(paths.modelDirectory, 'model.int8.onnx.deadbeef.part')
+    const staleVad = join(paths.vadDirectory, 'silero_vad.onnx.deadbeef.part')
+    const unrelated = join(paths.modelDirectory, 'other.part')
+    writeFileSync(staleModel, 'partial')
+    writeFileSync(staleVad, 'partial')
+    writeFileSync(unrelated, 'not ours')
+
+    await inspectRuntime(config, paths, new AbortController().signal)
+    expect(existsSync(staleModel)).toBe(false)
+    expect(existsSync(staleVad)).toBe(false)
+    expect(existsSync(unrelated)).toBe(true)
+
+    // prepareRuntime 同样在开始 / 校验前清理。
+    writeFileSync(staleModel, 'partial-again')
+    await prepareRuntime(config, paths, new AbortController().signal)
+    expect(existsSync(staleModel)).toBe(false)
+    expect(existsSync(unrelated)).toBe(true)
+  })
+})
+
+describe('路径缺失判定（不把原始系统报错甩给界面）', () => {
+  test('isMissingPathError 把 ENOENT / ENOTDIR / ENAMETOOLONG 当不存在，其余照常抛出', () => {
+    for (const code of ['ENOENT', 'ENOTDIR', 'ENAMETOOLONG']) {
+      expect(isMissingPathError(Object.assign(new Error(code), { code }))).toBe(true)
+    }
+    expect(isMissingPathError(Object.assign(new Error('EACCES'), { code: 'EACCES' }))).toBe(false)
+    expect(isMissingPathError(null)).toBe(false)
+  })
+
+  test('fileExists / matchesAsset 遇到父路径是文件（ENOTDIR 场景）按不存在返回，不抛错', async () => {
+    const dir = makeTemp()
+    const blocker = join(dir, 'blocker')
+    writeFileSync(blocker, 'i am a file')
+    const nested = join(blocker, 'child')
+    expect(await fileExists(nested)).toBe(false)
+    expect(await matchesAsset(nested, fixtureAsset(Buffer.from('x')), new AbortController().signal)).toBe(false)
+    // 目录本身不是普通文件。
+    expect(await fileExists(dir)).toBe(false)
   })
 })

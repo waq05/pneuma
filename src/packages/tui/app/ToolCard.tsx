@@ -141,6 +141,7 @@ export function ToolCard({
   onToggle,
   registerClick,
   extras,
+  animations = true,
 }: {
   call: ToolCallView
   /** 展开态（点整卡切换；状态由调用方持有）。 */
@@ -150,12 +151,14 @@ export function ToolCard({
   registerClick?: RegisterClick
   /** 插件槽位（tui.toolcard.extensions）贡献的尾部内容；缺省不占行。 */
   extras?: ReactNode
+  /** 界面动效总开关：关掉后 spinner 静态第一帧、不再订阅节拍器。 */
+  animations?: boolean
 }): JSX.Element {
   const status = STATUS_LABEL[call.status]
   const ref = useRef<DOMElement | null>(null)
   const live = call.status === 'preparing' || call.status === 'running'
-  const frame = useTick(BRAILLE_MS, live)
-  const glyph = live ? (BRAILLE[frame % BRAILLE.length] ?? '◐') : '⚙'
+  const frame = useTick(BRAILLE_MS, live && animations)
+  const glyph = live ? (animations ? (BRAILLE[frame % BRAILLE.length] ?? '◐') : '◐') : '⚙'
   useClickRegion(
     ref,
     onToggle === undefined ? undefined : registerClick,
@@ -239,7 +242,11 @@ export function ToolCard({
         ? subVisible.map((sub, index) => {
             const subStatus = STATUS_LABEL[sub.status]
             const subLive = sub.status === 'preparing' || sub.status === 'running'
-            const subGlyph = subLive ? (BRAILLE[frame % BRAILLE.length] ?? '◐') : subStatus.text.slice(0, 1)
+            const subGlyph = subLive
+              ? animations
+                ? (BRAILLE[frame % BRAILLE.length] ?? '◐')
+                : '◐'
+              : subStatus.text.slice(0, 1)
             return (
               <Box key={sub.callId === '' ? `sub-${index}` : sub.callId} marginLeft={INDENT.detail}>
                 <Text {...TEXT.secondary} wrap="truncate-end">
