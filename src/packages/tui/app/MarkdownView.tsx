@@ -11,7 +11,7 @@
  *
  * @module dsc-tui/app/MarkdownView
  */
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createStreamingController } from './streaming-controller.js'
 import { Box, Text, useStdout } from 'ink'
 import type { JSX } from 'react'
@@ -145,6 +145,8 @@ export function MarkdownView({
     full: string
     controller: ReturnType<typeof createStreamingController>
   } | null>(null)
+  /** 节流 / 单帧字符上限挡住提交时的补刷节拍（只用于触发重算，不改内容）。 */
+  const [flushTick, setFlushTick] = useState(0)
   const displaySource = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
@@ -161,9 +163,21 @@ export function MarkdownView({
     }
     const result = current.controller.push(source, now)
     current.full = source
-    // 半截行先按预览显示（避免字凭空消失）；未闭合围栏/表格头由控制器压住等闭合。
-    return result.committedText + (result.holdback === 'partial-line' ? result.tailText : '')
-  }, [source, streaming])
+    // 半截行先按预览显示（避免字凭空消失）；未闭合围栏也显示尾部预览（Markdown 解析器
+    // 已能把未闭合围栏当代码块画出来），避免几十行代码流式期间整块空白像卡死；表格头仍压住。
+    const showTail = result.holdback === 'partial-line' || result.holdback === 'fence'
+    return result.committedText + (showTail ? result.tailText : '')
+  }, [source, streaming, flushTick])
+  // 提交被节流或 maxCharsPerFrame 分块挡住时（committed 落后于 source），挂定时器补刷，
+  // 否则流一停顿画面就悬在旧内容上等下一个 token。结构 holdback 不算 pendingCommit。
+  useEffect(() => {
+    if (!streaming) return undefined
+    const current = streamRef.current
+    if (current === null || !current.controller.pendingCommit) return undefined
+    const timer = setTimeout(() => setFlushTick((value) => value + 1), 50)
+    ;(timer as { unref?: () => void }).unref?.()
+    return () => clearTimeout(timer)
+  }, [streaming, source, displaySource, flushTick])
   const lines = useMemo(
     () => layoutMarkdown(displaySource, { width: maxWidth, tone, links, ...(theme === undefined ? {} : { theme }) }),
     [displaySource, maxWidth, tone, links, theme, themeRevision],

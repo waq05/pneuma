@@ -61,10 +61,21 @@ export interface SettingsEdit {
 function fieldValueText(field: SettingsField, values: SettingsValues | undefined, editing: SettingsEdit | null): string {
   if (field.type === 'info') return field.text
   if (field.type === 'button') return field.label
-  if (editing !== null && editing.key === field.key) return `${editing.draft}▌`
+  if (editing !== null && editing.key === field.key) {
+    if (field.type === 'secret') {
+      // 密钥永不回显：编辑态只画圆点（按字素计数）与光标。
+      const count = Array.from(editing.draft).length
+      return count === 0 ? `${field.placeholder ?? '输入新密钥'}▌` : `${'•'.repeat(count)}▌`
+    }
+    return `${editing.draft}▌`
+  }
   if (values === undefined) return '…'
   const current = values[field.key]
   switch (field.type) {
+    case 'secret': {
+      // 宿主 values() 只给 <key>Configured 布尔，原文永不进 TUI。
+      return values[`${field.key}Configured`] === true ? '已设置（••••）' : '（未设置）'
+    }
     case 'switch':
       return current === true ? '[✓]' : '[  ]'
     case 'select': {
@@ -105,6 +116,9 @@ function fieldValueColor(
   if (field.type === 'info') return undefined
   if (editing !== null && editing.key === field.key) return PALETTE.text
   if (field.type === 'switch') return values?.[field.key] === true ? STATUS_COLOR.done : undefined
+  if (field.type === 'secret') {
+    return values?.[`${field.key}Configured`] === true ? STATUS_COLOR.done : undefined
+  }
   if (field.type === 'select') return focused ? ACCENT : undefined
   return undefined
 }
@@ -401,18 +415,26 @@ export function SettingsOverlay({
   if (focusedField?.type === 'info' && focusedField.copyable === true) {
     help = `${help === '' ? '' : `${help} · `}Enter 复制`
   }
+  const secretConfigured =
+    focusedField?.type === 'secret' && focusedRow !== undefined && 'sectionId' in focusedRow
+      ? values[focusedRow.sectionId]?.[`${focusedField.key}Configured`] === true
+      : false
   const keys =
     editing !== null
       ? 'Enter 确认并保存 · Esc 取消'
-      : focusedRow?.kind === 'table-cell'
-        ? 'Enter 编辑 · Del 删行 · Esc 返回'
-        : focusedRow?.kind === 'table-add'
-          ? 'Enter 添加一行 · Esc 返回'
-          : focusedRow?.kind === 'checks-option'
-            ? '空格 切换选中 · Esc 返回'
-            : groupSpec !== undefined || activeSection !== undefined
-              ? 'Enter 切换/编辑 · Esc 返回'
-              : 'Enter 切换/编辑 · Esc 关闭'
+      : focusedField?.type === 'secret'
+        ? secretConfigured
+          ? 'Enter 输入新值 · Del 清除 · Esc 返回'
+          : 'Enter 输入密钥 · Esc 返回'
+        : focusedRow?.kind === 'table-cell'
+          ? 'Enter 编辑 · Del 删行 · Esc 返回'
+          : focusedRow?.kind === 'table-add'
+            ? 'Enter 添加一行 · Esc 返回'
+            : focusedRow?.kind === 'checks-option'
+              ? '空格 切换选中 · Esc 返回'
+              : groupSpec !== undefined || activeSection !== undefined
+                ? 'Enter 切换/编辑 · Esc 返回'
+                : 'Enter 切换/编辑 · Esc 关闭'
   const helpText = clipToWidth(help, Math.max(0, innerWidth - displayWidth(keys) - 2))
 
   return (

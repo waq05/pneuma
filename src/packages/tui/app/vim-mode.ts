@@ -6,18 +6,25 @@
  *
  * 支持的动作：
  * - 移动：h / j / k / l、w / W / b / B / e / E、0 / ^ / $、gg / G（带计数前缀）；
- * - 操作符：`d` / `c` / `y` 配合同上动作、`dd` / `cc` / `yy`、`D`（= `d$`）、`x` / `X`、
- *   `dw` / `de` / `d$`、`cw`（词中到词尾，保留尾随空格）/ `cc` / `ciw`（也支持 `diw` / `yiw`）；
+ *   `f` / `F` / `t` / `T` 同行查找字符，`;` / `,` 重复 / 反向重复；
+ * - 操作符：`d` / `c` / `y` 配合同上动作、`dd` / `cc` / `yy`、`D`（= `d$`）、`C`（= `c$`）、
+ *   `s` / `S`、`x` / `X`、`dw` / `de` / `d$`、`cw`（词中到词尾，保留尾随空格）/ `cc` /
+ *   `ciw` / `diw` / `yiw`（`aw` 也支持）；文本对象 `i"` / `a"`、`i'` / `a'`、反引号、
+ *   `i(` / `a(`（`b`/`)`）、`i[` / `a[`、`i{` / `a{`（`B`/`}`）；`>` / `<` 缩进 / 反缩进；
+ * - 编辑：`J` 合并行、`~` 切换大小写；
  * - 插入：`i` / `I` / `a` / `A` / `o` / `O`、`r`（替换 1 或 count 个字素）、`R`（替换模式）；
  * - 可视：`v` / `V` 进入，移动扩选，`d` / `x` 删除、`y` 复制、`c` 修改、`o` 交换两端，
- *   `Esc` 退出；
+ *   `u` / `U` / `~` 选区大小写、`>` / `<` 缩进、`Esc` 退出；
  * - 粘贴：`p` / `P`（charwise 贴光标后 / 前；linewise 贴当前行下 / 上，支持计数）；
- * - 寄存器：默认 `"`，`"a`–`"z` 选择命名寄存器（`"ayy`、`"adw`、`"ap`）；yank / delete /
- *   change 存入所选寄存器，linewise（`yy` / `dd` / `cc` / `V` 选区）带 linewise 标记；
+ * - 寄存器：默认 `"`，`"a`–`"z` 选择命名寄存器、`"A`–`"Z` 追加、`"_` 黑洞寄存器；
+ *   yank / delete / change 存入所选寄存器，linewise（`yy` / `dd` / `cc` / `V` 选区）带 linewise 标记；
  * - 撤销 / 重做：normal 模式 `u` 撤销、任意模式 `Ctrl+R`（也接受 `\x12`）重做。宿主可通过
  *   `opts.undo` / `opts.redo` 注入 `textarea-model` 的历史栈；不注入时返回
  *   `action: { type:'undo' | 'redo' }` 且不动 model，由宿主自己调；
  * - `Esc` 退出当前模式 / 取消待办前缀；数字前缀可多位累积（`12l`、`2dd`、`d2w`）。
+ *
+ * 已知不支持（会返回 `hint` 提示，不静默吞键）：行撤销 `U`、宏录制 / 回放 `q` / `@`、
+ * `.` 重复上一次修改、`:` 命令行与 `:s`、标记 `m` / `'`、折叠等。
  *
  * 返回的 `action` 告诉宿主发生了什么副作用（编辑 / yank / undo / redo），无副作用为 null；
  * `hint` 是给底部提示条的可选短文案。纯函数：state / model / registers 均不可变。
@@ -29,6 +36,7 @@ import {
   clampCaret,
   deleteBackward,
   deleteForward,
+  graphemeRanges,
   insertText,
   nextGrapheme,
   prevGrapheme,
@@ -36,7 +44,7 @@ import {
 } from './textarea-model.js'
 
 export type VimMode = 'normal' | 'insert' | 'replace' | 'visual' | 'visual-line'
-export type VimOperator = 'd' | 'c' | 'y'
+export type VimOperator = 'd' | 'c' | 'y' | '>' | '<'
 export type VimEditKind = 'insert' | 'delete' | 'replace' | 'paste'
 
 /** 寄存器里存的内容：文本 + 是否 linewise（整行粘贴口径）。 */
@@ -62,8 +70,12 @@ export interface VimState {
   readonly pendingG: boolean
   /** 刚按了 `r` 等替换字符。 */
   readonly pendingReplace: boolean
-  /** 操作符后按了 `i` 等文本对象第二个键（ciw / diw / yiw）。 */
-  readonly pendingTextObject: 'i' | null
+  /** 操作符后按了 `i` / `a` 等文本对象第二个键（ciw / di" / da(…）。 */
+  readonly pendingTextObject: 'i' | 'a' | null
+  /** 刚按了 `f` / `F` / `t` / `T`，等下一个查找字符。 */
+  readonly pendingFind: 'f' | 'F' | 't' | 'T' | null
+  /** 上一次查找（`;` / `,` 重复用）；null = 还没查找过。 */
+  readonly lastFind: { readonly kind: 'f' | 'F' | 't' | 'T'; readonly char: string } | null
   /** 寄存器表：默认寄存器 `"` 与命名寄存器 a-z；值为文本与 linewise 标记。 */
   readonly registers: Readonly<Record<string, VimRegisterValue>>
   /** visual / visual-line 的锚点（UTF-16 偏移）；非可视模式为 null。 */
@@ -114,6 +126,8 @@ export function createVimState(mode: VimMode = 'normal'): VimState {
     pendingG: false,
     pendingReplace: false,
     pendingTextObject: null,
+    pendingFind: null,
+    lastFind: null,
     registers: {},
     visualAnchor: null,
     preferredColumn: null,
@@ -129,7 +143,7 @@ function vimResult(
   return hint === undefined ? { state, model, action } : { state, model, action, hint }
 }
 
-/** 清掉所有待办前缀、回到 normal 模式（寄存器保留）。 */
+/** 清掉所有待办前缀、回到 normal 模式（寄存器与 lastFind 保留，pendingRegister 清）。 */
 function idleNormal(state: VimState): VimState {
   return {
     mode: 'normal',
@@ -141,6 +155,8 @@ function idleNormal(state: VimState): VimState {
     pendingG: false,
     pendingReplace: false,
     pendingTextObject: null,
+    pendingFind: null,
+    lastFind: state.lastFind,
     registers: state.registers,
     visualAnchor: null,
     preferredColumn: null,
@@ -148,8 +164,10 @@ function idleNormal(state: VimState): VimState {
 }
 
 function idleVisual(state: VimState, mode: 'visual' | 'visual-line', anchor: number): VimState {
+  // `"av`：进入 visual 不能把已选中的寄存器丢掉（E-06）。
   return {
     ...idleNormal(state),
+    pendingRegister: state.pendingRegister,
     mode,
     visualAnchor: anchor,
   }
@@ -161,6 +179,51 @@ function withRegister(
   value: VimRegisterValue,
 ): Readonly<Record<string, VimRegisterValue>> {
   return { ...registers, [name]: value }
+}
+
+/**
+ * 写入寄存器（E-06）：
+ * - `"_` 黑洞寄存器：不存任何内容，返回原表；
+ * - `"A`–`"Z`：追加到对应小写寄存器（行式 / 字符式都为纯文本追加，行式之间补 `\n`）；
+ * - `"a`–`"z` / 默认 `"`：覆盖写入。
+ */
+function writeRegister(
+  registers: Readonly<Record<string, VimRegisterValue>>,
+  name: string,
+  text: string,
+  linewise: boolean,
+): Readonly<Record<string, VimRegisterValue>> {
+  if (name === '_') return registers
+  if (/^[A-Z]$/.test(name)) {
+    const target = name.toLowerCase()
+    const existing = registers[target]
+    if (existing === undefined || existing.text === '') {
+      return withRegister(registers, target, { text, linewise })
+    }
+    const combined =
+      existing.linewise || linewise
+        ? `${existing.text}\n${text}`
+        : `${existing.text}${text}`
+    return withRegister(registers, target, {
+      text: combined,
+      linewise: existing.linewise || linewise,
+    })
+  }
+  return withRegister(registers, name, { text, linewise })
+}
+
+/** 读取寄存器（黑洞 / 不存在返回 undefined；`A` 读回小写 `a`）。 */
+function readRegister(
+  registers: Readonly<Record<string, VimRegisterValue>>,
+  name: string,
+): VimRegisterValue | undefined {
+  if (name === '_') return undefined
+  const target = /^[A-Z]$/.test(name) ? name.toLowerCase() : name
+  return registers[target]
+}
+
+function isValidRegisterName(name: string): boolean {
+  return name === '"' || name === '_' || /^[a-zA-Z]$/.test(name)
 }
 
 // ── 按键归一化 ──────────────────────────────────────────────────────────────
@@ -222,7 +285,11 @@ interface LineSpan {
   readonly text: string
 }
 
+let cachedSpansValue: string | null = null
+let cachedSpans: LineSpan[] = []
+
 function lineSpans(value: string): LineSpan[] {
+  if (value === cachedSpansValue) return cachedSpans
   const spans: LineSpan[] = []
   let start = 0
   let index = 0
@@ -234,16 +301,26 @@ function lineSpans(value: string): LineSpan[] {
     start = newline + 1
     index += 1
   }
+  cachedSpansValue = value
+  cachedSpans = spans
   return spans
 }
 
 function lineAt(value: string, offset: number): LineSpan {
   const spans = lineSpans(value)
   const pos = clampCaret(value, offset)
+  let low = 0
+  let high = spans.length - 1
   let chosen = spans[0]!
-  for (const span of spans) {
-    if (span.start <= pos) chosen = span
-    else break
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const span = spans[mid]!
+    if (span.start <= pos) {
+      chosen = span
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
   }
   return chosen
 }
@@ -333,21 +410,47 @@ interface Token {
   readonly kind: TokenKind
 }
 
-function tokenize(value: string): Token[] {
-  const tokens: Token[] = []
-  let pos = 0
-  while (pos < value.length) {
-    const end = nextGrapheme(value, pos)
-    if (end <= pos) break
-    const text = value.slice(pos, end)
-    const kind: TokenKind = /^\s+$/u.test(text)
-      ? 'space'
-      : /^[\p{L}\p{N}\p{M}_]+$/u.test(text)
-        ? 'word'
-        : 'punct'
-    tokens.push({ start: pos, end, text, kind })
-    pos = end
+let cachedTokenValue: string | null = null
+let cachedTokens: Token[] = []
+
+function classifyToken(text: string): TokenKind {
+  if (text.length === 1) {
+    const code = text.charCodeAt(0)
+    if (code === 32 || code === 9 || code === 10 || code === 11 || code === 12 || code === 13) {
+      return 'space'
+    }
+    if (
+      (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      code === 95
+    ) {
+      return 'word'
+    }
+    if (code < 128) return 'punct'
   }
+  if (/^\s+$/u.test(text)) return 'space'
+  if (/^[\p{L}\p{N}\p{M}_]+$/u.test(text)) return 'word'
+  return 'punct'
+}
+
+/**
+ * 词法切分：单次遍历已切好的字素表（O(N)），同一文本连续命令命中缓存。
+ * 旧实现对每个 token 调 `nextGrapheme` 从头线性扫，整体 O(N²)（F-52）。
+ */
+function tokenize(value: string): Token[] {
+  if (cachedTokenValue === value) return cachedTokens
+  const tokens: Token[] = []
+  for (const range of graphemeRanges(value)) {
+    tokens.push({
+      start: range.index,
+      end: range.end,
+      text: range.segment,
+      kind: classifyToken(range.segment),
+    })
+  }
+  cachedTokenValue = value
+  cachedTokens = tokens
   return tokens
 }
 
@@ -357,10 +460,20 @@ function tokenKind(token: Token, bigWord: boolean): TokenKind {
 }
 
 function tokenIndexContaining(tokens: readonly Token[], offset: number): number {
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!
-    if (offset >= token.start && offset < token.end) return index
+  let low = 0
+  let high = tokens.length - 1
+  let answer = tokens.length
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const token = tokens[mid]!
+    if (token.end > offset) {
+      answer = mid
+      high = mid - 1
+    } else {
+      low = mid + 1
+    }
   }
+  if (answer < tokens.length && tokens[answer]!.start <= offset) return answer
   return tokens.length
 }
 
@@ -514,13 +627,348 @@ function wordRunRange(value: string, offset: number): { start: number; end: numb
   return { start: tokens[first]!.start, end: tokens[last]!.end }
 }
 
+// ── f/F/t/T 字符查找 ────────────────────────────────────────────────────────
+
+type FindKind = 'f' | 'F' | 't' | 'T'
+
+interface FindMotionResult {
+  readonly motion: number
+  readonly range: { readonly start: number; readonly end: number } | null
+  readonly found: boolean
+}
+
+function reverseFindKind(kind: FindKind): FindKind {
+  switch (kind) {
+    case 'f':
+      return 'F'
+    case 'F':
+      return 'f'
+    case 't':
+      return 'T'
+    case 'T':
+      return 't'
+  }
+}
+
+/**
+ * 同行查找字符（count 为第几处）。`motion` 是普通移动后的落点；`range` 是操作符
+ * （d/c 等）删除的字符区间：`f` 含目标、`t` 到目标前、`F` 含目标、`T` 到目标后。
+ */
+function findCharMotion(
+  value: string,
+  caret: number,
+  kind: FindKind,
+  char: string,
+  count: number,
+): FindMotionResult {
+  const span = lineAt(value, caret)
+  const pos = normalPosition(value, caret)
+  if (char === '' || char.includes('\n')) return { motion: pos, range: null, found: false }
+  const steps = Math.max(1, count)
+  const forward = kind === 'f' || kind === 't'
+  let found = -1
+  if (forward) {
+    let searchFrom = Math.min(span.end, nextGrapheme(value, pos))
+    for (let step = 0; step < steps; step += 1) {
+      const at = value.indexOf(char, searchFrom)
+      if (at === -1 || at + char.length > span.end) {
+        return { motion: pos, range: null, found: false }
+      }
+      found = at
+      searchFrom = nextGrapheme(value, at)
+      if (searchFrom <= at || searchFrom > span.end) break
+    }
+  } else {
+    if (pos <= span.start) return { motion: pos, range: null, found: false }
+    let searchFrom = Math.max(span.start, prevGrapheme(value, pos))
+    for (let step = 0; step < steps; step += 1) {
+      const at = value.lastIndexOf(char, searchFrom)
+      if (at < span.start || at < 0) return { motion: pos, range: null, found: false }
+      found = at
+      if (at <= span.start) break
+      searchFrom = prevGrapheme(value, at)
+    }
+  }
+  if (found < 0) return { motion: pos, range: null, found: false }
+  if (kind === 'f') {
+    const targetEnd = Math.min(value.length, nextGrapheme(value, found))
+    return {
+      motion: found,
+      range: pos < found ? { start: pos, end: targetEnd } : null,
+      found: true,
+    }
+  }
+  if (kind === 'F') {
+    return {
+      motion: found,
+      range: found < pos ? { start: found, end: pos } : null,
+      found: true,
+    }
+  }
+  if (kind === 't') {
+    const motion = Math.max(span.start, prevGrapheme(value, found))
+    return {
+      motion,
+      range: found > pos ? { start: pos, end: found } : null,
+      found: true,
+    }
+  }
+  const motion = Math.min(span.end, nextGrapheme(value, found))
+  return {
+    motion,
+    range: motion < pos ? { start: motion, end: pos } : null,
+    found: true,
+  }
+}
+
+// ── 文本对象 / 行操作 ───────────────────────────────────────────────────────
+
+function wordObjectRange(
+  value: string,
+  caret: number,
+  inner: boolean,
+): { start: number; end: number } | null {
+  const run = wordRunRange(value, caret)
+  if (run === null) return null
+  if (inner) return run
+  const runText = value.slice(run.start, run.end)
+  if (/^\s+$/u.test(runText)) {
+    let end = run.end
+    if (end < value.length && value[end] !== '\n') {
+      const next = wordRunRange(value, end)
+      if (next !== null) end = next.end
+    }
+    return { start: run.start, end }
+  }
+  let cursor = run.end
+  while (cursor < value.length) {
+    const nextEnd = nextGrapheme(value, cursor)
+    if (nextEnd <= cursor) break
+    const segment = value.slice(cursor, nextEnd)
+    if (segment === '\n' || !/^\s+$/u.test(segment)) break
+    cursor = nextEnd
+  }
+  if (cursor > run.end) return { start: run.start, end: cursor }
+  cursor = run.start
+  while (cursor > 0) {
+    const prevStart = prevGrapheme(value, cursor)
+    const segment = value.slice(prevStart, cursor)
+    if (segment === '\n' || !/^\s+$/u.test(segment)) break
+    cursor = prevStart
+  }
+  return { start: cursor, end: run.end }
+}
+
+function quoteObjectRange(
+  value: string,
+  caret: number,
+  quote: string,
+  inner: boolean,
+): { start: number; end: number } | null {
+  const span = lineAt(value, caret)
+  const positions: number[] = []
+  for (let index = span.start; index < span.end; index += 1) {
+    if (value[index] === quote) positions.push(index)
+  }
+  let chosen: { open: number; close: number } | null = null
+  for (let pair = 0; pair + 1 < positions.length; pair += 2) {
+    const open = positions[pair]!
+    const close = positions[pair + 1]!
+    if (caret <= close && caret >= open) {
+      chosen = { open, close }
+      break
+    }
+    if (caret < open) {
+      chosen = { open, close }
+      break
+    }
+  }
+  if (chosen === null) return null
+  return inner
+    ? { start: chosen.open + 1, end: chosen.close }
+    : { start: chosen.open, end: chosen.close + 1 }
+}
+
+function bracketObjectRange(
+  value: string,
+  caret: number,
+  openChar: string,
+  closeChar: string,
+  inner: boolean,
+): { start: number; end: number } | null {
+  const span = lineAt(value, caret)
+  const stack: number[] = []
+  const pairs: Array<{ open: number; close: number }> = []
+  for (let index = span.start; index < span.end; index += 1) {
+    const char = value[index]
+    if (char === openChar) stack.push(index)
+    else if (char === closeChar) {
+      const open = stack.pop()
+      if (open !== undefined) pairs.push({ open, close: index })
+    }
+  }
+  if (pairs.length === 0) return null
+  let chosen: { open: number; close: number } | null = null
+  let bestSize = Number.POSITIVE_INFINITY
+  for (const pair of pairs) {
+    if (caret >= pair.open && caret <= pair.close) {
+      const size = pair.close - pair.open
+      if (size < bestSize) {
+        bestSize = size
+        chosen = pair
+      }
+    }
+  }
+  if (chosen === null) {
+    for (const pair of pairs) {
+      if (pair.open >= caret && (chosen === null || pair.open < chosen.open)) chosen = pair
+    }
+  }
+  if (chosen === null) return null
+  return inner
+    ? { start: chosen.open + 1, end: chosen.close }
+    : { start: chosen.open, end: chosen.close + 1 }
+}
+
+function textObjectRange(
+  value: string,
+  caret: number,
+  inner: boolean,
+  key: string,
+): { start: number; end: number } | null {
+  if (key === 'w' || key === 'W') return wordObjectRange(value, caret, inner)
+  if (key === '"' || key === "'" || key === '`') return quoteObjectRange(value, caret, key, inner)
+  if (key === '(' || key === ')' || key === 'b') return bracketObjectRange(value, caret, '(', ')', inner)
+  if (key === '[' || key === ']') return bracketObjectRange(value, caret, '[', ']', inner)
+  if (key === '{' || key === '}' || key === 'B') return bracketObjectRange(value, caret, '{', '}', inner)
+  return null
+}
+
+interface ValueEdit {
+  readonly value: string
+  readonly caret: number
+  readonly changed: boolean
+}
+
+/** J：把当前行与后续行合并（默认合并 1 对；带计数时总共合并 count 行）。 */
+function joinLinesAt(
+  value: string,
+  caret: number,
+  count: number,
+  hasExplicitCount: boolean,
+): ValueEdit {
+  const span = lineAt(value, caret)
+  const pairs = hasExplicitCount ? Math.max(0, count - 1) : 1
+  if (pairs <= 0) return { value, caret, changed: false }
+  let nextValue = value
+  let lineEnd = span.end
+  let joined = 0
+  for (let step = 0; step < pairs; step += 1) {
+    if (lineEnd >= nextValue.length) break
+    const nextNewline = nextValue.indexOf('\n', lineEnd + 1)
+    const nextEnd = nextNewline === -1 ? nextValue.length : nextNewline
+    const nextTrimmed = nextValue.slice(lineEnd + 1, nextEnd).replace(/^\s+/, '')
+    const left = nextValue.slice(span.start, lineEnd)
+    const needsSpace = left !== '' && !/\s$/.test(left) && nextTrimmed !== ''
+    const replacement = `${needsSpace ? ' ' : ''}${nextTrimmed}`
+    nextValue = nextValue.slice(0, lineEnd) + replacement + nextValue.slice(nextEnd)
+    lineEnd += replacement.length
+    joined += 1
+  }
+  if (joined === 0) return { value, caret, changed: false }
+  return {
+    value: nextValue,
+    caret: normalPosition(nextValue, Math.min(span.end, nextValue.length)),
+    changed: true,
+  }
+}
+
+function toggleCaseSegment(segment: string): string {
+  const lower = segment.toLowerCase()
+  const upper = segment.toUpperCase()
+  if (segment === lower && upper !== segment) return upper
+  if (segment === upper && lower !== segment) return lower
+  return segment === lower ? upper : lower
+}
+
+function toggleCaseText(text: string): string {
+  let out = ''
+  for (const range of graphemeRanges(text)) out += toggleCaseSegment(range.segment)
+  return out
+}
+
+function toggleCaseMotion(value: string, caret: number, count: number): ValueEdit {
+  const span = lineAt(value, caret)
+  let cursor = caret
+  let replaced = ''
+  for (let step = 0; step < count && cursor < span.end; step += 1) {
+    const end = Math.min(nextGrapheme(value, cursor), span.end)
+    if (end <= cursor) break
+    replaced += toggleCaseSegment(value.slice(cursor, end))
+    cursor = end
+  }
+  if (cursor === caret) return { value, caret, changed: false }
+  const insertedEnd = caret + replaced.length
+  const nextValue = value.slice(0, caret) + replaced + value.slice(cursor)
+  const nextCaret =
+    cursor < span.end
+      ? insertedEnd
+      : Math.max(span.start, prevGrapheme(nextValue, insertedEnd))
+  return { value: nextValue, caret: normalPosition(nextValue, nextCaret), changed: true }
+}
+
+const INDENT_UNIT = '  '
+
+function indentLineText(line: string, direction: '>' | '<'): string {
+  if (direction === '>') return line === '' ? line : `${INDENT_UNIT}${line}`
+  if (line.startsWith('\t')) return line.slice(1)
+  let remove = 0
+  while (remove < INDENT_UNIT.length && line[remove] === ' ') remove += 1
+  return line.slice(remove)
+}
+
+function applyIndentLines(
+  value: string,
+  fromLine: number,
+  toLine: number,
+  direction: '>' | '<',
+): ValueEdit {
+  const spans = lineSpans(value)
+  const from = Math.max(0, Math.min(Math.min(fromLine, toLine), spans.length - 1))
+  const to = Math.max(0, Math.min(Math.max(fromLine, toLine), spans.length - 1))
+  const startSpan = spans[from]!
+  const endSpan = spans[to]!
+  const block = value.slice(startSpan.start, endSpan.end)
+  const transformed = block
+    .split('\n')
+    .map((line) => indentLineText(line, direction))
+    .join('\n')
+  if (transformed === block) return { value, caret: startSpan.start, changed: false }
+  const nextValue = value.slice(0, startSpan.start) + transformed + value.slice(endSpan.end)
+  return { value: nextValue, caret: normalPosition(nextValue, startSpan.start), changed: true }
+}
+
 // ── 计数 / 移动 ─────────────────────────────────────────────────────────────
+
+/** 计数上限：防止 `9999999999p` 之类超大计数分配 GB 级数组 / 抛 RangeError。 */
+export const MAX_VIM_COUNT = 9999
+/** 粘贴重复结果的最大字符数（repeatText / repeatLines 的安全阀）。 */
+const MAX_REPEAT_CHARS = 1_000_000
 
 function parseCount(digits: string, fallback = 1): number {
   if (typeof digits !== 'string' || digits === '') return fallback
   const parsed = Number.parseInt(digits, 10)
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback
-  return parsed
+  return Math.min(parsed, MAX_VIM_COUNT)
+}
+
+/** 追加计数位：超过上限后钉在 MAX_VIM_COUNT，计数串不会无限增长/溢出。 */
+function appendCount(digits: string, key: string): string {
+  const next = `${digits}${key}`
+  if (next.length > 8) return String(MAX_VIM_COUNT)
+  const parsed = Number.parseInt(next, 10)
+  if (!Number.isFinite(parsed)) return String(MAX_VIM_COUNT)
+  return String(Math.min(parsed, MAX_VIM_COUNT))
 }
 
 function hasCount(state: VimState): boolean {
@@ -529,7 +977,7 @@ function hasCount(state: VimState): boolean {
 
 function totalOperatorCount(state: VimState): number {
   const total = parseCount(state.count, 1) * parseCount(state.operatorCount, 1)
-  return Number.isFinite(total) && total > 0 ? total : 1
+  return Number.isFinite(total) && total > 0 ? Math.min(total, MAX_VIM_COUNT) : 1
 }
 
 interface MotionMove {
@@ -741,9 +1189,11 @@ function applyCharwiseOperator(
   const idle = idleNormal(state)
   if (range === null || range.end <= range.start) {
     if (operator === 'c') {
+      const insertCaret =
+        range === null ? clampCaret(value, caret) : Math.max(0, Math.min(range.start, value.length))
       return vimResult(
         { ...idle, mode: 'insert' },
-        { value, caret: clampCaret(value, caret) },
+        { value, caret: insertCaret },
         null,
         '-- INSERT --',
       )
@@ -755,19 +1205,19 @@ function applyCharwiseOperator(
   const text = value.slice(start, end)
   if (operator === 'y') {
     if (text === '') return vimResult(idle, normalModel(value, caret), null)
-    const registers = withRegister(state.registers, registerName, { text, linewise: false })
+    const registers = writeRegister(state.registers, registerName, text, false)
     return vimResult(
       { ...idle, registers },
       normalModel(value, caret),
       { type: 'yank', register: registerName, text, linewise: false },
-      `已存入寄存器 ${registerName}`,
+      registerName === '_' ? '已复制（黑洞寄存器，不保存）' : `已存入寄存器 ${registerName}`,
     )
   }
   const nextValue = value.slice(0, start) + value.slice(end)
   const registers =
     text === ''
       ? state.registers
-      : withRegister(state.registers, registerName, { text, linewise: false })
+      : writeRegister(state.registers, registerName, text, false)
   if (operator === 'c') {
     const insertCaret = Math.max(0, Math.min(start, nextValue.length))
     return vimResult(
@@ -777,11 +1227,14 @@ function applyCharwiseOperator(
       '-- INSERT --',
     )
   }
+  if (operator === '>' || operator === '<') {
+    return vimResult(idle, normalModel(value, caret), null, `不支持字符式缩进：${operator}`)
+  }
   return vimResult(
     { ...idle, registers },
     normalModel(nextValue, start),
     { type: 'edit', kind: 'delete' },
-    text === '' ? undefined : `已存入寄存器 ${registerName}`,
+    text === '' ? undefined : registerName === '_' ? '已删除（黑洞寄存器）' : `已存入寄存器 ${registerName}`,
   )
 }
 
@@ -814,19 +1267,25 @@ function applyLinewiseOperator(
   const to = Math.max(0, Math.min(Math.max(startLineIndex, endLineIndex), spans.length - 1))
   const startSpan = spans[from]!
   const endSpan = spans[to]!
+  const idle = idleNormal(state)
+  if (operator === '>' || operator === '<') {
+    const edited = applyIndentLines(value, from, to, operator)
+    if (!edited.changed) return vimResult(idle, normalModel(value, caret), null)
+    return vimResult(
+      idle,
+      normalModel(edited.value, edited.caret),
+      { type: 'edit', kind: 'replace' },
+    )
+  }
   const blockText = value.slice(startSpan.start, endSpan.end)
   const registerName = state.pendingRegister ?? '"'
-  const registers = withRegister(state.registers, registerName, {
-    text: blockText,
-    linewise: true,
-  })
-  const idle = idleNormal(state)
+  const registers = writeRegister(state.registers, registerName, blockText, true)
   if (operator === 'y') {
     return vimResult(
       { ...idle, registers },
       normalModel(value, caret),
       { type: 'yank', register: registerName, text: blockText, linewise: true },
-      `已存入寄存器 ${registerName}`,
+      registerName === '_' ? '已复制（黑洞寄存器，不保存）' : `已存入寄存器 ${registerName}`,
     )
   }
   if (operator === 'c') {
@@ -845,18 +1304,21 @@ function applyLinewiseOperator(
     { ...idle, registers },
     { value: nextValue, caret: nextCaret },
     { type: 'edit', kind: 'delete' },
-    `已存入寄存器 ${registerName}`,
+    registerName === '_' ? '已删除（黑洞寄存器）' : `已存入寄存器 ${registerName}`,
   )
 }
 
 function repeatText(text: string, count: number): string {
-  if (count <= 1) return text
-  return Array.from({ length: count }, () => text).join('')
+  if (count <= 1 || text === '') return text
+  const maxRepeats = Math.max(1, Math.floor(MAX_REPEAT_CHARS / text.length))
+  return text.repeat(Math.min(count, maxRepeats))
 }
 
 function repeatLines(text: string, count: number): string {
   if (count <= 1) return text
-  return Array.from({ length: count }, () => text).join('\n')
+  const maxRepeats = Math.max(1, Math.floor(MAX_REPEAT_CHARS / (text.length + 1)))
+  const times = Math.min(count, maxRepeats)
+  return Array.from({ length: times }, () => text).join('\n')
 }
 
 function applyPut(
@@ -866,7 +1328,7 @@ function applyPut(
   after: boolean,
 ): VimReduceResult {
   const registerName = state.pendingRegister ?? '"'
-  const register = state.registers[registerName]
+  const register = readRegister(state.registers, registerName)
   const idle = idleNormal(state)
   const caret = normalPosition(value, caretInput)
   if (register === undefined || (register.text === '' && !register.linewise)) {
@@ -982,16 +1444,13 @@ function applyVisualOperator(
   const idle = idleNormal(state)
   if (mode === 'visual-line') {
     const bounds = visualLineBounds(value, anchor, caret)
-    const registers = withRegister(state.registers, registerName, {
-      text: bounds.text,
-      linewise: true,
-    })
+    const registers = writeRegister(state.registers, registerName, bounds.text, true)
     if (operator === 'y') {
       return vimResult(
         { ...idle, registers },
         normalModel(value, bounds.start),
         { type: 'yank', register: registerName, text: bounds.text, linewise: true },
-        `已存入寄存器 ${registerName}`,
+        registerName === '_' ? '已复制（黑洞寄存器，不保存）' : `已存入寄存器 ${registerName}`,
       )
     }
     const spans = lineSpans(value)
@@ -1013,7 +1472,7 @@ function applyVisualOperator(
       { ...idle, registers },
       { value: nextValue, caret: nextCaret },
       { type: 'edit', kind: 'delete' },
-      `已存入寄存器 ${registerName}`,
+      registerName === '_' ? '已删除（黑洞寄存器）' : `已存入寄存器 ${registerName}`,
     )
   }
   const range = visualCharRange(value, anchor, caret)
@@ -1022,19 +1481,19 @@ function applyVisualOperator(
     const registers =
       text === ''
         ? state.registers
-        : withRegister(state.registers, registerName, { text, linewise: false })
+        : writeRegister(state.registers, registerName, text, false)
     return vimResult(
       { ...idle, registers },
       normalModel(value, range.start),
       text === '' ? null : { type: 'yank', register: registerName, text, linewise: false },
-      text === '' ? undefined : `已存入寄存器 ${registerName}`,
+      text === '' ? undefined : registerName === '_' ? '已复制（黑洞寄存器，不保存）' : `已存入寄存器 ${registerName}`,
     )
   }
   const nextValue = value.slice(0, range.start) + value.slice(range.end)
   const registers =
     text === ''
       ? state.registers
-      : withRegister(state.registers, registerName, { text, linewise: false })
+      : writeRegister(state.registers, registerName, text, false)
   if (operator === 'c') {
     const insertCaret = Math.max(0, Math.min(range.start, nextValue.length))
     return vimResult(
@@ -1048,7 +1507,7 @@ function applyVisualOperator(
     { ...idle, registers },
     normalModel(nextValue, range.start),
     { type: 'edit', kind: 'delete' },
-    text === '' ? undefined : `已存入寄存器 ${registerName}`,
+    text === '' ? undefined : registerName === '_' ? '已删除（黑洞寄存器）' : `已存入寄存器 ${registerName}`,
   )
 }
 
@@ -1260,6 +1719,17 @@ function reduceReplace(
 
 // ── normal 操作符待动作 ─────────────────────────────────────────────────────
 
+function unsupportedKeyHint(key: string): string | undefined {
+  if (key === 'U') return '未实现：U 行撤销（已知不支持）'
+  if (key === 'q') return '未实现：q 宏录制（已知不支持）'
+  if (key === '@') return '未实现：@ 宏回放（已知不支持）'
+  if (key === '.') return '未实现：. 重复（已知不支持）'
+  if (key === ':') return '未实现：: 命令行（已知不支持）'
+  if (key === 'm' || key === "'") return `未实现：${key} 标记（已知不支持）`
+  if (isPrintableInput(key) && isSingleGrapheme(key)) return `未实现：${key}`
+  return undefined
+}
+
 function reduceOperatorPending(
   state: VimState,
   key: string,
@@ -1271,21 +1741,76 @@ function reduceOperatorPending(
   const idle = idleNormal(state)
   if (operator === null) return reduceNormal(state, key, model, {})
 
-  if (state.pendingTextObject !== null) {
-    if (state.pendingTextObject === 'i' && (key === 'w' || key === 'W')) {
-      const range = wordRunRange(value, caret)
-      return applyCharwiseOperator(state, value, caret, range, operator)
-    }
-    return vimResult(idle, { value, caret }, null)
-  }
   if (key === 'Escape') {
     return vimResult(idle, { value, caret }, null, '-- NORMAL --')
   }
+  if (state.pendingTextObject !== null) {
+    const inner = state.pendingTextObject === 'i'
+    const range = textObjectRange(value, caret, inner, key)
+    if (range === null) {
+      return vimResult(
+        idle,
+        normalModel(value, caret),
+        null,
+        `未找到文本对象：${state.pendingTextObject}${key}`,
+      )
+    }
+    return applyCharwiseOperator(state, value, caret, range, operator)
+  }
+  if (state.pendingFind !== null) {
+    if (!isSingleGrapheme(key)) {
+      return vimResult(idle, { value, caret }, null, `无效查找字符：${key}`)
+    }
+    const kind = state.pendingFind
+    const count = totalOperatorCount(state)
+    const found = findCharMotion(value, caret, kind, key, count)
+    const nextState: VimState = { ...state, pendingFind: null, lastFind: { kind, char: key } }
+    if (!found.found) {
+      return vimResult(idleNormal(nextState), normalModel(value, caret), null, `未找到字符：${key}`)
+    }
+    return applyCharwiseOperator(nextState, value, caret, found.range, operator)
+  }
   if (key === '"') {
-    return vimResult({ ...state, awaitingRegister: true, pendingTextObject: null }, model, null)
+    return vimResult(
+      { ...state, awaitingRegister: true, pendingTextObject: null, pendingFind: null },
+      model,
+      null,
+    )
   }
   if (key === 'g') {
-    return vimResult({ ...state, pendingG: true, pendingTextObject: null }, model, null)
+    return vimResult({ ...state, pendingG: true, pendingTextObject: null, pendingFind: null }, model, null)
+  }
+  if (key === 'f' || key === 'F' || key === 't' || key === 'T') {
+    return vimResult(
+      {
+        ...state,
+        pendingFind: key,
+        pendingG: false,
+        pendingTextObject: null,
+        awaitingRegister: false,
+        pendingReplace: false,
+      },
+      model,
+      null,
+    )
+  }
+  if (key === ';' || key === ',') {
+    const last = state.lastFind
+    if (last === null) {
+      return vimResult(
+        { ...idle, lastFind: null },
+        { value, caret },
+        null,
+        '没有可重复的字符查找',
+      )
+    }
+    const kind = key === ';' ? last.kind : reverseFindKind(last.kind)
+    const count = totalOperatorCount(state)
+    const found = findCharMotion(value, caret, kind, last.char, count)
+    if (!found.found) {
+      return vimResult({ ...idle, lastFind: last }, normalModel(value, caret), null, `未找到字符：${last.char}`)
+    }
+    return applyCharwiseOperator({ ...state, pendingFind: null }, value, caret, found.range, operator)
   }
   const spans = lineSpans(value)
   const span = lineAt(value, caret)
@@ -1294,7 +1819,7 @@ function reduceOperatorPending(
     const endIndex = Math.max(0, Math.min(span.index + count - 1, spans.length - 1))
     return applyLinewiseOperator(state, value, caret, span.index, endIndex, operator)
   }
-  if (key === 'd' || key === 'c' || key === 'y') {
+  if (key === 'd' || key === 'c' || key === 'y' || key === '>' || key === '<') {
     return vimResult(
       {
         ...state,
@@ -1304,14 +1829,15 @@ function reduceOperatorPending(
         pendingReplace: false,
         awaitingRegister: false,
         pendingTextObject: null,
+        pendingFind: null,
         preferredColumn: null,
       },
       model,
       null,
     )
   }
-  if (key === 'i') {
-    return vimResult({ ...state, pendingTextObject: 'i' }, model, null)
+  if (key === 'i' || key === 'a') {
+    return vimResult({ ...state, pendingTextObject: key }, model, null)
   }
   const count = totalOperatorCount(state)
   if (key === 'j' || key === 'k') {
@@ -1346,7 +1872,8 @@ function reduceOperatorPending(
     const range = operatorMotionRange(value, caret, key, count)
     return applyCharwiseOperator(state, value, caret, range, operator)
   }
-  return vimResult(idle, { value, caret }, null)
+  const hint = unsupportedKeyHint(key)
+  return vimResult(idle, { value, caret }, null, hint ?? `未实现：${operator}${key}`)
 }
 
 // ── normal 模式 ─────────────────────────────────────────────────────────────
@@ -1364,26 +1891,65 @@ function reduceNormal(
     return vimResult(idleNormal(state), { value, caret: currentCaret }, null, '-- NORMAL --')
   }
   if (state.awaitingRegister) {
-    if (/^[a-z]$/.test(key) || key === '"') {
+    if (key === 'Escape') {
+      return vimResult(idleNormal(state), { value, caret: currentCaret }, null, '已取消寄存器')
+    }
+    if (isValidRegisterName(key)) {
       return vimResult(
         {
           ...state,
           awaitingRegister: false,
           pendingRegister: key === '"' ? null : key,
           pendingTextObject: null,
+          pendingFind: null,
         },
         model,
         null,
-        `寄存器 ${key}`,
+        key === '_' ? '寄存器 _（黑洞）' : `寄存器 ${key}`,
       )
     }
-    return reduceNormal({ ...state, awaitingRegister: false }, key, model, opts)
+    // E-06：非法寄存器名只取消等待并给提示，绝不把第二键当普通命令执行（"1y / "Ayy）。
+    return vimResult(
+      { ...state, awaitingRegister: false, pendingRegister: null },
+      model,
+      null,
+      `无效寄存器名：${key}（可用 " / a-z / A-Z / _）`,
+    )
   }
   if (state.pendingReplace) {
     if (isPrintableInput(key) && isSingleGrapheme(key)) {
       return applyPendingReplace(state, { value, caret: currentCaret }, key)
     }
-    return vimResult(idleNormal(state), { value, caret: currentCaret }, null)
+    return vimResult(
+      idleNormal(state),
+      { value, caret: currentCaret },
+      null,
+      key === 'Escape' ? '已取消替换' : `无法替换为：${key}`,
+    )
+  }
+  if (state.pendingFind !== null) {
+    if (state.operator !== null) return reduceOperatorPending(state, key, model)
+    if (key === 'Escape') {
+      return vimResult(idleNormal(state), { value, caret: currentCaret }, null, '已取消查找')
+    }
+    if (!isSingleGrapheme(key)) {
+      return vimResult(idleNormal(state), { value, caret: currentCaret }, null, `无效查找字符：${key}`)
+    }
+    const kind = state.pendingFind
+    const count = parseCount(state.count, 1)
+    const found = findCharMotion(value, currentCaret, kind, key, count)
+    const nextState: VimState = {
+      ...idleNormal(state),
+      lastFind: { kind, char: key },
+    }
+    if (!found.found) {
+      return vimResult(nextState, { value, caret: currentCaret }, null, `未找到字符：${key}`)
+    }
+    return vimResult(
+      nextState,
+      { value, caret: normalPosition(value, found.motion) },
+      null,
+    )
   }
   if (state.pendingG) {
     const spans = lineSpans(value)
@@ -1412,21 +1978,26 @@ function reduceNormal(
         null,
       )
     }
-    return vimResult(idleNormal(state), { value, caret: currentCaret }, null)
+    return vimResult(
+      idleNormal(state),
+      { value, caret: currentCaret },
+      null,
+      `未实现：g${key}`,
+    )
   }
   if (/^[1-9]$/.test(key)) {
     if (state.operator !== null) {
-      return vimResult({ ...state, operatorCount: state.operatorCount + key }, model, null)
+      return vimResult({ ...state, operatorCount: appendCount(state.operatorCount, key) }, model, null)
     }
-    return vimResult({ ...state, count: state.count + key }, model, null)
+    return vimResult({ ...state, count: appendCount(state.count, key) }, model, null)
   }
   if (key === '0') {
     const digits = state.operator !== null ? state.operatorCount : state.count
     if (digits !== '') {
       if (state.operator !== null) {
-        return vimResult({ ...state, operatorCount: state.operatorCount + key }, model, null)
+        return vimResult({ ...state, operatorCount: appendCount(state.operatorCount, key) }, model, null)
       }
-      return vimResult({ ...state, count: state.count + key }, model, null)
+      return vimResult({ ...state, count: appendCount(state.count, key) }, model, null)
     }
   }
   if (state.operator !== null) {
@@ -1436,6 +2007,64 @@ function reduceNormal(
   const count = parseCount(state.count, 1)
   const hasExplicitCount = state.count !== ''
 
+  if (key === 'f' || key === 'F' || key === 't' || key === 'T') {
+    return vimResult(
+      {
+        ...state,
+        pendingFind: key,
+        pendingG: false,
+        pendingReplace: false,
+        awaitingRegister: false,
+        pendingTextObject: null,
+      },
+      model,
+      null,
+    )
+  }
+  if (key === ';' || key === ',') {
+    const last = state.lastFind
+    if (last === null) {
+      return vimResult(
+        { ...idleNormal(state), lastFind: null },
+        { value, caret: currentCaret },
+        null,
+        '没有可重复的字符查找',
+      )
+    }
+    const kind = key === ';' ? last.kind : reverseFindKind(last.kind)
+    const found = findCharMotion(value, currentCaret, kind, last.char, count)
+    if (!found.found) {
+      return vimResult(
+        { ...idleNormal(state), lastFind: last },
+        { value, caret: currentCaret },
+        null,
+        `未找到字符：${last.char}`,
+      )
+    }
+    return vimResult(
+      { ...idleNormal(state), lastFind: last },
+      { value, caret: normalPosition(value, found.motion) },
+      null,
+    )
+  }
+  if (key === 'J') {
+    const edited = joinLinesAt(value, currentCaret, count, hasExplicitCount)
+    if (!edited.changed) return vimResult(idleNormal(state), { value, caret: currentCaret }, null)
+    return vimResult(
+      idleNormal(state),
+      normalModel(edited.value, edited.caret),
+      { type: 'edit', kind: 'replace' },
+    )
+  }
+  if (key === '~') {
+    const edited = toggleCaseMotion(value, currentCaret, count)
+    if (!edited.changed) return vimResult(idleNormal(state), { value, caret: currentCaret }, null)
+    return vimResult(
+      idleNormal(state),
+      normalModel(edited.value, edited.caret),
+      { type: 'edit', kind: 'replace' },
+    )
+  }
   if (key === 'u') {
     return applyHistoryAction('undo', state, model, opts)
   }
@@ -1487,7 +2116,7 @@ function reduceNormal(
       null,
     )
   }
-  if (key === 'd' || key === 'c' || key === 'y') {
+  if (key === 'd' || key === 'c' || key === 'y' || key === '>' || key === '<') {
     return vimResult(
       {
         ...state,
@@ -1497,6 +2126,7 @@ function reduceNormal(
         pendingReplace: false,
         awaitingRegister: false,
         pendingTextObject: null,
+        pendingFind: null,
         visualAnchor: null,
         preferredColumn: null,
       },
@@ -1576,6 +2206,21 @@ function reduceNormal(
     const range = operatorMotionRange(value, currentCaret, '$', count)
     return applyCharwiseOperator(state, value, currentCaret, range, 'd')
   }
+  if (key === 'C') {
+    const span = lineAt(value, currentCaret)
+    const range = { start: currentCaret, end: span.end }
+    return applyCharwiseOperator(state, value, currentCaret, range, 'c')
+  }
+  if (key === 's') {
+    const range = operatorMotionRange(value, currentCaret, 'l', count)
+    return applyCharwiseOperator(state, value, currentCaret, range, 'c')
+  }
+  if (key === 'S') {
+    const spans = lineSpans(value)
+    const span = lineAt(value, currentCaret)
+    const endIndex = Math.max(0, Math.min(span.index + count - 1, spans.length - 1))
+    return applyLinewiseOperator(state, value, currentCaret, span.index, endIndex, 'c')
+  }
   if (key === 'Y') {
     const spans = lineSpans(value)
     const span = lineAt(value, currentCaret)
@@ -1617,7 +2262,8 @@ function reduceNormal(
       )
     }
   }
-  return vimResult(idleNormal(state), { value, caret: currentCaret }, null)
+  const hint = unsupportedKeyHint(key)
+  return vimResult(idleNormal(state), { value, caret: currentCaret }, null, hint)
 }
 
 // ── visual 模式 ─────────────────────────────────────────────────────────────
@@ -1639,20 +2285,65 @@ function reduceVisual(
     return vimResult(idleNormal(state), { value, caret }, null, '-- NORMAL --')
   }
   if (state.awaitingRegister) {
-    if (/^[a-z]$/.test(key) || key === '"') {
+    if (key === 'Escape') {
+      return vimResult(idleNormal(state), { value, caret }, null, '已取消寄存器')
+    }
+    if (isValidRegisterName(key)) {
       return vimResult(
         {
           ...state,
           awaitingRegister: false,
           pendingRegister: key === '"' ? null : key,
           pendingTextObject: null,
+          pendingFind: null,
         },
         model,
         null,
-        `寄存器 ${key}`,
+        key === '_' ? '寄存器 _（黑洞）' : `寄存器 ${key}`,
       )
     }
-    return reduceVisual({ ...state, awaitingRegister: false }, key, { value, caret }, opts)
+    return vimResult(
+      { ...state, awaitingRegister: false, pendingRegister: null },
+      model,
+      null,
+      `无效寄存器名：${key}（可用 " / a-z / A-Z / _）`,
+    )
+  }
+  if (state.pendingFind !== null) {
+    if (!isSingleGrapheme(key)) {
+      return vimResult(
+        {
+          ...state,
+          pendingFind: null,
+          count: '',
+          visualAnchor: anchor,
+        },
+        { value, caret },
+        null,
+        `无效查找字符：${key}`,
+      )
+    }
+    const kind = state.pendingFind
+    const count = parseCount(state.count, 1)
+    const found = findCharMotion(value, caret, kind, key, count)
+    const nextState: VimState = {
+      ...state,
+      pendingFind: null,
+      count: '',
+      lastFind: { kind, char: key },
+      visualAnchor: anchor,
+      pendingG: false,
+      awaitingRegister: false,
+      pendingReplace: false,
+      pendingTextObject: null,
+    }
+    if (!found.found) return vimResult(nextState, { value, caret }, null, `未找到字符：${key}`)
+    return vimResult(
+      nextState,
+      { value, caret: normalPosition(value, found.motion) },
+      null,
+      modeHint,
+    )
   }
   if (state.pendingG) {
     const spans = lineSpans(value)
@@ -1680,10 +2371,10 @@ function reduceVisual(
     return vimResult(idleVisual(state, mode, anchor), { value, caret }, null, modeHint)
   }
   if (/^[1-9]$/.test(key)) {
-    return vimResult({ ...state, count: state.count + key }, model, null)
+    return vimResult({ ...state, count: appendCount(state.count, key) }, model, null)
   }
   if (key === '0' && state.count !== '') {
-    return vimResult({ ...state, count: state.count + key }, model, null)
+    return vimResult({ ...state, count: appendCount(state.count, key) }, model, null)
   }
   if (key === '"') {
     return vimResult({ ...state, awaitingRegister: true }, model, null)
@@ -1721,6 +2412,90 @@ function reduceVisual(
       { value, caret: normalPosition(value, anchor) },
       null,
       modeHint,
+    )
+  }
+  if (key === 'f' || key === 'F' || key === 't' || key === 'T') {
+    return vimResult(
+      { ...state, pendingFind: key, pendingG: false, visualAnchor: anchor },
+      model,
+      null,
+    )
+  }
+  if (key === ';' || key === ',') {
+    const last = state.lastFind
+    if (last === null) {
+      return vimResult(
+        { ...idleVisual(state, mode, anchor), lastFind: null },
+        { value, caret },
+        null,
+        '没有可重复的字符查找',
+      )
+    }
+    const count = parseCount(state.count, 1)
+    const kind = key === ';' ? last.kind : reverseFindKind(last.kind)
+    const found = findCharMotion(value, caret, kind, last.char, count)
+    if (!found.found) {
+      return vimResult(
+        { ...state, count: '', visualAnchor: anchor, lastFind: last },
+        { value, caret },
+        null,
+        `未找到字符：${last.char}`,
+      )
+    }
+    return vimResult(
+      { ...state, count: '', visualAnchor: anchor, lastFind: last },
+      { value, caret: normalPosition(value, found.motion) },
+      null,
+      modeHint,
+    )
+  }
+  if (key === 'u' || key === 'U' || key === '~') {
+    const transform = key === 'u' ? 'lower' : key === 'U' ? 'upper' : 'toggle'
+    const linewise = mode === 'visual-line'
+    const bounds = linewise
+      ? visualLineBounds(value, anchor, caret)
+      : visualCharRange(value, anchor, caret)
+    const start = bounds.start
+    const end = bounds.end
+    const text = value.slice(start, end)
+    const nextText =
+      transform === 'lower'
+        ? text.toLowerCase()
+        : transform === 'upper'
+          ? text.toUpperCase()
+          : toggleCaseText(text)
+    if (nextText === text) {
+      return vimResult(idleNormal(state), normalModel(value, start), null, '-- NORMAL --')
+    }
+    const nextValue = value.slice(0, start) + nextText + value.slice(end)
+    return vimResult(
+      idleNormal(state),
+      normalModel(nextValue, start),
+      { type: 'edit', kind: 'replace' },
+      '-- NORMAL --',
+    )
+  }
+  if (key === '>' || key === '<') {
+    let fromLine: number
+    let toLine: number
+    if (mode === 'visual-line') {
+      const bounds = visualLineBounds(value, anchor, caret)
+      fromLine = bounds.from
+      toLine = bounds.to
+    } else {
+      const range = visualCharRange(value, anchor, caret)
+      fromLine = lineAt(value, range.start).index
+      toLine = lineAt(value, Math.max(range.start, range.end - 1)).index
+    }
+    const edited = applyIndentLines(value, fromLine, toLine, key)
+    if (!edited.changed) {
+      return vimResult(idleNormal(state), normalModel(value, anchor), null, '-- NORMAL --')
+    }
+    return vimResult(
+      idleNormal(state),
+      normalModel(edited.value, edited.caret),
+      { type: 'edit', kind: 'replace' },
+      '-- NORMAL --',
     )
   }
   if (key === 'd' || key === 'x' || key === 'y' || key === 'c') {
@@ -1771,7 +2546,13 @@ function reduceVisual(
       )
     }
   }
-  return vimResult(idleVisual(state, mode, anchor), { value, caret }, null, modeHint)
+  const unsupported = unsupportedKeyHint(key)
+  return vimResult(
+    idleVisual(state, mode, anchor),
+    { value, caret },
+    null,
+    unsupported ?? modeHint,
+  )
 }
 
 // ── 入口 ────────────────────────────────────────────────────────────────────

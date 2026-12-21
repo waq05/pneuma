@@ -27,6 +27,7 @@ import { TUI_SLOTS } from '@pneuma/ui-core/tui-plugin-api.js'
 import { DSC_VERSION } from '@pneuma/runtime/core/version.js'
 import type { InkComponent } from '@pneuma/ui-core/tui-plugins.js'
 import type { CommandService } from '@pneuma/runtime/services/types.js'
+import { installTerminalSignalRestore } from './app/signal-restore.js'
 
 const ENTER_ALT = '\x1b[?1049h\x1b[2J\x1b[H'
 const LEAVE_ALT = '\x1b[?1049l'
@@ -61,10 +62,13 @@ export const tuiPlugin: Plugin.Object = {
       })
       let rawDisposed = false
       let onProcessExit: (() => void) | undefined
+      let offRawSignals: (() => void) | undefined
       const rawTeardown = (goodbye: boolean): void => {
         if (rawDisposed) return
         rawDisposed = true
         if (onProcessExit !== undefined) process.removeListener('exit', onProcessExit)
+        offRawSignals?.()
+        offRawSignals = undefined
         offInteractiveRaw()
         backend.dispose()
         if (goodbye) stdout.write(`${GOODBYE}
@@ -77,6 +81,13 @@ export const tuiPlugin: Plugin.Object = {
           // 进程退出兜底不能再抛错
         }
       }
+      offRawSignals = installTerminalSignalRestore(process, () => {
+        try {
+          rawTeardown(false)
+        } catch {
+          // 信号兜底恢复终端状态不能再抛错
+        }
+      })
       process.on('exit', onProcessExit)
       ctx.on('dsc/exit', () => rawTeardown(true))
       return () => rawTeardown(false)
@@ -152,12 +163,22 @@ export const tuiPlugin: Plugin.Object = {
       stdout.write(`${GOODBYE}\n`)
     }
     if (altScreen) process.on('exit', leaveAlt)
+    // SIGTERM / Ctrl+Break 等不会触发 'exit'：同步恢复终端状态后再按原信号终止。
+    const restoreOnSignal = (): void => {
+      try {
+        stdout.write(altScreen ? RESTORE_TERMINAL + LEAVE_ALT : RESTORE_TERMINAL)
+      } catch {
+        // 终端已关闭
+      }
+    }
+    const offInkSignals = installTerminalSignalRestore(process, restoreOnSignal)
 
     // dsc/exit 与 disposer 可能都跑（exit 先 emit、dispose 再收尾）：卸载只做一次
     let tornDown = false
     const teardown = (goodbye: boolean): void => {
       if (tornDown) return
       tornDown = true
+      offInkSignals()
       load.disposeAll()
       instance.unmount()
       if (goodbye) leaveAltWithGoodbye()

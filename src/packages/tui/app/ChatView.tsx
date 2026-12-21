@@ -25,7 +25,6 @@ import { ToolCard } from './ToolCard.js'
 import { displayWidth } from './display-width.js'
 import { measuredSpan, useClickRegion, type RegisterClick } from './click.js'
 import { HINT } from './keymap.js'
-import { ShimmerText } from './motion.js'
 import { useTick } from './ticker.js'
 import { TranscriptViewport, type TranscriptViewportApi } from './TranscriptViewport.js'
 import { ACCENT, DIFF_COLOR, GAP, INDENT, PAD, PALETTE, STATUS_COLOR, TEXT, mixHex } from './theme.js'
@@ -56,10 +55,18 @@ const SECONDS_MS = 1000
  * 来回，一个来回约 0.55 秒（`sin(frame * 0.9)`，与 dsh 同一个系数）。只给「思考中」用——
  * 画面上同时呼吸的东西一多就是噪音，工具卡/队友卡上的 spinner 保持恒定强调色。
  */
-function BrailleSpinner({ pulse = false }: { pulse?: boolean }): JSX.Element {
-  const frame = useTick(BRAILLE_MS)
-  const color =
-    pulse === true ? mixHex(PALETTE.brand, PALETTE.ice, (Math.sin(frame * 0.9) + 1) / 2) : PALETTE.accent
+function BrailleSpinner({
+  pulse = false,
+  animations = true,
+}: {
+  pulse?: boolean
+  animations?: boolean
+}): JSX.Element {
+  const frame = useTick(BRAILLE_MS, animations)
+  const breathing = pulse === true && animations
+  const color = breathing
+    ? mixHex(PALETTE.brand, PALETTE.ice, (Math.sin(frame * 0.9) + 1) / 2)
+    : PALETTE.accent
   return <Text color={color}>{BRAILLE[frame % BRAILLE.length]}</Text>
 }
 
@@ -81,13 +88,19 @@ const WATERFALL_ROWS = 3
  * 假条目会改行高表与滚动坐标（历史教训：占一行会让「滚上去再滚回来差一行」）。
  * 底部这一行不参与滚动，压缩结束随字段一起消失。
  */
-function CompactingLine({ startedAt }: { startedAt: number }): JSX.Element {
-  useTick(SECONDS_MS)
-  const seconds = fmtSeconds(Date.now() - startedAt)
+function CompactingLine({
+  startedAt,
+  animations = true,
+}: {
+  startedAt: number
+  animations?: boolean
+}): JSX.Element {
+  useTick(SECONDS_MS, animations)
+  const seconds = animations ? fmtSeconds(Date.now() - startedAt) : ''
   return (
     <Box marginLeft={INDENT.detail} flexDirection="row" gap={1}>
       <Box flexShrink={0}>
-        <BrailleSpinner />
+        <BrailleSpinner animations={animations} />
       </Box>
       <Box minWidth={0}>
         <Text color={STATUS_COLOR.pending} wrap="truncate-end">
@@ -205,16 +218,18 @@ function SubagentCard({
   sub,
   onOpen,
   registerClick,
+  animations = true,
 }: {
   sub: SubagentCardView
   onOpen?: (file: string) => void
   registerClick?: RegisterClick
+  animations?: boolean
 }): JSX.Element {
   const { stdout } = useStdout()
   const ref = useRef<DOMElement | null>(null)
   const settled = sub.state !== 'working'
   // 跑动时头部耗时每秒跳一格（共享 1s 节拍；收工停表，不停着一张卡一个计时器）
-  useTick(SECONDS_MS, !settled && sub.startedAt !== undefined)
+  useTick(SECONDS_MS, animations && !settled && sub.startedAt !== undefined)
   const info = SUBAGENT_STATUS[sub.state]
   const clickable = onOpen !== undefined && sub.file !== undefined
   useClickRegion(
@@ -243,7 +258,7 @@ function SubagentCard({
     <Box ref={ref} flexDirection="column" marginLeft={INDENT.detail} gap={GAP.none}>
       <Box flexDirection="row" gap={1}>
         <Box flexShrink={0}>
-          <Text color={info.color}>{sub.state === 'working' ? <BrailleSpinner /> : info.glyph}</Text>
+          <Text color={info.color}>{sub.state === 'working' ? <BrailleSpinner animations={animations} /> : info.glyph}</Text>
         </Box>
         <Box flexShrink={0}>
           <Text bold color={PALETTE.text}>
@@ -413,7 +428,7 @@ function ThinkingEntry({
   return (
     <Box ref={ref} flexDirection="column" gap={GAP.none}>
       <Text italic {...TEXT.secondary}>
-        {streaming ? <BrailleSpinner pulse /> : <Text color={PALETTE.merged}>⚓</Text>}{' '}
+        {streaming ? <BrailleSpinner pulse animations={animations} /> : <Text color={PALETTE.merged}>⚓</Text>}{' '}
         <Text color={PALETTE.merged}>{streaming ? '思考中' : '思考'}</Text>
         {seconds === '' ? '' : ` · ${seconds}`}
         {onToggle === undefined ? null : <Text color={PALETTE.merged}>{expanded ? ' ▾' : ' ▸'}</Text>}
@@ -592,6 +607,7 @@ export const Entry = memo(function Entry({
       return (
         <ToolCard
           call={entry.call}
+          animations={animations}
           expanded={
             toolOverrides?.has(entry.id) === true
               ? toolOverrides.get(entry.id) === true
@@ -603,7 +619,14 @@ export const Entry = memo(function Entry({
         />
       )
     case 'subagent':
-      return <SubagentCard sub={entry.sub} onOpen={onOpenAgent} registerClick={registerClick} />
+      return (
+        <SubagentCard
+          sub={entry.sub}
+          onOpen={onOpenAgent}
+          registerClick={registerClick}
+          animations={animations}
+        />
+      )
     case 'plan': {
       const state =
         entry.plan.decision === 'approved'
@@ -928,7 +951,7 @@ export function ChatView({
       )}
       {...(compactingSince === undefined
         ? {}
-        : { footer: <CompactingLine startedAt={compactingSince} /> })}
+        : { footer: <CompactingLine startedAt={compactingSince} animations={animations} /> })}
       {...(leading === undefined ? {} : { leading })}
     />
   )

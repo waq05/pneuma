@@ -327,3 +327,32 @@ describe('④ 大文本不卡：按页有界扫描与突发调度合并', () => 
     expect(pager.currentMatch?.col).toBe(0)
   })
 })
+
+describe('⑤ updateEntries 增量合入（流式快照）', () => {
+  test('尾部条目变化只重扫尾段、保留已扫描进度；追加条目继续翻页', () => {
+    const entries = [textEntry(1, 'needle one'), textEntry(2, 'needle two'), textEntry(3, 'filler')]
+    const pager = createSearchPager({ entries, width: 80, query: 'needle', pageSize: 2 })
+    while (!pager.loadNextPage().done) {}
+    expect(pager.scannedEntries).toBe(3)
+    expect(pager.matchCount).toBe(2)
+
+    // 流式更新最后一条（引用变化）：只重扫尾段，新增匹配出现、进度不归零。
+    const updated = [entries[0]!, entries[1]!, textEntry(3, 'needle three')]
+    expect(pager.updateEntries(updated)).toBe(true)
+    expect(pager.scannedEntries).toBe(3)
+    expect(pager.matchCount).toBe(3)
+    expect(pager.getMatches().some((match) => match.entryId === 3)).toBe(true)
+    expect(pager.done).toBe(true)
+
+    // 追加新条目（已扫完）→ done 变 false，再翻页扫到新条目。
+    const appended = [...updated, textEntry(4, 'needle four')]
+    expect(pager.updateEntries(appended)).toBe(true)
+    expect(pager.done).toBe(false)
+    pager.loadNextPage()
+    expect(pager.matchCount).toBe(4)
+    expect(pager.done).toBe(true)
+
+    // 完全相同的条目引用（仅数组换引用）不产生变更通知。
+    expect(pager.updateEntries([...appended])).toBe(false)
+  })
+})

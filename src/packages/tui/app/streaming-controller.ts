@@ -48,6 +48,11 @@ export interface StreamingController {
   /** 最近一次 push 的完整预览文本（含未提交尾巴）。 */
   readonly previewText: string
   readonly committedAt: number | null
+  /**
+   * 是否还有「安全可提交但被节流 / 单帧上限挡住」的内容（调用方应挂定时器补刷；
+   * 结构 holdback（围栏/表格/半截行）不算，因为它们要等新内容到达才释放）。
+   */
+  readonly pendingCommit: boolean
 }
 
 interface CompleteLine {
@@ -287,6 +292,7 @@ export function createStreamingController(
   let committedAt: number | null = null
   let lastCommitAt: number | null = null
   let previewText = ''
+  let pendingCommit = false
 
   const reset = (): void => {
     committedText = ''
@@ -294,6 +300,7 @@ export function createStreamingController(
     committedAt = null
     lastCommitAt = null
     previewText = ''
+    pendingCommit = false
   }
 
   const push = (fullText: string, now: number = Date.now()): StreamingPushResult => {
@@ -320,6 +327,7 @@ export function createStreamingController(
         committedAt = time
       }
     }
+    pendingCommit = analysis.safeEnd > committedEnd
 
     return {
       committedText,
@@ -340,6 +348,9 @@ export function createStreamingController(
     },
     get committedAt(): number | null {
       return committedAt
+    },
+    get pendingCommit(): boolean {
+      return pendingCommit
     },
   }
 }

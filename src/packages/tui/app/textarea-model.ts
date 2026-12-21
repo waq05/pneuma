@@ -8,7 +8,8 @@
  *
  * 历史栈与文本状态分开：`TextAreaState` 只装 `{ value, caret }`，撤销/重做由
  * `TextAreaHistory` + `recordEdit` / `undo` / `redo` 维护。连续输入（`type`）与连续
- * 删除（`delete`）合并为一步；粘贴、提交、其它编辑另起一步；栈上限 200。
+ * 删除（`delete`，同方向且相邻）合并为一步；粘贴、提交、其它编辑、光标移动 /
+ * 选区 / 模式切换后另起一步；栈同时受 200 步与总字节上限约束。
  *
  * @module dsc-tui/app/textarea-model
  */
@@ -64,12 +65,18 @@ export interface TextAreaHistory {
   readonly redo: readonly TextAreaState[]
   /** 上一次记录的操作类型；用于合并连续输入/删除。 */
   readonly lastKind: EditKind | null
+  /** 上一次记录的合并组（type / deleteBackward / deleteForward / kill…）；null = 不合并。 */
+  readonly lastGroup?: string | null
+  /** 上一次记录编辑结束后的状态；相邻性靠它判断（光标移动后 before 对不上即断开）。 */
+  readonly lastAfter?: TextAreaState | null
 }
 
 /** 历史栈上限。 */
 export const MAX_TEXT_AREA_HISTORY = 200
+/** 历史栈快照总字节上限（按 UTF-16 字符串长度 × 2 估算；超了丢最旧，至少留最近一步）。 */
+export const MAX_TEXT_AREA_HISTORY_BYTES = 2 * 1024 * 1024
 
-interface GraphemeRange {
+export interface GraphemeRange {
   readonly index: number
   readonly segment: string
   readonly end: number
@@ -88,6 +95,26 @@ let cachedSegmenter: SegmenterLike | null | undefined
 let lastGraphemeValue: string | null = null
 let lastGraphemeRanges: readonly GraphemeRange[] = []
 
+/** 可能与其他码点合成同一个字素簇的字符（组合标记 / ZWJ / VS / keycap / 旗帜 / 肤色 / 标签）。 */
+const SPECIAL_GRAPHEME_RE =
+  /[\p{M}\u200c\u200d\ufe00-\ufe0f\u20e3\u3099\u309a\r\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]/u
+/** 局部邻域检查窗口：命中特殊字符就退回完整字素表（Segmenter），否则按码点边界 O(1) 走。 */
+const LOCAL_SPECIAL_WINDOW = 6
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
+}
+
+function hasLocalSpecial(value: string, pos: number): boolean {
+  const start = Math.max(0, pos - LOCAL_SPECIAL_WINDOW)
+  const end = Math.min(value.length, pos + LOCAL_SPECIAL_WINDOW)
+  return SPECIAL_GRAPHEME_RE.test(value.slice(start, end))
+}
+
 /** 取（缓存的）字素分段器；运行时没有 `Intl.Segmenter` 就返回 null，退回 code point。 */
 function getSegmenter(): SegmenterLike | null {
   if (cachedSegmenter !== undefined) return cachedSegmenter
@@ -100,28 +127,54 @@ function getSegmenter(): SegmenterLike | null {
 }
 
 /**
- * 字素切分（带单值缓存：输入框每次按键大多只改尾部，但这里仍按整串重建以保持实现简单；
- * 同一字符串的连续查询直接命中）。
+ * 字素切分（单值缓存）。没有组合/emoji 特殊字符时按码点快速建表，避免整串 `Intl.Segmenter`；
+ * 有特殊字符才走 Segmenter。返回的 `index/end` 都是 UTF-16 偏移。
  */
-function graphemeRanges(value: string): readonly GraphemeRange[] {
+export function graphemeRanges(value: string): readonly GraphemeRange[] {
   if (value === lastGraphemeValue) return lastGraphemeRanges
   const ranges: GraphemeRange[] = []
-  const segmenter = getSegmenter()
-  if (segmenter !== null) {
-    for (const part of segmenter.segment(value)) {
-      if (part.segment.length === 0) continue
-      ranges.push({ index: part.index, segment: part.segment, end: part.index + part.segment.length })
-    }
-  } else {
+  if (!SPECIAL_GRAPHEME_RE.test(value)) {
     let index = 0
     for (const char of value) {
       ranges.push({ index, segment: char, end: index + char.length })
       index += char.length
     }
+  } else {
+    const segmenter = getSegmenter()
+    if (segmenter !== null) {
+      for (const part of segmenter.segment(value)) {
+        if (part.segment.length === 0) continue
+        ranges.push({ index: part.index, segment: part.segment, end: part.index + part.segment.length })
+      }
+    } else {
+      let index = 0
+      for (const char of value) {
+        ranges.push({ index, segment: char, end: index + char.length })
+        index += char.length
+      }
+    }
   }
   lastGraphemeValue = value
   lastGraphemeRanges = ranges
   return ranges
+}
+
+/** 包含或紧随 `offset` 的字素在 `ranges` 里的下标（二分；无则 `ranges.length`）。 */
+export function nextGraphemeIndex(ranges: readonly GraphemeRange[], offset: number): number {
+  let low = 0
+  let high = ranges.length - 1
+  let answer = ranges.length
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const range = ranges[mid]!
+    if (range.end > offset) {
+      answer = mid
+      high = mid - 1
+    } else {
+      low = mid + 1
+    }
+  }
+  return answer
 }
 
 /** 创建文本状态；不给 caret 时停在末尾（空串为 0）。 */
@@ -139,38 +192,96 @@ export function clampCaret(value: string, caret: number): number {
   return rounded
 }
 
+function simpleSnapBoundary(value: string, pos: number, bias: 'back' | 'forward'): number {
+  if (bias === 'forward') {
+    if (pos >= value.length) return value.length
+    // 落在代理对中间（指向低代理）→ 吸到其后边界。
+    if (isLowSurrogate(value.charCodeAt(pos)) && isHighSurrogate(value.charCodeAt(pos - 1))) {
+      return pos + 1
+    }
+    return pos
+  }
+  if (pos >= value.length) return value.length
+  // 落在代理对中间（指向低代理）→ 吸到其前边界（高代理起点）。
+  if (isLowSurrogate(value.charCodeAt(pos)) && isHighSurrogate(value.charCodeAt(pos - 1))) {
+    return pos - 1
+  }
+  return pos
+}
+
 /** 把位置吸附到字素边界：`back` 取其前/所在的边界，`forward` 取其后/所在的边界。 */
 function snapBoundary(value: string, index: number, bias: 'back' | 'forward'): number {
   const pos = clampCaret(value, index)
+  if (!hasLocalSpecial(value, pos)) return simpleSnapBoundary(value, pos, bias)
   const ranges = graphemeRanges(value)
   if (ranges.length === 0) return 0
+  let low = 0
+  let high = ranges.length - 1
+  let found = ranges.length
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if (ranges[mid]!.end >= pos) {
+      found = mid
+      high = mid - 1
+    } else {
+      low = mid + 1
+    }
+  }
+  if (found >= ranges.length) return value.length
+  const candidate = ranges[found]!
   if (bias === 'forward') {
-    for (const range of ranges) {
-      if (pos <= range.index) return range.index
-      if (pos <= range.end) return range.end
-    }
-    return value.length
+    return pos <= candidate.index ? candidate.index : candidate.end
   }
-  let previous = 0
-  for (const range of ranges) {
-    if (pos >= range.end) {
-      previous = range.end
-      continue
-    }
-    if (pos >= range.index) return range.index
-    break
+  if (pos <= candidate.index) {
+    return found === 0 ? 0 : ranges[found - 1]!.end
   }
-  return previous
+  if (pos >= candidate.end) return candidate.end
+  return candidate.index
+}
+
+function simplePrevGrapheme(value: string, pos: number): number {
+  if (pos <= 0) return 0
+  const prevCode = value.charCodeAt(pos - 1)
+  if (isLowSurrogate(prevCode) && pos >= 2 && isHighSurrogate(value.charCodeAt(pos - 2))) {
+    return pos - 2
+  }
+  // 光标在代理对中间（指向低代理）：回到高代理（该字素起点）。
+  if (pos < value.length && isLowSurrogate(value.charCodeAt(pos)) && isHighSurrogate(prevCode)) {
+    return pos - 1
+  }
+  return pos - 1
+}
+
+function simpleNextGrapheme(value: string, pos: number): number {
+  if (pos >= value.length) return value.length
+  const code = value.charCodeAt(pos)
+  if (isLowSurrogate(code) && pos > 0 && isHighSurrogate(value.charCodeAt(pos - 1))) {
+    return pos + 1
+  }
+  if (isHighSurrogate(code) && pos + 1 < value.length && isLowSurrogate(value.charCodeAt(pos + 1))) {
+    return pos + 2
+  }
+  return pos + 1
 }
 
 /** 前一个字素的起点（UTF-16 下标）；已在开头返回 0。 */
 export function prevGrapheme(value: string, index: number): number {
   const pos = clampCaret(value, index)
   if (pos <= 0) return 0
+  if (!hasLocalSpecial(value, pos)) return simplePrevGrapheme(value, pos)
+  const ranges = graphemeRanges(value)
+  if (ranges.length === 0) return 0
+  let low = 0
+  let high = ranges.length - 1
   let target = 0
-  for (const range of graphemeRanges(value)) {
-    if (range.index < pos) target = range.index
-    else break
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if (ranges[mid]!.index < pos) {
+      target = ranges[mid]!.index
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
   }
   return target
 }
@@ -179,10 +290,11 @@ export function prevGrapheme(value: string, index: number): number {
 export function nextGrapheme(value: string, index: number): number {
   const pos = clampCaret(value, index)
   if (pos >= value.length) return value.length
-  for (const range of graphemeRanges(value)) {
-    if (range.end > pos) return range.end
-  }
-  return value.length
+  if (!hasLocalSpecial(value, pos)) return simpleNextGrapheme(value, pos)
+  const ranges = graphemeRanges(value)
+  if (ranges.length === 0) return value.length
+  const at = nextGraphemeIndex(ranges, pos)
+  return at < ranges.length ? ranges[at]!.end : value.length
 }
 
 /** 在 caret 处插入文本；返回的新 caret 落在插入文本之后。 */
@@ -201,6 +313,15 @@ export function deleteBackward(state: TextAreaState): TextAreaState {
   const start = prevGrapheme(value, end)
   if (start >= end) return { value, caret: clampCaret(value, state.caret) }
   return { value: value.slice(0, start) + value.slice(end), caret: start }
+}
+
+/**
+ * 字符串版退格：删掉末尾一个字素。App 里临时输入框（搜索/提问/筛选/设置草稿等）
+ * 统一用它，避免 `slice(0, -1)` 切坏 emoji / 组合字素。
+ */
+export function backspaceGrapheme(text: string): string {
+  if (typeof text !== 'string' || text === '') return ''
+  return deleteBackward({ value: text, caret: text.length }).value
 }
 
 /** 删除 caret 后面的一个字素（按字素边界）。 */
@@ -236,11 +357,17 @@ function boundaryOffset(ranges: readonly GraphemeRange[], index: number, length:
   return index < ranges.length ? ranges[index]!.index : length
 }
 
-/** 边界 offset → 字素下标（offset 必须是字素边界；否则返回末尾）。 */
+/** 边界 offset → 字素下标（offset 必须是字素边界；否则返回末尾）。二分查找。 */
 function boundaryIndex(ranges: readonly GraphemeRange[], offset: number, length: number): number {
   if (offset >= length) return ranges.length
-  for (let index = 0; index < ranges.length; index += 1) {
-    if (ranges[index]!.index === offset) return index
+  let low = 0
+  let high = ranges.length - 1
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const range = ranges[mid]!
+    if (range.index === offset) return mid
+    if (range.index < offset) low = mid + 1
+    else high = mid - 1
   }
   return ranges.length
 }
@@ -313,7 +440,9 @@ export function visualLines(text: string, width: number): VisualLine[] {
       let hasContent = false
       for (const range of ranges) {
         const absStart = logicalStart + range.index
-        const graphemeWidth = displayWidth(range.segment)
+        // 制表符按起始列推进到下一个 8 列制表位；其余字素直接用缓存宽度。
+        const graphemeWidth =
+          range.segment === '\t' ? displayWidth(range.segment, lineWidth) : displayWidth(range.segment)
         if (hasContent && lineWidth + graphemeWidth > limit) {
           lines.push({ start: lineStart, end: absStart, text: text.slice(lineStart, absStart) })
           lineStart = absStart
@@ -445,44 +574,125 @@ export function setValue(
 
 /** 新建空历史栈。 */
 export function createTextAreaHistory(): TextAreaHistory {
-  return { undo: [], redo: [], lastKind: null }
+  return { undo: [], redo: [], lastKind: null, lastGroup: null, lastAfter: null }
 }
 
 function isMergeableKind(kind: EditKind): boolean {
   return kind === 'type' || kind === 'delete'
 }
 
+/** 编辑合并组：`type` 同组；`delete` 按方向 / kill 分组；其余类型不合并。 */
+function mergeGroupOf(
+  kind: EditKind,
+  before: TextAreaState,
+  after: TextAreaState,
+  options: RecordEditOptions,
+): string | null {
+  if (options.breakGroup === true) return null
+  if (options.group !== undefined) return options.group
+  if (!isMergeableKind(kind)) return null
+  if (kind === 'type') return 'type'
+  if (after.caret < before.caret) return 'deleteBackward'
+  if (after.caret === before.caret) return 'deleteForward'
+  return 'deleteOther'
+}
+
+function trimHistoryStack(states: readonly TextAreaState[]): readonly TextAreaState[] {
+  const byCount =
+    states.length > MAX_TEXT_AREA_HISTORY
+      ? states.slice(states.length - MAX_TEXT_AREA_HISTORY)
+      : states
+  if (byCount.length === 0) return byCount
+  let bytes = 0
+  let keepFrom = byCount.length
+  for (let index = byCount.length - 1; index >= 0; index -= 1) {
+    const cost = byCount[index]!.value.length * 2
+    if (keepFrom < byCount.length && bytes + cost > MAX_TEXT_AREA_HISTORY_BYTES) break
+    bytes += cost
+    keepFrom = index
+  }
+  return keepFrom === 0 ? byCount : byCount.slice(keepFrom)
+}
+
+/** 打断撤销合并组（光标移动 / 模式切换 / 历史召回 / 选区操作后调用）。 */
+export function breakEditGroup(history: TextAreaHistory): TextAreaHistory {
+  if (
+    history.lastKind === null &&
+    (history.lastGroup ?? null) === null &&
+    (history.lastAfter ?? null) === null
+  ) {
+    return history
+  }
+  return { ...history, lastKind: null, lastGroup: null, lastAfter: null }
+}
+
+export interface RecordEditOptions {
+  /** 显式合并组名（type / deleteBackward / deleteForward / kill-forward…）；null = 不合并。 */
+  readonly group?: string | null
+  /** true = 强制不与上一笔合并（模式切换 / 选区操作等）。 */
+  readonly breakGroup?: boolean
+}
+
 /**
  * 记录一次编辑：把 `before` 压入撤销栈，清空重做栈。
  *
  * 合并规则：
- * - 连续同类的 `type`（连续输入）或连续 `delete`（连续退格）合并为一步：栈顶保留这串
- *   操作的起点，不再压栈；
- * - `paste` / `submit` / `other`，以及类型切换（type ↔ delete），都另起一步。
+ * - 连续 `type` 合并为一步；连续 `delete` 仅同方向（或同 `group`）**且位置相邻**
+ *   （上一笔结束状态 === 本笔起点）才合并；kill（Ctrl+U/K/W）带自己的组，不跟退格混；
+ * - `paste` / `submit` / `other`、类型切换、光标移动（[`breakEditGroup`]）、历史召回、
+ *   选区操作都另起一步。
  *
- * 栈上限 200（超出丢最旧）。`before` 与 `after` 完全相同时返回原历史。
+ * 栈上限：200 步且快照总字节 ≤ 2MB（至少保留最近一步）。`before` 与 `after` 完全相同
+ * 时返回原历史。
  */
 export function recordEdit(
   history: TextAreaHistory,
   before: TextAreaState,
   after: TextAreaState,
   kind: EditKind = 'other',
+  options: RecordEditOptions = {},
 ): TextAreaHistory {
   if (before.value === after.value && before.caret === after.caret) return history
-  const merge = isMergeableKind(kind) && history.lastKind === kind && history.undo.length > 0
-  if (merge) return { undo: history.undo, redo: [], lastKind: kind }
-  const undo = [...history.undo, before].slice(-MAX_TEXT_AREA_HISTORY)
-  return { undo, redo: [], lastKind: kind }
+  const group = mergeGroupOf(kind, before, after, options)
+  const lastAfter = history.lastAfter ?? null
+  const adjacent =
+    lastAfter !== null &&
+    lastAfter.value === before.value &&
+    lastAfter.caret === before.caret
+  const merge =
+    group !== null &&
+    isMergeableKind(kind) &&
+    history.lastKind === kind &&
+    (history.lastGroup ?? null) === group &&
+    adjacent &&
+    history.undo.length > 0
+  if (merge) {
+    return {
+      undo: history.undo,
+      redo: [],
+      lastKind: kind,
+      lastGroup: group,
+      lastAfter: after,
+    }
+  }
+  const undo = trimHistoryStack([...history.undo, before])
+  return { undo, redo: [], lastKind: kind, lastGroup: group, lastAfter: after }
 }
 
 /** 撤销一步；没有可撤销时原样返回当前状态。 */
 export function undo(current: TextAreaState, history: TextAreaHistory): HistoryApplyResult {
   if (history.undo.length === 0) return { state: current, history }
   const previous = history.undo[history.undo.length - 1]!
-  const redo = [...history.redo, current].slice(-MAX_TEXT_AREA_HISTORY)
+  const redo = trimHistoryStack([...history.redo, current])
   return {
     state: previous,
-    history: { undo: history.undo.slice(0, -1), redo, lastKind: null },
+    history: {
+      undo: history.undo.slice(0, -1),
+      redo,
+      lastKind: null,
+      lastGroup: null,
+      lastAfter: null,
+    },
   }
 }
 
@@ -490,10 +700,16 @@ export function undo(current: TextAreaState, history: TextAreaHistory): HistoryA
 export function redo(current: TextAreaState, history: TextAreaHistory): HistoryApplyResult {
   if (history.redo.length === 0) return { state: current, history }
   const next = history.redo[history.redo.length - 1]!
-  const undoStack = [...history.undo, current].slice(-MAX_TEXT_AREA_HISTORY)
+  const undoStack = trimHistoryStack([...history.undo, current])
   return {
     state: next,
-    history: { undo: undoStack, redo: history.redo.slice(0, -1), lastKind: null },
+    history: {
+      undo: undoStack,
+      redo: history.redo.slice(0, -1),
+      lastKind: null,
+      lastGroup: null,
+      lastAfter: null,
+    },
   }
 }
 

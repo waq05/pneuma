@@ -8,8 +8,8 @@
  * - `bidiSafeTerminalText`：剥 ANSI/OSC 转义、C0/C1/DEL 与全部 BiDi 控制符，保留
  *   换行（CRLF/CR 归一为 LF）与制表；可选对含 RTL 的每一行包 FSI/PDI。链接/标题
  *   写入终端前过一遍即可保证控制符不会被带进 OSC 序列；
- * - `detectAmbiguousWide`：按 `NUMA_AMBIGUOUS_WIDTH` / `AMBIGUOUS_WIDTH` 显式开关，
- *   否则看 LC_ALL > LC_CTYPE > LANG 是否 ja/zh/ko 区域；
+ * - `detectAmbiguousWide`：只认显式开关 `NUMA_AMBIGUOUS_WIDTH`（兼容旧 `AMBIGUOUS_WIDTH`），
+ *   默认关闭——不按 LANG/LC_ALL/LC_CTYPE 自动开启（中文系统默认终端把这类字符画 1 列）；
  * - `cellWidth(char, { ambiguousWide })`：BiDi 友好的单字/字符串列宽（控制符、组合
  *   附加符、零宽连接符与已有双宽字符口径来自 `display-width.ts`，EAW=Ambiguous 在
  *   `ambiguousWide` 开启时记 2 列）；
@@ -105,27 +105,20 @@ function parseExplicitBoolean(raw: string | undefined): boolean | undefined {
   return undefined
 }
 
-function firstNonEmpty(...values: Array<string | undefined>): string {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim() !== '') return value.trim()
-  }
-  return ''
-}
-
 /**
  * 探测 East Asian Ambiguous 字符是否按 2 列宽显示。
  *
- * 显式开关（`NUMA_AMBIGUOUS_WIDTH` 优先于 `AMBIGUOUS_WIDTH`）> 区域设置
- * （`LC_ALL` > `LC_CTYPE` > `LANG` 的 ja/zh/ko 前缀）> false。
+ * 只认显式开关（`NUMA_AMBIGUOUS_WIDTH` 优先于旧变量 `AMBIGUOUS_WIDTH`）；
+ * 默认 false，不再按 `LANG` / `LC_ALL` / `LC_CTYPE` 的 ja/zh/ko 自动开启——中文
+ * 系统下 Git Bash 常设 `LANG=zh_CN.UTF-8`，而终端默认把 `…`/`×`/框线画成 1 列，
+ * 自动开启会让含这些字符的表格整体错位。
  */
 export function detectAmbiguousWide(env: CapabilityEnv = process.env): boolean {
   for (const key of ['NUMA_AMBIGUOUS_WIDTH', 'AMBIGUOUS_WIDTH'] as const) {
     const explicit = parseExplicitBoolean(env[key])
     if (explicit !== undefined) return explicit
   }
-  const locale = firstNonEmpty(env.LC_ALL, env.LC_CTYPE, env.LANG).toLowerCase()
-  if (locale === '') return false
-  return /^(?:ja|zh|ko)(?:[_.@-]|$)/.test(locale)
+  return false
 }
 
 /** East Asian Width = Ambiguous 的常见码位区间（按起点升序）。 */
@@ -311,9 +304,16 @@ export interface CellWidthOptions {
   ambiguousWide?: boolean
 }
 
+/** 制表符与框线/制表字符：表格对齐的几何基元，任何宽度模式下都固定按 1 列算。 */
+function isFixedSingleWidthCodePoint(code: number): boolean {
+  return code === 0x09 || (code >= 0x2500 && code <= 0x257f)
+}
+
 /**
  * BiDi 友好的列宽：控制符/BiDi 控制符/组合附加符/零宽字符记 0，CJK/全角/emoji 记
- * 2，EAW=Ambiguous 在 `ambiguousWide` 开启时记 2，其余记 1。输入多码点时逐码点求和。
+ * 2，EAW=Ambiguous 在 `ambiguousWide` 开启时记 2，其余记 1。制表符与框线字符
+ * （U+2500–U+257F）固定 1 列（即使显式开了 ambiguousWide，表格框线也不能变宽）。
+ * 输入多码点时逐码点求和。
  */
 export function cellWidth(char: string, options: CellWidthOptions = {}): number {
   if (typeof char !== 'string' || char === '') return 0
@@ -321,6 +321,10 @@ export function cellWidth(char: string, options: CellWidthOptions = {}): number 
   let width = 0
   for (const point of char) {
     const code = point.codePointAt(0) ?? 0
+    if (isFixedSingleWidthCodePoint(code)) {
+      width += 1
+      continue
+    }
     if (isZeroWidthCodePoint(point, code)) continue
     if (isWideCodePoint(code)) {
       width += 2

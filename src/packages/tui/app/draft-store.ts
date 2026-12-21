@@ -11,6 +11,19 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const MAX_DRAFTS = 50
+/** 单条草稿长度上限（UTF-16 字符）：防止误粘贴超大内容把草稿档撑爆。 */
+export const MAX_DRAFT_LENGTH = 200_000
+/** 整个草稿文件体积上限（字节）：超出时丢掉最旧的草稿。 */
+export const MAX_DRAFT_FILE_BYTES = 2 * 1024 * 1024
+
+/** 截断草稿到上限（避免切在代理对中间）。 */
+function clampDraft(text: string): string {
+  if (text.length <= MAX_DRAFT_LENGTH) return text
+  let end = MAX_DRAFT_LENGTH
+  const last = text.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  return text.slice(0, end)
+}
 
 function filePath(): string {
   const home = process.env.DSC_HOME ?? join(homedir(), '.dsc')
@@ -25,7 +38,7 @@ function readAll(): Record<string, string> {
     if (typeof parsed !== 'object' || parsed === null) return {}
     const out: Record<string, string> = {}
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof value === 'string' && value !== '') out[key] = value
+      if (typeof value === 'string' && value !== '') out[key] = clampDraft(value)
     }
     return out
   } catch {
@@ -35,10 +48,15 @@ function readAll(): Record<string, string> {
 
 function writeAll(drafts: Record<string, string>): void {
   try {
-    const entries = Object.entries(drafts).slice(-MAX_DRAFTS)
+    let entries = Object.entries(drafts).slice(-MAX_DRAFTS)
     const file = filePath()
+    let serialized = `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`
+    while (entries.length > 1 && Buffer.byteLength(serialized, 'utf8') > MAX_DRAFT_FILE_BYTES) {
+      entries = entries.slice(1)
+      serialized = `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`
+    }
     mkdirSync(join(file, '..'), { recursive: true })
-    writeFileSync(file, `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`, 'utf8')
+    writeFileSync(file, serialized, 'utf8')
   } catch {
     // 草稿写不进不影响输入
   }
@@ -54,13 +72,14 @@ export function readDraft(key: string | undefined): string {
 export function saveDraft(key: string | undefined, text: string): void {
   if (key === undefined || key === '') return
   const drafts = readAll()
-  if (text === '') {
+  const safeText = typeof text === 'string' ? clampDraft(text) : ''
+  if (safeText === '') {
     if (drafts[key] === undefined) return
     delete drafts[key]
   } else {
-    if (drafts[key] === text) return
+    if (drafts[key] === safeText) return
     delete drafts[key]
-    drafts[key] = text
+    drafts[key] = safeText
   }
   writeAll(drafts)
 }

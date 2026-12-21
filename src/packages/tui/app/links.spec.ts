@@ -10,7 +10,9 @@ import {
   MAX_LINK_URL_BYTES,
   extractUrls,
   findLinkAt,
+  isUncPath,
   linkKind,
+  linkOpenPolicy,
   linkifyText,
   osc8Close,
   osc8Open,
@@ -332,8 +334,12 @@ describe('openCommandFor / openLink', () => {
       calls.push({ target, info })
       return true
     }
-    const doc = openLink('file:///tmp/guide.md', { platform: 'linux', opener })
-    expect(doc).toMatchObject({ ok: true, kind: 'document', target: '/tmp/guide.md' })
+    const doc = openLink('file:///tmp/guide.md', {
+      platform: 'linux',
+      opener,
+      confirm: () => true,
+    })
+    expect(doc).toMatchObject({ ok: true, kind: 'document', target: '/tmp/guide.md', policy: 'confirm' })
     expect(doc.command?.command).toBe('xdg-open')
     expect(calls[0]?.target).toBe('/tmp/guide.md')
     expect(calls[0]?.info.kind).toBe('document')
@@ -365,8 +371,79 @@ describe('openCommandFor / openLink', () => {
         return true
       },
     })
-    expect(result).toMatchObject({ ok: false, url: null, kind: null })
+    expect(result).toMatchObject({ ok: false, url: null, kind: null, policy: 'block', code: 'invalid' })
     expect(called).toBe(0)
+  })
+
+  test('linkOpenPolicy：远程放行；本地需确认；可执行 / UNC 直接拒绝', () => {
+    for (const remote of ['https://example.com/a', 'http://example.com', 'mailto:a@b.com']) {
+      expect(linkOpenPolicy(remote, 'win32'), remote).toMatchObject({ policy: 'allow' })
+    }
+    for (const local of ['./docs/readme.md', 'file:///tmp/a.md', 'C:\\Users\\a\\notes.md', 'file:///C:/Users/a/notes.md']) {
+      expect(linkOpenPolicy(local, 'win32'), local).toMatchObject({ policy: 'confirm', code: 'local' })
+    }
+    for (const exe of [
+      './scripts/setup.bat',
+      'C:\\Users\\Public\\x.vbs',
+      'C:\\Windows\\x.ps1',
+      'file:///C:/Windows/x.js',
+      'C:\\temp\\x.exe.',
+      'file:///tmp/run.CMD',
+    ]) {
+      expect(linkOpenPolicy(exe, 'win32'), exe).toMatchObject({ policy: 'block', code: 'executable' })
+    }
+    for (const unc of [
+      '\\\\host\\share\\x.md',
+      '//host/share/x.md',
+      '\\\\?\\C:\\temp\\x.md',
+      '\\\\.\\C:\\temp\\x.md',
+      '//?/C:/temp/x.md',
+      'file://server/share/x.md',
+      'file:////server/share/x.md',
+      'file://localhost/share/x.md',
+    ]) {
+      if (unc === 'file://localhost/share/x.md') {
+        // localhost 主机名是标准本地 file URL，不按远程共享拒绝。
+        expect(linkOpenPolicy(unc, 'linux'), unc).toMatchObject({ policy: 'confirm' })
+      } else {
+        expect(linkOpenPolicy(unc, 'linux'), unc).toMatchObject({ policy: 'block', code: 'unc' })
+      }
+    }
+    expect(isUncPath('\\\\host\\share')).toBe(true)
+    expect(isUncPath('//host/share')).toBe(true)
+    expect(isUncPath('C:\\Users\\a.md')).toBe(false)
+    expect(isUncPath('./docs/a.md')).toBe(false)
+  })
+
+  test('本地 / 可执行 / UNC 链接不提供确认或确认拒绝时不调用 opener', () => {
+    let called = 0
+    const opener = (): boolean => {
+      called += 1
+      return true
+    }
+    const exe = openLink('./scripts/setup.bat', { platform: 'win32', opener })
+    expect(exe).toMatchObject({ ok: false, policy: 'block', code: 'executable' })
+    const unc = openLink('\\\\host\\share\\readme.md', { platform: 'win32', opener })
+    expect(unc).toMatchObject({ ok: false, policy: 'block', code: 'unc' })
+    const noConfirm = openLink('./docs/readme.md', { platform: 'win32', opener })
+    expect(noConfirm).toMatchObject({ ok: false, policy: 'confirm', needsConfirm: true })
+    const refused = openLink('./docs/readme.md', {
+      platform: 'win32',
+      opener,
+      confirm: () => false,
+    })
+    expect(refused).toMatchObject({ ok: false, policy: 'confirm' })
+    expect(called).toBe(0)
+
+    const confirmed = openLink('./docs/readme.md', {
+      platform: 'win32',
+      opener,
+      confirm: () => true,
+    })
+    expect(confirmed).toMatchObject({ ok: true, policy: 'confirm' })
+    expect(called).toBe(1)
+    expect(openCommandFor('./scripts/setup.bat', 'win32')).toBeNull()
+    expect(openCommandFor('\\\\host\\share\\x.md', 'win32')).toBeNull()
   })
 
   test('opener 返回 false / 错误对象 / 抛错都折叠为失败', () => {

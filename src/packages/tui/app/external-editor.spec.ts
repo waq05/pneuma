@@ -6,8 +6,11 @@
  */
 import { describe, expect, test } from 'vitest'
 import {
+  editorSpawnSpec,
+  externalEditorOutcome,
   openInExternalEditor,
   parseEditorCommand,
+  quoteWindowsShellArg,
   resolveEditor,
 } from './external-editor.js'
 
@@ -403,5 +406,57 @@ describe('openInExternalEditor 失败 / 取消 / 超时', () => {
     expect(result).not.toHaveProperty('text')
     expect(sawSignal?.aborted).toBe(true)
     expect(fs.files.size).toBe(0)
+  })
+})
+
+describe('Windows 带空格路径引用与写回结果判定', () => {
+  test('quoteWindowsShellArg：空格/引号加引号，普通参数原样', () => {
+    expect(quoteWindowsShellArg('--wait')).toBe('--wait')
+    expect(quoteWindowsShellArg('C:\\Temp\\a.md')).toBe('C:\\Temp\\a.md')
+    expect(quoteWindowsShellArg('C:\\Users\\My Name\\a.md')).toBe('"C:\\Users\\My Name\\a.md"')
+    expect(quoteWindowsShellArg('a "b" c')).toBe('"a \\"b\\" c"')
+    expect(quoteWindowsShellArg('')).toBe('""')
+  })
+
+  test('editorSpawnSpec：.cmd shim 走 shell 且逐参数引用，.exe 直接 spawn 不引用', () => {
+    const shim = editorSpawnSpec(
+      'code',
+      ['--wait', 'C:\\Users\\My Name\\AppData\\Local\\Temp\\pneuma x.md'],
+      'win32',
+    )
+    expect(shim).toEqual({
+      command: 'code',
+      args: ['--wait', '"C:\\Users\\My Name\\AppData\\Local\\Temp\\pneuma x.md"'],
+      shell: true,
+    })
+    const exe = editorSpawnSpec(
+      'C:\\Program Files\\Microsoft VS Code\\code.exe',
+      ['--wait', 'C:\\Users\\My Name\\tmp.md'],
+      'win32',
+    )
+    expect(exe).toEqual({
+      command: 'C:\\Program Files\\Microsoft VS Code\\code.exe',
+      args: ['--wait', 'C:\\Users\\My Name\\tmp.md'],
+      shell: false,
+    })
+    const linux = editorSpawnSpec('code', ['--wait', '/tmp/a b.md'], 'linux')
+    expect(linux.shell).toBe(false)
+    expect(linux.args).toEqual(['--wait', '/tmp/a b.md'])
+  })
+
+  test('externalEditorOutcome：退出码 0 但内容未变不提示已写回；失败保留错误', () => {
+    expect(externalEditorOutcome({ ok: true, text: 'same' }, 'same')).toEqual({
+      apply: false,
+      notice: '外部编辑器已关闭（内容未变化）',
+    })
+    expect(externalEditorOutcome({ ok: true, text: 'new' }, 'old')).toEqual({
+      apply: true,
+      text: 'new',
+      notice: '已从外部编辑器写回草稿',
+    })
+    expect(externalEditorOutcome({ ok: false, error: '退出码 1' }, 'old')).toMatchObject({
+      apply: false,
+      notice: expect.stringContaining('退出码 1'),
+    })
   })
 })

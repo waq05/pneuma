@@ -7,6 +7,7 @@ import { describe, expect, test } from 'vitest'
 import {
   createListState,
   filterItems,
+  listMoveIndex,
   moveSelection,
   pageMove,
   selectItem,
@@ -258,5 +259,21 @@ describe('setFilter 与多选 toggleItem', () => {
     expect(state.selected).toEqual(new Set([2]))
     state = toggleItem(state, -1)
     expect(state.selected).toEqual(new Set([2]))
+  })
+})
+
+describe('E-11 真实 picker 键盘导航（listMoveIndex）', () => {
+  test('↑↓ / PgUp / PgDn / Home / End 与空列表', () => {
+    expect(listMoveIndex(0, 5, 'down')).toBe(1)
+    expect(listMoveIndex(1, 5, 'up')).toBe(0)
+    expect(listMoveIndex(0, 5, 'up')).toBe(0)
+    expect(listMoveIndex(4, 5, 'down')).toBe(4)
+    expect(listMoveIndex(0, 12, 'pageDown', 10)).toBe(10)
+    expect(listMoveIndex(11, 12, 'pageUp', 10)).toBe(1)
+    expect(listMoveIndex(5, 12, 'home')).toBe(0)
+    expect(listMoveIndex(5, 12, 'end')).toBe(11)
+    expect(listMoveIndex(3, 0, 'down')).toBe(0)
+    expect(listMoveIndex(3, 0, 'pageDown')).toBe(0)
+    expect(listMoveIndex(99, 4, 'home')).toBe(0)
   })
 })

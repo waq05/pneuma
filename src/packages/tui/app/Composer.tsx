@@ -16,9 +16,9 @@
  * @module dsc/app/Composer
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Text, useInput, useStdout } from 'ink'
+import { Box, Text, useInput, useStdin, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
-import type { JSX, ReactNode } from 'react'
+import type { JSX, MutableRefObject, ReactNode } from 'react'
 import type { ModelChoiceView } from '@pneuma/runtime/contract.js'
 import { completionsFor, expandCommand, inputClaimOf } from '@pneuma/commands-core/commands-completion.js'
 import type { CompletionItem } from '@pneuma/runtime/services/types.js'
@@ -40,16 +40,30 @@ import {
   type VimState,
 } from './vim-mode.js'
 import {
+  clampComposerDragRow,
   composerWindowStart,
+  expandSelection,
   layoutComposerLines,
   pointToIndex,
   selectionForDoubleClick,
+  selectionForDrag,
   selectionForTripleClick,
   selectionRange,
   selectionText,
+  setSelection,
   type ComposerSelection,
 } from './composer-selection.js'
-import { openInExternalEditor } from './external-editor.js'
+import { externalEditorOutcome, openInExternalEditor } from './external-editor.js'
+import { composerOwnsEscape } from './input-ownership.js'
+import { detectCapabilities } from './capabilities.js'
+import { suspendTerminalForEditor, type TerminalHandoffStdin, type TerminalHandoffStdout } from './terminal-handoff.js'
+import {
+  focusInputKind,
+  isBracketedPasteEnd,
+  isBracketedPasteStart,
+  MAX_BRACKETED_PASTE_CHARS,
+  sanitizePastedText,
+} from './terminal-input.js'
 import { createRichHistory, historyTexts, recordRichEntry } from './rich-history.js'
 import { readDraft, saveDraft } from './draft-store.js'
 import {
@@ -68,6 +82,7 @@ import {
   type PasteBurstState,
 } from './paste-burst.js'
 import {
+  breakEditGroup,
   createTextAreaHistory,
   deleteBackward,
   deleteForward,
@@ -80,6 +95,8 @@ import {
   moveRight,
   moveWordLeft,
   moveWordRight,
+  nextGrapheme,
+  prevGrapheme,
   redo,
   recordEdit,
   undo,
@@ -116,6 +133,8 @@ export interface ComposerAttachment {
   id: number
   path: string
   name: string
+  /** 只有本进程落在临时目录的 PNG 才允许清理；用户原图（FileDrop）为 false。 */
+  temp?: boolean
 }
 
 export interface ComposerProps {
@@ -183,6 +202,17 @@ export interface ComposerProps {
   working?: boolean
   /** 界面动效总开关（TUI 设置 → 动效）。 */
   animations?: boolean
+  /** inline/raw 模式（不进备用屏）：外部编辑器交接时不写备用屏/鼠标协议。 */
+  rawMode?: boolean
+  /**
+   * 输入归属回执：Composer 每次渲染更新这个回调，返回 true 表示当前 Esc 由 Composer
+   * 消费（子状态/搜索/外编/Vim…），App 看到后不再重复处理 Esc。
+   */
+  escapeClaimRef?: MutableRefObject<(() => boolean) | null>
+  /** 外部编辑器占用变化（App 据此忽略全局按键）。 */
+  onExternalEditorBusyChange?: (busy: boolean) => void
+  /** 父级处于独占文本输入态（如计划反馈）：Esc 归父级取消，Composer 不抢。 */
+  escapeOwnedByParent?: boolean
   /** 切到 max 档的一次性点火；seq 变化重播，1050ms 后停回静态边框色。 */
   ignition?: { seq: number; style: number; startedAt: number } | null
   registerClick?: RegisterClick
@@ -269,6 +299,36 @@ function slashArgumentCompletions(input: string): CompletionItem[] {
     }))
 }
 
+/** 目标偏移落在字素中间时吸到它前面最近的边界（Shift+上下移动用）。 */
+function graphemeBoundaryAtOrBefore(value: string, target: number): number {
+  const pos = Math.max(0, Math.min(target, value.length))
+  if (pos <= 0 || pos >= value.length) return pos
+  const next = nextGrapheme(value, pos)
+  const start = prevGrapheme(value, next)
+  return start === pos ? pos : start
+}
+
+/** 逻辑行上下移动，尽量保持行内 UTF-16 列偏移（Shift+Up/Down 选区扩展用）。 */
+function verticalCaretTarget(value: string, caret: number, delta: -1 | 1): number {
+  const lineStart = caret === 0 ? 0 : value.lastIndexOf('\n', caret - 1) + 1
+  const lineEndRaw = value.indexOf('\n', caret)
+  const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw
+  const column = caret - lineStart
+  if (delta < 0) {
+    if (lineStart === 0) return caret
+    const prevEnd = lineStart - 1
+    const prevStart = prevEnd === 0 ? 0 : value.lastIndexOf('\n', prevEnd - 1) + 1
+    const target = prevStart + Math.min(column, prevEnd - prevStart)
+    return graphemeBoundaryAtOrBefore(value, target)
+  }
+  if (lineEnd >= value.length) return caret
+  const nextStart = lineEnd + 1
+  const nextEndRaw = value.indexOf('\n', nextStart)
+  const nextEnd = nextEndRaw === -1 ? value.length : nextEndRaw
+  const target = nextStart + Math.min(column, nextEnd - nextStart)
+  return graphemeBoundaryAtOrBefore(value, target)
+}
+
 export function Composer({
   disabled,
   width,
@@ -297,6 +357,10 @@ export function Composer({
   mouseSelection = true,
   working = false,
   animations = true,
+  rawMode = false,
+  escapeClaimRef,
+  onExternalEditorBusyChange,
+  escapeOwnedByParent = false,
   ignition = null,
   registerClick,
   onSubmit,
@@ -310,6 +374,8 @@ export function Composer({
   const burstRef = useRef<PasteBurstState>(createPasteBurst())
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [historySearch, setHistorySearch] = useState<HistorySearchState | null>(null)
+  const historySearchRef = useRef<HistorySearchState | null>(null)
+  historySearchRef.current = historySearch
   const [vimState, setVimState] = useState<VimState>(() => createVimState(vimMode ? 'insert' : 'normal'))
   const vimStateRef = useRef(vimState)
   vimStateRef.current = vimState
@@ -339,18 +405,26 @@ export function Composer({
   }
   useEffect(() => {
     setVimState(createVimState(vimMode ? 'insert' : 'normal'))
+    vimStateRef.current = createVimState(vimMode ? 'insert' : 'normal')
     dragAnchorRef.current = null
     setComposerSelection(null)
+    historyRef.current = breakEditGroup(historyRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vimMode])
   // 外部要求清选区（modal 开关 / 点击转录区）：同步清 ref，避免后续 Ctrl+C 复制到隐藏旧选区。
   useEffect(() => {
+    if (composerSelectionRef.current !== null || dragAnchorRef.current !== null) {
+      historyRef.current = breakEditGroup(historyRef.current)
+    }
     dragAnchorRef.current = null
     setComposerSelection(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionResetKey])
   useEffect(() => {
     if (!disabled) return
+    if (composerSelectionRef.current !== null || dragAnchorRef.current !== null) {
+      historyRef.current = breakEditGroup(historyRef.current)
+    }
     dragAnchorRef.current = null
     setComposerSelection(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -359,6 +433,7 @@ export function Composer({
     onSelectionChange?.(selectionText(value, composerSelection))
   }, [value, composerSelection, onSelectionChange])
   const { stdout } = useStdout()
+  const { stdin } = useStdin()
   // 光标形状：输入态用竖条（DECSCUSR 6），退出时 App 统一复位为默认块。
   useEffect(() => {
     if (stdout?.isTTY !== true) return
@@ -444,6 +519,29 @@ export function Composer({
   }, [value, suppressedFor, mention, dollarMention, mentionFiles, skills, completionsEnabled, models])
 
   const panelOpen = completions.length > 0
+  const panelOpenRef = useRef(panelOpen)
+  panelOpenRef.current = panelOpen
+  /** 括弧粘贴状态：`[200~` 后累积输入，`[201~` 一次性插入。 */
+  const pasteRef = useRef<{ active: boolean; buffer: string }>({ active: false, buffer: '' })
+  // 把「Esc 归不归 Composer」的判定同步给 App 的单一入口（App 不再广播式重复处理）。
+  if (escapeClaimRef !== undefined) {
+    escapeClaimRef.current = () =>
+      !escapeOwnedByParent &&
+      composerOwnsEscape({
+        disabled,
+        externalEditorBusy: externalBusyRef.current,
+        historySearch: historySearchRef.current !== null,
+        hasSelection: composerSelectionRef.current !== null,
+        vimMode,
+        panelOpen: panelOpenRef.current,
+      })
+  }
+  useEffect(
+    () => () => {
+      if (escapeClaimRef !== undefined) escapeClaimRef.current = null
+    },
+    [escapeClaimRef],
+  )
   const safeIndex = Math.max(0, Math.min(completionIndex, completions.length - 1))
   /** 面板视口：候选超过 PANEL_ROWS 时只画选中项附近的窗口（纯派生，无新状态）。 */
   const panelStart = settingsWindowStart(safeIndex, PANEL_ROWS, completions.length)
@@ -515,9 +613,18 @@ export function Composer({
     if (preset === undefined || preset.token === 0) return
     const before = { value: valueRef.current, caret: caretRef.current }
     const after = { value: preset.text, caret: preset.text.length }
+    const previousSelection = composerSelectionRef.current
+    const range =
+      previousSelection === null ? null : selectionRange(valueRef.current, previousSelection)
     historyRef.current = recordEdit(historyRef.current, before, after, 'other')
     valueRef.current = after.value
     caretRef.current = after.caret
+    dragAnchorRef.current = null
+    setComposerSelection(null)
+    if (range !== null && range.end > range.start) {
+      // 外部灌入文本替换草稿时旧选区已失效（E-08）。
+      historyRef.current = breakEditGroup(historyRef.current)
+    }
     setValue(after.value)
     setCaret(after.caret)
     setCompletionIndex(0)
@@ -537,6 +644,15 @@ export function Composer({
     setCompletionIndex(0)
     setComposerSelection(null)
     dragAnchorRef.current = null
+    // 换草稿/会话：撤销栈、kill buffer、Vim 状态都不能跨会话残留（E-08）。
+    historyRef.current = createTextAreaHistory()
+    killRef.current = ''
+    burstRef.current = createPasteBurst()
+    setHistorySearch(null)
+    const nextVim = createVimState(vimMode ? 'insert' : 'normal')
+    vimStateRef.current = nextVim
+    setVimState(nextVim)
+    setSuppressedFor(null)
     loadedDraftKeyRef.current = draftKey
     return () => {
       if (loadedDraftKeyRef.current === draftKey) {
@@ -620,7 +736,7 @@ export function Composer({
     const left = absoluteLeft(inputBoxRef.current) ?? 0
     const x = col - (left + 1 + PAD.inline + promptCols)
     const y = row - (top + 1) + viewStartRef.current
-    return pointToIndex(valueRef.current, x, y, valueWidthRef.current)
+    return pointToIndex(valueRef.current, x, y, valueWidthRef.current, composerLines)
   }
   useClickRegion(
     homeRef,
@@ -640,7 +756,7 @@ export function Composer({
     disabled || !mouseSelection ? undefined : registerClick,
     disabled || !mouseSelection
       ? undefined
-      : (col, row, top, height) => {
+      : (col, row, top, height, shift) => {
           // 上下边框行不属于文本区，避免点边框把光标映到隐藏行。
           if (row <= top || row >= top + height - 1) return false
           const index = pointForMouse(col, row, top)
@@ -651,6 +767,26 @@ export function Composer({
               ? Math.min(3, previous.count + 1)
               : 1
           composerClickRef.current = { col, row, at: now, count }
+          historyRef.current = breakEditGroup(historyRef.current)
+          if (shift === true) {
+            // Shift+点击：anchor 取当前 caret，扩选到点击处（E-09）。
+            const anchor = caretRef.current
+            const existing = composerSelectionRef.current
+            if (index === anchor) {
+              dragAnchorRef.current = null
+              setComposerSelection(null)
+            } else {
+              const base =
+                existing === null
+                  ? setSelection(null, anchor, anchor, 'char')
+                  : setSelection(existing, anchor, anchor, existing.mode)
+              dragAnchorRef.current = anchor
+              setComposerSelection(expandSelection(base, index))
+            }
+            caretRef.current = index
+            setCaret(index)
+            return true
+          }
           if (count > 1) {
             const selection =
               count >= 3
@@ -674,12 +810,14 @@ export function Composer({
       : {
           drag: true,
           dragMove: (col, row, top, height) => {
-            if (row < top || row >= top + height) return false
-            const index = pointForMouse(col, row, top)
+            // 夹到输入框内容行（排除上下边框），避免拖到下边框时选到视口外一行。
+            const clampedRow = clampComposerDragRow(row, top, height)
+            const index = pointForMouse(col, clampedRow, top)
             const anchor = dragAnchorRef.current ?? index
-            setComposerSelection({ anchor, active: index, mode: 'char' })
+            setComposerSelection(selectionForDrag(anchor, index, 'char'))
             caretRef.current = index
             setCaret(index)
+            historyRef.current = breakEditGroup(historyRef.current)
             return true
           },
           wheel: (_col, _row, _top, _height, delta) => {
@@ -694,11 +832,16 @@ export function Composer({
   )
 
   /** 修改输入并把光标带到位：同步 ref + 记录撤销栈（同批多键/定时器都读最新 ref）。 */
-  const update = (next: string, nextCaret: number, kind: EditKind = 'other'): void => {
+  const update = (
+    next: string,
+    nextCaret: number,
+    kind: EditKind = 'other',
+    options?: { group?: string | null; breakGroup?: boolean },
+  ): void => {
     const clamped = Math.max(0, Math.min(nextCaret, next.length))
     const before: TextAreaState = { value: valueRef.current, caret: caretRef.current }
     const after: TextAreaState = { value: next, caret: clamped }
-    historyRef.current = recordEdit(historyRef.current, before, after, kind)
+    historyRef.current = recordEdit(historyRef.current, before, after, kind, options)
     valueRef.current = next
     caretRef.current = clamped
     setValue(next)
@@ -712,13 +855,21 @@ export function Composer({
     const activeSelection = composerSelectionRef.current
     if (activeSelection !== null) {
       const range = selectionRange(current, activeSelection)
-      if (range.end > range.start) {
+      const caret = caretRef.current
+      // 防御（F-49）：只有选区覆盖或邻接 caret 时才替换；否者视作陈旧选区清掉。
+      if (range.end > range.start && caret >= range.start && caret <= range.end) {
+        historyRef.current = breakEditGroup(historyRef.current)
         update(
           current.slice(0, range.start) + text + current.slice(range.end),
           range.start + text.length,
           kind,
         )
         return
+      }
+      if (range.end > range.start) {
+        dragAnchorRef.current = null
+        setComposerSelection(null)
+        historyRef.current = breakEditGroup(historyRef.current)
       }
     }
     const at = caretRef.current
@@ -728,6 +879,72 @@ export function Composer({
   const moveCaretTo = (state: TextAreaState): void => {
     caretRef.current = state.caret
     setCaret(state.caret)
+    if (composerSelectionRef.current !== null || dragAnchorRef.current !== null) {
+      dragAnchorRef.current = null
+      setComposerSelection(null)
+    }
+    historyRef.current = breakEditGroup(historyRef.current)
+  }
+
+  /** 有选区时按标准把光标折叠到选区左 / 右端并清选区（←→ / Ctrl+←→）。 */
+  const collapseSelectionTo = (side: 'start' | 'end'): boolean => {
+    const selection = composerSelectionRef.current
+    if (selection === null) return false
+    const range = selectionRange(valueRef.current, selection)
+    if (range.end <= range.start) {
+      dragAnchorRef.current = null
+      setComposerSelection(null)
+      historyRef.current = breakEditGroup(historyRef.current)
+      return false
+    }
+    const target = side === 'start' ? range.start : range.end
+    caretRef.current = target
+    setCaret(target)
+    dragAnchorRef.current = null
+    setComposerSelection(null)
+    historyRef.current = breakEditGroup(historyRef.current)
+    return true
+  }
+
+  const clearSelectionState = (): void => {
+    if (composerSelectionRef.current !== null || dragAnchorRef.current !== null) {
+      dragAnchorRef.current = null
+      setComposerSelection(null)
+      historyRef.current = breakEditGroup(historyRef.current)
+    }
+  }
+
+  /** Shift+方向 / Shift+Home/End / Ctrl+Shift+方向：保留 anchor、移动 active（E-09）。 */
+  const applyKeyboardSelection = (key: Parameters<Parameters<typeof useInput>[0]>[1]): void => {
+    const value = valueRef.current
+    const current: TextAreaState = { value, caret: caretRef.current }
+    const word = key.ctrl === true || key.meta === true
+    let next: number
+    if (key.leftArrow === true) {
+      next = word ? moveWordLeft(current).caret : moveLeft(current).caret
+    } else if (key.rightArrow === true) {
+      next = word ? moveWordRight(current).caret : moveRight(current).caret
+    } else if (key.upArrow === true || key.downArrow === true) {
+      next = verticalCaretTarget(value, current.caret, key.upArrow === true ? -1 : 1)
+    } else if (key.home === true) {
+      next = moveLineStart(current).caret
+    } else {
+      next = moveLineEnd(current).caret
+    }
+    const existing = composerSelectionRef.current
+    const anchor = existing === null ? caretRef.current : existing.anchor
+    if (next === anchor) {
+      dragAnchorRef.current = null
+      setComposerSelection(null)
+    } else {
+      const base =
+        existing === null ? setSelection(null, anchor, anchor, 'char') : existing
+      dragAnchorRef.current = anchor
+      setComposerSelection(expandSelection(base, next))
+    }
+    caretRef.current = next
+    setCaret(next)
+    historyRef.current = breakEditGroup(historyRef.current)
   }
 
   /** Tab / Enter（面板开时）：把选中候选项填进输入框。 */
@@ -811,11 +1028,23 @@ export function Composer({
       nextModel = historyResult.state
     } else if (result.action?.type === 'edit') {
       if (nextModel.value !== current.value || nextModel.caret !== current.caret) {
-        const editKind: EditKind = result.action.kind === 'paste' ? 'paste' : result.action.kind === 'delete' ? 'delete' : 'type'
+        const editKind: EditKind =
+          result.action.kind === 'paste'
+            ? 'paste'
+            : result.action.kind === 'delete'
+              ? 'delete'
+              : result.action.kind === 'replace'
+                ? 'other'
+                : 'type'
         historyRef.current = recordEdit(historyRef.current, current, nextModel, editKind)
       }
     } else if (result.action?.type === 'yank') {
-      killRef.current = result.action.text
+      // 只有默认寄存器影响 Ctrl+Y 的 kill buffer；命名寄存器 / 黑洞寄存器不碰默认。
+      if (result.action.register === '"') killRef.current = result.action.text
+    }
+    if (result.action === null || result.action.type === 'yank') {
+      // Vim 移动 / 模式切换 / yank 等都打断撤销合并组（E-07）。
+      historyRef.current = breakEditGroup(historyRef.current)
     }
     valueRef.current = nextModel.value
     caretRef.current = nextModel.caret
@@ -837,52 +1066,93 @@ export function Composer({
     }
   }
 
-  /** Ctrl+G：用 $VISUAL/$EDITOR 打开临时文件，写回后替换草稿。 */
+  /** Ctrl+G：暂停 Ink/交还终端给 $VISUAL/$EDITOR，退出后写回（内容有变化才提示写回）。 */
   const launchExternalEditor = (): void => {
     if (externalBusyRef.current) return
     externalBusyRef.current = true
     setExternalBusy(true)
+    onExternalEditorBusyChange?.(true)
     const controller = new AbortController()
     externalAbortRef.current = controller
-    void openInExternalEditor({
-      text: valueRef.current,
-      platform: process.platform,
-      env: process.env,
-      signal: controller.signal,
-      timeoutMs: 10 * 60_000,
-    })
-      .then((result) => {
+    const caps = detectCapabilities(process.env, { isTTY: stdout?.isTTY === true })
+    const run = async (): Promise<void> => {
+      try {
+        // 先让「外部编辑器打开中…」那一帧落到备用屏，再把终端交还给编辑器。
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
         if (controller.signal.aborted) return
-        if (result.ok) {
-          if (result.text !== valueRef.current) {
-            update(result.text, result.text.length, 'other')
+        const release = suspendTerminalForEditor({
+          stdin: stdin as unknown as TerminalHandoffStdin,
+          stdout: stdout as unknown as TerminalHandoffStdout,
+          rawMode,
+          supportsBracketedPaste: caps.supportsBracketedPaste,
+          supportsFocusEvents: caps.supportsFocusEvents,
+          supportsKittyKeyboard: caps.supportsKittyKeyboard,
+        })
+        try {
+          const result = await openInExternalEditor({
+            text: valueRef.current,
+            platform: process.platform,
+            env: process.env,
+            signal: controller.signal,
+            timeoutMs: 10 * 60_000,
+          })
+          if (controller.signal.aborted) return
+          const outcome = externalEditorOutcome(result, valueRef.current)
+          if (outcome.apply && outcome.text !== undefined) {
+            update(outcome.text, outcome.text.length, 'other')
           }
-          notify('已从外部编辑器写回草稿')
-        } else {
-          notify(`外部编辑器打开失败：${result.error}`)
+          notify(outcome.notice)
+        } finally {
+          release()
         }
-      })
-      .catch((cause: unknown) => {
+      } catch (cause: unknown) {
         if (!controller.signal.aborted) {
           notify(`外部编辑器打开失败：${cause instanceof Error ? cause.message : String(cause)}`)
         }
-      })
-      .finally(() => {
+      } finally {
         if (externalAbortRef.current === controller) {
           externalAbortRef.current = null
           externalBusyRef.current = false
           setExternalBusy(false)
         }
-      })
+        onExternalEditorBusyChange?.(false)
+      }
+    }
+    void run()
   }
 
   useInput((input, key) => {
     if (disabled) return
+    // 焦点上报序列（DECSET 1004）：App 顶层维护 focus 状态，这里只消费、绝不当文字。
+    if (focusInputKind(input) !== null) return
     // 外部编辑器占用期间不接收输入（Esc 取消），避免边等边改被回包覆盖。
     if (externalBusyRef.current) {
       if (key.escape) externalAbortRef.current?.abort()
       return
     }
+    // 括弧粘贴（DECSET 2004）：Ink 把 `[200~` / 正文 / `[201~` 拆成事件广播给每个
+    // useInput。这里消费起止标记并累积正文，结束时整段按粘贴插入；App 顶层在粘贴期间
+    // 忽略键盘动作，避免正文里的按键触发全局快捷键或重复插入。
+    if (pasteRef.current.active) {
+      if (isBracketedPasteEnd(input)) {
+        const raw = pasteRef.current.buffer
+        pasteRef.current = { active: false, buffer: '' }
+        const text = sanitizePastedText(raw)
+        if (text !== '') insert(text, 'paste')
+        return
+      }
+      const remaining = MAX_BRACKETED_PASTE_CHARS - pasteRef.current.buffer.length
+      if (remaining > 0) pasteRef.current.buffer += input.slice(0, remaining)
+      return
+    }
+    if (isBracketedPasteStart(input)) {
+      flushPendingBurst()
+      pasteRef.current = { active: true, buffer: '' }
+      return
+    }
+    if (isBracketedPasteEnd(input)) return
+    // 父级独占输入态（如计划反馈）：Esc 由 App 取消，Composer 不抢。
+    if (escapeOwnedByParent && key.escape) return
     // SGR 鼠标事件（App 顶层已消费，这里兜底吞掉）绝不能当成打字灌进输入框。
     if (/^\[<\d+;\d+;\d+[Mm]$/.test(input)) return
     const plainChar =
@@ -954,7 +1224,13 @@ export function Composer({
       launchExternalEditor()
       return
     }
-    if (onHelp !== undefined && input === '?' && valueRef.current === '' && !panelOpen) {
+    // `?` 空草稿帮助走键位表的 chat.help（可被 /keymap set 覆盖），不再硬编码 '?'。
+    if (
+      onHelp !== undefined &&
+      valueRef.current === '' &&
+      !panelOpen &&
+      routeKey(effectiveKeymap, 'chat', input, key) === 'chat.help'
+    ) {
       onHelp()
       return
     }
@@ -965,8 +1241,7 @@ export function Composer({
       composerSelectionRef.current !== null &&
       !(vimMode && vimState.mode !== 'insert')
     ) {
-      dragAnchorRef.current = null
-      setComposerSelection(null)
+      clearSelectionState()
       return
     }
     // Vim 模式：normal / visual / replace 全部交状态机；insert 态保留通用编辑/补全/历史。
@@ -984,6 +1259,31 @@ export function Composer({
       const ctrlOrMeta = (key.ctrl === true || key.meta === true) && key.escape !== true
       const vimCtrlR = key.ctrl === true && key.meta !== true && input.toLowerCase() === 'r'
       if (shiftSelect || (ctrlOrMeta && !vimCtrlR)) return
+      // 终端整块送入的多字素文本（无括弧粘贴的粘贴 / IME 提交）：整段插入，不能逐字符
+      // 当 normal 命令执行（粘贴 `dd` 不该删行、粘贴 `u` 不该撤销）。
+      if (
+        !key.ctrl &&
+        !key.meta &&
+        !key.escape &&
+        !key.return &&
+        !key.tab &&
+        !key.backspace &&
+        !key.delete &&
+        !key.leftArrow &&
+        !key.rightArrow &&
+        !key.upArrow &&
+        !key.downArrow &&
+        !key.pageUp &&
+        !key.pageDown &&
+        !key.home &&
+        !key.end &&
+        input !== '' &&
+        (input.includes('\n') || Array.from(input).length > 1)
+      ) {
+        const pasted = sanitizePastedText(input)
+        if (pasted !== '') insert(pasted, 'paste')
+        return
+      }
       let token = vimTokenOf(input, key)
       // 方向键/Home/End 在 normal/visual 映射到 Vim motion（replace 保持原键交状态机）。
       if (vimState.mode !== 'replace') {
@@ -1019,6 +1319,20 @@ export function Composer({
       applyVimResult(vimReduce(vimStateRef.current, 'Escape', { value: valueRef.current, caret: caretRef.current }))
       return
     }
+    // 草稿非空时的键盘选区（Shift+方向 / Home / End / Ctrl+Shift+方向）：保留 anchor 移动 active。
+    if (
+      !panelOpen &&
+      key.shift === true &&
+      (key.leftArrow === true ||
+        key.rightArrow === true ||
+        key.upArrow === true ||
+        key.downArrow === true ||
+        key.home === true ||
+        key.end === true)
+    ) {
+      applyKeyboardSelection(key)
+      return
+    }
     // Ctrl+R 打开历史搜索（空白/任意草稿都能开；Esc 还原草稿）。
     if (keyAction === 'composer.historySearch') {
       setHistorySearch(createHistorySearch(history, valueRef.current))
@@ -1034,6 +1348,7 @@ export function Composer({
       setValue(result.state.value)
       setCaret(result.state.caret)
       setCompletionIndex(0)
+      dragAnchorRef.current = null
       setComposerSelection(null)
       return
     }
@@ -1046,6 +1361,7 @@ export function Composer({
       setValue(result.state.value)
       setCaret(result.state.caret)
       setCompletionIndex(0)
+      dragAnchorRef.current = null
       setComposerSelection(null)
       return
     }
@@ -1140,34 +1456,53 @@ export function Composer({
       return
     }
     if (keyAction === 'composer.deleteBackward' || keyAction === 'composer.deleteForward') {
+      const forward = keyAction === 'composer.deleteForward'
       const activeSelection = composerSelectionRef.current
       if (activeSelection !== null) {
         const range = selectionRange(valueRef.current, activeSelection)
-        if (range.end > range.start) {
-          update(valueRef.current.slice(0, range.start) + valueRef.current.slice(range.end), range.start, 'delete')
+        const caret = caretRef.current
+        if (range.end > range.start && caret >= range.start && caret <= range.end) {
+          update(
+            valueRef.current.slice(0, range.start) + valueRef.current.slice(range.end),
+            range.start,
+            'delete',
+            { group: 'selectionDelete' },
+          )
           return
+        }
+        if (range.end > range.start) {
+          // 陈旧选区（caret 已被移到别处）：清掉再按普通退格走。
+          dragAnchorRef.current = null
+          setComposerSelection(null)
+          historyRef.current = breakEditGroup(historyRef.current)
         }
       }
       const state: TextAreaState = { value: valueRef.current, caret: caretRef.current }
-      const next = keyAction === 'composer.deleteForward' ? deleteForward(state) : deleteBackward(state)
+      const next = forward ? deleteForward(state) : deleteBackward(state)
       if (next.value !== state.value || next.caret !== state.caret) {
-        update(next.value, next.caret, 'delete')
+        update(next.value, next.caret, 'delete', {
+          group: forward ? 'deleteForward' : 'deleteBackward',
+        })
       }
       return
     }
     if (keyAction === 'composer.moveLeft') {
+      if (collapseSelectionTo('start')) return
       moveCaretTo(moveLeft({ value: valueRef.current, caret: caretRef.current }))
       return
     }
     if (keyAction === 'composer.moveRight') {
+      if (collapseSelectionTo('end')) return
       moveCaretTo(moveRight({ value: valueRef.current, caret: caretRef.current }))
       return
     }
     if (keyAction === 'composer.moveWordLeft') {
+      if (collapseSelectionTo('start')) return
       moveCaretTo(moveWordLeft({ value: valueRef.current, caret: caretRef.current }))
       return
     }
     if (keyAction === 'composer.moveWordRight') {
+      if (collapseSelectionTo('end')) return
       moveCaretTo(moveWordRight({ value: valueRef.current, caret: caretRef.current }))
       return
     }
@@ -1182,19 +1517,19 @@ export function Composer({
     if (keyAction === 'composer.killToLineStart') {
       const result = killToStart({ value: valueRef.current, caret: caretRef.current })
       killRef.current = result.killed
-      update(result.state.value, result.state.caret, 'delete')
+      update(result.state.value, result.state.caret, 'delete', { group: 'killBackward' })
       return
     }
     if (keyAction === 'composer.killToLineEnd') {
       const result = killToEnd({ value: valueRef.current, caret: caretRef.current })
       killRef.current = result.killed
-      update(result.state.value, result.state.caret, 'delete')
+      update(result.state.value, result.state.caret, 'delete', { group: 'killForward' })
       return
     }
     if (keyAction === 'composer.killWordBack') {
       const result = killWordBack({ value: valueRef.current, caret: caretRef.current })
       killRef.current = result.killed
-      update(result.state.value, result.state.caret, 'delete')
+      update(result.state.value, result.state.caret, 'delete', { group: 'killBackward' })
       return
     }
     if (keyAction === 'composer.historyPrev' && valueRef.current === '' && history.length > 0) {

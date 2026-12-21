@@ -97,27 +97,24 @@ describe('bidiSafeTerminalText', () => {
 })
 
 describe('detectAmbiguousWide', () => {
-  test('区域设置 ja/zh/ko 与显式环境变量覆盖', () => {
+  test('默认关闭（不再按 LANG 自动开启）；只认显式环境变量', () => {
     expect(detectAmbiguousWide({})).toBe(false)
-    expect(detectAmbiguousWide({ LANG: 'ja_JP.UTF-8' })).toBe(true)
-    expect(detectAmbiguousWide({ LANG: 'zh_CN.UTF-8' })).toBe(true)
-    expect(detectAmbiguousWide({ LANG: 'zh_TW.UTF-8' })).toBe(true)
-    expect(detectAmbiguousWide({ LANG: 'ko_KR.UTF-8' })).toBe(true)
+    // 中文系统 Git Bash 常设 LANG=zh_CN.UTF-8：不能自动按 2 列测暧昧宽度。
+    expect(detectAmbiguousWide({ LANG: 'ja_JP.UTF-8' })).toBe(false)
+    expect(detectAmbiguousWide({ LANG: 'zh_CN.UTF-8' })).toBe(false)
+    expect(detectAmbiguousWide({ LANG: 'zh_TW.UTF-8' })).toBe(false)
+    expect(detectAmbiguousWide({ LANG: 'ko_KR.UTF-8' })).toBe(false)
     expect(detectAmbiguousWide({ LANG: 'en_US.UTF-8' })).toBe(false)
-    expect(detectAmbiguousWide({ LANG: 'C.UTF-8' })).toBe(false)
-    expect(detectAmbiguousWide({ LC_CTYPE: 'ja_JP.UTF-8', LANG: 'en_US.UTF-8' })).toBe(true)
-    expect(detectAmbiguousWide({ LC_ALL: 'en_US.UTF-8', LC_CTYPE: 'ja_JP.UTF-8' })).toBe(false)
-    expect(detectAmbiguousWide({ LC_ALL: 'zh_CN.UTF-8', LC_CTYPE: 'en_US.UTF-8' })).toBe(true)
-    expect(detectAmbiguousWide({ LC_ALL: '', LANG: 'zh_CN.UTF-8' })).toBe(true)
+    expect(detectAmbiguousWide({ LC_CTYPE: 'ja_JP.UTF-8', LANG: 'en_US.UTF-8' })).toBe(false)
+    expect(detectAmbiguousWide({ LC_ALL: 'zh_CN.UTF-8', LC_CTYPE: 'en_US.UTF-8' })).toBe(false)
 
     expect(detectAmbiguousWide({ NUMA_AMBIGUOUS_WIDTH: '1', LANG: 'en_US.UTF-8' })).toBe(true)
     expect(detectAmbiguousWide({ NUMA_AMBIGUOUS_WIDTH: '0', LANG: 'ja_JP.UTF-8' })).toBe(false)
     expect(detectAmbiguousWide({ NUMA_AMBIGUOUS_WIDTH: 'narrow' })).toBe(false)
     expect(detectAmbiguousWide({ NUMA_AMBIGUOUS_WIDTH: 'wide' })).toBe(true)
+    // 兼容旧变量名（仍属显式开关）。
     expect(detectAmbiguousWide({ AMBIGUOUS_WIDTH: 'true', LANG: 'en_US.UTF-8' })).toBe(true)
-    expect(
-      detectAmbiguousWide({ NUMA_AMBIGUOUS_WIDTH: 'bogus', LANG: 'ja_JP.UTF-8' }),
-    ).toBe(true)
+    expect(detectAmbiguousWide({ NUMA_AMBIGUOUS_WIDTH: 'bogus' })).toBe(false)
     expect(
       detectAmbiguousWide({
         NUMA_AMBIGUOUS_WIDTH: 'bogus',
@@ -136,7 +133,9 @@ describe('cellWidth', () => {
     expect(cellWidth('😀')).toBe(2)
     expect(cellWidth('中', { ambiguousWide: true })).toBe(2)
     expect(cellWidth('\n')).toBe(0)
-    expect(cellWidth('\t')).toBe(0)
+    // 制表符/框线是表格几何基元，宽窄模式下都固定 1 列。
+    expect(cellWidth('\t')).toBe(1)
+    expect(cellWidth('\t', { ambiguousWide: true })).toBe(1)
     expect(cellWidth('\u0301')).toBe(0)
     expect(cellWidth('\u202e')).toBe(0)
     expect(cellWidth('\u2068')).toBe(0)
@@ -147,7 +146,10 @@ describe('cellWidth', () => {
     expect(cellWidth('±')).toBe(1)
     expect(cellWidth('±', { ambiguousWide: true })).toBe(2)
     expect(cellWidth('─')).toBe(1)
-    expect(cellWidth('─', { ambiguousWide: true })).toBe(2)
+    // 框线字符固定按 1 列算（即使显式开了 ambiguousWide，表格边框也不能按 2 列变宽）。
+    expect(cellWidth('─', { ambiguousWide: true })).toBe(1)
+    expect(cellWidth('│', { ambiguousWide: true })).toBe(1)
+    expect(cellWidth('┌', { ambiguousWide: true })).toBe(1)
     expect(cellWidth('α')).toBe(1)
     expect(cellWidth('α', { ambiguousWide: true })).toBe(2)
     expect(cellWidth('А')).toBe(1)

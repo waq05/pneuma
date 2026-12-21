@@ -15,6 +15,7 @@ import {
   clipboardCommandsFor,
   detectClipboardPlatform,
   hasImageExtension,
+  isClipboardTempFilePath,
   parseClipboardTaggedOutput,
   readClipboardImage,
   readClipboardImageWith,
@@ -211,10 +212,12 @@ describe('parseClipboardTaggedOutput', () => {
     expect(parseClipboardTaggedOutput('IMAGE\tC:\\tmp\\a.png\n')).toEqual({
       kind: 'image',
       path: 'C:\\tmp\\a.png',
+      temp: true,
     })
     expect(parseClipboardTaggedOutput('FILE\tC:\\tmp\\SHOT.PNG\r\n')).toEqual({
       kind: 'image',
       path: 'C:\\tmp\\SHOT.PNG',
+      temp: false,
     })
     expect(parseClipboardTaggedOutput('FILE\tC:\\tmp\\notes.txt')).toEqual({
       kind: 'text',
@@ -241,14 +244,17 @@ describe('parseClipboardTaggedOutput', () => {
     expect(parseClipboardTaggedOutput('\uFEFFIMAGE\tD:\\a\\b.png', 'win32')).toEqual({
       kind: 'image',
       path: 'D:\\a\\b.png',
+      temp: true,
     })
     expect(parseClipboardTaggedOutput('\nIMAGE\tD:\\a\\b.png', 'win32')).toEqual({
       kind: 'image',
       path: 'D:\\a\\b.png',
+      temp: true,
     })
     expect(parseClipboardTaggedOutput('IMAGE\tC:\\Users\\a\\Temp\\x.png', 'wsl')).toEqual({
       kind: 'image',
       path: '/mnt/c/Users/a/Temp/x.png',
+      temp: true,
     })
     expect(parseClipboardTaggedOutput('FILE\tC:\\data\\notes.txt', 'wsl')).toEqual({
       kind: 'text',
@@ -276,7 +282,7 @@ describe('readClipboardImageWith', () => {
       fs: vf.fs,
       tempDir: TEST_TEMP_DIR,
     })
-    expect(result).toEqual({ kind: 'image', path: 'C:\\tmp\\photo.png' })
+    expect(result).toEqual({ kind: 'image', path: 'C:\\tmp\\photo.png', temp: true })
     expect(calls).toHaveLength(1)
     expect(calls[0]!.command).toBe('powershell.exe')
     expect(calls[0]!.options).toMatchObject({
@@ -312,7 +318,7 @@ describe('readClipboardImageWith', () => {
         fs: vfExact.fs,
         tempDir: TEST_TEMP_DIR,
       }),
-    ).toEqual({ kind: 'image', path: hugePath })
+    ).toEqual({ kind: 'image', path: hugePath, temp: true })
 
     const bounded = recordingRunner(() => ({ ok: true, stdout: 'NONE' }))
     await readClipboardImageWith({
@@ -389,7 +395,7 @@ describe('readClipboardImageWith', () => {
         fs: vf.fs,
         tempDir: TEST_TEMP_DIR,
       }),
-    ).toEqual({ kind: 'image', path: 'C:\\tmp\\pic.JPEG' })
+    ).toEqual({ kind: 'image', path: 'C:\\tmp\\pic.JPEG', temp: false })
 
     const textRunner = recordingRunner(() => ({ ok: true, stdout: 'FILE\tC:\\tmp\\notes.txt' }))
     expect(
@@ -418,7 +424,7 @@ describe('readClipboardImageWith', () => {
       fs: vf.fs,
       tempDir: TEST_TEMP_DIR,
     })
-    expect(result).toEqual({ kind: 'image', path: translated })
+    expect(result).toEqual({ kind: 'image', path: translated, temp: true })
     expect(calls[0]!.command).toBe('powershell.exe')
   })
 
@@ -439,7 +445,7 @@ describe('readClipboardImageWith', () => {
       tempDir,
     })
     expect(calls[0]!.options.env.NUMA_CLIPBOARD_TEMP).toBe('C:\\Users\\a\\Temp\\numa-clipboard-wsl')
-    expect(result).toEqual({ kind: 'image', path: translated })
+    expect(result).toEqual({ kind: 'image', path: translated, temp: true })
   })
 
   test('WSL：挂载根外 Linux 临时目录转 \\\\wsl$ 路径，不被盘符正则拒绝', async () => {
@@ -459,7 +465,7 @@ describe('readClipboardImageWith', () => {
       tempDir,
     })
     expect(calls[0]!.options.env.NUMA_CLIPBOARD_TEMP).toBe('\\\\wsl$\\Ubuntu\\tmp\\numa-clipboard-abc')
-    expect(result).toEqual({ kind: 'image', path: translated })
+    expect(result).toEqual({ kind: 'image', path: translated, temp: true })
     const script = calls[0]!.args[3]!
     expect(script).toContain(`'^[A-Za-z]:|^${'\\'.repeat(4)}'`)
   })
@@ -477,6 +483,7 @@ describe('readClipboardImageWith', () => {
     })
     expect(result.kind).toBe('image')
     if (result.kind !== 'image') return
+    expect(result.temp).toBe(true)
     expect(result.path.startsWith(TEST_TEMP_DIR)).toBe(true)
     expect(result.path.endsWith('.png')).toBe(true)
     expect(calls).toHaveLength(1)
@@ -521,7 +528,7 @@ describe('readClipboardImageWith', () => {
       fs: vf.fs,
       tempDir: TEST_TEMP_DIR,
     })
-    expect(result).toEqual({ kind: 'image', path: '/tmp/osascript-shot.png' })
+    expect(result).toEqual({ kind: 'image', path: '/tmp/osascript-shot.png', temp: true })
     expect(calls.map((call) => call.command)).toEqual(['pngpaste', 'osascript'])
   })
 
@@ -540,6 +547,7 @@ describe('readClipboardImageWith', () => {
     })
     expect(result.kind).toBe('image')
     if (result.kind !== 'image') return
+    expect(result.temp).toBe(true)
     expect(result.path.startsWith(TEST_TEMP_DIR)).toBe(true)
     expect(result.path.endsWith('.png')).toBe(true)
     expect(calls).toHaveLength(1)
@@ -689,6 +697,7 @@ describe('cleanupClipboardTempFile', () => {
       const file = join(tempDir, 'numa-paste-1.png')
       writeFileSync(file, new Uint8Array([1, 2, 3]))
       expect(existsSync(file)).toBe(true)
+      expect(isClipboardTempFilePath(file)).toBe(true)
       cleanupClipboardTempFile(file)
       expect(existsSync(file)).toBe(false)
       expect(existsSync(tempDir)).toBe(false)
@@ -698,20 +707,47 @@ describe('cleanupClipboardTempFile', () => {
     }
   })
 
-  test('非临时父目录只删文件不删目录；目录非空时保留目录', () => {
+  test('用户原图（FileDrop）绝不被删：非临时父目录 / 非进程前缀 / tmpdir 外都保留', () => {
     const root = mkdtempSync(join(tmpdir(), 'numa-spec-clipboard-'))
     try {
       const keepDir = join(root, 'keep-dir')
       mkdirSync(keepDir)
       const file = join(keepDir, 'shot.png')
       writeFileSync(file, new Uint8Array([1]))
+      expect(isClipboardTempFilePath(file)).toBe(false)
       cleanupClipboardTempFile(file)
-      expect(existsSync(file)).toBe(false)
+      expect(existsSync(file)).toBe(true)
       expect(existsSync(keepDir)).toBe(true)
 
+      // 即使在 numa-clipboard- 目录里，不是本进程生成的临时文件名也不能删。
       const sharedTemp = mkdtempSync(join(root, 'numa-clipboard-'))
-      const first = join(sharedTemp, 'a.png')
-      const second = join(sharedTemp, 'b.png')
+      const userFile = join(sharedTemp, 'shot.png')
+      writeFileSync(userFile, new Uint8Array([1]))
+      expect(isClipboardTempFilePath(userFile)).toBe(false)
+      cleanupClipboardTempFile(userFile)
+      expect(existsSync(userFile)).toBe(true)
+      expect(existsSync(sharedTemp)).toBe(true)
+
+      // 临时目录外的同名文件（例如桌面上的截图）同样保留。
+      const outside = mkdtempSync(join(root, 'desktop-'))
+      const desktopFile = join(outside, 'numa-paste-1.png')
+      writeFileSync(desktopFile, new Uint8Array([1]))
+      expect(isClipboardTempFilePath(desktopFile)).toBe(false)
+      cleanupClipboardTempFile(desktopFile)
+      expect(existsSync(desktopFile)).toBe(true)
+
+      expect(() => cleanupClipboardTempFile('')).not.toThrow()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('目录非空时保留目录；两个临时文件各自删除后回收空目录', () => {
+    const root = mkdtempSync(join(tmpdir(), 'numa-spec-clipboard-'))
+    try {
+      const sharedTemp = mkdtempSync(join(root, 'numa-clipboard-'))
+      const first = join(sharedTemp, 'numa-paste-a.png')
+      const second = join(sharedTemp, 'muse-paste-b.png')
       writeFileSync(first, new Uint8Array([1]))
       writeFileSync(second, new Uint8Array([2]))
       cleanupClipboardTempFile(first)
@@ -720,7 +756,6 @@ describe('cleanupClipboardTempFile', () => {
       cleanupClipboardTempFile(second)
       expect(existsSync(second)).toBe(false)
       expect(existsSync(sharedTemp)).toBe(false)
-      expect(() => cleanupClipboardTempFile('')).not.toThrow()
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

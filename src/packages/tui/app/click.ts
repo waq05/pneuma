@@ -75,8 +75,8 @@ export function measuredWidth(node: DOMElement | null | undefined): number | nul
 /** 一个命中判定：点击发生时由 App 现量几何再询问；返回 true 表示消费了这次点击。 */
 export interface ClickEntry {
   node: RefObject<DOMElement | null>
-  /** (col, row, top, height) 均为 0 基帧内坐标。 */
-  hit: (col: number, row: number, top: number, height: number) => boolean
+  /** (col, row, top, height, shift) 均为 0 基帧内坐标；shift 来自 SGR 修饰位（Shift+点击）。 */
+  hit: (col: number, row: number, top: number, height: number, shift?: boolean) => boolean
   /**
    * 够不够格当**拖动目标**（按住左键划过，SGR 1002）：只有刻度列认拖动
    * （拖 = 一连串跳到该行），其余区一律不派发拖动——划过去误触比「拖不动」讨厌。
@@ -132,7 +132,7 @@ export function useClickRegion(
     if (!active) return
     return register!({
       node: ref,
-      hit: (col, row, top, height) => hitRef.current?.(col, row, top, height) ?? false,
+      hit: (col, row, top, height, shift) => hitRef.current?.(col, row, top, height, shift) ?? false,
       ...(drag ? { drag: true } : {}),
       pointer,
       ...(hasDragMove

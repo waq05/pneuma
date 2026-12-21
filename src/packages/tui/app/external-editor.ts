@@ -109,6 +109,73 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * Windows 命令行参数引用（CRT argv 规则）：含空白或双引号时用双引号包住，内部双引号
+ * 转义、结尾反斜杠加倍。`cmd.exe /c` 走 `shell: true` 时 Node 只按空格拼接，不引用
+ * 带空格的临时文件路径（用户目录带空格时编辑器会收到拆碎的路径）。
+ */
+export function quoteWindowsShellArg(value: string): string {
+  if (typeof value !== 'string' || value === '') return '""'
+  if (!/[\s"]/u.test(value)) return value
+  let out = '"'
+  let backslashes = 0
+  for (const char of value) {
+    if (char === '\\') {
+      backslashes += 1
+      continue
+    }
+    if (char === '"') {
+      out += `${'\\'.repeat(backslashes * 2 + 1)}"`
+      backslashes = 0
+      continue
+    }
+    out += `${'\\'.repeat(backslashes)}${char}`
+    backslashes = 0
+  }
+  out += `${'\\'.repeat(backslashes * 2)}"`
+  return out
+}
+
+export interface EditorSpawnSpec {
+  command: string
+  args: string[]
+  shell: boolean
+}
+
+/**
+ * 计算 spawn 参数：非 Windows 或 `.exe/.com` 直接 spawn（不经过 shell，Node 自己处理
+ * 引号）；Windows 上 `code` 这类 `.cmd` shim 需要 shell，此时命令与参数统一按
+ * `quoteWindowsShellArg` 预先引用，保证带空格的临时文件路径不被拆开。
+ */
+export function editorSpawnSpec(
+  command: string,
+  args: readonly string[],
+  platform: string = process.platform,
+): EditorSpawnSpec {
+  const useShell =
+    platform.toLowerCase() === 'win32' && !/\.(?:exe|com)$/i.test(command)
+  if (!useShell) return { command, args: [...args], shell: false }
+  return {
+    command: quoteWindowsShellArg(command),
+    args: args.map((arg) => quoteWindowsShellArg(arg)),
+    shell: true,
+  }
+}
+
+/** 外部编辑器结果 → 是否写回 / 提示文案（退出码 0 但内容没变不报「已写回」）。 */
+export function externalEditorOutcome(
+  result: OpenExternalEditorResult,
+  currentText: string,
+): { apply: boolean; text?: string; notice: string } {
+  if (!result.ok) {
+    return { apply: false, notice: `外部编辑器打开失败：${result.error}` }
+  }
+  if (result.text === currentText) {
+    return { apply: false, notice: '外部编辑器已关闭（内容未变化）' }
+  }
+  return { apply: true, text: result.text, notice: '已从外部编辑器写回草稿' }
+}
+
+/**
  * 解析编辑器命令行为 `{ command, args }`。
  *
  * 支持单 / 双引号包住带空格的路径或参数（`"C:\Program Files\...\code.exe" --wait`、
@@ -354,10 +421,10 @@ export function spawnExternalEditorRunner(
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>
     try {
-      const useShell = process.platform === 'win32' && !/\.(?:exe|com)$/i.test(command)
-      child = spawn(command, args, {
+      const spec = editorSpawnSpec(command, args)
+      child = spawn(spec.command, spec.args, {
         stdio: 'inherit',
-        shell: useShell,
+        shell: spec.shell,
         ...(context.signal === undefined ? {} : { signal: context.signal }),
       })
     } catch (error) {
