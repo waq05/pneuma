@@ -19,6 +19,7 @@ import React from 'react'
 import { render, type Instance } from 'ink'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { App } from './app/App.js'
+import { TUI_RENDER_OPTIONS } from './app/render-options.js'
 import { shouldUseRawBackend, startRawBackend } from './app/raw-backend.js'
 import { SlotRegistry } from '@pneuma/ui-core/slots.js'
 import { SlotOutlet } from '@pneuma/ui-core/slots-ink.js'
@@ -175,12 +176,7 @@ export const tuiPlugin: Plugin.Object = {
         dispatchCommand: (input, target, ui) =>
           (ctx.get('commands') as CommandService | undefined)?.run(input, target, ui) ?? false,
       }),
-      {
-        exitOnCtrlC: false,
-        // 真终端走增量渲染：只重写变化的行（Ink 默认每帧擦整屏再重写，画面会闪）。
-        // 管道/测试保持默认整帧追加，避免改变既有快照读法。
-        ...(stdout.isTTY === true ? { incrementalRendering: true } : {}),
-      },
+      TUI_RENDER_OPTIONS,
     )
 
     const leaveAlt = (): void => {
