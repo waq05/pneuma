@@ -259,6 +259,7 @@ export function ApprovalCard({
   registerClick,
   scrollOffset = 0,
   width,
+  animations = true,
 }: {
   request: ApprovalRequestView
   expanded: boolean
@@ -269,6 +270,8 @@ export function ApprovalCard({
   scrollOffset?: number
   /** 内容区可用列数；省略按终端列数扣掉页边距/边框/内边距。 */
   width?: number
+  /** 界面动效总开关（差异块展开/收起补间；透传给 DiffBlock）。 */
+  animations?: boolean
 }): JSX.Element {
   const risk = RISK_LABEL[request.risk] ?? RISK_LABEL.low
   const rootRef = useRef<DOMElement | null>(null)
@@ -369,7 +372,9 @@ export function ApprovalCard({
       {request.escalation !== undefined ? (
         <Text {...TEXT.secondary}>理由：{request.escalation.justification}</Text>
       ) : null}
-      {request.diff !== undefined ? <DiffBlock diff={request.diff} expanded={expanded} /> : null}
+      {request.diff !== undefined ? (
+        <DiffBlock diff={request.diff} expanded={expanded} animations={animations} />
+      ) : null}
       {request.hardline ? (
         <Text>
           <Text {...TEXT.label} color={STATUS_COLOR.failed}>

@@ -5170,6 +5170,7 @@ export function App({
                 expanded={approvalExpanded}
                 scrollOffset={approvalScroll}
                 width={Math.max(16, columns - PAD.page * 2 - 2 - PAD.inline * 2)}
+                animations={animationsActive}
                 onAction={handleApprovalAction}
                 registerClick={registerClick}
               />
@@ -5199,6 +5200,7 @@ export function App({
                 plan={plan}
                 expanded={planExpanded}
                 feedbacking={planFeedback}
+                animations={animationsActive}
                 onAction={handlePlanAction}
                 registerClick={registerClick}
               />
