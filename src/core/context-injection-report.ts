@@ -88,6 +88,17 @@ export class InjectionReportLedger {
     kinds.set(kind, text)
     return report
   }
+
+  /**
+   * 忘掉某会话某一类注入的上一次上报记录（状态回落/重置时用）。
+   *
+   * 为什么需要：滞回类提醒（`context-budget`）回落阈值后再重新越线，如果上一次上报的
+   * 正文恰好与新一份逐字相同（四舍五入后的百分比一致），不清理台账就会被当成「没变」
+   * 而永远不再画卡。
+   */
+  forget(sessionId: string, kind: string): void {
+    this.sessions.get(sessionId)?.delete(kind)
+  }
 }
 
 /**

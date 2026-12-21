@@ -16,6 +16,7 @@
 import type { CoreEvent } from '../core/events.js'
 import type { SessionNotice, SessionTranscriptMark } from '../core/session.js'
 import { contentImages, contentText, type ChatMessage } from '../core/llm.js'
+import type { WorldStateEntryView } from '../core/world-state.js'
 import type { FileChangeSummary } from '../core/tools.js'
 import type { ToolPresentationView } from '../contract.js'
 import { sameContextInjections, type ContextInjectionView } from '../contract.js'
@@ -28,6 +29,29 @@ import type { UserFileAttachment } from '../core/attachments.js'
 
 /** 工具卡条目（替换对象实现不可变更新）。 */
 type ToolEntry = Extract<TranscriptEntry, { kind: 'tool' }>
+
+/**
+ * world-state context 消息的状态卡摘要。新记录都带 `contextView`（Session 写入/读回时算好）；
+ * 老日志/手造测试消息没有时从 `contextStates` 兜底（只知段 id 与是否撤销，字数记 0）。
+ */
+function worldStateViewOfMessage(message: ChatMessage): WorldStateEntryView {
+  if (message.contextView !== undefined) return message.contextView
+  const states = message.contextStates ?? {}
+  const sections: WorldStateEntryView['sections'] = Object.entries(states).map(([id, entry]) => ({
+    id,
+    // snapshot 缺省与 null 同义（与 core/world-state 的 worldStateEntryViewOf 同口径）。
+    action: entry.hash === '' && (entry.snapshot === null || entry.snapshot === undefined)
+      ? ('revoke' as const)
+      : ('replace' as const),
+    chars: 0,
+  }))
+  const text = contentText(message.content)
+  // 既没 contextView 也没 contextStates 的老消息：至少合成一段摘要，别把模型见过的上下文丢掉。
+  if (sections.length === 0 && text.trim() !== '') {
+    sections.push({ id: 'context', action: 'replace', chars: text.length, preview: text.slice(0, 200) })
+  }
+  return { sections, chars: text.length }
+}
 
 /** 直播尾段：按到达顺序的 thinking/text 交替片段。 */
 interface LiveSegment {
@@ -403,6 +427,16 @@ export class Transcript {
       changed = flushNotices(index) || changed
       switch (message.role) {
         case 'user': {
+          // world-state 状态上下文不是用户发言：重放成独立的会话状态折叠卡（不画气泡、不计轮次）；
+          // turn-aborted 提醒只给模型看，界面不另起一行（轮尾已有中断标记）。
+          if (message.contextKind === 'world-state') {
+            const state = worldStateViewOfMessage(message)
+            if (state.sections.length > 0) {
+              changed = this.reduce({ type: 'world-state', state }, ts) || changed
+            }
+            break
+          }
+          if (message.contextKind === 'turn-aborted') break
           const images = contentImages(message.content)
           changed =
             this.reduce(
@@ -1024,6 +1058,12 @@ export class Transcript {
           return true
         }
         this.list.push(this.stamp({ kind: 'context-injection', id: this.seq++, parts: event.parts }))
+        return true
+      }
+      case 'world-state': {
+        // 独立折叠卡：每批状态更新一条，段清单 + 全量/替换/撤销 + 字数（正文在日志的 context 记录里）。
+        if (event.state.sections.length === 0) return false
+        this.list.push(this.stamp({ kind: 'world-state', id: this.seq++, state: event.state }))
         return true
       }
       case 'error':

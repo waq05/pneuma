@@ -7,7 +7,7 @@
  */
 import { promises as fs } from 'node:fs'
 import { basename, resolve } from 'node:path'
-import type { FileChangeSummary, ToolEntry, ToolOutput } from '../tools.js'
+import type { FileChangeSummary, ToolContext, ToolEntry, ToolOutput } from '../tools.js'
 import { attachmentStore, isVisionImageMime, type AttachmentMeta } from '../attachments.js'
 import { bmpToPng } from '../image-codec.js'
 import { diffLines, type DiffHunk } from '../diff-text.js'
@@ -18,8 +18,13 @@ import { absPath, stringArg } from './path-args.js'
 /** read 工具缺省一次读多少行（配置没给 readLineLimit 时用它）。 */
 export const READ_DEFAULT_LINE_LIMIT = 2000
 
-/** T34：read 输出的字符硬顶（dsh 的 maxOutputChars 同款口径；再往上是 spill 的事）。 */
-const READ_MAX_CHARS = 16_000
+/**
+ * T34：read 输出的字符硬顶缺省值（配置 `readMaxChars` 没给时用它）。
+ * 实际生效值还可按模型窗口收紧（见 core/tool-result-budget）。
+ */
+export const READ_DEFAULT_MAX_CHARS = 16_000
+/** read 字符上限的硬顶：防止配置写离谱把单条结果撑爆。 */
+const READ_HARD_MAX_CHARS = 64_000
 /** T34：单行显示的字符上限（bundle/锁文件那种一行几十万字符的，截断后给个说明）。 */
 const READ_LINE_CHAR_CAP = 2_000
 /** T34：模型传 limit 时的行数硬顶（字符顶才是真防线，这个只防离谱数值）。 */
@@ -150,11 +155,18 @@ export function summarizeChange(file: string, before: string, after: string): To
   }
 }
 
+/** read 字符上限：固定数字，或按本次调用（模型窗口）现算。 */
+export type ReadCharBudget = number | ((ctx: ToolContext) => number)
+
 /**
- * 造一个 read 工具。单次读取行数由 tools-default 插件从配置取值传入
- * （缺省 {@link READ_DEFAULT_LINE_LIMIT}）；模型传了 limit 就用模型的，这里只是缺省。
+ * 造一个 read 工具。单次读取行数与字符上限由 tools-default 插件从配置/模型窗口传入
+ * （缺省 {@link READ_DEFAULT_LINE_LIMIT} / {@link READ_DEFAULT_MAX_CHARS}）；
+ * 模型传了 limit 就用模型的，这里只是缺省。
  */
-export function createReadTool(lineLimit = READ_DEFAULT_LINE_LIMIT): ToolEntry {
+export function createReadTool(
+  lineLimit = READ_DEFAULT_LINE_LIMIT,
+  maxChars: ReadCharBudget = READ_DEFAULT_MAX_CHARS,
+): ToolEntry {
   return {
     name: 'read',
     description:
@@ -173,6 +185,11 @@ export function createReadTool(lineLimit = READ_DEFAULT_LINE_LIMIT): ToolEntry {
     },
     risk: 'read',
     async run(args, ctx) {
+      const requestedChars = typeof maxChars === 'function' ? maxChars(ctx) : maxChars
+      const charLimit =
+        Number.isFinite(requestedChars) && requestedChars > 0
+          ? Math.min(READ_HARD_MAX_CHARS, Math.floor(requestedChars))
+          : READ_DEFAULT_MAX_CHARS
       const file = absPath(ctx.cwd, args.path)
       const blocked = readBlockReason(file)
       if (blocked !== null) throw new Error(blocked)
@@ -234,7 +251,7 @@ export function createReadTool(lineLimit = READ_DEFAULT_LINE_LIMIT): ToolEntry {
       for (const [index, line] of slice.entries()) {
         const shown = line.length > READ_LINE_CHAR_CAP ? `${line.slice(0, READ_LINE_CHAR_CAP)}…（本行超长已截断）` : line
         const cost = shown.length + 1
-        if (body.length > 0 && used + cost > READ_MAX_CHARS) {
+        if (body.length > 0 && used + cost > charLimit) {
           withheld = slice.length - index
           break
         }
@@ -243,7 +260,7 @@ export function createReadTool(lineLimit = READ_DEFAULT_LINE_LIMIT): ToolEntry {
       }
       const total = lines.length
       const tail: string[] = []
-      if (withheld > 0) tail.push(`…（输出达到 ${String(READ_MAX_CHARS)} 字符上限，还有 ${String(withheld)} 行没显示，用 offset 续读）`)
+      if (withheld > 0) tail.push(`…（输出达到 ${String(charLimit)} 字符上限，还有 ${String(withheld)} 行没显示，用 offset 续读）`)
       if (start - 1 + slice.length < total) tail.push(`…（共 ${String(total)} 行，可用 offset/limit 续读）`)
       return `${file}\n${body.join('\n')}${tail.length > 0 ? `\n${tail.join('\n')}` : ''}`
     },

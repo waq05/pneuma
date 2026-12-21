@@ -7,6 +7,7 @@
  * @module dsc/contract/transcript
  */
 import type { UserFileAttachment } from '../core/attachments.js'
+import type { WorldStateEntryView } from '../core/world-state.js'
 import type { PlanView } from './task.js'
 
 /**
@@ -302,6 +303,12 @@ export type TranscriptEntry =
    *   注入卡上的「共 N 步」会冻在第一次的数上不再刷新。
    */
   | { kind: 'context-injection'; id: number; parts: ContextInjectionView[]; count?: number; ts?: number }
+  /**
+   * 一批会话状态更新（world-state 的 context 记录）：哪些段被全量 / 替换 / 撤销、各多少字。
+   * 独立折叠卡——正文与预览都只记摘要（正文本身在会话日志的 `context` 记录里）；
+   * 模型可见、不是用户发言，重放与实时事件折出同一条摘要。
+   */
+  | { kind: 'world-state'; id: number; state: WorldStateEntryView; ts?: number }
 
 /**
  * 一轮对话为什么结束（口径就是宿主 `turn/end` 事件的 reason，见 core/events.ts）。
@@ -467,6 +474,8 @@ export const CONTEXT_INJECTION_KINDS = {
   todoReminder: 'todo-reminder',
   /** 重复调用提醒（同一工具 + 同一份参数连续第 3/5/8 次才发一条，不否决调用）。 */
   repeatReminder: 'repeat-reminder',
+  /** 上下文用量提醒（越过 75% / 90% 阈值时在请求尾部提醒一次，滞回）。 */
+  contextBudget: 'context-budget',
 } as const
 
 /** 表里的取值联合；表外的新类别仍然可以直接写字符串。 */

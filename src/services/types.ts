@@ -22,6 +22,7 @@ import type { ProviderConfig } from '../core/config.js'
 import type { Session, InboxOrigin, SessionNotice, SessionSeeds, SessionTranscriptMark } from '../core/session.js'
 import type { UserFileAttachment } from '../core/attachments.js'
 import type { ChatMessage, LlmAdapter, LlmRoute, StreamHandlers, StreamRequest, StreamResult } from '../core/llm.js'
+import type { WorldStateSection } from '../core/world-state.js'
 import type { FileChangeSummary, ToolEntry } from '../core/tools.js'
 import type { ReviewScope } from '../core/git-info.js'
 import type {
@@ -1210,6 +1211,45 @@ export interface PromptService {
   rewrite(messages: ChatMessage[], session?: Session, report?: ContextInjectionReporter): ChatMessage[]
 }
 
+// ── world-state ──────────────────────────────────────────────────────────────
+
+/**
+ * World-state 服务：把低/中频变化的模型可见状态做成「首轮全量、之后只发变化」的分段，
+ * 以 `context` 记录追加进会话历史（不另存基线状态；基线从可见 context 记录派生）。
+ */
+export interface WorldStateService {
+  /** 注册一段 history 通道的状态段；同名后注册的顶掉先注册的。返回退订函数。 */
+  register(section: WorldStateSection): () => void
+  /**
+   * 注册一段骨架过滤器（与 prompt 的 skeleton filter 同语义）：拿到全部段 id，返回要留下的。
+   * 极简预设等用它把状态段一起摘掉。
+   */
+  registerFilter(
+    id: string,
+    fn: (ids: readonly string[], scope?: { sessionId: string; cwd: string }) => readonly string[],
+  ): () => void
+  /**
+   * 这条会话是否启用 world-state（缺省 true）。superagent 这类自带完整提示词契约的
+   * 会话显式 opt-out；`prompt` / `memory` / `env-facts` / `sync` 都按它判定。
+   */
+  isActive(sessionId: string): boolean
+  /**
+   * 为一条会话关掉 world-state（其他会话不受影响）；返回恢复函数。
+   * 幂等：同一会话重复调用只保留一次 opt-out。
+   */
+  disableFor(sessionId: string): () => void
+  /**
+   * 请求组装前同步一次：读各段快照、与可见基线比较，把需要发的状态追加成一条 context 消息。
+   * 幂等（重试再调不会重复追加）；单段出错跳过并上报 notice，不拖垮请求。
+   * 会话 opt-out 时直接跳过（不追加任何状态）。
+   * `stateSession`：状态读取归属会话（队友传派它的 owner 会话；记录仍写在 `session` 里）。
+   */
+  sync(
+    session: Session,
+    options?: { route?: { provider: string; model: string }; stateSession?: Session },
+  ): void
+}
+
 // ── team ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -1971,6 +2011,8 @@ declare module '@deepseek-ai/cordis' {
     agent: AgentService
     /** 请求组装扩展点（附加系统提示 + 请求体改写）。 */
     prompt: PromptService
+    /** 会话状态分段（首轮全量、之后 diff，落 context 记录）。 */
+    worldState: WorldStateService
     /** 工具守卫链（内核扩展点：谁想在工具动手前说话就注册一位）。 */
     guards: GuardService
     /** 快照片段注册表（内核扩展点：谁想在界面快照里有一块就登记一片）。 */
