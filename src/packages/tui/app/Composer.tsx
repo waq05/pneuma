@@ -16,7 +16,7 @@
  * @module dsc/app/Composer
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Text, useInput, useStdin, useStdout } from 'ink'
+import { Box, Text, useStdin, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
 import type { JSX, MutableRefObject, ReactNode } from 'react'
 import type { ModelChoiceView } from '@pneuma/runtime/contract.js'
@@ -64,6 +64,7 @@ import {
   MAX_BRACKETED_PASTE_CHARS,
   sanitizePastedText,
 } from './terminal-input.js'
+import { useTuiInput, type TuiInputKey } from './use-tui-input.js'
 import { createRichHistory, historyTexts, recordRichEntry } from './rich-history.js'
 import { readDraft, saveDraft } from './draft-store.js'
 import {
@@ -915,7 +916,7 @@ export function Composer({
   }
 
   /** Shift+方向 / Shift+Home/End / Ctrl+Shift+方向：保留 anchor、移动 active（E-09）。 */
-  const applyKeyboardSelection = (key: Parameters<Parameters<typeof useInput>[0]>[1]): void => {
+  const applyKeyboardSelection = (key: TuiInputKey): void => {
     const value = valueRef.current
     const current: TextAreaState = { value, caret: caretRef.current }
     const word = key.ctrl === true || key.meta === true
@@ -1000,7 +1001,7 @@ export function Composer({
   }
 
   /** Ink 按键 → Vim 状态机键名。 */
-  const vimTokenOf = (input: string, key: Parameters<Parameters<typeof useInput>[0]>[1]): string => {
+  const vimTokenOf = (input: string, key: TuiInputKey): string => {
     if (key.escape) return 'Escape'
     if (key.return) return 'Enter'
     if (key.tab) return 'Tab'
@@ -1121,7 +1122,7 @@ export function Composer({
     void run()
   }
 
-  useInput((input, key) => {
+  useTuiInput((input, key) => {
     if (disabled) return
     // 焦点上报序列（DECSET 1004）：App 顶层维护 focus 状态，这里只消费、绝不当文字。
     if (focusInputKind(input) !== null) return

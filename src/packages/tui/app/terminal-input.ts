@@ -1,9 +1,15 @@
 /**
- * 终端协议输入序列（纯模块）：焦点上报（DECSET 1004）与括弧粘贴（DECSET 2004）。
+ * 终端协议输入序列与按键规范化（纯模块）：焦点上报（DECSET 1004）、括弧粘贴（DECSET 2004），
+ * 以及 Backspace / Delete 的原始序列区分。
  *
  * Ink 6 的 input parser 会把 `ESC[200~...ESC[201~` 拆成独立事件，但 useInput 层
  * 不认这些序列：`[200~` / `[201~` / `[I` / `[O` 会被当普通输入打进输入框。这里集中
  * 定义识别与粘贴文本净化，App / Composer 共用同一口径。
+ *
+ * 另外 Ink 6.8 的 parse-keypress 把 `\x7f`（DEL，多数终端的 Backspace）与 `ESC[3~`
+ * （Delete）/ Kitty `ESC[127u` 都解析成 `key.delete`，且 useInput 会把 input 清空；
+ * `editingKeyFromRaw` / `applyEditingKeyFlags` 让 `useTuiInput` 用原始序列把两者纠正回
+ * `backspace` / `delete`，避免退格被 keymap 路由成 deleteForward。
  *
  * 注意 Ink 把同一输入事件广播给所有 useInput 监听者（App 顶层与 Composer 都会收到），
  * 两层必须各自消费这些序列、不要重复插入：Composer 负责累积/插入，App 在括弧粘贴
@@ -34,6 +40,37 @@ export function isBracketedPasteEnd(input: string): boolean {
 
 /** 单次粘贴收集上限（字符），防止异常输入撑爆输入框/草稿。 */
 export const MAX_BRACKETED_PASTE_CHARS = 1_000_000
+
+/** Ink useInput 的按键对象里与退格 / 删除相关的两个标志（其余字段原样保留）。 */
+export interface EditingKeyFlags {
+  backspace?: boolean
+  delete?: boolean
+}
+
+/** 从终端原始序列识别出的编辑键。 */
+export type EditingKey = 'backspace' | 'delete'
+
+/**
+ * 从原始输入序列识别 Backspace / Delete：
+ * - Backspace：DEL `\x7f`、BS `\x08`（含带 Meta 的 `ESC` 前缀）、Kitty `ESC[8u` / `ESC[127u`
+ *   （可带 `;修饰:事件类型` 参数）；
+ * - Delete：`ESC[3~`（可带修饰 / 事件类型）以及 rxvt 的 `ESC[3$` / `ESC[3^`。
+ *
+ * 其他序列（普通文本、方向键、鼠标、粘贴标记等）返回 null。
+ */
+export function editingKeyFromRaw(raw: string): EditingKey | null {
+  if (raw === '\x7f' || raw === '\x08' || raw === '\x1b\x7f' || raw === '\x1b\x08') return 'backspace'
+  if (/^\x1b\[(?:8|127)(?:;[\d:;]*)?u$/.test(raw)) return 'backspace'
+  if (/^\x1b\[3(?:;[\d:;]*)?[~$^]$/.test(raw)) return 'delete'
+  return null
+}
+
+/** 按原始序列纠正 Ink 误合并的退格 / 删除标志；其他按键原样返回。 */
+export function applyEditingKeyFlags<K extends EditingKeyFlags>(key: K, raw: string): K {
+  const kind = editingKeyFromRaw(raw)
+  if (kind === null) return key
+  return { ...key, backspace: kind === 'backspace', delete: kind === 'delete' }
+}
 
 /**
  * 净化粘贴文本：CRLF/CR 归一成 LF，剥掉控制字符（保留换行与制表）与 BiDi 控制符，

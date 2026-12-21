@@ -33,7 +33,7 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { allowedWorkspaceRoots } from '@pneuma/runtime/core/config.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Box, Text, useInput, useStdout } from 'ink'
+import { Box, Text, useStdout } from 'ink'
 import type { DOMElement } from 'ink'
 import type { JSX, ReactNode } from 'react'
 import type {
@@ -150,6 +150,7 @@ import {
 import { notifyTerminal } from './notifications.js'
 import { createTitleRenderer, type TitleController } from './terminal-title.js'
 import { focusInputKind, isBracketedPasteEnd, isBracketedPasteStart } from './terminal-input.js'
+import { useTuiInput } from './use-tui-input.js'
 import { backspaceGrapheme } from './textarea-model.js'
 
 /** 双击 Ctrl+C 的判定窗口。 */
@@ -2873,7 +2874,7 @@ export function App({
     else entry.hit(col - 1, row - 1, top, height)
   }
 
-  useInput((input, key) => {
+  useTuiInput((input, key) => {
     // 终端焦点事件（DECSET 1004）：`ESC [ I` 聚焦、`ESC [ O` 失焦（Ink 剥掉前导 ESC）。
     const focusKind = focusInputKind(input)
     if (focusKind !== null) {
