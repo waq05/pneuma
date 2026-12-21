@@ -14,6 +14,8 @@ export interface SessionRow {
   id: string
   cwd: string
   worktree?: { root: string; repo?: string }
+  /** 已归档会话：仍展示在「这棵树里的会话」里，但不算占用、不挡删除。 */
+  archived?: boolean
 }
 
 /**
@@ -38,6 +40,19 @@ export function sessionsUnder(sessions: readonly SessionRow[], worktreeRoot: str
     .map((session) => session.id)
 }
 
+/**
+ * 真正算「占用」的会话（未归档的）。
+ *
+ * 与 {@link sessionsUnder} 的区别只在归档：归档会话仍要在界面里列出来供打开（带已归档标记），
+ * 但它已经不占这棵树（F-37：只剩归档会话时，源仓库已删的工作树也要删得掉）。
+ */
+export function activeSessionsUnder(sessions: readonly SessionRow[], worktreeRoot: string): string[] {
+  return sessionsUnder(
+    sessions.filter((session) => session.archived !== true),
+    worktreeRoot,
+  )
+}
+
 /** 删除被拒的原因（与 `core/worktree.ts` 的错误码同一套）。 */
 export interface RemovalRefusal {
   code: WorktreeErrorCode
@@ -55,16 +70,19 @@ export interface RemovalRefusal {
  *      不能把可能有未提交内容的工作树当作「安全可删」；没有会话时允许删。
  *   4. **有改动且没要求丢弃 → 拒**。改动删了就找不回来（工作树不像主检出那样还有
  *      reflog 之外的指望）。
- *   5. **目录已不存在（dirty 读到 null）→ 不拒，交给调用方走「移除失效登记」**。
- *      这种情况没有东西可删，用户要的只是把清单里那条清掉。
+ *   5. **目录在但读不到改动（`dirty === null`）且没强制 → 拒（`git-failed`）**。
+ *      读不到 `git status` 不等于干净：默认不当成可静默删除；用户显式确认后（`force`）
+ *      才允许强制删除。源仓库已不存在（`sourceMissing`）走第 3 条的规则，不重复按这条拒。
+ *   6. **目录已不存在 → 不拒**（调用方按 `!exists` 走「清失效登记」，不会 `rm` 存在目录）。
  *
  * 注意这里**不因为「有会话在用」就拒**：干净的工作树允许删，用它的会话之后按
  * 「目录不存在」降级为只读（docs 设计稿 §5.7）。这一条与 ZCode 同口径，但它依赖
  * 界面侧的只读降级真的存在——那一条没落地之前，删除前会在界面上给出提醒。
  *
- * @param dirty - `isDirty` 的结果；null = 读不到（多半是目录已经没了）
- * @param terminals - 初始目录落在这棵树里的终端数量（省略按 0）
+ * @param dirty - `isDirty` 的结果；null = 目录在但读不到改动（不是目录缺失）
+ * @param terminals - 初始 / 当前目录落在这棵树里的终端数量（省略按 0）
  * @param sourceMissing - 源仓库目录已经不存在（无法检查改动）
+ * @param users - 未归档、仍在使用这棵树的会话数（归档会话不计入）
  */
 export function removalRefusal(input: {
   dirty: boolean | null
@@ -92,8 +110,14 @@ export function removalRefusal(input: {
       message: `源仓库已不存在，无法检查未提交的改动；还有 ${String(input.users)} 条会话在使用这棵工作树，不能删除`,
     }
   }
-  if (input.dirty === null) return null
-  if (input.dirty && !input.force) {
+  if (input.dirty === null && input.sourceMissing !== true && !input.force) {
+    return {
+      code: 'git-failed',
+      message:
+        '读不到这棵工作树的未提交改动（git status 失败或超时）。请先重试或修复仓库；确认要丢弃未知改动后可强制删除',
+    }
+  }
+  if (input.dirty === true && !input.force) {
     return {
       code: 'worktree-dirty',
       message:

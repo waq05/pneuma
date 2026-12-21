@@ -1,10 +1,10 @@
 /**
  * live-computer 的配置与规划端点解析（存 `~/.dsc/plugins.json` 的 `live-computer` 条目）。
  *
- * 端点解析分两步：先看用户在设置里点名的端点；没点名就优先找配好的 `deepseek` 端点里的
- * 目标模型，再退到默认端点；都没有时退回官方 origin + `DEEPSEEK_API_KEY`（与 voice 插件
- * 同一个兜底口径——有聊天用的 key 就能用）。模型必须声明 `image` 模态，因为整条链路
- * 靠视觉输入工作。
+ * 端点解析分两步：先看用户在设置里点名的端点（不存在 / 已改名时自动回退，不锁死在报错态）；
+ * 没点名就优先找配好的 `deepseek` 端点里的目标模型，再退到默认端点；都没有时退回官方
+ * origin + `DEEPSEEK_API_KEY`（与 voice 插件同一个兜底口径——有聊天用的 key 就能用）。
+ * 模型必须声明 `image` 模态，因为整条链路靠视觉输入工作。
  *
  * @module @pneuma/live-computer/config
  */
@@ -27,6 +27,22 @@ export const DEFAULT_MODEL = 'deepseek-flash'
 
 /** 默认唤醒词（口令）。 */
 export const DEFAULT_WAKE_PHRASE = 'hey skydive'
+
+/** 自定义唤醒词的最小归一化长度（至少 3 个字母/数字/汉字，避免「好」「ok」这类口令句句误命中）。 */
+export const MIN_WAKE_PHRASE_LENGTH = 3
+
+/** 归一化唤醒文本：NFKC、小写、去掉所有标点与空白。 */
+export function normalizeWakeText(text: string): string {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+/** 唤醒词是否满足最小长度（归一化后至少 3 个字符）。 */
+export function isValidWakePhrase(phrase: string): boolean {
+  return normalizeWakeText(phrase).length >= MIN_WAKE_PHRASE_LENGTH
+}
 
 /** 归一后的插件配置。 */
 export interface LiveComputerConfig {
@@ -124,6 +140,7 @@ export function resolveLiveConfig(passed: unknown): LiveComputerConfig {
     typeof value === 'string' ? value.trim().slice(0, max) : fallback
   const bool = (value: unknown, fallback: boolean): boolean =>
     value === undefined ? fallback : value === true || value === 'true'
+  const phraseRaw = text(raw.wakeWordPhrase, DEFAULTS.wakeWordPhrase, 80) || DEFAULTS.wakeWordPhrase
   return {
     provider: text(raw.provider, DEFAULTS.provider, 200),
     model: text(raw.model, DEFAULTS.model, 200) || DEFAULTS.model,
@@ -144,7 +161,7 @@ export function resolveLiveConfig(passed: unknown): LiveComputerConfig {
     confirmTimeoutSeconds: clampInt(raw.confirmTimeoutSeconds, 10, 300, DEFAULTS.confirmTimeoutSeconds),
     frameFreshnessMs: clampInt(raw.frameFreshnessMs, 200, 10_000, DEFAULTS.frameFreshnessMs),
     wakeWordEnabled: bool(raw.wakeWordEnabled, DEFAULTS.wakeWordEnabled),
-    wakeWordPhrase: text(raw.wakeWordPhrase, DEFAULTS.wakeWordPhrase, 80) || DEFAULTS.wakeWordPhrase,
+    wakeWordPhrase: isValidWakePhrase(phraseRaw) ? phraseRaw : DEFAULTS.wakeWordPhrase,
     wakeWordAsr:
       raw.wakeWordAsr === 'local' || raw.wakeWordAsr === 'qwen' || raw.wakeWordAsr === 'auto'
         ? raw.wakeWordAsr
@@ -196,8 +213,8 @@ function visionEntry(provider: ProviderConfig, model: string): { ok: true } | { 
 /**
  * 解析规划端点。
  *
- * 顺序：点名的端点 → 配好的名为 `deepseek` 的端点 → 默认端点（仅当它声明了视觉模型）→
- * 官方 origin + DEEPSEEK_API_KEY。任何一步失败都给一句能照着改的原因。
+ * 顺序：点名的端点（存在时）→ 配好的名为 `deepseek` 的端点 → 默认端点（仅当它声明了视觉模型）→
+ * 官方 origin + DEEPSEEK_API_KEY。点名的端点不存在时按自动顺序继续；其它失败给一句能照着改的原因。
  */
 export function resolvePlannerEndpoint(config: LiveComputerConfig): PlannerResolution {
   const model = config.model.trim() || DEFAULT_MODEL
@@ -216,12 +233,12 @@ export function resolvePlannerEndpoint(config: LiveComputerConfig): PlannerResol
 
   if (named !== '') {
     const provider = core.providers[named]
-    if (provider === undefined) {
-      return { ok: false, provider: named, model, problem: `config.yaml 中没有名为 ${named} 的端点，或其 API key 未配置。` }
+    if (provider !== undefined) {
+      const check = visionEntry(provider, model)
+      if (!check.ok) return { ok: false, provider: named, model, problem: check.problem }
+      return { ok: true, endpoint: { provider: named, model, baseUrl: provider.baseUrl, apiKey: provider.apiKey } }
     }
-    const check = visionEntry(provider, model)
-    if (!check.ok) return { ok: false, provider: named, model, problem: check.problem }
-    return { ok: true, endpoint: { provider: named, model, baseUrl: provider.baseUrl, apiKey: provider.apiKey } }
+    // 点名到已删除 / 改名的端点：不锁死在报错状态，按下面的自动选择继续找可用端点。
   }
 
   const deepseek = core.providers['deepseek']

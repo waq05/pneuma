@@ -31,7 +31,14 @@ import type {
 } from '@pneuma/runtime/contract.js'
 import type { DscCoreConfig } from '@pneuma/runtime/core/config.js'
 import { errText as err } from '@pneuma/runtime/core/err-text.js'
-import { readConfig } from '@pneuma/runtime/core/config.js'
+import {
+  readConfig,
+  invalidateConfigTuningCaches,
+  readContextTuning,
+  readReasoningReplay,
+} from '@pneuma/runtime/core/config.js'
+import { CONTEXT_TUNING_RANGES } from '@pneuma/runtime/core/context-meter.js'
+import { REASONING_REPLAY_POLICIES, type ReasoningReplayPolicy } from '@pneuma/runtime/core/reasoning-replay.js'
 import { parseTolerantYaml } from '@pneuma/runtime/core/migrate.js'
 import { pickProbeModel, testConnection } from './connection-test.js'
 import { discoverModels } from './model-discovery.js'
@@ -41,8 +48,10 @@ import {
   DEFAULT_CONFIG_FILE,
   invalidateActiveConfigFile,
   deleteProvider,
+  readConfigDoc,
   readModelConfig,
   upsertProvider,
+  writeConfigDoc,
   writeDefaultModel,
   writeProviderKey,
   writeTemperature,
@@ -101,6 +110,23 @@ const effortOptions = () => [
   { value: 'high', label: t('option.effort.high') },
   { value: 'max', label: t('option.effort.max') },
 ]
+
+/** 思考重放策略的文案（值与白名单在 core/reasoning-replay 的 REASONING_REPLAY_POLICIES）。 */
+const reasoningReplayLabel = (policy: ReasoningReplayPolicy): string => {
+  switch (policy) {
+    case 'all':
+      return t('option.reasoningReplay.all')
+    case 'last-turn':
+      return t('option.reasoningReplay.last-turn')
+    case 'last-assistant':
+      return t('option.reasoningReplay.last-assistant')
+    case 'none':
+      return t('option.reasoningReplay.none')
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /** dsc 的家目录（关于分区）。 */
 const DSC_HOME = dscPath()
@@ -554,6 +580,120 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       },
     }
 
+    // ── 内置分区：上下文（门控参数与历史思考重放，落 config.yaml） ──────────────
+    const contextSection: SettingsSectionSpec = {
+      id: 'context',
+      title: t('section.context.title'),
+      subtitle: t('section.context.subtitle'),
+      order: 37,
+      fields(): SettingsField[] {
+        return [
+          {
+            type: 'switch',
+            key: 'enabled',
+            label: t('field.context.enabled.label'),
+            help: t('field.context.enabled.help'),
+          },
+          {
+            type: 'number',
+            key: 'pressureRatio',
+            label: t('field.context.pressureRatio.label'),
+            min: CONTEXT_TUNING_RANGES.pressureRatio.min,
+            max: CONTEXT_TUNING_RANGES.pressureRatio.max,
+            step: 0.01,
+            advanced: false,
+            help: t('field.context.pressureRatio.help'),
+          },
+          {
+            type: 'number',
+            key: 'idleMinutes',
+            label: t('field.context.idleMinutes.label'),
+            min: CONTEXT_TUNING_RANGES.idleMinutes.min,
+            max: CONTEXT_TUNING_RANGES.idleMinutes.max,
+            step: 1,
+            advanced: false,
+            help: t('field.context.idleMinutes.help'),
+          },
+          {
+            type: 'number',
+            key: 'pressureAdvanceChars',
+            label: t('field.context.pressureAdvanceChars.label'),
+            min: CONTEXT_TUNING_RANGES.pressureAdvanceChars.min,
+            max: CONTEXT_TUNING_RANGES.pressureAdvanceChars.max,
+            step: 1024,
+            advanced: false,
+            help: t('field.context.pressureAdvanceChars.help'),
+          },
+          {
+            type: 'select',
+            key: 'reasoningReplay',
+            label: t('field.context.reasoningReplay.label'),
+            options: REASONING_REPLAY_POLICIES.map((policy) => ({
+              value: policy,
+              label: reasoningReplayLabel(policy),
+            })),
+            help: t('field.context.reasoningReplay.help'),
+          },
+        ]
+      },
+      values(): Values {
+        const tuning = readContextTuning()
+        return {
+          enabled: tuning.enabled,
+          pressureRatio: tuning.pressureRatio,
+          idleMinutes: tuning.idleMinutes,
+          pressureAdvanceChars: tuning.pressureAdvanceChars,
+          reasoningReplay: readReasoningReplay(),
+        }
+      },
+      async save(key, value) {
+        const doc = readConfigDoc() as unknown as Record<string, unknown>
+        if (key === 'reasoningReplay') {
+          const policy = String(value).trim() as ReasoningReplayPolicy
+          if (!REASONING_REPLAY_POLICIES.includes(policy)) {
+            throw new Error(`不支持的思考重放策略：${String(value)}`)
+          }
+          const llm = isRecord(doc['llm']) ? { ...doc['llm'] } : {}
+          llm['reasoningReplay'] = policy
+          doc['llm'] = llm
+          writeConfigDoc(doc as unknown as ReturnType<typeof readConfigDoc>)
+          invalidateConfigTuningCaches()
+          return { notice: t('save.context') }
+        }
+
+        let nextValue: boolean | number
+        if (key === 'enabled') {
+          if (typeof value === 'boolean') nextValue = value
+          else if (value === 'true' || value === 'false') nextValue = value === 'true'
+          else throw new Error(`无效的开关值：${String(value)}`)
+        } else if (key === 'pressureRatio' || key === 'idleMinutes' || key === 'pressureAdvanceChars') {
+          const raw =
+            typeof value === 'number'
+              ? value
+              : typeof value === 'string' && value.trim() !== ''
+                ? Number(value)
+                : Number.NaN
+          if (!Number.isFinite(raw)) throw new Error(`无效的数值：${String(value)}`)
+          const integer = key !== 'pressureRatio'
+          const normalized = integer ? Math.round(raw) : raw
+          const range = CONTEXT_TUNING_RANGES[key]
+          if (normalized < range.min || normalized > range.max) {
+            throw new Error(`超出合法区间 ${String(range.min)}–${String(range.max)}：${String(value)}`)
+          }
+          nextValue = normalized
+        } else {
+          throw new Error(`未知的设置项：${key}`)
+        }
+
+        const context = isRecord(doc['context']) ? { ...doc['context'] } : {}
+        context[key] = nextValue
+        doc['context'] = context
+        writeConfigDoc(doc as unknown as ReturnType<typeof readConfigDoc>)
+        invalidateConfigTuningCaches()
+        return { notice: t('save.context') }
+      },
+    }
+
     // ── 内置分区：关于 ────────────────────────────────────────────────────────
     const about: SettingsSectionSpec = {
       id: 'about',
@@ -628,7 +768,7 @@ export const settingsPlugin: Plugin.Object<DscCoreConfig> = {
       }
     }
 
-    for (const section of [general, models, presetsSection, skillsSection, archiveSection, usageSection, tuiSection, about]) {
+    for (const section of [general, models, presetsSection, skillsSection, archiveSection, usageSection, tuiSection, contextSection, about]) {
       register(section, true)
     }
 

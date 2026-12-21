@@ -65,9 +65,10 @@ describe('分区身份与控件清单', () => {
     expect(fieldKeys(section.fields())).toEqual(['channel', 'device', 'language', 'maxSeconds'])
   })
 
-  test('volcengine 通道出现凭据与资源 id 四栏', () => {
+  test('volcengine 通道出现凭据与资源 id 四栏；凭据声明成 secret（不按普通文本框渲染）', () => {
     const { section } = makeSection({ channel: 'volcengine' })
-    expect(fieldKeys(section.fields())).toEqual([
+    const fields = section.fields()
+    expect(fieldKeys(fields)).toEqual([
       'channel',
       'appId',
       'accessToken',
@@ -77,6 +78,10 @@ describe('分区身份与控件清单', () => {
       'language',
       'maxSeconds',
     ])
+    for (const key of ['appId', 'accessToken', 'apiKey']) {
+      expect(fieldOf(fields, key)?.type).toBe('secret')
+    }
+    expect(fieldOf(fields, 'resourceId')?.type).toBe('text')
   })
 
   test('openai 通道才出现「转写模型」那一栏', () => {
@@ -158,24 +163,72 @@ describe('分区身份与控件清单', () => {
 })
 
 describe('values：缺省与当前值', () => {
-  test('键齐全，缺省是 deepseek + 空设备 + whisper-1 + auto + 120', async () => {
-    const { section } = makeSection()
+  test('deepseek 缺省只给非密钥的基础字段；不含火山凭据字段（哪怕配置里写着）', async () => {
+    const { section } = makeSection({ appId: 'app-leak', accessToken: 'tok-leak', apiKey: 'key-leak' })
     const values = (await section.values()) as SettingsValues
     expect(values).toEqual({
       channel: 'deepseek',
       device: '',
-      model: 'whisper-1',
-      appId: '',
-      accessToken: '',
-      apiKey: '',
-      resourceId: 'volc.bigasr.sauc.duration',
       language: 'auto',
       maxSeconds: 120,
+    })
+    expect(JSON.stringify(values)).not.toContain('leak')
+    expect('appId' in values).toBe(false)
+    expect('accessToken' in values).toBe(false)
+    expect('apiKey' in values).toBe(false)
+  })
+
+  test('openai 通道返回转写模型名，不返回密钥字段', async () => {
+    const { section } = makeSection({ channel: 'openai', apiKey: 'key-leak' })
+    const values = (await section.values()) as SettingsValues
+    expect(values).toEqual({
+      channel: 'openai',
+      model: 'whisper-1',
+      device: '',
+      language: 'auto',
+      maxSeconds: 120,
+    })
+    expect(JSON.stringify(values)).not.toContain('leak')
+  })
+
+  test('volcengine 通道：密钥只回「已设置」布尔，永不包含明文原文', async () => {
+    const { section } = makeSection({
+      channel: 'volcengine',
+      appId: 'app-plain',
+      accessToken: 'token-plain',
+      apiKey: '',
+    })
+    const values = (await section.values()) as SettingsValues
+    expect(values).toEqual({
+      channel: 'volcengine',
+      appIdConfigured: true,
+      accessTokenConfigured: true,
+      apiKeyConfigured: false,
+      resourceId: 'volc.bigasr.sauc.duration',
+      device: '',
+      language: 'auto',
+      maxSeconds: 120,
+    })
+    const serialized = JSON.stringify(values)
+    expect(serialized).not.toContain('app-plain')
+    expect(serialized).not.toContain('token-plain')
+    expect('appId' in values).toBe(false)
+    expect('accessToken' in values).toBe(false)
+    expect('apiKey' in values).toBe(false)
+  })
+
+  test('volcengine 通道：三项都空时 Configured 全为 false', async () => {
+    const { section } = makeSection({ channel: 'volcengine' })
+    const values = (await section.values()) as SettingsValues
+    expect(values).toMatchObject({
+      appIdConfigured: false,
+      accessTokenConfigured: false,
+      apiKeyConfigured: false,
     })
   })
 
   test('读的是此刻的配置，不是建分区那一刻的快照', async () => {
-    const { section, configNow } = makeSection()
+    const { section, configNow } = makeSection({ channel: 'openai' })
     expect(configNow().model).toBe('whisper-1')
     const before = (await section.values()) as SettingsValues
     expect(before.model).toBe('whisper-1')

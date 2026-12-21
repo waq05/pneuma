@@ -223,8 +223,9 @@ export const NATIVE_OPS = [
   'liveOverlay',
   /**
    * 实时看屏的胶囊窗口：`[action, payload?]`。`action` 钉死在 show / hide / update 三档；
-   * `update` 的 payload 是胶囊状态 JSON（≤64KB，界面已翻译好文案）。窗口由桌面主进程建
-   * （主屏顶部置顶、可拖动、可聚焦、排除采集），一切都只作用于主进程自建的胶囊窗口。
+   * `update` 的 payload 是胶囊状态 JSON（≤64KB 按 UTF-8 字节计，界面已翻译好文案）。
+   * 窗口由桌面主进程建（主屏右上角置顶、可拖动、可聚焦、排除采集），一切都只作用于主进程
+   * 自建的胶囊窗口。
    */
   'liveCapsule',
   /**
@@ -278,6 +279,11 @@ export const NATIVE_EVENTS = [
    * collapse / settings / clear / context），再转发给主窗口的界面控制器。
    */
   'live-capsule-action',
+  /**
+   * 实时看屏胶囊窗口被用户关闭（Alt+F4 等外部关闭；主动 hide 不推）。渲染层据此收尾，
+   * 避免会话在无胶囊可见的情况下继续跑、后续 update 只记在主进程里。
+   */
+  'live-capsule-closed',
   /**
    * 宿主请壳开一张浏览器页签并聚焦：`{ id, url }`。
    *
@@ -596,6 +602,30 @@ function describeOp(op: unknown): string {
   return Array.isArray(op) ? '数组' : typeof op
 }
 
+/** UTF-8 字节数（纯函数、零 Node 依赖：`@dsc/ui-core` 也会在浏览器侧重导出本模块）。 */
+function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
 /** 校验一个值是不是这个形状；不是就回一句人话。 */
 function checkShape(shape: ArgShape, value: unknown): string | null {
   switch (shape.kind) {
@@ -660,7 +690,8 @@ function checkShape(shape: ArgShape, value: unknown): string | null {
     case 'json': {
       const text = jsonText(value)
       if (text === null) return '不是可序列化的 JSON 值'
-      if (text.length > shape.maxBytes) return `是 JSON 但太长（${String(text.length)} > ${String(shape.maxBytes)} 字符）`
+      const bytes = utf8ByteLength(text)
+      if (bytes > shape.maxBytes) return `是 JSON 但太长（${String(bytes)} 字节 > ${String(shape.maxBytes)} 字节）`
       return null
     }
   }

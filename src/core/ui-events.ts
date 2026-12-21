@@ -29,7 +29,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { RemoteFrameHub, type BuiltFrame, type FrameInput } from './remote/frames.js'
-import { readBody, sendJson, sendText } from './web-http.js'
+import { MAX_BODY_BYTES, readBodyBytes, sendJson, sendText } from './web-http.js'
 
 /** 默认推送节流（与 host-stdio / remote 同一个口径）。 */
 const DEFAULT_THROTTLE_MS = 80
@@ -63,6 +63,16 @@ const DEFAULT_MAX_CLIENTS = 8
  * 断开反而是安全的：浏览器会带 `Last-Event-ID` 重连，而重连有补帧，所以断开不等于丢数据。
  */
 const MAX_WRITE_LAG = 3
+
+/**
+ * `/api/invoke` 里允许超过常规 64KB 请求体上限的方法。
+ *
+ * `liveRealtimeImage` 承载一帧 190KB JPEG 的 base64（约 253KB）+ screen/frame 元数据，
+ * 规格在 `core/ui-methods.ts` 是 400KB JSON；其它方法仍受 `MAX_BODY_BYTES`（64KB）限制。
+ * 读体上限放宽到 400KB 后按解析出的 method 二次判定，不会全局放大其它方法的限额。
+ */
+const LIVE_REALTIME_IMAGE_JSON_BYTES = 400 * 1024
+const BODY_TOO_LARGE_64K = `请求体不是 JSON：请求体超过 ${String(MAX_BODY_BYTES / 1024)}KB`
 
 /** 造这个通道要给的几样东西。 */
 export interface UiEventsOptions {
@@ -192,6 +202,40 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
   }
 
   /**
+   * 记录一次写入的背压结果：`res.write()` 返回 false 时盯 `drain`，连续 `MAX_WRITE_LAG`
+   * 次跨帧 / 跨事件都等不到排空就断开这条连接（浏览器带 Last-Event-ID 重连，重启补帧）。
+   */
+  const handleWriteBackpressure = (
+    res: ServerResponse,
+    flushed: boolean,
+    describe: (missed: number) => string,
+  ): void => {
+    if (flushed) {
+      lag.delete(res)
+      draining.delete(res)
+      return
+    }
+    const missed = draining.has(res) ? (lag.get(res) ?? 0) + 1 : 1
+    lag.set(res, missed)
+    if (!draining.has(res)) {
+      draining.add(res)
+      res.once('drain', () => {
+        draining.delete(res)
+        lag.delete(res)
+      })
+    }
+    if (missed >= MAX_WRITE_LAG) {
+      log(`[ui-events] ${describe(missed)}`)
+      try {
+        res.end()
+      } catch {
+        // 已经断了
+      }
+      forget(res)
+    }
+  }
+
+  /**
    * 给一条连接写一帧。
    *
    * 写不进去（`res.write()` 返回 false）时要盯着 `drain`：连着几帧都等不到 drain 就说明
@@ -211,29 +255,11 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
       forget(res)
       return
     }
-    if (flushed) {
-      lag.delete(res)
-      draining.delete(res)
-      return
-    }
-    const missed = draining.has(res) ? (lag.get(res) ?? 0) + 1 : 1
-    lag.set(res, missed)
-    if (!draining.has(res)) {
-      draining.add(res)
-      res.once('drain', () => {
-        draining.delete(res)
-        lag.delete(res)
-      })
-    }
-    if (missed >= MAX_WRITE_LAG) {
-      log(`[ui-events] 这个页面连续 ${String(missed)} 帧等不到写缓冲排空，断开它等它带着 Last-Event-ID 重连`)
-      try {
-        res.end()
-      } catch {
-        // 已经断了
-      }
-      forget(res)
-    }
+    handleWriteBackpressure(
+      res,
+      flushed,
+      (missed) => `这个页面连续 ${String(missed)} 帧等不到写缓冲排空，断开它等它带着 Last-Event-ID 重连`,
+    )
   }
 
   /**
@@ -308,31 +334,39 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
   const unsubscribe = options.subscribe(scheduleFrame)
 
   /**
+   * 写一条瞬时事件（不补帧）：与帧走同一套背压判定（连续 MAX_WRITE_LAG 次等不到 drain
+   * 就断开连接）。`live` / `voice` 的音频增量会在慢客户端里堆积，不能交给写缓冲无界增长。
+   */
+  const writeTransient = (res: ServerResponse, eventName: string, data: string): void => {
+    if (res.writableEnded || res.destroyed) {
+      forget(res)
+      return
+    }
+    let flushed: boolean
+    try {
+      flushed = writeEvent(res, eventName, data)
+    } catch {
+      forget(res)
+      return
+    }
+    handleWriteBackpressure(
+      res,
+      flushed,
+      (missed) =>
+        `这个页面连续 ${String(missed)} 条瞬时事件（event: ${eventName}）等不到写缓冲排空，断开它等它重连`,
+    )
+  }
+
+  /**
    * 启动图帧的广播面：与快照帧共用连接集合，但**不进帧 hub**——没有 seq/id、不参与补帧，
    * 断线期间漏掉的帧靠重连时那一帧 `initial()` 重新对齐（图是幂等的全量）。
    */
   const writePlugins = (res: ServerResponse, data: string): void => {
-    if (res.writableEnded || res.destroyed) {
-      forget(res)
-      return
-    }
-    try {
-      writeEvent(res, 'plugins', data)
-    } catch {
-      forget(res)
-    }
+    writeTransient(res, 'plugins', data)
   }
   /** 旁问增量帧：与启动图同一套「不补帧」口径。 */
   const writeAsk = (res: ServerResponse, data: string): void => {
-    if (res.writableEnded || res.destroyed) {
-      forget(res)
-      return
-    }
-    try {
-      writeEvent(res, 'ask', data)
-    } catch {
-      forget(res)
-    }
+    writeTransient(res, 'ask', data)
   }
   const unsubscribeAsk = options.ask?.subscribe((chunk) => {
     let data: string
@@ -345,15 +379,7 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
   })
   /** 实时语音事件帧：与旁问 / 启动图同一套「不补帧」口径。 */
   const writeVoice = (res: ServerResponse, data: string): void => {
-    if (res.writableEnded || res.destroyed) {
-      forget(res)
-      return
-    }
-    try {
-      writeEvent(res, 'voice', data)
-    } catch {
-      forget(res)
-    }
+    writeTransient(res, 'voice', data)
   }
   const unsubscribeVoice = options.voice?.subscribe((event) => {
     let data: string
@@ -366,15 +392,7 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
   })
   /** 实时看屏事件帧：与旁问 / 启动图 / 语音同一套「不补帧」口径。 */
   const writeLive = (res: ServerResponse, data: string): void => {
-    if (res.writableEnded || res.destroyed) {
-      forget(res)
-      return
-    }
-    try {
-      writeEvent(res, 'live', data)
-    } catch {
-      forget(res)
-    }
+    writeTransient(res, 'live', data)
   }
   const unsubscribeLive = options.live?.subscribe((event) => {
     let data: string
@@ -477,13 +495,36 @@ export function createUiEvents(options: UiEventsOptions): UiEventsHandle {
     },
 
     async handleInvoke(req, res) {
-      let parsed: unknown
+      let raw: Buffer
       try {
-        const text = await readBody(req)
-        parsed = JSON.parse(text === '' ? '{}' : text)
+        raw = await readBodyBytes(req, LIVE_REALTIME_IMAGE_JSON_BYTES)
       } catch (error) {
         sendJson(res, 400, { ok: false, error: `请求体不是 JSON：${error instanceof Error ? error.message : String(error)}` })
         return
+      }
+      const overStandardLimit = raw.length > MAX_BODY_BYTES
+      let parsed: unknown
+      try {
+        const text = raw.toString('utf8')
+        parsed = JSON.parse(text === '' ? '{}' : text)
+      } catch (error) {
+        sendJson(res, 400, {
+          ok: false,
+          error: overStandardLimit
+            ? BODY_TOO_LARGE_64K
+            : `请求体不是 JSON：${error instanceof Error ? error.message : String(error)}`,
+        })
+        return
+      }
+      if (overStandardLimit) {
+        const candidate =
+          parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)['method']
+            : undefined
+        if (candidate !== 'liveRealtimeImage') {
+          sendJson(res, 400, { ok: false, error: BODY_TOO_LARGE_64K })
+          return
+        }
       }
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         sendJson(res, 400, { ok: false, error: '请求体必须是对象' })

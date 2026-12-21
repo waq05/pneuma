@@ -68,6 +68,16 @@ export const FRESHNESS_GUARDED_TYPES: ReadonlySet<LiveActionType> = new Set<Live
   'hotkey',
 ])
 
+/** 会话内非控制动作的总数上限；达到上限后自动进入 Planner Hold，控制动作仍放行。 */
+export const MAX_SESSION_ACTIONS = 200
+
+/** 默认需要逐批确认的输入类动作（点击类仍放行，控制/只读动作始终放行）。 */
+export const DEFAULT_CONFIRM_ACTION_TYPES: ReadonlySet<LiveActionType> = new Set<LiveActionType>([
+  'type',
+  'key',
+  'hotkey',
+])
+
 /** 模型可请求的全部标注类型。 */
 export const ANNOTATION_TYPES: readonly LiveAnnotationType[] = ['box', 'rect', 'line', 'circle', 'arrow', 'text', 'label', 'ink']
 
@@ -554,10 +564,10 @@ export function describeAction(action: LiveAction): string {
     case 'drag':
       return `drag${point}→(${String(action.toX ?? '?')},${String(action.toY ?? '?')})`
     case 'type':
-      return `type ${JSON.stringify((action.text ?? '').slice(0, 80))}${(action.text ?? '').length > 80 ? '…' : ''}`
+      return `type ${JSON.stringify(redact(action.text ?? '').slice(0, 80))}${(action.text ?? '').length > 80 ? '…' : ''}`
     case 'key':
     case 'hotkey':
-      return `${action.type} ${action.key ?? ''}`
+      return `${action.type} ${redact(action.key ?? '')}`
     case 'wait':
       return `wait ${String(action.waitMs ?? 0)}ms`
     case 'release':
@@ -571,9 +581,10 @@ export function describeAction(action: LiveAction): string {
 /**
  * 对一条动作做安全裁决。
  *
- * - 硬红线（block）：Win 键、密钥形状文本、灾难命令文本——确认也不能放行；
- * - 需确认（confirm）：模型显式标 sensitive（且 `confirmSensitive` 打开）、系统级热键；
- * - 其余放行（allow）。
+ * - 硬红线（block）：Win 键、密钥形状文本（含 key / hotkey）、灾难命令文本——确认也不能放行；
+ * - 需确认（confirm）：type / key / hotkey 默认逐批确认（`sensitive:false` 不能绕过）、
+ *   系统级热键、模型显式标 sensitive（且 `confirmSensitive` 打开）；
+ * - 其余放行（allow），点击类默认放行。
  */
 export function classifyAction(action: LiveAction, options: { confirmSensitive: boolean }): ActionVerdict {
   if (CONTROL_ACTION_TYPES.has(action.type)) {
@@ -593,7 +604,11 @@ export function classifyAction(action: LiveAction, options: { confirmSensitive: 
     }
   }
   if (action.type === 'key' || action.type === 'hotkey') {
-    const parts = splitCombo(action.key ?? '')
+    const keyText = action.key ?? ''
+    if (keyText !== '' && redact(keyText) !== keyText) {
+      return { verdict: 'block', reason: '按键组合里有密钥形状的字符串（API key、token 这类）；不代用户输入凭据' }
+    }
+    const parts = splitCombo(keyText)
     if (parts.some((part) => WIN_KEYS.has(part))) {
       return { verdict: 'block', reason: 'Win 键会把桌面整个切走，live-computer 永远拒绝（与 computer-use 同一条红线）' }
     }
@@ -604,6 +619,12 @@ export function classifyAction(action: LiveAction, options: { confirmSensitive: 
   }
   if (action.sensitive === true && options.confirmSensitive) {
     return { verdict: 'confirm', reason: '模型把这一步标成了敏感动作' }
+  }
+  if (DEFAULT_CONFIRM_ACTION_TYPES.has(action.type)) {
+    return {
+      verdict: 'confirm',
+      reason: `${action.type} 属于输入类动作，默认需要你逐批确认后再执行`,
+    }
   }
   return { verdict: 'allow' }
 }

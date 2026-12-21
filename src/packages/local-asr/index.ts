@@ -48,6 +48,12 @@ export const localAsrPlugin: Plugin.Object = {
       dispose: () => manager.dispose(),
     }
     ctx.provide('localAsr', service)
+    // 宿主退出时同步杀掉 worker：runtime 发完 dsc/exit 紧接着 process.exit(0)，
+    // 异步 dispose() 来不及跑完（disposer 同理），不走这一步会留下占几百 MB 的孤儿进程。
+    ctx.effect(
+      () => ctx.on('dsc/exit', () => { manager.disposeSync() }),
+      'local-asr: kill worker on exit',
+    )
     // 只检查磁盘缓存，不下载也不加载模型；检查结果进 status() 供设置面板 / voice 读取。
     manager.inspect()
     ctx.effect(

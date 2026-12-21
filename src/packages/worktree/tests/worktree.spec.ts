@@ -11,7 +11,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import { startPointErrorText } from '@pneuma/runtime/core/worktree.js'
-import { removalRefusal, sessionsUnder } from '../sessions.js'
+import { activeSessionsUnder, removalRefusal, sessionsUnder } from '../sessions.js'
 
 const ROOT = 'C:\\data\\worktrees\\3f2a\\numa'
 
@@ -50,6 +50,26 @@ describe('sessionsUnder：谁在用这棵树', () => {
   })
 })
 
+describe('归档会话与占用（F-37）', () => {
+  test('sessionsUnder 展示包含归档会话（界面仍要列出来并打已归档标记）', () => {
+    const rows = [
+      { id: 'active', cwd: ROOT },
+      { id: 'archived', cwd: ROOT, archived: true },
+    ]
+    expect(sessionsUnder(rows, ROOT).sort()).toEqual(['active', 'archived'])
+  })
+
+  test('activeSessionsUnder 排除归档会话（不算占用、不挡删除）', () => {
+    const rows = [
+      { id: 'active', cwd: ROOT, worktree: { root: ROOT } },
+      { id: 'archived', cwd: ROOT, worktree: { root: ROOT }, archived: true },
+      { id: 'archived-child', cwd: `${ROOT}\\packages\\ui`, archived: true },
+    ]
+    expect(activeSessionsUnder(rows, ROOT)).toEqual(['active'])
+    expect(activeSessionsUnder([{ id: 'old', cwd: ROOT, archived: true }], ROOT)).toEqual([])
+  })
+})
+
 describe('removalRefusal：凭什么拒绝删除', () => {
   test('有会话在跑：拒，理由是在运行', () => {
     const refusal = removalRefusal({ dirty: false, force: false, running: 1, users: 1 })
@@ -70,8 +90,19 @@ describe('removalRefusal：凭什么拒绝删除', () => {
     expect(removalRefusal({ dirty: false, force: false, running: 0, users: 2 })).toBeNull()
   })
 
-  test('目录已不存在（dirty 读不到）：不拒，交给调用方清失效登记', () => {
-    expect(removalRefusal({ dirty: null, force: false, running: 0, users: 0 })).toBeNull()
+  test('读不到改动（dirty=null，目录还在）且没强制：拒 git-failed，不当成目录已不存在', () => {
+    const refusal = removalRefusal({ dirty: null, force: false, running: 0, users: 0 })
+    expect(refusal?.code).toBe('git-failed')
+    expect(refusal?.message).toContain('读不到')
+    expect(refusal?.message).toContain('强制删除')
+  })
+
+  test('读不到改动但用户显式强制：允许（死路有出口，但必须有显式确认）', () => {
+    expect(removalRefusal({ dirty: null, force: true, running: 0, users: 0 })).toBeNull()
+  })
+
+  test('目录已不存在且没改动（dirty=false）：不拒，交给调用方清失效登记', () => {
+    expect(removalRefusal({ dirty: false, force: false, running: 0, users: 0 })).toBeNull()
   })
 
   test('有一条在跑时，即使没有改动也拒（在跑优先于改动）', () => {

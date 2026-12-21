@@ -92,14 +92,25 @@ test('parsePlanArgs：支持带 ``` 围栏的 JSON 字符串；非法返回空�
   assert.equal(broken.notes.length, 1)
 })
 
-test('classifyAction：Win 键与凭据/灾难命令硬拒；敏感标记与系统热键要确认', () => {
+test('classifyAction：Win 键与凭据/灾难命令硬拒；type/key/hotkey 默认确认，点击类默认放行', () => {
   assert.equal(classifyAction({ type: 'key', key: 'win+d' }, { confirmSensitive: true }).verdict, 'block')
+  assert.equal(classifyAction({ type: 'key', key: 'sk-abcdefghijklmnop123456' }, { confirmSensitive: true }).verdict, 'block')
+  assert.equal(classifyAction({ type: 'hotkey', key: 'ctrl+sk-abcdefghijklmnop123456' }, { confirmSensitive: true }).verdict, 'block')
   assert.equal(
     classifyAction({ type: 'type', text: 'sk-abcdefghijklmnop123456' }, { confirmSensitive: true }).verdict,
     'block',
   )
   assert.equal(classifyAction({ type: 'type', text: 'rm -rf /' }, { confirmSensitive: true }).verdict, 'block')
   assert.equal(classifyAction({ type: 'hotkey', key: 'alt+f4' }, { confirmSensitive: true }).verdict, 'confirm')
+  assert.equal(classifyAction({ type: 'type', text: '普通文本' }, { confirmSensitive: true }).verdict, 'confirm')
+  assert.equal(classifyAction({ type: 'key', key: 'enter' }, { confirmSensitive: true }).verdict, 'confirm')
+  assert.equal(classifyAction({ type: 'hotkey', key: 'ctrl+c' }, { confirmSensitive: true }).verdict, 'confirm')
+  // sensitive:false 不能绕过输入类的默认确认；confirmSensitive 关闭也不影响默认确认
+  assert.equal(
+    classifyAction({ type: 'type', text: '普通文本', sensitive: false }, { confirmSensitive: true }).verdict,
+    'confirm',
+  )
+  assert.equal(classifyAction({ type: 'type', text: '普通文本' }, { confirmSensitive: false }).verdict, 'confirm')
   assert.equal(
     classifyAction({ type: 'click', x: 10, y: 10, sensitive: true }, { confirmSensitive: true }).verdict,
     'confirm',
@@ -108,7 +119,6 @@ test('classifyAction：Win 键与凭据/灾难命令硬拒；敏感标记与系�
     classifyAction({ type: 'click', x: 10, y: 10, sensitive: true }, { confirmSensitive: false }).verdict,
     'allow',
   )
-  assert.equal(classifyAction({ type: 'hotkey', key: 'ctrl+c' }, { confirmSensitive: true }).verdict, 'allow')
   assert.equal(classifyAction({ type: 'click', x: 10, y: 10 }, { confirmSensitive: true }).verdict, 'allow')
 })
 
@@ -204,7 +214,7 @@ test('parsePlanArgs：ingress / clearAnnotations 对象 / hold / directive 与�
   }
 })
 
-test('describeAction 输出可读摘要', () => {
+test('describeAction 输出可读摘要（含脱敏）', () => {
   assert.equal(describeAction({ type: 'click', x: 1, y: 2 }), 'click(1,2)')
   assert.equal(describeAction({ type: 'type', text: 'hello' }), 'type "hello"')
   assert.equal(describeAction({ type: 'hotkey', key: 'ctrl+c' }), 'hotkey ctrl+c')
@@ -213,6 +223,12 @@ test('describeAction 输出可读摘要', () => {
   assert.equal(describeAction({ type: 'inspect' }), 'inspect')
   assert.equal(describeAction({ type: 'stop' }), 'stop')
   assert.equal(describeAction({ type: 'hangup' }), 'hangup')
+  const secretType = describeAction({ type: 'type', text: 'sk-abcdefghijklmnop123456' })
+  assert.ok(!secretType.includes('sk-abcdefghijklmnop123456'))
+  assert.match(secretType, /redacted/)
+  const secretKey = describeAction({ type: 'key', key: 'sk-abcdefghijklmnop123456' })
+  assert.ok(!secretKey.includes('sk-abcdefghijklmnop123456'))
+  assert.match(secretKey, /redacted/)
 })
 
 test('parsePlanArgs：兼容 computer. 前缀与常见字段别名，新动作齐全', () => {
@@ -330,6 +346,20 @@ test('koffi 输入：中键、横向滚轮、按键组合、释放与 inspect / 
   const waiting = api.execute({ type: 'wait', waitMs: 10_000 }, screen, { actionDelayMs: 0, signal: controller.signal })
   setTimeout(() => controller.abort(), 20)
   await assert.rejects(() => waiting, /取消/)
+
+  // 单字符键（? / +）与 plus 别名走 Unicode 输入，不丢 Shift、也不按 + 切分出空组合
+  const keyFlagOf = (item) => item.readUInt32LE(INPUT_SIZE === 40 ? 12 : 8)
+  const scanOf = (item) => item.readUInt16LE(INPUT_SIZE === 40 ? 10 : 6)
+  for (const [key, expected] of [['?', '?'], ['+', '+'], ['plus', '+']]) {
+    batches.length = 0
+    await api.execute({ type: 'key', key }, screen, { actionDelayMs: 0 })
+    const events = batches.flat()
+    assert.equal(events.length, 2, `${key} 应产生按下/抬起两个事件`)
+    assert.equal(events[0].readUInt16LE(INPUT_SIZE === 40 ? 8 : 4), 0, 'Unicode 输入 vk=0')
+    assert.equal(scanOf(events[0]), expected.charCodeAt(0))
+    assert.equal(keyFlagOf(events[0]) & 0x0004, 0x0004, '应带 KEYEVENTF_UNICODE')
+    assert.equal(keyFlagOf(events[1]) & 0x0006, 0x0006, '抬起应带 UNICODE|KEYUP')
+  }
 })
 
 test('koffi 物理键鼠监测：基线已按住的键忽略，释放后再按才算用户接管', () => {

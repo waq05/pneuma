@@ -121,6 +121,8 @@ export class LocalAsrManager {
   private state: InternalState = { phase: 'unprepared' }
   private task: PrepareTask | null = null
   private worker: WorkerHandle | null = null
+  /** 所有还活着的 worker 子进程（含启动途中尚未就绪的），供退出时同步收掉。 */
+  private readonly children = new Set<ChildProcess>()
   private tail: Promise<void> = Promise.resolve()
   private pending = 0
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -529,9 +531,18 @@ export class LocalAsrManager {
     const child = spawn(process.execPath, [this.workerScript, payload], {
       cwd: runtime.modelDirectory,
       env: { ...process.env, PNEUMA_LOCAL_ASR_TOKEN: token, ELECTRON_RUN_AS_NODE: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      // stdin 必须是管道：父进程退出 / 崩溃时管道关闭，worker 侦测到 EOF 自行退出，
+      // 不会在 Windows 上变成占几百 MB 的孤儿进程（见 worker.ts）。
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
+    this.children.add(child)
+    const untrack = (): void => {
+      this.children.delete(child)
+    }
+    child.once('exit', untrack)
+    child.once('error', untrack)
+    child.stdin?.on('error', () => undefined)
     let stderr = ''
     child.stderr?.on('data', (chunk: Buffer | string) => {
       stderr = (stderr + chunk.toString()).slice(-this.config.maxLogBytes)
@@ -557,8 +568,13 @@ export class LocalAsrManager {
       if (!this.disposed) this.setState({ phase: 'ready', step: 'load' })
       return worker
     } catch (error) {
-      this.terminateChild(child)
+      await this.terminateChild(child)
       const message = error instanceof Error ? error.message : String(error)
+      // 启动失败也要把状态机从 loading 放回 standby 并记下原因：否则 preparing 永远为真，
+      // 设置面板的下载 / 路径控件全被禁掉，reconfigure 也会被「正在准备中」挡死。
+      if (!this.disposed && this.runtime !== null) {
+        this.setState({ phase: 'standby', step: 'load', problem: `本地识别进程启动失败：${message}` })
+      }
       throw new LocalAsrError('failed', `本地识别进程启动失败：${message}`)
     }
   }
@@ -677,6 +693,52 @@ export class LocalAsrManager {
     if (publish && !this.disposed && this.runtime !== null) {
       this.setState({ phase: 'standby', step: 'verify' })
     }
+  }
+
+  /** 同步杀掉子进程（不等待退出）：退出路径不给异步机会，调用后进程立即不再持有 worker。 */
+  private killChildSync(child: ChildProcess): void {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      try {
+        child.kill()
+      } catch {
+        // 已经退出 / 平台不支持
+      }
+    }
+  }
+
+  /**
+   * 同步收尾：宿主 `dsc/exit` 后进程马上退出，`dispose()` 里的 `await` 来不及跑完。
+   *
+   * 与异步 `dispose()` 的差别：这里只发信号、不等 gracefully，并且把启动途中尚未挂在
+   * `this.worker` 上的子进程也一并杀掉，保证不留孤儿。
+   */
+  disposeSync(): void {
+    this.disposed = true
+    try {
+      this.lifetime.abort(new Error('本地语音识别插件已停用'))
+    } catch {
+      // 已经中止
+    }
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = undefined
+    }
+    try {
+      this.task?.abort.abort(new Error('本地语音识别插件已停用'))
+    } catch {
+      // 已经中止
+    }
+    this.task = null
+    const worker = this.worker
+    if (worker !== null) {
+      worker.closed = true
+      this.worker = null
+    }
+    for (const child of [...this.children]) this.killChildSync(child)
+    this.children.clear()
   }
 
   /** 收掉 worker、队列与准备任务（插件卸载时调）。 */

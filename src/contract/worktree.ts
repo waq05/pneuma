@@ -58,16 +58,34 @@ export interface ManagedWorktreeView {
   commitSubject: string
   /** 分支短名；detached 时为 null。 */
   branch: string | null
-  /** 有没有未提交的改动（含未跟踪文件）。 */
-  dirty: boolean
-  /** git 说这条登记已经失效（目录被用户在 numa 之外删掉了）。 */
+  /**
+   * 有没有未提交的改动（含未跟踪文件）。
+   *
+   * 三态：`true` = 有改动；`false` = 没有改动（或目录已不存在、没有东西可丢）；
+   * `null` = **读不到改动**——目录还在，但 `git status` 失败 / 超时 / `.git` 损坏，
+   * 或者源仓库已不存在导致无法检查。`null` 不是「目录缺失」（目录是否存在看 `missing`），
+   * 删除时后端不会把 `null` 当成干净目录静默 `rm -rf`。
+   */
+  dirty: boolean | null
+  /**
+   * 工作树目录已经不存在（git 登记失效或用户在 numa 之外删掉了目录）。
+   *
+   * 注意：登记失效但目录仍在（例如 `.git` 文件损坏）不算 `missing`——这时 `dirty` 为
+   * `null`，界面走常规删除确认并明确提示无法检查改动。
+   */
   missing: boolean
   /** 源仓库目录已经不存在（无法再检查改动；只能清理工作树目录 / 失效登记）。 */
   sourceMissing: boolean
   /** 工作树创建时间（`.git` 的 mtime）；目录缺失或读不到时为 null。 */
   createdAt: number | null
-  /** 运行在这个工作树里的会话（jsonl 路径）；空数组 = 没人用，可以删。 */
+  /** 运行在这个工作树里的会话（jsonl 路径，含已归档会话）；空数组 = 没人用。 */
   sessions: string[]
+  /**
+   * 仍在使用这棵树、会挡住删除的**未归档**会话数（归档会话只展示，不算占用）。
+   *
+   * 旧宿主可能不给这一格：界面按 `sessions.length` 兜底。
+   */
+  activeSessionCount?: number
 }
 
 /** 一棵工作树的占用与最近修改时间（逐个计算，设置页用）。 */

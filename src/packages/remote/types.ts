@@ -110,7 +110,9 @@ export const REMOTE_SHELL_METHODS = [
   'runUiCommand',
   // 设置页的两块**读**：模型（端点、模型清单、key 在不在）与模式（预设清单与正文）。
   // 它们是只读投影，不含 key 值（见 ModelConfigView：只有 keyConfigured 布尔），
-  // 与 getSettingsSections / getSectionValues 同一档；不放开的话手机上点开这两页
+  // 与 getSettingsSections / getSectionValues 同一档；getSectionValues 同样不含密钥原文
+  // （SettingsField 的 `secret` 字段只回报 `<key>Configured` 布尔）。
+  // 不放开的话手机上点开这两页
   // 只会看到「协议不允许调用的方法」（2026-10-27 报障第 5 条）。写入那批
   // （saveProvider / setProviderKey / setDefaultModel / setSettingValue）继续挡着。
   'getModelConfig',

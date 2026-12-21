@@ -38,6 +38,8 @@ import { ANNOTATION_TYPES } from './safety.js'
 /** 测试/运行时都认的最小 socket 形状（`ws` 的 WebSocket 满足）。 */
 export interface QwenSocketLike {
   readyState: number
+  /** 待发送缓冲字节数；超过背压阈值时丢弃新帧（可选，假 socket 可省略）。 */
+  readonly bufferedAmount?: number
   send(data: string): void
   close(code?: number, reason?: string): void
   on(event: 'open' | 'message' | 'close' | 'error', listener: (...args: unknown[]) => void): unknown
@@ -163,8 +165,11 @@ export function qwenSessionUpdate(
   }
 }
 
-/** 图像 base64 上限（文档：编码后 ≤256KB；留一点余量给 JSON 包装）。 */
-const MAX_IMAGE_BASE64 = 250 * 1024
+/** 图像 base64 上限（190KB JPEG 编码后约 253.4KB，低于 250KiB；/api/invoke 的 liveRealtimeImage 规格为 400KB JSON）。 */
+export const MAX_IMAGE_BASE64 = 250 * 1024
+
+/** socket 待发送缓冲超过此值时丢弃新的上行帧（音频每 100ms 一块，避免无界堆积）。 */
+export const MAX_SOCKET_BUFFERED_BYTES = 256 * 1024
 
 /** 把服务端事件名映射成统一事件（未识别的返回 null）。 */
 export function normalizeQwenEvent(
@@ -406,6 +411,8 @@ export class QwenRealtimeSession {
   private connectTimer: ReturnType<typeof setTimeout> | null = null
   private previewJson = ''
   private previewAt = 0
+  private droppedAudioChunks = 0
+  private lastDropNoticeAt = 0
 
   constructor(private readonly options: QwenRealtimeOptions) {
     this.model = options.config.realtimeModel.trim() || 'qwen3.8-omni-flash-realtime'
@@ -421,7 +428,17 @@ export class QwenRealtimeSession {
     return this.lastScreen
   }
 
-  /** 建立 WebSocket 连接；收到 session.created 后发 session.update。 */
+  /** 因上行背压丢弃的音频块数（宿主状态与诊断用）。 */
+  get audioDropped(): number {
+    return this.droppedAudioChunks
+  }
+
+  /** 别名：便于外部按 `droppedAudio` 读取同一计数。 */
+  get droppedAudio(): number {
+    return this.droppedAudioChunks
+  }
+
+  /** 建立 WebSocket 连接；收到 session.created 后发 session.update。同步构造失败时抛错并补 closed 事件。 */
   connect(): void {
     if (this.socket !== null) return
     const url = qwenRealtimeUrl(this.options.config, this.model)
@@ -432,9 +449,10 @@ export class QwenRealtimeSession {
     try {
       socket = factory(url, { headers: { Authorization: `Bearer ${this.options.apiKey}` } })
     } catch (error) {
-      this.closed = true
-      this.emit({ type: 'error', error: error instanceof Error ? error.message : String(error), at: Date.now() })
-      return
+      const message = error instanceof Error ? error.message : String(error)
+      this.emit({ type: 'error', error: message, message, at: Date.now() })
+      this.finish(message)
+      throw new Error(message)
     }
     this.socket = socket
     // 连接/会话配置超时：服务端迟迟不回 session.updated 时不能无限停在「正在连接模型」
@@ -449,6 +467,7 @@ export class QwenRealtimeSession {
     }, timeoutMs)
     ;(this.connectTimer as { unref?: () => void }).unref?.()
     socket.on('open', () => {
+      if (this.closed) return
       this.opened = true
       // 有些服务端不会先发 session.created；兜底建连后直接发一次 session.update
       this.flushUpdate()
@@ -457,10 +476,12 @@ export class QwenRealtimeSession {
       this.onRawMessage(data)
     })
     socket.on('error', (error: unknown) => {
+      if (this.closed) return
       const message = error instanceof Error ? error.message : String(error)
       this.emit({ type: 'error', error: message, message, at: Date.now() })
     })
     socket.on('close', (code: unknown, reason: unknown) => {
+      if (this.closed) return
       this.finish(`连接关闭${typeof code === 'number' ? `（${String(code)}）` : ''}${reason ? `：${String(reason)}` : ''}`)
     })
   }
@@ -473,9 +494,28 @@ export class QwenRealtimeSession {
     }
   }
 
+  private socketBackpressured(socket: QwenSocketLike): boolean {
+    const buffered = socket.bufferedAmount
+    return typeof buffered === 'number' && Number.isFinite(buffered) && buffered > MAX_SOCKET_BUFFERED_BYTES
+  }
+
+  private recordDroppedAudio(socket: QwenSocketLike): void {
+    this.droppedAudioChunks += 1
+    const now = Date.now()
+    if (now - this.lastDropNoticeAt < 5000) return
+    this.lastDropNoticeAt = now
+    const bufferedKb = Math.round(((socket.bufferedAmount ?? 0) / 1024) * 10) / 10
+    this.emit({
+      type: 'log',
+      message: `实时音频上行拥塞：已丢弃 ${String(this.droppedAudioChunks)} 块音频（socket 缓冲 ${String(bufferedKb)}KB）`,
+      at: now,
+    })
+  }
+
   private sendRaw(payload: Record<string, unknown>): boolean {
     const socket = this.socket
     if (socket === null || socket.readyState !== 1) return false
+    if (this.socketBackpressured(socket)) return false
     try {
       socket.send(JSON.stringify(payload))
       return true
@@ -498,6 +538,7 @@ export class QwenRealtimeSession {
   }
 
   private onRawMessage(data: unknown): void {
+    if (this.closed) return
     let text = ''
     if (typeof data === 'string') text = data
     else if (data instanceof Buffer) text = data.toString('utf8')
@@ -653,11 +694,22 @@ export class QwenRealtimeSession {
     this.lastScreen = screen
   }
 
-  /** 送一块 PCM16 16k 单声道音频（base64）。 */
+  /** 送一块 PCM16 16k 单声道音频（base64）。socket 缓冲超阈值时丢弃并计数。 */
   sendAudio(audioBase64: string): void {
     if (this.closed) return
     const audio = sanitizeAudioBase64(audioBase64)
-    if (!this.sendRaw({ type: 'input_audio_buffer.append', audio })) return
+    const socket = this.socket
+    if (socket === null || socket.readyState !== 1) return
+    if (this.socketBackpressured(socket)) {
+      this.recordDroppedAudio(socket)
+      return
+    }
+    if (!this.sendRaw({ type: 'input_audio_buffer.append', audio })) {
+      if (this.socket !== null && this.socket.readyState === 1 && this.socketBackpressured(this.socket)) {
+        this.recordDroppedAudio(this.socket)
+      }
+      return
+    }
     this.audioSeen = true
   }
 
@@ -782,6 +834,7 @@ export class QwenRealtimeSession {
     if (this.closed) return
     this.clearConnectTimer()
     this.closed = true
+    this.socket = null
     this.ready = false
     this.responseActive = false
     this.assistantSpeaking = false

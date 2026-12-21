@@ -186,6 +186,17 @@ export function readReasoningReplay(): ReasoningReplayPolicy {
 let contextTuningCache: { file: string; mtimeMs: number; tuning: ContextTuning } | null = null
 
 /**
+ * 配置写入后清掉 `llm:` / `context:` 两段的 mtime 缓存。
+ *
+ * 为什么需要显式清：同一毫秒内先读后写时 mtime 可能不变，只靠 mtime 比较会继续返回
+ * 旧值；设置页保存完立刻回读或下一轮请求要拿到新值，所以在写入口主动清一次。
+ */
+export function invalidateConfigTuningCaches(): void {
+  tuningCache = null
+  contextTuningCache = null
+}
+
+/**
  * 读 `config.yaml` 的 `context:` 段（统一门控参数）。缺省/写坏一律回落
  * {@link DEFAULT_CONTEXT_TUNING}；越界值夹进合法区间。
  */

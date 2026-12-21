@@ -318,6 +318,16 @@ describe('校验真的在拦（逐条都有拒的门）', () => {
     expect(validateNativeCall('terminal', ['term-kill']).ok).toBe(true)
     expect(validateNativeCall('terminal', ['term-spawn', { cwd: '.', shell: 'pwsh' }]).ok).toBe(true)
   })
+
+  test('json 形状按 UTF-8 字节计：中文在字符数上限内但字节超限被拒，ASCII 通过', () => {
+    const chinese = { text: '中'.repeat(22_000) }
+    expect(JSON.stringify(chinese).length).toBeLessThan(64 * 1024)
+    expect(Buffer.byteLength(JSON.stringify(chinese), 'utf8')).toBeGreaterThan(64 * 1024)
+    expect(rejects('liveCapsule', ['update', chinese])).toBe(true)
+    const ascii = { text: 'x'.repeat(65_000) }
+    expect(validateNativeCall('liveCapsule', ['update', ascii]).ok).toBe(true)
+    expect(NATIVE_EVENT_SET.has('live-capsule-closed')).toBe(true)
+  })
 })
 
 describe('openWorkspace：带着目录走（实参规格层）', () => {

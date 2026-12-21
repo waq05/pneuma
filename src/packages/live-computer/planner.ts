@@ -57,10 +57,10 @@ export class LiveProviderRegistry {
 }
 
 /** 系统提示：坐标口径、动作表、安全边界与观察规则都写死在这里。 */
-export function systemPrompt(request: Pick<LivePlanRequest, 'allowlist' | 'disabledActions'>): string {
+export function systemPrompt(request: Pick<LivePlanRequest, 'allowlist' | 'disabledActions' | 'context'>): string {
   const allow = request.allowlist.length > 0 ? request.allowlist.join('、') : '（未限制）'
   const disabled = request.disabledActions.length > 0 ? request.disabledActions.join('、') : '（无）'
-  return [
+  const lines = [
     '你是 Puma 的实时看屏操作助手，正在看用户的 Windows 桌面。每轮你会收到当前屏幕的一帧截图和用户的一句话。',
     '你的输出必须是调用 live_computer 工具，包含：say（对用户说的一句简短中文）、annotations（画面标注数组）、actions（要执行的桌面动作数组）。',
     '',
@@ -80,7 +80,7 @@ export function systemPrompt(request: Pick<LivePlanRequest, 'allowlist' | 'disab
     '- key：key（单个键名，如 enter / tab / esc / f5）；hotkey：key（组合键如 ctrl+c / alt+tab），也支持 modifiers 数组。',
     '- wait：waitMs（等待毫秒）；release：释放挂起键鼠；inspect：只读查看前台窗口；stop / hangup：结束会话。',
     '- confirm：可选动作 {type:"confirm", title, detail} 或顶层字段 confirm:{title,detail}；先让用户确认再执行 actions。',
-    '- 顶层可选字段：label（顶部标签，3–5 秒）、clearAnnotations（先清空叠加层）、ingress（你依据的画面帧标识 epoch:revision / 帧号 / 时间戳，过期时宿主会拒绝动作与清层）、hold（true 暂停新动作 / false 恢复 Planner Hold）、directive（给用户的短提示，显示在顶部横幅）。',
+    '- 顶层可选字段：label（顶部标签，3–5 秒）、clearAnnotations（先清空叠加层）、ingress（指针/键盘动作必须携带：你依据的画面帧标识 epoch:revision / 帧号 / 时间戳；缺省或过期时宿主会拒绝动作与清层）、hold（true 暂停新动作 / false 恢复 Planner Hold）、directive（给用户的短提示，显示在顶部横幅）。',
     '- clearAnnotations 也接受 {ingress} 对象：只有该帧仍新鲜时才清空叠加层。',
     '- 坐标动作的 x,y 一律是上述归一化坐标；一次计划最多 8 个动作，能一步做完就别拆成十步。',
     '',
@@ -91,10 +91,15 @@ export function systemPrompt(request: Pick<LivePlanRequest, 'allowlist' | 'disab
     '- 绝不输入密码、API key、token 等凭据；绝不执行删除、格式化、关机这类危险操作。',
     '- 不要操作与用户指令无关的窗口，不要读取或复述屏幕上的隐私内容。',
     `- 允许操作的应用：${allow}；禁用动作：${disabled}。`,
+  ]
+  const context = typeof request.context === 'string' ? request.context.trim() : ''
+  if (context !== '') lines.push('', '## 会话上下文（用户提供，贯穿本次会话）', context)
+  lines.push(
     '',
     '## 观察模式',
     '- 当用户消息以 [OBSERVE] 开头时：只观察，不要返回任何 actions；用 say 说明当前画面状态，必要时用 annotations 标注。',
-  ].join('\n')
+  )
+  return lines.join('\n')
 }
 
 /** 工具定义：一个函数承载 say / annotations / actions。 */
@@ -110,7 +115,7 @@ export function liveToolDefinition(): Record<string, unknown> {
           say: { type: 'string', description: '对用户说的一句简短中文' },
           label: { type: 'string', description: '可选：叠加层顶部短标签（显示 3–5 秒）' },
           clearAnnotations: { type: 'boolean', description: '可选：执行前先清空叠加层已有标注（可配合 ingress 校验新鲜度）' },
-          ingress: { type: 'string', description: '可选：画面帧标识（epoch:revision / 帧号 / 时间戳）；过期时宿主会拒绝指针/键盘动作与清层' },
+          ingress: { type: 'string', description: '指针/键盘动作必须携带：画面帧标识（epoch:revision / 帧号 / 时间戳），缺省或过期时宿主会拒绝动作与清层' },
           hold: { type: 'boolean', description: '可选：请求开启/退出 Planner Hold（true 暂停新动作，false 恢复）' },
           directive: { type: 'string', description: '可选：给用户的短提示，显示在顶部横幅与日志' },
           confirm: {

@@ -6,7 +6,7 @@
  *
  * @module @pneuma/local-asr/tests/manager.spec
  */
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
@@ -25,6 +25,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   delete process.env['FAKE_ASR_TEXT']
   delete process.env['FAKE_ASR_FAIL']
+  delete process.env['FAKE_ASR_PID_FILE']
 })
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
@@ -42,9 +43,11 @@ function writeFakeWorker(dir: string, name = 'worker.mjs'): string {
   writeFileSync(
     file,
     `import { createServer } from 'node:http'
+import { writeFileSync } from 'node:fs'
 const config = JSON.parse(process.argv[2] ?? '{}')
 const token = process.env.PNEUMA_LOCAL_ASR_TOKEN
 if (!token) { process.stderr.write('missing token\\n'); process.exit(1) }
+if (process.env.FAKE_ASR_PID_FILE) writeFileSync(process.env.FAKE_ASR_PID_FILE, String(process.pid))
 const expected = Buffer.from('Bearer ' + token)
 const server = createServer((req, res) => {
   const auth = Buffer.from(req.headers.authorization ?? '')
@@ -183,7 +186,7 @@ describe('LocalAsrManager', () => {
     await manager.dispose()
   })
 
-  test('worker 启动失败：给出可读错误，之后仍可重试', async () => {
+  test('worker 启动失败：给出可读错误，状态回到 standby 并记录 problem，之后仍可重试且可改路径', async () => {
     const root = makeTemp()
     const { manager } = prepareFixture({ workerScript: join(root, 'missing-worker.mjs') })
     manager.inspect()
@@ -193,6 +196,60 @@ describe('LocalAsrManager', () => {
     expect((error as Error).message).toContain('本地识别进程启动失败')
     expect(manager.workerRunning()).toBe(false)
     expect(manager.status().ready).toBe(true)
+    // 关键：不能卡在 loading（preparing 恒为真会把设置面板与 reconfigure 全锁死）。
+    expect(manager.status().phase).toBe('standby')
+    expect(manager.status().preparing).toBe(false)
+    expect(manager.status().problem).toContain('本地识别进程启动失败')
+
+    // 失败后仍可重试：再试一次同样得到可读错误，状态仍回到 standby。
+    const retry = await manager.transcribe({ audio: wavOf() }).catch((caught: unknown) => caught)
+    expect((retry as Error).message).toContain('本地识别进程启动失败')
+    expect(manager.status().phase).toBe('standby')
+
+    // 失败后 reconfigure 不被「正在准备中」拒绝：可以换模型目录并重新检查。
+    const nextModelDir = join(root, 'model-2')
+    const nextVad = join(root, 'vad-2', 'silero_vad.onnx')
+    mkdirSync(nextModelDir, { recursive: true })
+    mkdirSync(join(root, 'vad-2'), { recursive: true })
+    writeFileSync(join(nextModelDir, 'model.int8.onnx'), 'dummy-model-2')
+    writeFileSync(join(nextModelDir, 'tokens.txt'), 'dummy-tokens-2')
+    writeFileSync(nextVad, 'dummy-vad-2')
+    const nextConfig = resolveLocalAsrConfig({ modelDirectory: nextModelDir, vadModelPath: nextVad }, root)
+    await manager.reconfigure(nextConfig, resolveRuntimePaths(nextConfig))
+    await waitFor(
+      () => manager.status().modelDir === nextModelDir && manager.status().ready && manager.status().phase === 'standby',
+    )
+    await manager.dispose()
+  })
+
+  test('disposeSync 同步杀掉 worker 子进程（dsc/exit 路径），不留孤儿', async () => {
+    const { manager, root } = prepareFixture()
+    const pidFile = join(root, 'worker.pid')
+    process.env['FAKE_ASR_PID_FILE'] = pidFile
+    manager.inspect()
+    await waitFor(() => manager.status().ready)
+    await manager.transcribe({ audio: wavOf() })
+    expect(manager.workerRunning()).toBe(true)
+    await waitFor(() => {
+      try {
+        return readFileSync(pidFile, 'utf8').trim() !== ''
+      } catch {
+        return false
+      }
+    })
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    expect(Number.isInteger(pid) && pid > 0).toBe(true)
+
+    manager.disposeSync()
+    expect(manager.workerRunning()).toBe(false)
+    await waitFor(() => {
+      try {
+        process.kill(pid, 0)
+        return false
+      } catch {
+        return true
+      }
+    }, 3000)
     await manager.dispose()
   })
 

@@ -51,9 +51,12 @@ export interface SourceRepo {
  * @returns 不是仓库时 null（不抛错：界面上「非 git 项目」是一个正常状态，不是错误）
  */
 export async function resolveSourceRepo(directory: string): Promise<SourceRepo | null> {
-  const top = await gitRun(directory, ['rev-parse', '--show-toplevel'])
-  if (!top.ok) return null
-  const raw = top.stdout.trim()
+  // 一条 `rev-parse` 同时取三样（toplevel / common-dir / prefix）：拆成三条要起三个进程，
+  // 而列表要为每棵树解析一次源仓库（F-38）。输出按参数顺序一行一个；不在仓库里整体失败。
+  const result = await gitRun(directory, ['rev-parse', '--show-toplevel', '--git-common-dir', '--show-prefix'])
+  if (!result.ok) return null
+  const lines = result.stdout.split(/\r?\n/)
+  const raw = (lines[0] ?? '').trim()
   if (raw === '') return null
   // git 打印的路径用正斜杠（`C:/code/numa`）。这里换成平台原生分隔符再往上传：
   // 这个值会被写进会话 meta、当作侧栏的归组键、还会和别处算出来的路径比较——
@@ -62,13 +65,13 @@ export async function resolveSourceRepo(directory: string): Promise<SourceRepo |
   // 会话目录本身可能就在一条 linked worktree 里（从工作树再建树、或在该树里分叉）。
   // `--show-toplevel` 会给出那条工作树的根，而「源仓库」应当是共用 git 目录的主仓库：
   // 否则新会话的 worktree.repo 会指到旧工作树上，侧栏把它归到另一棵树的组里。
-  const common = await gitRun(directory, ['rev-parse', '--git-common-dir'])
-  if (common.ok && common.stdout.trim() !== '') {
-    const main = repoRootFromCommonGitDir(resolve(directory, common.stdout.trim()))
+  const commonDir = (lines[1] ?? '').trim()
+  if (commonDir !== '') {
+    const main = repoRootFromCommonGitDir(resolve(directory, commonDir))
     if (main !== null) repoRoot = main
   }
-  const prefixed = await gitRun(directory, ['rev-parse', '--show-prefix'])
-  return { repoRoot, prefix: prefixed.ok ? prefixed.stdout.trim().replace(/\\/g, '/') : '' }
+  const prefixed = (lines[2] ?? '').trim()
+  return { repoRoot, prefix: prefixed.replace(/\\/g, '/') }
 }
 
 /**
@@ -228,14 +231,17 @@ export async function readCommitSubject(repoRoot: string, sha: string): Promise<
  * git 有时「登记删了、目录还留半截」（`.git` 先被删，随后某个文件被占用）。这一步补一刀，
  * 否则 bucket 目录删不掉，管理弹窗里会留一条 `missing` 的空壳。同样重试三次：Windows 上
  * 刚被 git 用过的文件句柄要过一小会儿才松。
+ *
+ * @returns 目录是否确实清掉了（false = 重试后仍残留；调用方必须报错，不能假称删除成功）
  */
-export async function cleanupWorktreeDirectory(worktreePath: string): Promise<void> {
+export async function cleanupWorktreeDirectory(worktreePath: string): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!existsSync(worktreePath)) return
+    if (!existsSync(worktreePath)) return true
     await rm(worktreePath, { recursive: true, force: true }).catch(() => undefined)
-    if (!existsSync(worktreePath)) return
-    await new Promise((resolveWait) => setTimeout(resolveWait, 250))
+    if (!existsSync(worktreePath)) return true
+    if (attempt < 2) await new Promise((resolveWait) => setTimeout(resolveWait, 250))
   }
+  return !existsSync(worktreePath)
 }
 
 /** 清掉失效的登记（目录已被用户在 numa 之外删掉了）。 */
@@ -276,13 +282,24 @@ export async function readWorktreeChanges(sourceCwd: string): Promise<WorktreeCh
   }
   const sourceRoot = resolve(top.stdout.trim())
   // `--no-relative`：即使会话 cwd 是仓库里的子目录，补丁路径也按仓库根写（apply 在新树根上）。
-  const staged = await gitRun(sourceCwd, ['diff', '--cached', '--binary', '--no-relative'], {
+  // 其余几道锁住用户的 git 配置（F-39）：`diff.noprefix` 会去掉 a//b/ 前缀让 `git apply -p1`
+  // 剥错目录；`color.diff=always` 会往补丁里塞 ANSI；`diff.external` / textconv 会换掉输出。
+  const patchFlags = [
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+  ]
+  const staged = await gitRun(sourceCwd, ['diff', '--cached', '--binary', '--no-relative', ...patchFlags], {
     maxBuffer: 64 * 1024 * 1024,
   })
   if (!staged.ok) {
     throw new WorktreeGitError('carry-failed', staged.stderr.trim() || '读不到已暂存的改动')
   }
-  const unstaged = await gitRun(sourceCwd, ['diff', '--binary', '--no-relative'], { maxBuffer: 64 * 1024 * 1024 })
+  const unstaged = await gitRun(sourceCwd, ['diff', '--binary', '--no-relative', ...patchFlags], {
+    maxBuffer: 64 * 1024 * 1024,
+  })
   if (!unstaged.ok) {
     throw new WorktreeGitError('carry-failed', unstaged.stderr.trim() || '读不到未暂存的改动')
   }
@@ -293,8 +310,8 @@ export async function readWorktreeChanges(sourceCwd: string): Promise<WorktreeCh
   if (!untracked.ok) {
     throw new WorktreeGitError('carry-failed', untracked.stderr.trim() || '读不到未跟踪的文件清单')
   }
-  const stagedNum = await gitRun(sourceCwd, ['diff', '--numstat', '--cached', '--no-relative'])
-  const unstagedNum = await gitRun(sourceCwd, ['diff', '--numstat', '--no-relative'])
+  const stagedNum = await gitRun(sourceCwd, ['diff', '--numstat', '--cached', '--no-relative', '--no-color', '--no-ext-diff'])
+  const unstagedNum = await gitRun(sourceCwd, ['diff', '--numstat', '--no-relative', '--no-color', '--no-ext-diff'])
   const countLines = (output: string): number => output.split('\n').filter((line) => line.trim() !== '').length
   // numstat 只是给用户交代带了多少；失败时按 0 报，不让整个分叉跟着失败。
   return {
@@ -326,7 +343,9 @@ export async function applyWorktreeChanges(
     const file = join(bucket, `.fork-${String(process.pid)}-${String(Date.now())}.patch`)
     try {
       await writeFile(file, patch, 'utf8')
-      const args = ['apply', '--whitespace=nowarn', ...(index ? ['--index'] : []), file]
+      // 固定 `-p1`（与上面的 `--src-prefix=a/ --dst-prefix=b/` 配对）：用户的 `diff.noprefix`
+      // 等配置不该改变补丁路径怎么剥（F-39）。
+      const args = ['apply', '-p1', '--whitespace=nowarn', ...(index ? ['--index'] : []), file]
       const result = await gitRun(targetRoot, args, { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
       if (!result.ok) {
         throw new WorktreeGitError('carry-failed', result.stderr.trim() || '把改动应用到新工作树失败')

@@ -92,6 +92,10 @@ export function emitStartupNotes(
         .seedCostBuckets(costBuckets)
     }
   }
+  // 升级说明只弹一次：历史思考默认不再回传（用户可在 设置 → 上下文 调整策略）。
+  const replayNotice =
+    '提示：历史思考默认不再随请求回传（只保留当前回合的思考内容以节省缓存）；可在「设置 → 上下文」调整。'
+  if (bootNoticeOnce('llm.reasoning-replay-default', replayNotice)) root.transcript.system(replayNotice)
   // 启动提示只展示一次（0.6.64）：同一会话同一模型的开机横幅只在首次见到时写，
   // 换会话/换模型自然重现。恢复会话时转录里本来就有历史可辨认，状态栏也带短 id。
   const bootBanner = `会话 ${root.session.current().meta.id.slice(0, 8)} · 模型 ${root.llm.provider}/${root.llm.model}`

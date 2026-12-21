@@ -11,6 +11,7 @@
  * @module @pneuma/local-asr/worker
  */
 import { createTranscriber, type InferenceConfig } from './inference.js'
+import { exitWhenParentGone } from './parent-watch.js'
 import { startRecognitionServer } from './process-server.js'
 import { LOCAL_ASR_LANGUAGES } from '@pneuma/runtime/contract.js'
 
@@ -50,6 +51,8 @@ function parseWorkerInput(raw: string): InferenceConfig {
 }
 
 async function main(): Promise<void> {
+  // 父进程退出 / 崩溃时 stdin 管道关闭 → 立即自退（Windows 不会自动带走子进程）。
+  exitWhenParentGone()
   const rawConfig = process.argv[2]
   if (typeof rawConfig !== 'string' || rawConfig === '') throw new Error('本地识别 worker 没有收到配置参数')
   const config = parseWorkerInput(rawConfig)

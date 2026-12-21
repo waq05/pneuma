@@ -3,6 +3,8 @@
  *
  * @module dsc/contract/theme.spec
  */
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, test } from 'vitest'
 import {
   DEFAULT_THEME_MODE,
@@ -38,6 +40,69 @@ describe('主题注册表', () => {
       kind: 'light',
       boot: { page: '#faf9f5', accent: '#d97757' },
     })
+  })
+
+  test('每套主题都有展示名 labelKey（设置页从契约取标签，不再按 id 硬编兜底）', () => {
+    const keys = THEME_DEFINITIONS.map((theme) => theme.labelKey)
+    for (const key of keys) expect(key).toMatch(/^settings\.ui\.theme\.[a-z]+$/)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(themeDefinitionOf('claude').labelKey).toBe('settings.ui.theme.claude')
+  })
+
+  test('首帧主题地址参数边界：坏百分号编码与原型键都按「无参数」回落系统深浅，不抛错、不中断设色', () => {
+    const source = readFileSync(new URL('../../ui-shell/public/theme.js', import.meta.url), 'utf8')
+    const run = (search: string): {
+      dataset: Record<string, string>
+      backgroundColor: string
+      props: Record<string, string>
+      timers: number
+    } => {
+      const props: Record<string, string> = {}
+      let timers = 0
+      const sandbox = {
+        window: {
+          location: { search },
+          matchMedia: () => ({ matches: false }),
+          setTimeout: () => {
+            timers += 1
+            return 0
+          },
+        },
+        document: {
+          documentElement: {
+            dataset: {} as Record<string, string>,
+            style: {
+              backgroundColor: '',
+              setProperty: (name: string, value: string) => {
+                props[name] = value
+              },
+            },
+          },
+          getElementById: () => null,
+        },
+        decodeURIComponent,
+      }
+      runInNewContext(source, sandbox)
+      return {
+        dataset: sandbox.document.documentElement.dataset as Record<string, string>,
+        backgroundColor: sandbox.document.documentElement.style.backgroundColor as string,
+        props,
+        timers,
+      }
+    }
+
+    for (const search of ['?theme=constructor', '?theme=__proto__', '?theme=%']) {
+      const result = run(search)
+      expect(result.dataset.theme, search).toBe('light')
+      expect(result.dataset.themeKind, search).toBe('light')
+      expect(result.backgroundColor, search).toBe('#f8f9fe')
+      // 8 秒兜底定时器照常排上：坏参数没有中断整段首帧脚本。
+      expect(result.timers, search).toBe(1)
+    }
+    const normal = run('?theme=claude')
+    expect(normal.dataset.theme).toBe('claude')
+    expect(normal.dataset.themeKind).toBe('light')
+    expect(normal.backgroundColor).toBe('#faf9f5')
   })
 
   test('ThemeMode 白名单与归一化：认不出的值回落默认 claude', () => {

@@ -160,6 +160,8 @@ export interface LiveWakeRuntimeView {
   /** 这次唤醒监听实际用的识别引擎（监听中就绪 / 错误时给出）。 */
   engine?: 'local' | 'qwen'
   problem?: string
+  /** 错误是否属于永久性配置 / 权限问题（true 时界面应停止自动重试，等设置变更或手动触发）。 */
+  permanent?: boolean
 }
 
 /** 界面需要知道的运行偏好（音频设备、回读、超时、采集帧率、会话上下文、唤醒词）。 */
@@ -263,6 +265,8 @@ export interface LivePlanRequest {
   /** 当前会话可见的约束（提示词里要告诉模型）。 */
   allowlist: string[]
   disabledActions: string[]
+  /** 会话上下文（用户提供，贯穿本次会话；回退规划器会拼进系统提示词）。 */
+  context?: string
   /** 上一轮模型说的话 / 被拦原因，给连续性用；没有就是空串。 */
   previousMessage: string
   signal: AbortSignal
@@ -359,6 +363,8 @@ export interface LiveRealtimeRuntimeView {
   /** 连接状态。 */
   state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
   problem?: string
+  /** 因上行背压丢弃的音频块计数（仅当前实时会话有值时给出）。 */
+  droppedAudio?: number
 }
 
 /** 实时音频块（base64 PCM16LE 16kHz 单声道）。 */
@@ -451,6 +457,8 @@ export interface LiveRealtimeEvent {
   active?: boolean
   /** 语音活动来源（voice-activity 事件：user / assistant）。 */
   source?: 'user' | 'assistant'
+  /** 唤醒监听错误是否属于永久性配置 / 权限问题（wake-state 事件）。 */
+  permanent?: boolean
   /** 时间戳（ms）。 */
   at: number
 }
@@ -502,6 +510,9 @@ export type LiveCapsuleActionType =
   | 'reject'
   | 'mic-toggle'
   | 'overlay-toggle'
+  | 'planner-hold'
+  | 'system-audio-toggle'
+  | 'readback-toggle'
   | 'expand'
   | 'collapse'
   | 'settings'

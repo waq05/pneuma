@@ -55,6 +55,7 @@ interface Harness {
   sessionFor(filePath: string): FakeSession | undefined
   sessionById(id: string): FakeSession | undefined
   turnEnd(reason: 'completed' | 'aborted' | 'error'): void
+  sessionOpen(target?: FakeSession): void
   dispose(): void
 }
 
@@ -176,6 +177,13 @@ function createHarness(currentSession?: FakeSession): Harness {
         | undefined
       handler?.(reason, { sessionId: session.meta.id, sessionPath: session.filePath })
     },
+    sessionOpen(target) {
+      const handler = handlers.get('dsc/session-open') as
+        | ((payload: { session: FakeSession; filePath: string }) => void)
+        | undefined
+      const opened = target ?? session
+      handler?.({ session: opened, filePath: opened.filePath })
+    },
     dispose() {
       for (const off of disposers.splice(0)) {
         try {
@@ -205,6 +213,21 @@ const runCtxOf = (session: FakeSession) => ({
   signal: new AbortController().signal,
   sessionId: session.meta.id,
   sessionPath: session.filePath,
+})
+
+const runningState = (overrides: Partial<WorkflowState> = {}): WorkflowState => ({
+  title: '恢复中的工作流',
+  goal: '把活做完',
+  steps: [
+    { title: '第一步', prompt: '做第一步' },
+    { title: '第二步', prompt: '做第二步' },
+    { title: '第三步', prompt: '做第三步' },
+  ],
+  index: 1,
+  phase: 'running',
+  startedAt: 1,
+  updatedAt: 1,
+  ...overrides,
 })
 
 const commandOf = (harness: Harness, name: string) => {
@@ -395,6 +418,132 @@ describe('工作流引擎：开始 → 逐步投递 → 完成', () => {
     const before = harness.followups.length
     harness.turnEnd('completed')
     expect(harness.followups).toHaveLength(before)
+    harness.dispose()
+  })
+})
+
+describe('宿主重启对账与工具 resume', () => {
+  test('启动恢复的 running 状态对账成 paused（原因写明宿主重启），普通回合结束不再推进', () => {
+    const restored = newSession('sess-restart')
+    restored.appendState('workflow', runningState({ index: 1 }))
+    const harness = createHarness(restored)
+    expect(workflowStateOf(harness).phase).toBe('paused')
+    expect(workflowStateOf(harness).error).toBe('宿主重启，当前步未完成')
+    expect(harness.systems.some((text) => text.includes('宿主重启，当前步未完成'))).toBe(true)
+
+    harness.turnEnd('completed')
+    expect(harness.followups).toHaveLength(0)
+    expect(workflowStateOf(harness).phase).toBe('paused')
+    expect(workflowStateOf(harness).index).toBe(1)
+    harness.dispose()
+  })
+
+  test('会话打开时 running 且无 agent 在跑 → paused；确实在跑的工作流不动', async () => {
+    const stale = createHarness()
+    stale.session.appendState('workflow', runningState({ index: 0 }))
+    stale.sessionOpen()
+    expect(workflowStateOf(stale).phase).toBe('paused')
+    expect(workflowStateOf(stale).error).toBe('宿主重启，当前步未完成')
+    stale.turnEnd('completed')
+    expect(stale.followups).toHaveLength(0)
+    stale.dispose()
+
+    const live = createHarness()
+    const tool = workflowToolOf(live)
+    await tool.run(
+      { action: 'start', title: '运行中', steps: [{ prompt: '一' }, { prompt: '二' }] },
+      runCtxOf(live.session) as never,
+    )
+    live.turnEnd('completed')
+    expect(workflowStateOf(live).index).toBe(0)
+    live.running.add(live.session.filePath)
+    live.sessionOpen()
+    expect(workflowStateOf(live).phase).toBe('running')
+    expect(workflowStateOf(live).index).toBe(0)
+    live.dispose()
+  })
+
+  test('turn-end 校验投递来源：不是本进程 dispatch 发起的完成回合只暂停、不跳步', () => {
+    const harness = createHarness()
+    // apply 之后才出现的 running 状态（apply 时无法对账）：turn-end 这一道兜住。
+    harness.session.appendState('workflow', runningState({ index: 1 }))
+    harness.turnEnd('completed')
+    expect(harness.followups).toHaveLength(0)
+    expect(workflowStateOf(harness).phase).toBe('paused')
+    expect(workflowStateOf(harness).error).toBe('宿主重启，当前步未完成')
+    expect(workflowStateOf(harness).index).toBe(1)
+    harness.dispose()
+  })
+
+  test('工具 resume：回合内调用不报错，本回合结束再投递当前步（不跳步）', async () => {
+    const harness = createHarness()
+    const tool = workflowToolOf(harness)
+    await tool.run(
+      { action: 'start', title: '恢复测试', steps: [{ title: '一', prompt: '做第一步' }, { title: '二', prompt: '做第二步' }] },
+      runCtxOf(harness.session) as never,
+    )
+    harness.turnEnd('completed')
+    expect(harness.followups).toHaveLength(1)
+    expect(workflowStateOf(harness).index).toBe(0)
+    harness.turnEnd('aborted')
+    expect(workflowStateOf(harness).phase).toBe('paused')
+
+    // 工具只能在回合内被调用：isRunning 为真时也不该失败或当场插队。
+    harness.running.add(harness.session.filePath)
+    const result = await tool.run({ action: 'resume' }, runCtxOf(harness.session) as never)
+    expect(result).toContain('已安排在本回合结束后恢复')
+    expect(result).toContain('第 1 步')
+    expect(harness.followups).toHaveLength(1)
+    expect(workflowStateOf(harness).phase).toBe('paused')
+    harness.running.delete(harness.session.filePath)
+
+    // 本回合正常结束 → 投递当前步（第 1 步），不往后跳。
+    harness.turnEnd('completed')
+    expect(harness.followups).toHaveLength(2)
+    expect(harness.followups[1]?.text).toContain('做第一步')
+    expect(workflowStateOf(harness).phase).toBe('running')
+    expect(workflowStateOf(harness).index).toBe(0)
+    harness.dispose()
+  })
+
+  test('工具 resume：当前回合正是执行中的步骤时只回「无需恢复」，不重复投递', async () => {
+    const harness = createHarness()
+    const tool = workflowToolOf(harness)
+    await tool.run(
+      { action: 'start', title: '活跃测试', steps: [{ title: '一', prompt: '做一' }, { title: '二', prompt: '做二' }] },
+      runCtxOf(harness.session) as never,
+    )
+    harness.turnEnd('completed')
+    expect(workflowStateOf(harness).index).toBe(0)
+    const result = await tool.run({ action: 'resume' }, runCtxOf(harness.session) as never)
+    expect(result).toContain('无需恢复')
+    expect(harness.followups).toHaveLength(1)
+    expect(workflowStateOf(harness).index).toBe(0)
+
+    harness.turnEnd('completed')
+    expect(harness.followups).toHaveLength(2)
+    expect(harness.followups[1]?.text).toContain('做二')
+    expect(workflowStateOf(harness).index).toBe(1)
+    harness.dispose()
+  })
+
+  test('工具 resume：重启遗留的 running 状态也能标记待恢复，按当前步投递', async () => {
+    const harness = createHarness()
+    harness.session.appendState('workflow', runningState({ index: 1 }))
+    harness.running.add(harness.session.filePath)
+    const tool = workflowToolOf(harness)
+    const result = await tool.run({ action: 'resume' }, runCtxOf(harness.session) as never)
+    expect(result).toContain('已安排在本回合结束后恢复')
+    expect(result).toContain('第 2 步')
+    expect(harness.followups).toHaveLength(0)
+    harness.running.delete(harness.session.filePath)
+
+    harness.turnEnd('completed')
+    expect(harness.followups).toHaveLength(1)
+    expect(harness.followups[0]?.text).toContain('第 2/3 步')
+    expect(harness.followups[0]?.text).toContain('做第二步')
+    expect(workflowStateOf(harness).phase).toBe('running')
+    expect(workflowStateOf(harness).index).toBe(1)
     harness.dispose()
   })
 })
