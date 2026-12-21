@@ -197,6 +197,8 @@
   "transcript.group.collapseTip": "Collapse this stage{failNote}",
   "transcript.group.expandTip": "Expand this stage{failNote}",
   "transcript.group.failures": "{count} failed",
+  "transcript.group.aborted": "Stopped",
+  "transcript.group.abortedNote": "{count} stopped",
   "transcript.fold.stopped": "Stopped",
   "transcript.fold.failed": "Failed",
   "transcript.fold.done": "Done",

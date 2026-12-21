@@ -327,7 +327,7 @@ interface ModelDraft {
   model: ProviderModelView
 }
 
-export function ModelsGroup(): ReactNode {
+export function ModelsGroup({ onChanged }: { onChanged?: () => void } = {}): ReactNode {
   const channel = useHostChannel()
   /** 原生桥：三处写操作（保存 / 删除 / 写 key）的唯一通路；不在时整页只读。 */
   const native = getHostNative()
@@ -680,6 +680,8 @@ export function ModelsGroup(): ReactNode {
           setModelDraft(null)
           setBulk(null)
           reload()
+          // 活动配置文件变了：通用/关于页里的路径与「恢复默认」按钮都随它现算，通知壳重取分区。
+          onChanged?.()
         })
       })
       .catch((error: unknown) => {

@@ -41,6 +41,7 @@ import {
   errText as text,
   formatBytes,
   humanErrorText,
+  readSessionPath,
   readSessions,
 } from '@dsc/ui-primitives'
 import zh from '../locale/ui.zh.json'
@@ -50,6 +51,57 @@ const t = createT({ zh, en })
 
 /** 空记录表：快照缺席时共用一份，引用稳定。 */
 const NO_CREATIONS: readonly WorktreeCreationView[] = []
+
+/**
+ * 工作树 RPC 的客户端超时（F-29）。
+ *
+ * 后端预算：`git worktree remove` 5 分钟、列表 / 测量在大仓库上也要几十秒——默认 30 秒
+ * 会先报「宿主调用超时」，而后端还在继续执行（再点一次会并发再跑）。以 host-channel
+ * `invoke(..., { timeoutMs })` 的方式覆盖默认超时。
+ */
+const WORKTREE_LIST_TIMEOUT_MS = 120_000
+const WORKTREE_MEASURE_TIMEOUT_MS = 120_000
+const WORKTREE_REMOVE_TIMEOUT_MS = 6 * 60_000
+
+/** 同时测量的棵数上限：后端遍历已并发 / 限流，前端不再一棵排完才下一棵，也不无限并发。 */
+const MEASURE_CONCURRENCY = 2
+
+/** 打开会话后等快照确实切过去的上限（F-35：没切成不关设置页）。 */
+const OPEN_SESSION_ACK_TIMEOUT_MS = 1_000
+
+/**
+ * 等宿主快照的当前会话切到目标路径（不假称打开成功）。
+ *
+ * 宿主 `openSession` 遇到归档路径 / 坏文件时只发 notice 并正常 resolve，不能靠「没抛错」
+ * 判断成功。这里订阅快照，看到 `status.sessionPath` 变成目标才算成功；超时按没打开处理。
+ */
+function waitForSessionOpen(
+  channel: ReturnType<typeof useHostChannel>,
+  sessionId: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (readSessionPath(channel.getSnapshot()) === sessionId) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let off: () => void = () => undefined
+    const finish = (opened: boolean): void => {
+      if (settled) return
+      settled = true
+      if (timer !== null) clearTimeout(timer)
+      off()
+      resolve(opened)
+    }
+    timer = setTimeout(() => {
+      finish(false)
+    }, timeoutMs)
+    off = channel.subscribe(() => {
+      if (readSessionPath(channel.getSnapshot()) === sessionId) finish(true)
+    })
+    // 订阅前可能已经到了新帧：再对一次快照。
+    if (readSessionPath(channel.getSnapshot()) === sessionId) finish(true)
+  })
+}
 
 /** 从快照里取正在创建的工作树记录（与输入区 progress card 同一片）。 */
 function readCreations(snapshot: HostSnapshot | null): readonly WorktreeCreationView[] {
@@ -168,12 +220,21 @@ function OpenSessionsControl({
   useMenuDismiss(open, wrapRef, close)
   if (items.length === 0) return null
   if (items.length === 1) {
+    const item = items[0]!
     return (
       <button
         type="button"
         className="text-btn"
+        disabled={item.archived}
+        data-tip={item.archived ? t('settings.worktrees.archivedRestoreFirst') : undefined}
+        aria-label={
+          item.archived
+            ? `${t('settings.worktrees.openSession')} · ${t('settings.worktrees.archivedRestoreFirst')}`
+            : undefined
+        }
         onClick={() => {
-          onOpen(items[0]!.id)
+          if (item.archived) return
+          onOpen(item.id)
         }}
       >
         {t('settings.worktrees.openSession')}
@@ -202,8 +263,15 @@ function OpenSessionsControl({
               type="button"
               className="menu-item"
               role="menuitem"
-              data-tip={item.id}
+              disabled={item.archived}
+              data-tip={item.archived ? t('settings.worktrees.archivedRestoreFirst') : item.id}
+              aria-label={
+                item.archived
+                  ? `${item.title} · ${t('settings.worktrees.archivedRestoreFirst')}`
+                  : undefined
+              }
               onClick={() => {
+                if (item.archived) return
                 setOpen(false)
                 onOpen(item.id)
               }}
@@ -297,8 +365,14 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
   const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   const mounted = useRef(true)
   const requestSeq = useRef(0)
-  const measureEpoch = useRef(0)
-  const measuring = useRef<{ path: string; epoch: number } | null>(null)
+  /**
+   * 进行中的单棵测量（按路径去重）：刷新时保留，不重复发起后端遍历。
+   *
+   * 为什么不用 AbortController：前端 abort 只中断这次 fetch，后端 `measureWorktree` 不接受
+   * 取消信号，目录遍历仍会跑完；abort 完再发新请求只会把后端遍历叠在一起（F-36）。这里改为
+   * 同一路径复用同一个 Promise，在跑的那次结果照常写回。
+   */
+  const inFlight = useRef(new Map<string, Promise<void>>())
   const [measureTick, setMeasureTick] = useState(0)
 
   const sessionById = useMemo(() => {
@@ -325,21 +399,22 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
   }, [])
 
   /**
-   * 读列表。`fresh` = 清空占用重新计算（刷新按钮 / 首次加载）；删完一行时保留已算出的
+   * 读列表。`fresh` = 重新计算占用（刷新按钮 / 首次加载）；删完一行时保留已算出的
    * 占用，只按路径留下来还在的条目。
+   *
+   * 刷新只清已完成的结果，**不清在跑的测量**（inFlight 按路径去重，F-36）：反复点刷新
+   * 不会为同一棵再发一次后端目录遍历；在跑的那次完成后结果照常写回。
    */
   const reload = useCallback(
     (fresh: boolean): void => {
       const seq = ++requestSeq.current
       if (fresh) {
-        measureEpoch.current += 1
-        measuring.current = null
         setUsage(new Map())
       }
       setLoading(true)
       setLoadError('')
       void channel
-        .invoke<ManagedWorktreeView[]>('listWorktrees', [{}])
+        .invoke<ManagedWorktreeView[]>('listWorktrees', [{}], { timeoutMs: WORKTREE_LIST_TIMEOUT_MS })
         .then((rows) => {
           if (!mounted.current || seq !== requestSeq.current) return
           const list = Array.isArray(rows) ? rows : []
@@ -377,33 +452,51 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
   }, [creatingCount, reload])
 
   /**
-   * 占用逐个计算：一次只算一棵，算完再取下一棵；列表重读不打断正在算的那一棵
-   * （但刷新按钮会换 epoch，旧结果不再写回）。卸载后不再发起新的计算。
+   * 测一棵树的占用：同一路径已在跑就直接复用那一个 Promise（F-36）；完成后按路径写回。
+   * 并发上限见 {@link MEASURE_CONCURRENCY}；卸载后不再写回状态。
    */
+  const measureOne = useCallback(
+    (path: string): Promise<void> => {
+      const existing = inFlight.current.get(path)
+      if (existing !== undefined) return existing
+      let task: Promise<void> | null = null
+      const run = async (): Promise<void> => {
+        try {
+          const result = await channel
+            .invoke<WorktreeUsageView | null>('measureWorktree', [{ path }], {
+              timeoutMs: WORKTREE_MEASURE_TIMEOUT_MS,
+            })
+            .catch(() => null)
+          if (!mounted.current) return
+          setUsage((previous) => new Map(previous).set(path, result))
+        } finally {
+          if (inFlight.current.get(path) === task) inFlight.current.delete(path)
+          if (mounted.current) setMeasureTick((value) => value + 1)
+        }
+      }
+      task = run()
+      inFlight.current.set(path, task)
+      return task
+    },
+    [channel],
+  )
+
+  /** 占用并发计算（有上限）：同一路径不重复；刷新不打断也不叠加在跑的测量。 */
   useEffect(() => {
     if (!mounted.current || entries === null) return
-    if (measuring.current !== null) return
-    const next = entries.find(
-      (row) => !row.missing && !creatingPaths.has(row.path) && !usage.has(row.path),
-    )
-    if (next === undefined) return
-    const token = { path: next.path, epoch: measureEpoch.current }
-    measuring.current = token
-    void channel
-      .invoke<WorktreeUsageView | null>('measureWorktree', [{ path: next.path }])
-      .then((result) => {
-        if (!mounted.current || token.epoch !== measureEpoch.current) return
-        setUsage((previous) => new Map(previous).set(token.path, result))
-      })
-      .catch(() => {
-        if (!mounted.current || token.epoch !== measureEpoch.current) return
-        setUsage((previous) => new Map(previous).set(token.path, null))
-      })
-      .finally(() => {
-        if (measuring.current === token) measuring.current = null
-        if (mounted.current && token.epoch === measureEpoch.current) setMeasureTick((value) => value + 1)
-      })
-  }, [entries, usage, measureTick, channel, creatingPaths])
+    const slots = MEASURE_CONCURRENCY - inFlight.current.size
+    if (slots <= 0) return
+    const next = entries
+      .filter(
+        (row) =>
+          !row.missing &&
+          !creatingPaths.has(row.path) &&
+          !usage.has(row.path) &&
+          !inFlight.current.has(row.path),
+      )
+      .slice(0, slots)
+    for (const row of next) void measureOne(row.path)
+  }, [entries, usage, measureTick, channel, creatingPaths, measureOne])
 
   const groups = useMemo(() => {
     const byRepo = new Map<string, ManagedWorktreeView[]>()
@@ -506,10 +599,25 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
     clearRowError(rowPath)
     void (async () => {
       try {
-        setShellPage(null)
         await channel.invoke('openSession', [sessionId])
+        await channel.invoke('refreshSessions', []).catch(() => undefined)
+        // 宿主对归档 / 不可用的路径只发 notice 不抛错：必须以快照真的切到这条会话为准，
+        // 没打开成功就不关设置页（F-35）。
+        const opened = await waitForSessionOpen(channel, sessionId, OPEN_SESSION_ACK_TIMEOUT_MS)
+        if (!opened) {
+          if (mounted.current) {
+            setRowError(
+              rowPath,
+              t('settings.worktrees.openSessionFailed', {
+                message: t('settings.worktrees.openSessionNotSwitched'),
+              }),
+            )
+          }
+          return
+        }
+        if (!mounted.current) return
+        setShellPage(null)
         onClose?.()
-        void channel.invoke('refreshSessions', []).catch(() => undefined)
       } catch (reason) {
         if (mounted.current) {
           setRowError(rowPath, t('settings.worktrees.openSessionFailed', { message: humanErrorText(reason).text }))
@@ -566,7 +674,7 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
     clearRowError(row.path)
     markBusy(row.path, true)
     void channel
-      .invoke('removeWorktree', [{ path: row.path, repo: row.repo }])
+      .invoke('removeWorktree', [{ path: row.path, repo: row.repo }], { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
       .then(() => {
         if (!mounted.current) return
         setNote({ tone: 'ok', text: t('settings.worktrees.pruneDone') })
@@ -590,10 +698,13 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
       t('settings.worktrees.removeDetail', { path: row.path }),
       row.sourceMissing
         ? t('settings.worktrees.removeSourceMissingDetail')
-        : row.dirty
-          ? t('settings.worktrees.removeDirtyDetail')
-          : '',
+        : row.dirty === null
+          ? t('settings.worktrees.removeDirtyUnknownDetail')
+          : row.dirty
+            ? t('settings.worktrees.removeDirtyDetail')
+            : '',
       row.sessions.length > 0 ? t('settings.worktrees.removeSessionsDetail') : '',
+      t('settings.worktrees.removeTerminalsDetail'),
     ]
       .filter((line) => line !== '')
       .join('\n')
@@ -607,15 +718,21 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
       if (!confirmed || !mounted.current) return
       clearRowError(row.path)
       markBusy(row.path, true)
+      // 确认框里确实写了会丢弃改动（有改动，或读不到改动的强制确认）才带 force；
+      // 源仓库已不存在时后端按 sourceMissing 规则放行，不需要 force。
+      const force = row.dirty === true || (row.dirty === null && !row.sourceMissing)
       void channel
-        .invoke('removeWorktree', [
-          {
-            path: row.path,
-            repo: row.repo,
-            // 只有确认框里确实写了「丢弃改动」才带 force（不拿刷新后的状态当用户确认）。
-            ...(row.dirty ? { force: true } : {}),
-          },
-        ])
+        .invoke(
+          'removeWorktree',
+          [
+            {
+              path: row.path,
+              repo: row.repo,
+              ...(force ? { force: true } : {}),
+            },
+          ],
+          { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
+        )
         .then(() => {
           if (!mounted.current) return
           setNote({ tone: 'ok', text: t('settings.worktrees.removeDone') })
@@ -744,7 +861,8 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
                             ? null
                             : formatBytes(measuredAt.bytes)
                     const rowError = rowErrors.get(row.path)
-                    const deleteBlocked = row.sourceMissing && row.sessions.length > 0
+                    const activeSessions = row.activeSessionCount ?? row.sessions.length
+                    const deleteBlocked = row.sourceMissing && activeSessions > 0
                     const deleteTip = deleteBlocked
                       ? t('settings.worktrees.deleteBlockedSessions')
                       : t('settings.worktrees.remove')
@@ -759,8 +877,11 @@ export function WorktreesGroup({ onClose }: { onClose?(): void }): ReactNode {
                               {row.sessions.length === 0 ? (
                                 <span className="worktrees-tag">{t('settings.worktrees.statusNoSessions')}</span>
                               ) : null}
-                              {row.dirty ? (
+                              {row.dirty === true ? (
                                 <span className="worktrees-tag warn">{t('settings.worktrees.statusDirty')}</span>
+                              ) : null}
+                              {row.dirty === null && !row.missing && !row.sourceMissing ? (
+                                <span className="worktrees-tag warn">{t('settings.worktrees.statusDirtyUnknown')}</span>
                               ) : null}
                               {row.missing ? (
                                 <span className="worktrees-tag">{t('settings.worktrees.statusMissing')}</span>

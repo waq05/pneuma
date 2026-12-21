@@ -24,6 +24,7 @@ import type { RoundInfo } from './timing.js'
 import type { StepGroup } from './process-groups.js'
 import { splitRounds } from './rounds.js'
 import {
+  activityOf,
   groupSteps,
   joinLiveDetail,
   liveTitleOf,
@@ -33,6 +34,7 @@ import {
   STEP_TITLE_SEPARATOR,
   stepGroupTitle,
 } from './process-groups.js'
+import zh from '../locale/ui.zh.json'
 
 /** 造一条条目（探针只喂分组用得着的字段，其余成员由各 kind 分支自己补）。 */
 let seq = 0
@@ -149,6 +151,30 @@ describe('组边界', () => {
     expect(withSystem.groups.every((group) => group.members.length === 1)).toBe(true)
     const systemSeat = seatPlan([1, 2, 3], withSystem)
     expect(systemSeat.some((item) => item.kind === 'row' && item.at === 2)).toBe(true)
+  })
+
+  test('subagent 卡夹在过程行之间：封组、卡片留在原位置（F-46）', () => {
+    // subagent 工具卡 → 队友卡 → 下一步工具：阶段组不能跨过队友卡，否则组头铺完全部
+    // 成员时卡片会被挤到后面过程行之后。
+    const withSubagent = groupSteps(
+      [
+        entry('user', { text: '派个活' }),
+        tool('subagent', 'done', { description: '查一下' }),
+        entry('subagent', { sub: { name: 'mate-1', role: 'coder', task: '查一下', state: 'working' } }),
+        tool('grep', 'done', { pattern: 'x' }),
+      ],
+      [round(0, 0, 3)],
+      () => false,
+    )
+    expect(withSubagent.groups).toHaveLength(2)
+    expect(withSubagent.groups[0]?.members.join(',')).toBe('1')
+    expect(withSubagent.groups[1]?.members.join(',')).toBe('3')
+    expect(withSubagent.at.has(2)).toBe(false)
+    const plan = seatPlan([1, 2, 3], withSubagent)
+    expect(plan.map((item) => (item.kind === 'group' ? item.members.join(',') : `row:${String(item.at)}`))).toEqual([
+      '1', 'row:2', '3',
+    ])
+    expect(flatten(plan)).toEqual([1, 2, 3])
   })
 })
 
@@ -347,6 +373,104 @@ describe('组头失败数', () => {
       () => false,
     )
     expect(grouping.groups[0]?.failures).toBe(1)
+  })
+})
+
+describe('组边界撞上运行中工具与 aborted 分类（F-48 B2-3）', () => {
+  test('bash 还在跑时来一条 system 边界：组保持运行态，不提前变「已…」', () => {
+    const entries = [
+      entry('user', { text: '跑一下构建' }),
+      tool('bash', 'running', { command: 'pnpm build' }),
+      entry('system', { text: '宿主通知' }),
+    ]
+    const running = groupSteps(entries, [round(0, 0, 2, null)], () => true)
+    const group = running.groups[0] as StepGroup
+    expect(group.closed).toBe(false)
+    expect(group.running).toBe('commands')
+    expect(group.runningDetail).toBe('pnpm build')
+    expect(stepGroupTitle(group.counts, group.closed, group.running, group.preparing)).toContain('正在运行命令')
+    // 工具落定（status done）后同一边界自然收口。
+    const settledEntries = entries.map((item, at): TranscriptEntry =>
+      at === 1 && item.kind === 'tool'
+        ? { ...item, call: { ...item.call, status: 'done', resultText: 'ok' } }
+        : item)
+    const settled = groupSteps(settledEntries, [round(0, 0, 2, 9)], () => false)
+    const done = settled.groups[0] as StepGroup
+    expect(done.closed).toBe(true)
+    expect(done.running).toBeUndefined()
+  })
+
+  test('准备中的工具遇边界同样保留运行态', () => {
+    const entries = [
+      entry('user', { text: '跑一下' }),
+      entry('tool', {
+        id: -(seq += 1),
+        call: { callId: '', name: 'bash', argsText: '', argsPreview: '{"command":"pnpm bu', status: 'preparing' },
+      }),
+      entry('system', { text: '宿主通知' }),
+    ]
+    const group = groupSteps(entries, [round(0, 0, 2, null)], () => true).groups[0] as StepGroup
+    expect(group.closed).toBe(false)
+    expect(group.running).toBe('commands')
+    expect(group.preparing).toBe(true)
+    expect(group.runningDetail).toBe('pnpm bu')
+  })
+
+  test('aborted 单列一档：不进 counts、不算失败，组头不再报「已执行命令」', () => {
+    const entries = [
+      entry('user', { text: '跑一下' }),
+      tool('bash', 'aborted', { command: 'pnpm build' }),
+      entry('text', { text: '答完' }),
+    ]
+    const group = groupSteps(entries, [round(0, 0, 2, 9)], () => false).groups[0] as StepGroup
+    expect(group.closed).toBe(true)
+    expect(group.counts).toEqual([])
+    expect(group.failures).toBe(0)
+    expect(group.aborted).toBe(1)
+    expect(stepGroupTitle(group.counts, true, undefined, undefined, group.aborted)).toBe(zh['transcript.group.aborted'])
+  })
+
+  test('同一组里既有完成又有中断：完成类别照报、aborted 单独计数', () => {
+    const entries = [
+      entry('user', { text: '跑一下' }),
+      tool('read', 'done', { path: 'a.ts' }),
+      tool('bash', 'aborted', { command: 'pnpm build' }),
+    ]
+    const group = groupSteps(entries, [round(0, 0, 2, 9)], () => false).groups[0] as StepGroup
+    expect(group.counts).toEqual([{ kind: 'read', count: 1 }])
+    expect(group.aborted).toBe(1)
+    expect(stepGroupTitle(group.counts, true, undefined, undefined, group.aborted)).toBe(zh['transcript.group.done.read'])
+  })
+})
+
+describe('activityOf / 实时详情的别名与代码首行（F-48 B2-4）', () => {
+  test('shell / powershell 归命令类', () => {
+    expect(activityOf('shell')).toBe('commands')
+    expect(activityOf('powershell')).toBe('commands')
+    const entries = [
+      entry('user', { text: '跑一下' }),
+      tool('shell', 'running', { command: 'pnpm build' }),
+    ]
+    const group = groupSteps(entries, [round(0, 0, 1, null)], () => true).groups[0] as StepGroup
+    expect(group.running).toBe('commands')
+    expect(group.runningDetail).toBe('pnpm build')
+    expect(stepGroupTitle(group.counts, group.closed, group.running, group.preparing)).toContain('正在运行命令')
+  })
+
+  test('run_code 没有 description 时详情回退 code 首行（运行中与准备中同一口径）', () => {
+    expect(liveToolDetail('run_code', JSON.stringify({ code: '// 检查配置\nconst data = load()' }))).toBe('检查配置')
+    expect(preparingToolDetail('{"code":"// 检查配置\\nconst data = load()')).toBe('检查配置')
+    // description 仍然优先于 code。
+    expect(liveToolDetail('run_code', JSON.stringify({ description: '看配置', code: '// 检查配置\nconst x = 1' }))).toBe('看配置')
+    expect(preparingToolDetail('{"description":"看配置","code":"// 检查配置\\nconst x = 1')).toBe('看配置')
+    // 组头实时详情：run_code 运行中且无 description。
+    const entries = [
+      entry('user', { text: '跑代码' }),
+      tool('run_code', 'running', { code: '// 批量查配置\nconst data = load()' }),
+    ]
+    const group = groupSteps(entries, [round(0, 0, 1, null)], () => true).groups[0] as StepGroup
+    expect(group.running).toBe('code')
+    expect(group.runningDetail).toBe('批量查配置')
   })
 })
 

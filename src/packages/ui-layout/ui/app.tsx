@@ -53,6 +53,7 @@ import {
   prefersReducedMotion,
   readStoredFlag,
   readStoredPx,
+  readRootPx,
   readSidebarDefaultPx,
   setRootVar,
   useWidthDrag,
@@ -281,7 +282,12 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     }
     const write = (): void => {
       const height = Math.ceil(zone.getBoundingClientRect().height)
-      area.style.setProperty('--dsc-composer-h', `${String(height)}px`)
+      const areaHeight = Math.ceil(area.getBoundingClientRect().height)
+      // 与 CSS 的 max-height 同口径：输入区再高也不能超过正文区（至少留 8px 间隙），
+      // 否则 --dsc-composer-h 会把正文底部留白推到正文区之外。
+      const limit = areaHeight > 8 ? areaHeight - 8 : areaHeight
+      const clamped = limit > 0 ? Math.min(height, limit) : height
+      area.style.setProperty('--dsc-composer-h', `${String(clamped)}px`)
     }
     write()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(write)
@@ -358,15 +364,20 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
    */
   useEffect(() => {
     const fit = (): void => {
-      // 扣掉布局 B 的面板外沿（左右各 4px）与面板间 gap（4px）：正文保底 480px。
-      const room = window.innerWidth - (sidebarWidth ?? 0) - 480 - 12
+      // 与 CSS（--dsc-sidebar-current）和 dock.tsx 的 dragLimit 同源：侧栏折叠时实际只占
+      // --dsc-sidebar-rail（56px），展开时按拖过的宽或样式表默认（--dsc-sidebar-w，264px）；
+      // 扣掉正文保底 480 与布局 B 外沿/gap（左右各 4 + 面板间 4 = 12）得右栏上限。
+      const sidebar = sidebarCollapsed
+        ? readRootPx('--dsc-sidebar-rail', 56)
+        : (sidebarWidth ?? readSidebarDefaultPx())
+      const room = window.innerWidth - sidebar - 480 - 12
       const max = Math.min(DOCK_MAX_WIDTH, Math.max(DOCK_MIN_WIDTH, room))
       setDockWidth((current) => (current > max ? max : current))
     }
     window.addEventListener('resize', fit)
     fit()
     return () => window.removeEventListener('resize', fit)
-  }, [sidebarWidth])
+  }, [sidebarWidth, sidebarCollapsed])
 
   const commitSidebarWidth = (px: number | null): void => {
     setSidebarWidth(px)

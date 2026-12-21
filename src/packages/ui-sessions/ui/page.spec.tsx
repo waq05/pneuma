@@ -65,6 +65,7 @@ const SESSIONS: SessionSummary[] = [
 interface Invoke {
   method: string
   args: unknown[]
+  options?: unknown
 }
 
 interface HarnessOptions {
@@ -127,8 +128,8 @@ function harnessOf(options: HarnessOptions = {}): Harness {
     onPlugins: () => () => undefined,
     onAsk: () => () => undefined,
     subscribe: () => () => undefined,
-    invoke: (<T,>(method: string, args: unknown[] = []): Promise<T> => {
-      calls.push({ method, args })
+    invoke: (<T,>(method: string, args: unknown[] = [], invokeOptions?: unknown): Promise<T> => {
+      calls.push({ method, args, ...(invokeOptions === undefined ? {} : { options: invokeOptions }) })
       const reply = replies[method]
       if (reply instanceof Error) return Promise.reject(reply)
       return Promise.resolve(reply ?? { ok: true }) as Promise<T>
@@ -528,6 +529,9 @@ describe('行级菜单（右键）的整批动作', () => {
       0,
       { worktree: { carryChanges: true } },
     ])
+    // F-29：建树分叉的 RPC 超时要盖住后端 10 分钟预算。
+    const timeoutMs = (callsOf(harness, 'forkSession')[0]?.options as { timeoutMs?: number } | undefined)?.timeoutMs
+    expect(timeoutMs).toBeGreaterThanOrEqual(10 * 60_000)
   })
 
   test('用户消息不足两条：给提示、不开选择器', async () => {

@@ -584,6 +584,134 @@ describe('信息行的动作', () => {
   })
 })
 
+describe('跨页信息行刷新（A1-03）', () => {
+  test('顶层通用分区保存字段后重取分区清单：fields() 现算的信息行跟着更新', async () => {
+    let telemetry = false
+    let sectionReads = 0
+    const { channel } = makeChannel({
+      getSettingsSections: () => {
+        sectionReads += 1
+        return [sectionOf('general', '通用', {
+          fields: [
+            { type: 'switch', key: 'telemetry', label: '匿名统计' },
+            { type: 'info', label: '当前状态', text: telemetry ? '已开启' : '已关闭' },
+          ],
+        })]
+      },
+      getSectionValues: () => ({ telemetry }),
+      setSettingValue: (args) => {
+        if (String(args[1]) === 'telemetry') telemetry = args[2] === true
+        return { ok: true }
+      },
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    const before = sectionReads
+    expect(container.textContent).toContain('已关闭')
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('button[role="switch"][aria-label="匿名统计"]') as HTMLButtonElement)
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(sectionReads).toBeGreaterThan(before)
+    expect(container.textContent).toContain('已开启')
+  })
+
+  test('模型页切换配置文件后重取分区清单：回到通用页看到新路径与新的「恢复默认」按钮', async () => {
+    let activeConfig = 'D:/dsc/config.yaml'
+    const native = fakeNative({
+      pickConfigFile: () => 'D:/other/config.yaml',
+      setConfigFile: (args) => {
+        activeConfig = String(args[0] ?? '')
+        return { ok: true, notice: '已切换配置文件' }
+      },
+    })
+    const { channel } = makeChannel({
+      getSettingsSections: () => [
+        sectionOf('general', '通用', {
+          order: 0,
+          fields: [
+            {
+              type: 'info',
+              label: '配置文件',
+              text: activeConfig === '' ? 'D:/dsc/config.yaml' : activeConfig,
+              copyable: true,
+              actions: activeConfig === '' ? [] : [{ id: 'reset-config-file', label: '恢复默认' }],
+            },
+          ],
+        }),
+        sectionOf('models', '模型', { order: 10, custom: true }),
+      ],
+      getSectionValues: () => ({}),
+      getModelConfig: () => modelConfig(),
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    await flush()
+    expect(container.textContent).toContain('D:/dsc/config.yaml')
+
+    await act(async () => {
+      fireEvent.click(navItem(container, '模型'))
+      for (let round = 0; round < 4; round += 1) await Promise.resolve()
+    })
+    const choose = container.querySelector('[data-models-choose-config="1"]') as HTMLButtonElement | null
+    expect(choose).not.toBeNull()
+    await act(async () => {
+      fireEvent.click(choose as HTMLButtonElement)
+      for (let round = 0; round < 8; round += 1) await Promise.resolve()
+    })
+    expect(native.calls.map((call) => call.op)).toEqual(['pickConfigFile', 'setConfigFile'])
+
+    await act(async () => {
+      fireEvent.click(navItem(container, '通用'))
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(container.textContent).toContain('D:/other/config.yaml')
+    expect(buttonOf(container, '恢复默认')).toBeDefined()
+  })
+
+  test('语音页选择「本地」通道后重取分区清单：本地识别信息行出现', async () => {
+    let channelValue = 'deepseek'
+    let sectionReads = 0
+    const { channel } = makeChannel({
+      getSettingsSections: () => {
+        sectionReads += 1
+        return [sectionOf('voice', '语音输入', {
+          order: 15,
+          fields: [
+            {
+              type: 'select',
+              key: 'channel',
+              label: '识别通道',
+              options: [
+                { value: 'deepseek', label: 'DeepSeek' },
+                { value: 'local', label: '本地' },
+              ],
+            },
+            ...(channelValue === 'local'
+              ? [{ type: 'info' as const, label: '本地模型', text: '模型未就绪', alert: true }]
+              : []),
+          ],
+        })]
+      },
+      getSectionValues: () => ({ channel: channelValue }),
+      setSettingValue: (args) => {
+        if (String(args[1]) === 'channel') channelValue = String(args[2] ?? '')
+        return { ok: true }
+      },
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    const before = sectionReads
+    expect(container.textContent).not.toContain('模型未就绪')
+
+    await pickOption(triggerOf(container, '识别通道'), '本地')
+    await flush()
+    expect(sectionReads).toBeGreaterThan(before)
+    expect(container.textContent).toContain('模型未就绪')
+  })
+})
+
 describe('外观', () => {
   test('主题是一个统一选择器：跟随系统 / 浅色 / 深色 / Claude，暂不额外增加配色主题', async () => {
     const { channel } = makeChannel({

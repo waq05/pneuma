@@ -2638,14 +2638,14 @@
    住在统计条右端：命中步骤的行会高亮，未命中的轮先收起来（见 trace/ui.tsx 的过滤语义）。 */
 .trace-search {
   align-items: center;
-  background: var(--dsc-bg-input);
+  background: var(--dsc-fill-quinary);
   border: 1px solid var(--dsc-stroke-3);
   border-radius: var(--dsc-r-pill);
   color: var(--dsc-text-quaternary);
   display: inline-flex;
   flex-shrink: 0;
   gap: 6px;
-  height: calc(24px * var(--dsc-ctl-scale));
+  height: var(--dsc-ctl);
   padding: 0 10px;
   transition: border-color var(--dsc-dur) var(--dsc-ease);
 }
@@ -5287,7 +5287,9 @@ span.tc-web-link {
   只写展开态（`:not(.collapsed)`）：收起态靠 `margin-right: -width` 顶出右缘，若这里把
   元素夹窄了，那段负边距就会比元素本身还宽，收起时反而漏出一条。全屏态整块盖住，也不夹。 */
 .dock:not(.collapsed):not(.mode-fullscreen) {
-  max-width: min(820px, max(300px, calc(100vw - var(--dsc-sidebar-w, 0px) - 480px)));
+  /* 与 styles.css 的布局 B 规则 / app.tsx fit / dock.tsx dragLimit 同一口径：
+     侧栏按实际占宽（折叠 56 / 展开 --dsc-sidebar-w），再扣正文保底 480 与面板 gap/外沿 12。 */
+  max-width: min(820px, max(300px, calc(100vw - var(--dsc-sidebar-current, 264px) - 480px - 12px)));
 }
 
 /* 收起：整块滑出右缘并松开正文轨道（margin 抵消占位），内容不卸载（终端进程存活） */

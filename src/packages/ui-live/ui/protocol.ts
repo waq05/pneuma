@@ -32,7 +32,21 @@ export interface LiveDisplayInfo {
   displays: LiveDisplayView[]
   virtualBounds: LiveRect
   overlay: { shown: boolean; excludedFromCapture: boolean; excludeError?: string }
+  /** 急停快捷键（注册失败时为空串，不再谎报可用）。 */
   stopShortcut: string
+  stopShortcutRegistered?: boolean
+  stopShortcutError?: string
+}
+
+/** `liveOverlay` 的返回（show/hide/draw 等）。 */
+export interface LiveOverlayWindowState {
+  shown: boolean
+  bounds: LiveRect
+  excludedFromCapture: boolean
+  excludeError?: string
+  stopShortcut: string
+  stopShortcutRegistered?: boolean
+  stopShortcutError?: string
 }
 
 /** 归一化坐标点（0–1000）。 */
@@ -125,6 +139,8 @@ export interface LiveRealtimeRuntimeView {
   model: string
   state: 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
   problem?: string
+  /** 上行背压丢弃的音频块计数。 */
+  droppedAudio?: number
 }
 
 /** 唤醒词监听运行状态（与宿主契约同形）。 */
@@ -136,6 +152,8 @@ export interface LiveWakeRuntimeView {
   /** 这次唤醒监听实际用的识别引擎（本地离线 / Qwen 实时）。 */
   engine?: 'local' | 'qwen'
   problem?: string
+  /** 配置 / 权限类永久错误：界面应停止自动重试。 */
+  permanent?: boolean
 }
 
 /** 界面需要遵循的运行偏好（与宿主契约同形）。 */
@@ -195,6 +213,8 @@ export interface LiveRealtimeEvent {
   hold?: boolean
   active?: boolean
   source?: 'user' | 'assistant'
+  /** 唤醒监听错误是否属于永久性配置 / 权限问题（wake-state 事件）。 */
+  permanent?: boolean
   at?: number
 }
 
@@ -227,6 +247,8 @@ export interface LiveCapsuleState {
   systemAudio?: boolean
   plannerHold?: boolean
   inputValue?: string
+  /** 前端上行队列丢弃的音频块计数（>0 时带上）。 */
+  audioDropped?: number
 }
 
 /** 透明叠加层要画的指令（坐标是叠加层窗口局部 DIP 像素）。 */
@@ -394,6 +416,106 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${String(Math.round(bytes))} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+}
+
+/** UTF-8 字节数（不依赖 Node Buffer，浏览器/测试都能用）。 */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+/** 按 UTF-8 预算裁一段文本，不切坏代理对。 */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  if (utf8ByteLength(text) <= maxBytes) return text
+  const ellipsis = '…'
+  const ellipsisBytes = utf8ByteLength(ellipsis)
+  const budget = maxBytes > ellipsisBytes ? maxBytes - ellipsisBytes : maxBytes
+  let used = 0
+  let end = 0
+  for (const char of text) {
+    const size = utf8ByteLength(char)
+    if (used + size > budget) break
+    used += size
+    end += char.length
+  }
+  const head = text.slice(0, end)
+  return head === '' ? '' : `${head}${ellipsis}`
+}
+
+/** 胶囊状态载荷硬上限（与 `core/native-bridge.ts` 的 `liveCapsule` 规格一致）。 */
+export const CAPSULE_PAYLOAD_MAX_BYTES = 64 * 1024
+/** 推送预算留一点余量，避免边界抖动（JSON 转义 / 额外字段）。 */
+export const CAPSULE_PAYLOAD_BUDGET_BYTES = 60 * 1024
+
+/**
+ * 按字节裁剪胶囊载荷：先压短正文/上下文/单个日志行，再丢最旧日志，最后再压确认动作描述。
+ * 保留最新日志与待确认卡（token/reason/expiresAt 不动），保证 `liveCapsule update` 不被 64KB 拒。
+ */
+export function fitCapsuleState(
+  state: LiveCapsuleState,
+  maxBytes = CAPSULE_PAYLOAD_BUDGET_BYTES,
+): LiveCapsuleState {
+  const bytesOf = (value: unknown): number => {
+    try {
+      const text = JSON.stringify(value)
+      return text === undefined ? 0 : utf8ByteLength(text)
+    } catch {
+      return Number.POSITIVE_INFINITY
+    }
+  }
+  if (bytesOf(state) <= maxBytes) return state
+  const next: LiveCapsuleState = { ...state }
+  if (typeof next.reply === 'string' && next.reply !== '') next.reply = truncateUtf8(next.reply, 2048)
+  if (typeof next.context === 'string' && next.context !== '') next.context = truncateUtf8(next.context, 2048)
+  if (typeof next.error === 'string' && next.error !== '') next.error = truncateUtf8(next.error, 1024)
+  if (typeof next.statusText === 'string' && next.statusText !== '') next.statusText = truncateUtf8(next.statusText, 512)
+  if (typeof next.authNote === 'string' && next.authNote !== '') next.authNote = truncateUtf8(next.authNote, 512)
+  if (next.pendingConfirm !== null && typeof next.pendingConfirm.reason === 'string') {
+    next.pendingConfirm = { ...next.pendingConfirm, reason: truncateUtf8(next.pendingConfirm.reason, 512) }
+  }
+  next.log = (Array.isArray(next.log) ? next.log : []).slice(-30).map((entry) => ({
+    ...entry,
+    text: truncateUtf8(typeof entry.text === 'string' ? entry.text : '', 500),
+  }))
+  if (bytesOf(next) <= maxBytes) return next
+  // 仍然超：从最旧的日志开始丢，保留最新一条
+  while (next.log.length > 1 && bytesOf(next) > maxBytes) {
+    next.log = next.log.slice(1)
+  }
+  if (bytesOf(next) <= maxBytes) return next
+  // 最后压每行文字与确认卡动作描述
+  next.log = next.log.map((entry) => ({ ...entry, text: truncateUtf8(entry.text, 160) }))
+  if (bytesOf(next) <= maxBytes) return next
+  if (Array.isArray(next.pendingActions)) {
+    next.pendingActions = next.pendingActions.map((text) => truncateUtf8(text, 160))
+  }
+  if (bytesOf(next) <= maxBytes) return next
+  if (next.log.length > 0) {
+    next.log = next.log.map((entry) => ({ ...entry, text: truncateUtf8(entry.text, 60) }))
+  }
+  if (bytesOf(next) <= maxBytes) return next
+  // 极长日志仍超限：清空历史日志只留最后一行
+  if (next.log.length > 1) next.log = next.log.slice(-1)
+  return next
 }
 
 /** 取词器的最小形状（protocol 不直接 import i18n，方便单测）。 */

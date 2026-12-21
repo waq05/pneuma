@@ -5,7 +5,7 @@
  *
  * @module dsc-ui-shell/plugins/transcript/rows/think-row
  */
-import { useContext, useRef, type ReactNode } from 'react'
+import { useContext, useMemo, useRef, type ReactNode } from 'react'
 import { IconChevronRight, IconSpark, createT, type TranscriptEntry } from '@dsc/ui'
 import { useFoldState } from '../fold-hook'
 import { FoldPrefsContext } from '../shared'
@@ -93,7 +93,9 @@ export function ThinkRow({
   // 摘要（折叠态那一行右边那一段）：跑动中取当前正在写的那段首行，定稿后取全文首行；
   // 行首 markdown 记号（# / - / > / 序号）与 ** 在这里清掉，长度按字素收在 80。
   // 直播中再交给 useStreamReveal 逐字平滑展示（rAF 驱动，减少动态效果时直接出全文）。
-  const summary = summaryForRow(entry.text, live)
+  // useMemo（F-48 B2-9）：逐字推进期间每帧都会 setShown 重渲染本组件，正文与 live 没变时
+  // 摘要不该跟着整段重算（那是全文 split + 字素切一遍的最大头）。
+  const summary = useMemo(() => summaryForRow(entry.text, live), [entry.text, live])
   const shownSummary = useStreamReveal(summary, live)
   // 这一行现在画不画摘要：空摘要不画。四档都画（2026-10-30 起紧凑档也保留摘要）——
   // 摘要回答「这条思考讲了什么」，与整轮折不折是两件事（见 round-fold.tsx 的档位表）。

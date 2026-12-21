@@ -171,6 +171,8 @@ interface SnapshotOver {
   turnState?: string
   /** 传 null = 会话还没落盘（status 里没有 sessionPath）。 */
   sessionPath?: string | null
+  /** 会话 uuid；切换会话的用例要换它（折叠 / 存档键的会话半段）。 */
+  sessionId?: string
   surfaces?: unknown
   sessions?: unknown
 }
@@ -183,7 +185,7 @@ function snapshotOf(entries: TranscriptEntry[], over: SnapshotOver = {}): HostSn
     status: {
       cwd: 'D:/demo',
       ...(sessionPath === undefined ? {} : { sessionPath }),
-      sessionId: 'uuid-1',
+      sessionId: over.sessionId ?? 'uuid-1',
       turnState: over.turnState ?? 'idle',
     },
     ...(over.surfaces === undefined ? {} : { surfaces: over.surfaces }),
@@ -328,9 +330,11 @@ describe('设置读取失败与通知出口', () => {
       ),
     )
     await flush()
-    const payload = (call.mock.calls[0] as unknown as [string, Array<{ title: string; body: string }>])[1][0]
+    const payload = (call.mock.calls[0] as unknown as [string, Array<{ title: string; body: string; sessionPath: string }>])[1][0]
     expect(payload.title).toBe('chatgpt work和codex这两个模式有什么区别')
     expect(payload.body).toContain('这是最后一句回答。')
+    // F-64：通知带上产生它的会话路径，主进程据此建 tag→会话映射。
+    expect(payload.sessionPath).toBe('D:/demo/demo-session.jsonl')
   })
 
   test('完成通知找不到会话标题时回落状态词；失败通知仍用状态标题', async () => {
@@ -401,6 +405,11 @@ describe('设置读取失败与通知出口', () => {
     )
     await flush()
     expect(call.mock.calls.some((entry) => entry[0] === 'notify')).toBe(true)
+    const waitingPayload = (call.mock.calls.find((entry) => entry[0] === 'notify') as unknown as [
+      string,
+      Array<{ title: string; body: string; sessionPath: string }>,
+    ])[1][0]
+    expect(waitingPayload.sessionPath).toBe('D:/demo/demo-session.jsonl')
   })
 
   test('等人的卡表是空对象：三类卡都没有，选择器收手、不弹通知', async () => {
@@ -411,6 +420,104 @@ describe('设置读取失败与通知出口', () => {
         <TranscriptFlow renderSlot={renderSlot} />
       </RuntimeProvider>,
     )
+    await flush()
+    expect(call).not.toHaveBeenCalled()
+  })
+})
+
+// ── F-63：完成提示音 / 系统通知跟随当前会话，不只对初始会话生效 ───────────────
+
+describe('完成通知跟随当前会话（F-63）', () => {
+  const notifyPayloads = (call: ReturnType<typeof vi.fn>): Array<{ sessionPath: string; body: string }> =>
+    call.mock.calls
+      .filter((entry) => entry[0] === 'notify')
+      .map((entry) => (entry as unknown as [string, Array<{ sessionPath: string; body: string }>])[1][0])
+
+  test('A 从 running 到 idle 触发一次；停在同一会话再推 idle 快照不会重复响', async () => {
+    const call = backgroundWithNative(() => Promise.resolve(true))
+    const channel = makeChannel(snapshotOf(roundOf('问题', '回答'), { turnState: 'running' }))
+    render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    expect(call).not.toHaveBeenCalled()
+    act(() => channel.set(snapshotOf(roundOf('问题', '回答'), { turnState: 'idle' })))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(notifyPayloads(call)[0]?.sessionPath).toBe('D:/demo/demo-session.jsonl')
+    // 同一会话后续的空闲快照（内容变了但 turn 一直是 idle）不再重复触发。
+    act(() =>
+      channel.set(
+        snapshotOf([...roundOf('问题', '回答'), ...roundOf('再问', '再答')], { turnState: 'idle' }),
+      ),
+    )
+    await flush()
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  test('切到会话 B 后 B 的 running→idle 同样触发，payload 带 B 的 sessionPath', async () => {
+    const call = backgroundWithNative(() => Promise.resolve(true))
+    const a = { sessionPath: 'D:/demo/a.jsonl', sessionId: 'uuid-a' }
+    const b = { sessionPath: 'D:/demo/b.jsonl', sessionId: 'uuid-b' }
+    const channel = makeChannel(snapshotOf(roundOf('A 问', 'A 答'), { ...a, turnState: 'running' }))
+    render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    act(() => channel.set(snapshotOf(roundOf('A 问', 'A 答'), { ...a, turnState: 'idle' })))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(1)
+
+    // 切到 B（还在跑）：切会话本身不触发。
+    act(() => channel.set(snapshotOf(roundOf('B 问', 'B 答'), { ...b, turnState: 'running' })))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(1)
+    act(() => channel.set(snapshotOf(roundOf('B 问', 'B 答'), { ...b, turnState: 'idle' })))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(2)
+    const payloads = notifyPayloads(call)
+    expect(payloads[0]?.sessionPath).toBe('D:/demo/a.jsonl')
+    expect(payloads[1]?.sessionPath).toBe('D:/demo/b.jsonl')
+  })
+
+  test('sessionPath 变化与 running→idle 同帧：不触发；之后 B 自己跑完一轮才触发', async () => {
+    const call = backgroundWithNative(() => Promise.resolve(true))
+    const a = { sessionPath: 'D:/demo/a.jsonl', sessionId: 'uuid-a' }
+    const b = { sessionPath: 'D:/demo/b.jsonl', sessionId: 'uuid-b' }
+    const channel = makeChannel(snapshotOf(roundOf('A 问', 'A 答'), { ...a, turnState: 'running' }))
+    render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    // A 还在跑时直接切到 idle 的 B：旧会话的收工不能算到新会话头上。
+    act(() => channel.set(snapshotOf(roundOf('B 问', 'B 答'), { ...b, turnState: 'idle' })))
+    await flush()
+    expect(call).not.toHaveBeenCalled()
+    // B 自己从 running 跑到 idle 才提示一次。
+    act(() => channel.set(snapshotOf(roundOf('B 问', 'B 答'), { ...b, turnState: 'running' })))
+    await flush()
+    act(() => channel.set(snapshotOf(roundOf('B 问', 'B 答'), { ...b, turnState: 'idle' })))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(notifyPayloads(call)[0]?.sessionPath).toBe('D:/demo/b.jsonl')
+  })
+
+  test('首帧就是 idle 不误触发（prev.turn 初值 null）', async () => {
+    const call = backgroundWithNative(() => Promise.resolve(true))
+    const channel = makeChannel(snapshotOf(roundOf('问题', '回答'), { turnState: 'idle' }))
+    render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    act(() => channel.set(snapshotOf(roundOf('问题', '回答'), { turnState: 'idle' })))
     await flush()
     expect(call).not.toHaveBeenCalled()
   })

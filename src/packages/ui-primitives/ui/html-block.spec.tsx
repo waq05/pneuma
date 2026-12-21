@@ -22,6 +22,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { buildDocument } from './html-doc.js'
 import { HtmlBlock } from './html-block.js'
 import { MarkdownView } from './markdown.js'
+import zh from '../locale/ui.zh.json'
 
 const createObjectURL = vi.fn((_blob: Blob) => 'blob:mock-view')
 const revokeObjectURL = vi.fn()
@@ -113,6 +114,33 @@ test('上传失败时建的是「脚本全关」的文档', async () => {
   expect(text).toContain('Content-Security-Policy')
   expect(text).toContain("script-src 'none'")
   expect(text).toContain('<p>raw fragment</p>')
+})
+
+test('流式中不上传、不建 Blob、不挂 iframe：只显示 pending/源码，定稿后才渲染（F-48 B2-8）', async () => {
+  uploadSucceeds('/api/viz/stream-final')
+  const finalCode = '```html-viz\n<div>stream hi</div>\n```'
+  const { container, rerender } = render(
+    <MarkdownView text={'```html-viz\n<div>stream\n```'} path="" streaming />,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 430))
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(createObjectURL).not.toHaveBeenCalled()
+  expect(container.querySelector('iframe')).toBeNull()
+  expect(container.querySelector('.md-htmlviz-note')?.textContent).toBe(zh['primitives.htmlViz.pending'])
+  expect(container.querySelector('.md-htmlviz-source')?.textContent).toContain('<div>stream')
+
+  // 流式中 delta 更新内容：同样不触发上传 / Blob / iframe。
+  rerender(<MarkdownView text={finalCode} path="" streaming />)
+  await new Promise((resolve) => setTimeout(resolve, 430))
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(createObjectURL).not.toHaveBeenCalled()
+  expect(container.querySelector('iframe')).toBeNull()
+
+  // 定稿后才走上传 → iframe。
+  rerender(<MarkdownView text={finalCode} path="" streaming={false} />)
+  const frame = await waitFrame(container)
+  expect(frame.getAttribute('src')).toBe('/api/viz/stream-final')
+  expect(fetchMock).toHaveBeenCalledTimes(1)
 })
 
 test('普通 ```html 仍是代码块，不渲染', () => {

@@ -32,10 +32,14 @@ export default defineUiPlugin({
     const offCapsule = native.on('live-capsule-action', (payload) => {
       liveController.onCapsuleAction(payload)
     })
+    const offCapsuleClosed = native.on('live-capsule-closed', () => {
+      liveController.onCapsuleClosed()
+    })
     ui.slots.register(SIDEBAR_USER_ACTION_SLOT, { id: 'live.entry', order: 10 }, EntryRow)
     return () => {
       offStop()
       offCapsule()
+      offCapsuleClosed()
       liveController.dispose()
     }
   },
@@ -44,17 +48,25 @@ export default defineUiPlugin({
 /** 侧栏用户条右侧的小按钮：一键开始 / 停止实时看屏，不切页。 */
 function EntryRow(): ReactNode {
   const channel = useHostChannel()
+  const nativeAvailable = getHostNative().available
   const state = useSyncExternalStore(liveController.subscribe, liveController.getState, liveController.getState)
   const errorRef = useRef('')
+  const actedRef = useRef(false)
 
   useEffect(() => {
     liveController.bindChannel({
       invoke: (method, args, options) => channel.invoke(method, args, options),
       onLive: (listener) => channel.onLive?.(listener) ?? (() => undefined),
+      allowedMethods: () => channel.getHello()?.methods ?? null,
     })
   }, [channel])
 
   useEffect(() => {
+    // 只有用户亲手操作过之后才弹 toast：远程壳/加载阶段的 liveStatus 失败不该开机就弹错。
+    if (!actedRef.current) {
+      if (state.error === '') errorRef.current = ''
+      return
+    }
     if (state.error !== '' && state.error !== errorRef.current) {
       errorRef.current = state.error
       toastErr(state.error)
@@ -62,10 +74,14 @@ function EntryRow(): ReactNode {
     if (state.error === '') errorRef.current = ''
   }, [state.error])
 
+  // 浏览器 / 手机远程壳没有原生桥，也没有 live* 方法：整个入口隐藏，避免点了才知道不可用。
+  if (!nativeAvailable) return null
+
   const phase = state.phase
   const live = phase === 'active' || phase === 'starting' || state.capture.active
-  const label =
-    phase === 'starting'
+  const label = state.wakePending
+    ? t('entry.wakeConfirm', { phrase: state.wakeWordPhrase })
+    : phase === 'starting'
       ? t('entry.starting')
       : phase === 'stopping'
         ? t('entry.stopping')
@@ -80,19 +96,23 @@ function EntryRow(): ReactNode {
   return (
     <button
       type="button"
-      className={`sidebar-user-action${live ? ' live' : ''}${phase === 'idle' && state.wakeListening ? ' wake' : ''}`}
+      className={`sidebar-user-action${live ? ' live' : ''}${phase === 'idle' && (state.wakeListening || state.wakePending) ? ' wake' : ''}`}
       aria-pressed={phase === 'active'}
       aria-label={label}
       title={label}
       disabled={disabled}
       onClick={() => {
-        if (phase === 'active' || phase === 'starting') void liveController.stop()
+        actedRef.current = true
+        if (state.wakePending) liveController.cancelWakeStart()
+        else if (phase === 'active' || phase === 'starting') void liveController.stop()
         else if (phase === 'idle' || phase === 'error') void liveController.start()
       }}
     >
       <IconActivity size={16} />
       {live ? (
         <span className="sidebar-user-action-badge is-dot" aria-label={t('entry.badge')} />
+      ) : phase === 'idle' && state.wakePending ? (
+        <span className="sidebar-user-action-badge is-dot is-wake" aria-label={t('entry.wakeBadge')} />
       ) : phase === 'idle' && state.wakeListening ? (
         <span className="sidebar-user-action-badge is-dot is-wake" aria-label={t('entry.wakeBadge')} />
       ) : null}

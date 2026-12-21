@@ -109,10 +109,10 @@ function fakeNative(replies: Record<string, (args: unknown[]) => unknown> = {}):
 }
 
 /** 挂一次 ModelsGroup（通道与桥由调用方给）。 */
-function mount(channel: HostChannel): ReturnType<typeof render> {
+function mount(channel: HostChannel, onChanged?: () => void): ReturnType<typeof render> {
   return render(
     <RuntimeProvider channel={channel}>
-      <ModelsGroup />
+      <ModelsGroup onChanged={onChanged} />
     </RuntimeProvider>,
   )
 }
@@ -344,4 +344,21 @@ test('选择配置按钮：pickConfigFile → setConfigFile，成功后重读模
   expect(native.calls[1]?.args).toEqual(['D:\\other\\config.yaml'])
   await waitFor(() => expect(lastToast()).toContain('已切换配置文件'))
   expect(calls.filter((call) => call.method === 'getModelConfig').length).toBeGreaterThanOrEqual(2)
+})
+
+test('选择配置成功后调用 onChanged：让壳重取分区清单，跨页信息行不再停在旧路径', async () => {
+  fakeNative({
+    pickConfigFile: () => 'D:\\other\\config.yaml',
+    setConfigFile: () => ({ ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' }),
+  })
+  const { channel } = fakeChannel(configOf(), {
+    setConfigFile: { ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' },
+  })
+  let changed = 0
+  const page = mount(channel, () => {
+    changed += 1
+  })
+  await waitRail(page)
+  fireEvent.click(page.container.querySelector('[data-models-choose-config="1"]') as HTMLButtonElement)
+  await waitFor(() => expect(changed).toBe(1))
 })

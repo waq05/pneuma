@@ -19,12 +19,17 @@
 import { t } from './i18n'
 import type { LiveRect } from './protocol'
 
-/** 采集启动参数（帧率、系统音频、多屏合成布局）。 */
+/** 采集启动参数（帧率、系统音频、多屏合成布局、可选的编码统计）。 */
 export interface CaptureStartOptions {
   fps?: number
   systemAudio?: boolean
   /** 多屏合成布局：displays 按主屏优先 + id 升序；virtualBounds 是虚拟桌面 DIP 并集。 */
   layout?: { displays: { bounds: LiveRect }[]; virtualBounds: LiveRect } | null
+  /**
+   * 是否启动 WebCodecs VideoEncoder 统计（默认关）。当前界面没有编码帧的消费者，
+   * 开着会让每帧编码并更新统计；需要诊断/后续视频链路时再打开。
+   */
+  encodeVideo?: boolean
 }
 
 /** 采集统计快照（controller 拿它更新状态）。 */
@@ -99,6 +104,9 @@ export class ScreenCapture {
   private epoch = 0
   private revision = 0
   private capturedAt = 0
+  /** 启动代际号：stop() / 新的 start() 自增，挂起中的旧启动返回后自行回收。 */
+  private generation = 0
+  private lastEncodeAt = 0
 
   constructor(private readonly hooks: CaptureHooks = {}) {}
 
@@ -131,15 +139,28 @@ export class ScreenCapture {
     if (typeof navigator === 'undefined' || navigator.mediaDevices?.getDisplayMedia === undefined) {
       throw new Error(t('capture.error.unsupported'))
     }
+    const token = (this.generation += 1)
+    const stale = (): boolean => token !== this.generation
+    const cancelled = (): Error => new Error(t('capture.error.cancelled'))
     const fps = Math.min(30, Math.max(5, Math.round(options.fps ?? 15)))
     const layout = options.layout !== undefined && options.layout !== null && options.layout.displays.length > 1 ? options.layout : null
-    const targets: ({ bounds: LiveRect } | null)[] = layout === null ? [null] : layout.displays
-    const streams: MediaStream[] = []
-    const videos: HTMLVideoElement[] = []
+    // 多屏按主屏优先 + id 升序逐个取流；主进程每次 getDisplayMedia 按请求序号轮转一台屏
+    // （liveDisplayInfo 时归零）。请求失败/系统音频回退同样会消耗一个序号，因此按
+    // `ordinal % 显示器数` 把每个拿到的流放进对应显示器槽位，避免重试后整体错位。
+    const slotCount = layout === null ? 1 : layout.displays.length
+    const streams: (MediaStream | null)[] = new Array<MediaStream | null>(slotCount).fill(null)
+    const videos: (HTMLVideoElement | null)[] = new Array<HTMLVideoElement | null>(slotCount).fill(null)
     const videoConstraints: MediaTrackConstraints = { frameRate: { ideal: fps, max: Math.min(30, fps + 5) } }
+    let ordinal = 0
+    let audioTried = false
+    let filled = 0
+    const maxAttempts = slotCount + 2
     try {
-      for (let index = 0; index < targets.length; index += 1) {
-        const wantsAudio = options.systemAudio === true && index === 0
+      while (filled < slotCount && ordinal < maxAttempts) {
+        if (stale()) throw cancelled()
+        const slot = ordinal % slotCount
+        const wantsAudio = options.systemAudio === true && !audioTried && ordinal === 0
+        ordinal += 1
         let stream: MediaStream
         try {
           stream = await navigator.mediaDevices.getDisplayMedia({
@@ -147,54 +168,90 @@ export class ScreenCapture {
             audio: wantsAudio,
           })
         } catch (error) {
+          if (stale()) throw cancelled()
           // 系统音频 loopback 不可用时退回纯画面采集，不让整个会话失败
           if (!wantsAudio) throw error
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: false })
+          audioTried = true
+          continue
         }
-        streams.push(stream)
+        if (stale()) {
+          for (const track of stream.getTracks()) track.stop()
+          throw cancelled()
+        }
+        if (wantsAudio) audioTried = true
+        if (streams[slot] !== null) {
+          // 轮转绕回已填槽位（理论上只在多余重试后出现）：回收并继续
+          for (const track of stream.getTracks()) track.stop()
+          continue
+        }
+        streams[slot] = stream
         const video = document.createElement('video')
         video.muted = true
         video.playsInline = true
         video.autoplay = true
         video.srcObject = stream
-        videos.push(video)
+        videos[slot] = video
         try {
           await video.play()
         } catch {
           // autoplay 在静音下通常不会被拒；真的失败时后续取帧会报错
         }
+        if (stale()) {
+          for (const track of stream.getTracks()) track.stop()
+          video.pause()
+          video.srcObject = null
+          throw cancelled()
+        }
         await waitForVideoSize(video, 2000)
+        if (stale()) {
+          for (const track of stream.getTracks()) track.stop()
+          video.pause()
+          video.srcObject = null
+          throw cancelled()
+        }
+        filled += 1
       }
+      if (filled < slotCount) throw new Error(t('capture.error.noFrame'))
     } catch (error) {
       for (const stream of streams) {
+        if (stream === null) continue
         for (const track of stream.getTracks()) track.stop()
       }
       for (const video of videos) {
+        if (video === null) continue
         video.pause()
         video.srcObject = null
       }
       throw error
     }
-    const primaryVideo = videos[0]
-    if (primaryVideo === undefined || streams[0] === undefined) {
-      for (const stream of streams) for (const track of stream.getTracks()) track.stop()
+    if (stale()) {
+      for (const stream of streams) {
+        for (const track of stream?.getTracks() ?? []) track.stop()
+      }
+      throw cancelled()
+    }
+    const resolvedStreams = streams as MediaStream[]
+    const resolvedVideos = videos as HTMLVideoElement[]
+    const primaryVideo = resolvedVideos[0]
+    if (primaryVideo === undefined || resolvedStreams[0] === undefined) {
+      for (const stream of resolvedStreams) for (const track of stream.getTracks()) track.stop()
       throw new Error(t('capture.error.noFrame'))
     }
-    this.streams = streams
-    this.videos = videos
-    this.stream = streams[0]
+    this.streams = resolvedStreams
+    this.videos = resolvedVideos
+    this.stream = resolvedStreams[0]
     this.video = primaryVideo
     this.stopped = false
     this.epoch += 1
     this.revision = 0
     this.capturedAt = Date.now()
-    const audioTracks = streams.flatMap((stream) => stream.getAudioTracks())
+    const audioTracks = resolvedStreams.flatMap((stream) => stream.getAudioTracks())
     this.systemAudioStream = audioTracks.length > 0 ? new MediaStream(audioTracks) : null
 
-    streams.forEach((stream) => {
+    resolvedStreams.forEach((stream) => {
       const track = stream.getVideoTracks()[0]
       track?.addEventListener('ended', () => {
-        if (this.stopped) return
+        if (this.stopped || this.generation !== token) return
         void this.stop().then(() => {
           this.hooks.onEnded?.()
         })
@@ -232,19 +289,24 @@ export class ScreenCapture {
     this.frameCounter = 0
     this.windowFrames = 0
     this.windowStartedAt = performance.now()
-    if (this.composite === null) await this.setupEncoder(width, height)
+    this.lastEncodeAt = 0
+    if (this.composite === null && options.encodeVideo === true) await this.setupEncoder(width, height, token)
+    if (stale()) {
+      for (const stream of resolvedStreams) for (const track of stream.getTracks()) track.stop()
+      throw cancelled()
+    }
     this.emit(true)
 
     if (typeof primaryVideo.requestVideoFrameCallback === 'function') {
       const step = (now: number): void => {
-        if (this.stopped) return
+        if (this.stopped || this.generation !== token) return
         this.onFrame(primaryVideo, now)
         this.frameCallbackId = primaryVideo.requestVideoFrameCallback(step)
       }
       this.frameCallbackId = primaryVideo.requestVideoFrameCallback(step)
     } else {
       this.fallbackTimer = window.setInterval(() => {
-        if (this.stopped) return
+        if (this.stopped || this.generation !== token) return
         this.onFrame(primaryVideo, performance.now())
       }, 66)
     }
@@ -252,6 +314,7 @@ export class ScreenCapture {
 
   /** 停止采集并关闭编码器（可重复调用）。 */
   async stop(): Promise<void> {
+    this.generation += 1
     const hadAnything =
       !this.stopped || this.streams.length > 0 || this.video !== null || this.videos.length > 0
     this.stopped = true
@@ -353,6 +416,7 @@ export class ScreenCapture {
       canvas.toBlob((result) => resolve(result), 'image/jpeg', quality)
     })
     if (blob === null) throw new Error(t('capture.error.jpeg'))
+    if (this.stopped) throw new Error(t('capture.error.noFrame'))
     const capturedAt = Date.now()
     this.revision += 1
     this.capturedAt = capturedAt
@@ -367,15 +431,16 @@ export class ScreenCapture {
   }
 
   /** 选一个能用的编码配置（优先 H.264 基线/主档，退 VP8）；都不可用记原因。 */
-  private async setupEncoder(width: number, height: number): Promise<void> {
+  private async setupEncoder(width: number, height: number, token: number): Promise<void> {
     if (typeof VideoEncoder === 'undefined') {
-      this.snapshot.encoderError = t('capture.error.noEncoder')
+      if (token === this.generation) this.snapshot.encoderError = t('capture.error.noEncoder')
       return
     }
     const configWidth = Math.max(2, Math.round(width / 2) * 2)
     const configHeight = Math.max(2, Math.round(height / 2) * 2)
     const candidates = ['avc1.42001f', 'avc1.4d0028', 'vp8']
     for (const codec of candidates) {
+      if (token !== this.generation) return
       try {
         const config: VideoEncoderConfig = {
           codec,
@@ -386,19 +451,30 @@ export class ScreenCapture {
           latencyMode: 'realtime',
         }
         const support = await VideoEncoder.isConfigSupported(config)
+        if (token !== this.generation) return
         if (support.supported !== true) continue
         const encoder = new VideoEncoder({
           output: (chunk) => {
+            if (token !== this.generation || this.encoder !== encoder) return
             this.snapshot.encodedFrames += 1
             this.snapshot.encodedBytes += chunk.byteLength
             if (chunk.type === 'key') this.snapshot.keyFrames += 1
-            this.emit(false)
+            // 不在这里 emit：当前没有编码帧的消费者，200ms 一次的统计更新只会让胶囊整表重建。
           },
           error: (error) => {
+            if (token !== this.generation) return
             this.snapshot.encoderError = error instanceof Error ? error.message : String(error)
             this.emit(true)
           },
         })
+        if (token !== this.generation) {
+          try {
+            encoder.close()
+          } catch {
+            // 已关闭
+          }
+          return
+        }
         encoder.configure(config)
         this.encoder = encoder
         this.encoderWidth = configWidth
@@ -409,7 +485,7 @@ export class ScreenCapture {
         // 换下一个候选
       }
     }
-    this.snapshot.encoderError = t('capture.error.noCodec')
+    if (token === this.generation) this.snapshot.encoderError = t('capture.error.noCodec')
   }
 
   /** 每来一帧：计数、算 fps、喂编码器（如果配置与帧尺寸匹配）。 */
@@ -443,8 +519,10 @@ export class ScreenCapture {
       height > 0 &&
       video.readyState >= 2 &&
       width === this.encoderWidth &&
-      height === this.encoderHeight
+      height === this.encoderHeight &&
+      now - this.lastEncodeAt >= 1000
     ) {
+      this.lastEncodeAt = now
       try {
         const frame = new VideoFrame(video, { timestamp: Math.round(now * 1000) })
         try {

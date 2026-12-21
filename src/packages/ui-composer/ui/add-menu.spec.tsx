@@ -9,7 +9,7 @@
  *
  * @module dsc-ui-composer/ui/add-menu.spec
  */
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type { ComponentType } from 'react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
@@ -17,6 +17,7 @@ import type { HostSnapshot, SessionSummary, UiPluginApi } from '@dsc/ui'
 import plugin from './ui.js'
 import {
   ADD_FILE_LIMIT,
+  applyAddRow,
   buildAddSections,
   insertIntoDraft,
   pickAddFiles,
@@ -96,11 +97,14 @@ interface HarnessOptions {
   sessions?: SessionSummary[]
   mode?: string
   toggleModeToPlan?: boolean
+  /** true = `listUiCommands` 挂起，由测试调 `resolveCommands`（钉住异步分组到达后的高亮）。 */
+  deferCommands?: boolean
 }
 
 interface Harness {
   channel: HostChannel
   calls: Array<{ method: string; args: unknown[] }>
+  resolveCommands: ((list: unknown[]) => void) | null
 }
 
 function harnessOf(options: HarnessOptions = {}): Harness {
@@ -134,6 +138,7 @@ function harnessOf(options: HarnessOptions = {}): Harness {
         : { mode: { current: options.mode, options: [] } }),
     },
   } as unknown as HostSnapshot
+  const harness: Harness = { channel: undefined as unknown as HostChannel, calls, resolveCommands: null }
   const channel: HostChannel = {
     getSnapshot: () => snapshot,
     getHello: () => null,
@@ -146,6 +151,13 @@ function harnessOf(options: HarnessOptions = {}): Harness {
     invoke: (<T,>(method: string, args: unknown[] = []): Promise<T> => {
       calls.push({ method, args })
       if (method === 'listUiCommands') {
+        if (options.deferCommands === true) {
+          return new Promise<T>((resolve) => {
+            harness.resolveCommands = (list) => {
+              resolve(list as unknown as T)
+            }
+          })
+        }
         return Promise.resolve(
           (options.commands ?? [
             { name: 'goal', args: '<目标>', description: '目标', duringTask: 'allow' },
@@ -182,7 +194,8 @@ function harnessOf(options: HarnessOptions = {}): Harness {
     reconnect: () => undefined,
     close: () => undefined,
   }
-  return { channel, calls }
+  harness.channel = channel
+  return harness
 }
 
 const mount = (harness: Harness): ReturnType<typeof render> =>
@@ -216,6 +229,14 @@ const openAdd = async (container: HTMLElement): Promise<HTMLElement> => {
   await waitFor(() => expect(rowLabels(container)).toContain('附件'))
   return menuOf(container) as HTMLElement
 }
+
+beforeEach(() => {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
+})
 
 afterEach(() => {
   cleanup()
@@ -303,6 +324,25 @@ describe('+ 菜单纯逻辑', () => {
     expect(insertIntoDraft('abc', -5, 999, '/x ')).toEqual({ value: '/x ', caret: 3 })
     expect(insertIntoDraft('abc', 1, 1, '/goal ')).toEqual({ value: 'a/goal bc', caret: 7 })
   })
+
+  test('applyAddRow：草稿非空选技能插到行首，其余行仍按打开时的选区插入（F-10）', () => {
+    expect(applyAddRow({ kind: 'skill', value: '/alpha ' }, '看看 ', { start: 3, end: 3 })).toEqual({
+      value: '/alpha 看看 ',
+      caret: 7,
+    })
+    expect(applyAddRow({ kind: 'skill', value: '/alpha ' }, '', { start: 0, end: 0 })).toEqual({
+      value: '/alpha ',
+      caret: 7,
+    })
+    expect(applyAddRow({ kind: 'file', value: '@a.ts ' }, '看看 ', { start: 3, end: 3 })).toEqual({
+      value: '看看 @a.ts ',
+      caret: 9,
+    })
+    expect(applyAddRow({ kind: 'session', value: '[#旧](#u)' }, 'ABC', { start: 1, end: 2 })).toEqual({
+      value: 'A[#旧](#u)C',
+      caret: 9,
+    })
+  })
 })
 
 describe('+ 菜单真渲染', () => {
@@ -331,7 +371,7 @@ describe('+ 菜单真渲染', () => {
     expect(textareaOf(container).value).toBe('/workflow ')
   })
 
-  test('草稿非空：目标与工作流不出现；技能/文件/会话按光标插入并保留草稿', async () => {
+  test('草稿非空：目标与工作流不出现；技能插到行首，文件和会话按光标插入并保留草稿', async () => {
     const harness = harnessOf({ mode: 'build' })
     const { container } = mount(harness)
     const textarea = textareaOf(container)
@@ -344,7 +384,7 @@ describe('+ 菜单真渲染', () => {
     void menu
 
     fireEvent.mouseDown(rowByLabel(container, 'alpha') as HTMLElement)
-    expect(textarea.value).toBe('看看 /alpha ')
+    expect(textarea.value).toBe('/alpha 看看 ')
     expect(menuOf(container)).toBeNull()
   })
 
@@ -443,5 +483,72 @@ describe('+ 菜单真渲染', () => {
     await waitFor(() =>
       expect(second.container.querySelector('.add-item[data-error]')?.textContent ?? '').toContain('技能目录坏了'),
     )
+  })
+
+  test('F-10：键盘移动高亮时把高亮行滚进可视区', async () => {
+    const harness = harnessOf({ mode: 'build' })
+    const { container } = mount(harness)
+    await openAdd(container)
+    const scrollSpy = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>
+    scrollSpy.mockClear()
+    fireEvent.keyDown(textareaOf(container), { key: 'ArrowDown' })
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' }))
+  })
+
+  test('F-10：异步命令分组到达后高亮仍停在原来那一行（按 key 不按旧下标）', async () => {
+    const harness = harnessOf({ mode: 'build', deferCommands: true })
+    const { container } = mount(harness)
+    await openAdd(container)
+    const textarea = textareaOf(container)
+    // 挂起时行集是：附件、计划模式、绘图……；↓ 把高亮移到「计划模式」。
+    fireEvent.keyDown(textarea, { key: 'ArrowDown' })
+    const active = (): string => container.querySelector('.add-item.on .add-label')?.textContent ?? ''
+    expect(active()).toBe('计划模式')
+
+    // 命令目录到达：前面插入「目标 / 工作流」两行，旧下标 1 会漂到「目标」上。
+    act(() => {
+      harness.resolveCommands?.([
+        { name: 'goal', args: '<目标>', description: '目标', duringTask: 'allow' },
+        { name: 'workflow', args: '[目标]', description: '工作流', duringTask: 'deny' },
+      ])
+    })
+    await waitFor(() => expect(rowLabels(container)).toContain('目标'))
+    expect(active()).toBe('计划模式')
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(harness.calls).toContainEqual({ method: 'setMode', args: ['plan'] }))
+  })
+
+  test('F-10：遮罩 / Esc / + 钮 / 选中行关闭后焦点都回到输入框', async () => {
+    const harness = harnessOf({ mode: 'build' })
+    const { container } = mount(harness)
+    const textarea = textareaOf(container)
+    await openAdd(container)
+    // 焦点先被别处（例如 + 钮）拿走，再点遮罩关闭。
+    plusButtonOf(container).focus()
+    fireEvent.click(container.querySelector('.add-pop')?.previousElementSibling as HTMLElement)
+    expect(menuOf(container)).toBeNull()
+    expect(document.activeElement).toBe(textarea)
+
+    await openAdd(container)
+    plusButtonOf(container).focus()
+    fireEvent.click(plusButtonOf(container))
+    expect(menuOf(container)).toBeNull()
+    expect(document.activeElement).toBe(textarea)
+
+    await openAdd(container)
+    plusButtonOf(container).focus()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(menuOf(container)).toBeNull()
+    expect(document.activeElement).toBe(textarea)
+
+    await openAdd(container)
+    fireEvent.keyDown(textarea, { key: 'Escape' })
+    expect(menuOf(container)).toBeNull()
+    expect(document.activeElement).toBe(textarea)
+
+    await openAdd(container)
+    fireEvent.mouseDown(rowByLabel(container, '工作流') as HTMLElement)
+    await waitFor(() => expect(textarea.value).toBe('/workflow '))
+    expect(document.activeElement).toBe(textarea)
   })
 })

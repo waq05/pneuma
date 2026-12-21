@@ -158,6 +158,7 @@ export function StepGroupRow(props: {
     activity === 'thinking' ? undefined : activity,
     // 「准备读取文件」与「正在读取文件」是两句不同的话：模型还在吐参数 vs 工具真的开跑了
     live.preparing,
+    props.group.aborted ?? 0,
   )
   const detail = closed || !props.showDetail ? '' : live.detail
   // 次数与实时详情不上面面，但要留在 DOM 上：截图用例与探针靠它断言「这一组收进去几条什么类别的调用」
@@ -237,6 +238,13 @@ export function StepGroupRow(props: {
       {props.group.failures > 0 ? (
         <span className="step-fold-fail" data-step-failures={props.group.failures}>
           {t('transcript.group.failures', { count: props.group.failures })}
+        </span>
+      ) : null}
+      {/* 被中止的调用单独一档（F-48 B2-3）：不算「已执行」活动、也不染成失败红，
+          只在组头露一个中性读数，点开能看到具体是哪条停了。 */}
+      {(props.group.aborted ?? 0) > 0 ? (
+        <span className="step-fold-aborted" data-step-aborted={props.group.aborted}>
+          {t('transcript.group.abortedNote', { count: props.group.aborted ?? 0 })}
         </span>
       ) : null}
 

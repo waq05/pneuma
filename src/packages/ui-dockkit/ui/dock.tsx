@@ -150,7 +150,12 @@ export function Dock(props: {
   const startResize = (event: ReactMouseEvent): void => {
     event.preventDefault()
     const startX = event.clientX
-    const startWidth = props.width
+    // 起点取**实际渲染宽**（resizer 父级是 aside.dock）：存档里的宽可能被 CSS max-width
+    // 夹小（侧栏展开 / 窗口变窄），拿未夹过的 props.width 当起点，拖回的第一段位移会被
+    // Math.min(limit, …) 吃掉，画面不动（F-56 的拖拽死区）。量不到时（jsdom 无布局）回落存档值。
+    const container = event.currentTarget.parentElement
+    const rendered = container === null ? 0 : container.getBoundingClientRect().width
+    const startWidth = rendered > 0 ? rendered : props.width
     // 上限在按下这一刻算一次：拖的过程中窗口不会变宽，跟着每帧算反而会让手感发飘
     const limit = dockDragLimit()
     const onMove = (move: MouseEvent): void => {

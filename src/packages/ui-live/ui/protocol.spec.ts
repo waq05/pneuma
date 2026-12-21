@@ -5,11 +5,15 @@
  */
 import { describe, expect, test } from 'vitest'
 import {
+  CAPSULE_PAYLOAD_BUDGET_BYTES,
   captureScreenRect,
   describeLiveAction,
+  fitCapsuleState,
   formatBytes,
   orderedDisplays,
   toOverlayOps,
+  truncateUtf8,
+  utf8ByteLength,
   type LiveDisplayInfo,
 } from './protocol.js'
 
@@ -145,5 +149,101 @@ describe('describeLiveAction / formatBytes', () => {
     expect(formatBytes(512)).toBe('512 B')
     expect(formatBytes(2048)).toBe('2.0 KB')
     expect(formatBytes(3 * 1024 * 1024)).toBe('3.00 MB')
+  })
+})
+
+describe('F-23-1 胶囊载荷按 UTF-8 字节裁剪', () => {
+  test('中文字符按 3 字节计；超限时裁日志并保留最新内容与确认卡关键字段', () => {
+    expect(utf8ByteLength('abc')).toBe(3)
+    expect(utf8ByteLength('你好')).toBe(6)
+    expect(utf8ByteLength('😀')).toBe(4)
+    expect(truncateUtf8('你好世界', 10)).toBe('你好…')
+
+    const heavy = '长'.repeat(1900)
+    const state = {
+      phase: 'active' as const,
+      mode: 'realtime' as const,
+      provider: 'qwen',
+      model: 'qwen3.8-omni-flash-realtime',
+      statusText: '实时看屏中',
+      tone: 'green' as const,
+      reply: '答'.repeat(1800),
+      log: Array.from({ length: 30 }, (_, index) => ({
+        role: 'assistant',
+        roleLabel: '助手',
+        text: `${String(index)}-${heavy}`,
+        at: 1700000000000 + index,
+      })),
+      inputPlaceholder: '…',
+      inputDisabled: false,
+      inputBusy: false,
+      micMuted: false,
+      micAvailable: true,
+      micLevel: 0.2,
+      speaking: false,
+      overlayOn: true,
+      pendingConfirm: null,
+      pendingActions: [],
+      error: '',
+      locale: 'zh' as const,
+      expanded: true,
+      authNote: '不限应用',
+      context: '上下文'.repeat(1000),
+      readback: false,
+      systemAudio: false,
+      plannerHold: false,
+    }
+    const rawBytes = utf8ByteLength(JSON.stringify(state))
+    expect(rawBytes).toBeGreaterThan(64 * 1024)
+    const fitted = fitCapsuleState(state)
+    expect(utf8ByteLength(JSON.stringify(fitted))).toBeLessThanOrEqual(CAPSULE_PAYLOAD_BUDGET_BYTES)
+    expect(fitted.log.length).toBeGreaterThan(0)
+    expect(fitted.log.at(-1)?.at).toBe(state.log.at(-1)?.at)
+    expect(fitted.statusText).toBe('实时看屏中')
+    expect(fitted.log.at(-1)?.text.startsWith('29-')).toBe(true)
+
+    // 待确认卡保留 reason/token/expiresAt，动作描述再长也会被压短
+    const withPending = {
+      ...state,
+      pendingConfirm: {
+        token: 'tok-123',
+        reason: '敏感动作',
+        actions: [{ type: 'click', x: 1, y: 2 }],
+        expiresAt: 1700000100000,
+      },
+      pendingActions: [`点击按钮 ${'很长的动作描述'.repeat(500)}`],
+    }
+    const fittedPending = fitCapsuleState(withPending)
+    expect(utf8ByteLength(JSON.stringify(fittedPending))).toBeLessThanOrEqual(CAPSULE_PAYLOAD_BUDGET_BYTES)
+    expect(fittedPending.pendingConfirm?.token).toBe('tok-123')
+    expect(fittedPending.pendingConfirm?.expiresAt).toBe(1700000100000)
+    expect(fittedPending.pendingActions?.length).toBe(1)
+  })
+
+  test('未超限时原样返回', () => {
+    const small = {
+      phase: 'idle' as const,
+      mode: 'none' as const,
+      provider: '',
+      model: '',
+      statusText: '未开始',
+      tone: 'gray' as const,
+      reply: '',
+      log: [],
+      inputPlaceholder: '',
+      inputDisabled: true,
+      inputBusy: false,
+      micMuted: false,
+      micAvailable: false,
+      micLevel: 0,
+      speaking: false,
+      overlayOn: true,
+      pendingConfirm: null,
+      error: '',
+      locale: 'zh' as const,
+      expanded: false,
+      authNote: '',
+    }
+    expect(fitCapsuleState(small)).toBe(small)
   })
 })

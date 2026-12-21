@@ -197,6 +197,8 @@
   "transcript.group.collapseTip": "收起这一阶段{failNote}",
   "transcript.group.expandTip": "展开这一阶段{failNote}",
   "transcript.group.failures": "{count} 失败",
+  "transcript.group.aborted": "已中断",
+  "transcript.group.abortedNote": "{count} 中断",
   "transcript.fold.stopped": "已停止",
   "transcript.fold.failed": "过程失败",
   "transcript.fold.done": "已完成",

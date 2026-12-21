@@ -83,6 +83,19 @@ function floatToInt16Bytes(samples: Float32Array): Uint8Array {
   return new Uint8Array(buffer)
 }
 
+/**
+ * 系统音频 loopback 是否要静音：服务端判定模型正在说话、实时音频还在本地排队播放、
+ * 或本地 TTS 朗读尚未结束时，都必须把 loopback 轨的增益置 0，避免模型自己的声音被采回上行。
+ * 纯函数（测试直接喂布尔组合）。
+ */
+export function shouldMuteLoopback(signals: {
+  speaking?: boolean
+  outputPlaying?: boolean
+  ttsSpeaking?: boolean
+}): boolean {
+  return signals.speaking === true || signals.outputPlaying === true || signals.ttsSpeaking === true
+}
+
 /** 按设备名片段选择麦克风设备 id（找不到时返回 null = 系统默认）。 */
 async function pickAudioDeviceId(label: string): Promise<string | null> {
   const needle = label.trim().toLowerCase()
@@ -115,12 +128,17 @@ export class MicCapture {
   private processor: ScriptProcessorNode | null = null
   private sink: GainNode | null = null
   private systemSource: MediaStreamAudioSourceNode | null = null
+  private systemGain: GainNode | null = null
   private track: MediaStreamTrack | null = null
   private active = false
   private muted = false
   private samples: number[] = []
   private lastLevelAt = 0
   private systemAudio = false
+  /** loopback 静音门控（模型说话 / 本地播放 / 本地朗读期间置真）。 */
+  private systemOutputSuppressed = false
+  /** 启动代际号：stop() 或新的 start() 自增，让挂起中的旧启动发现后回收自己拿到的流。 */
+  private generation = 0
 
   constructor(private readonly hooks: MicCaptureHooks) {}
 
@@ -151,12 +169,16 @@ export class MicCapture {
     if (typeof navigator === 'undefined' || navigator.mediaDevices?.getUserMedia === undefined) {
       throw new Error(t('capture.error.micUnsupported'))
     }
+    const token = (this.generation += 1)
+    const stale = (): boolean => token !== this.generation
+    const cancelled = (): Error => new Error(t('capture.error.cancelled'))
     const baseConstraints: MediaTrackConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
     }
     const deviceId = await this.pickDeviceId(options.deviceLabel ?? '')
+    if (stale()) throw cancelled()
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -164,13 +186,27 @@ export class MicCapture {
         video: false,
       })
     } catch (error) {
+      if (stale()) throw cancelled()
       // 选中的设备被拔/被占用时退回系统默认；没有点名设备则如实报错
       if (deviceId === null) throw error
       stream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints, video: false })
     }
+    const stopLocalStream = (): void => {
+      for (const item of stream.getTracks()) {
+        try {
+          item.stop()
+        } catch {
+          // 已经停止
+        }
+      }
+    }
+    if (stale()) {
+      stopLocalStream()
+      throw cancelled()
+    }
     const track = stream.getAudioTracks()[0] ?? null
     if (track === null) {
-      for (const item of stream.getTracks()) item.stop()
+      stopLocalStream()
       throw new Error(t('capture.error.micMissing'))
     }
     let context: AudioContext
@@ -179,53 +215,98 @@ export class MicCapture {
     } catch {
       context = new AudioContext()
     }
-    this.stream = stream
-    this.track = track
-    this.context = context
-    this.muted = false
-    track.addEventListener('ended', () => {
-      if (!this.active) return
-      this.active = false
-      this.hooks.onEnded()
-    })
     try {
       await context.resume()
     } catch {
       // 用户手势已触发时通常可恢复；失败时后续 chunk 仍可能在
     }
-    const source = context.createMediaStreamSource(stream)
-    const processor = context.createScriptProcessor(2048, 1, 1)
-    const sink = context.createGain()
-    sink.gain.value = 0
-    processor.onaudioprocess = (event: AudioProcessingEvent): void => {
-      if (!this.active) return
-      const input = event.inputBuffer.getChannelData(0)
-      this.handleSamples(input, context.sampleRate)
-    }
-    source.connect(processor)
-    // 系统音频 loopback（来自屏幕采集的 audio track）与麦克风在 processor 输入处相加混音
-    let systemSource: MediaStreamAudioSourceNode | null = null
-    const systemTracks = options.systemStream?.getAudioTracks() ?? []
-    if (systemTracks.length > 0) {
+    if (stale()) {
+      stopLocalStream()
       try {
-        systemSource = context.createMediaStreamSource(options.systemStream as MediaStream)
-        systemSource.connect(processor)
-        this.systemAudio = true
+        await context.close()
       } catch {
-        systemSource = null
-        this.systemAudio = false
+        // 已关闭
       }
-    } else {
-      this.systemAudio = false
+      throw cancelled()
     }
-    processor.connect(sink)
-    sink.connect(context.destination)
+    let source: MediaStreamAudioSourceNode
+    let processor: ScriptProcessorNode
+    let sink: GainNode
+    let systemSource: MediaStreamAudioSourceNode | null = null
+    let systemGain: GainNode | null = null
+    try {
+      source = context.createMediaStreamSource(stream)
+      processor = context.createScriptProcessor(2048, 1, 1)
+      sink = context.createGain()
+      sink.gain.value = 0
+      processor.onaudioprocess = (event: AudioProcessingEvent): void => {
+        if (!this.active || this.generation !== token) return
+        const input = event.inputBuffer.getChannelData(0)
+        this.handleSamples(input, context.sampleRate)
+      }
+      source.connect(processor)
+      // 系统音频 loopback（来自屏幕采集的 audio track）与麦克风在 processor 输入处相加混音；
+      // 模型说话 / 本地朗读期间 loopback 的 gain 置 0，只保留麦克风。
+      const systemTracks = options.systemStream?.getAudioTracks() ?? []
+      if (systemTracks.length > 0) {
+        try {
+          systemSource = context.createMediaStreamSource(options.systemStream as MediaStream)
+          systemGain = context.createGain()
+          systemGain.gain.value = this.systemOutputSuppressed ? 0 : 1
+          systemSource.connect(systemGain)
+          systemGain.connect(processor)
+        } catch {
+          systemSource = null
+          systemGain = null
+        }
+      }
+      processor.connect(sink)
+      sink.connect(context.destination)
+    } catch (error) {
+      stopLocalStream()
+      try {
+        await context.close()
+      } catch {
+        // 已关闭
+      }
+      throw error
+    }
+    if (stale()) {
+      try {
+        processor.disconnect()
+        source.disconnect()
+        systemGain?.disconnect()
+        systemSource?.disconnect()
+        sink.disconnect()
+      } catch {
+        // 已断开
+      }
+      stopLocalStream()
+      try {
+        await context.close()
+      } catch {
+        // 已关闭
+      }
+      throw cancelled()
+    }
+    this.stream = stream
+    this.track = track
+    this.context = context
+    this.muted = false
     this.source = source
     this.systemSource = systemSource
+    this.systemGain = systemGain
     this.processor = processor
     this.sink = sink
-    this.active = true
+    this.systemAudio = systemSource !== null
     this.samples = []
+    this.lastLevelAt = 0
+    track.addEventListener('ended', () => {
+      if (this.generation !== token || !this.active) return
+      this.active = false
+      this.hooks.onEnded()
+    })
+    this.active = true
   }
 
   private handleSamples(input: Float32Array, sourceRate: number): void {
@@ -269,7 +350,20 @@ export class MicCapture {
     }
   }
 
+  /** 只门控系统音频 loopback 轨（麦克风不受影响）：模型说话 / 本地朗读期间静音它。 */
+  setSystemAudioSuppressed(suppressed: boolean): void {
+    this.systemOutputSuppressed = suppressed
+    if (this.systemGain !== null) {
+      try {
+        this.systemGain.gain.value = suppressed ? 0 : 1
+      } catch {
+        // 音频节点已销毁
+      }
+    }
+  }
+
   async stop(): Promise<void> {
+    this.generation += 1
     this.active = false
     this.samples = []
     try {
@@ -279,6 +373,7 @@ export class MicCapture {
       }
       this.source?.disconnect()
       this.systemSource?.disconnect()
+      this.systemGain?.disconnect()
       this.sink?.disconnect()
     } catch {
       // 已断开
@@ -286,6 +381,7 @@ export class MicCapture {
     this.processor = null
     this.source = null
     this.systemSource = null
+    this.systemGain = null
     this.sink = null
     this.systemAudio = false
     if (this.stream !== null) {
@@ -498,6 +594,8 @@ export class WakeWordListener {
   private sink: GainNode | null = null
   private track: MediaStreamTrack | null = null
   private active = false
+  /** 启动代际号：stop() / 新 start() 自增，挂起中的旧启动返回后自行回收。 */
+  private generation = 0
   private readonly vad: WakeVad
   private readonly listenerHooks: WakeWordListenerHooks
 
@@ -515,12 +613,16 @@ export class WakeWordListener {
     if (typeof navigator === 'undefined' || navigator.mediaDevices?.getUserMedia === undefined) {
       throw new Error(t('capture.error.micUnsupported'))
     }
+    const token = (this.generation += 1)
+    const stale = (): boolean => token !== this.generation
+    const cancelled = (): Error => new Error(t('capture.error.cancelled'))
     const baseConstraints: MediaTrackConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
     }
     const deviceId = await pickAudioDeviceId(options.deviceLabel ?? '')
+    if (stale()) throw cancelled()
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -528,12 +630,26 @@ export class WakeWordListener {
         video: false,
       })
     } catch (error) {
+      if (stale()) throw cancelled()
       if (deviceId === null) throw error
       stream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints, video: false })
     }
+    const stopLocalStream = (): void => {
+      for (const item of stream.getTracks()) {
+        try {
+          item.stop()
+        } catch {
+          // 已经停止
+        }
+      }
+    }
+    if (stale()) {
+      stopLocalStream()
+      throw cancelled()
+    }
     const track = stream.getAudioTracks()[0] ?? null
     if (track === null) {
-      for (const item of stream.getTracks()) item.stop()
+      stopLocalStream()
       throw new Error(t('capture.error.micMissing'))
     }
     let context: AudioContext
@@ -542,38 +658,77 @@ export class WakeWordListener {
     } catch {
       context = new AudioContext()
     }
-    this.stream = stream
-    this.track = track
-    this.context = context
-    track.addEventListener('ended', () => {
-      if (!this.active) return
-      this.active = false
-      this.listenerHooks.onEnded()
-    })
     try {
       await context.resume()
     } catch {
       // 无用户手势时可能无法立刻恢复；有音频输入时再恢复
     }
-    const source = context.createMediaStreamSource(stream)
-    const processor = context.createScriptProcessor(2048, 1, 1)
-    const sink = context.createGain()
-    sink.gain.value = 0
-    processor.onaudioprocess = (event: AudioProcessingEvent): void => {
-      if (!this.active) return
-      this.vad.pushSamples(event.inputBuffer.getChannelData(0), context.sampleRate)
+    if (stale()) {
+      stopLocalStream()
+      try {
+        await context.close()
+      } catch {
+        // 已关闭
+      }
+      throw cancelled()
     }
-    source.connect(processor)
-    processor.connect(sink)
-    sink.connect(context.destination)
+    let source: MediaStreamAudioSourceNode
+    let processor: ScriptProcessorNode
+    let sink: GainNode
+    try {
+      source = context.createMediaStreamSource(stream)
+      processor = context.createScriptProcessor(2048, 1, 1)
+      sink = context.createGain()
+      sink.gain.value = 0
+      processor.onaudioprocess = (event: AudioProcessingEvent): void => {
+        if (!this.active || this.generation !== token) return
+        this.vad.pushSamples(event.inputBuffer.getChannelData(0), context.sampleRate)
+      }
+      source.connect(processor)
+      processor.connect(sink)
+      sink.connect(context.destination)
+    } catch (error) {
+      stopLocalStream()
+      try {
+        await context.close()
+      } catch {
+        // 已关闭
+      }
+      throw error
+    }
+    if (stale()) {
+      try {
+        processor.disconnect()
+        source.disconnect()
+        sink.disconnect()
+      } catch {
+        // 已断开
+      }
+      stopLocalStream()
+      try {
+        await context.close()
+      } catch {
+        // 已关闭
+      }
+      throw cancelled()
+    }
+    this.stream = stream
+    this.track = track
+    this.context = context
     this.source = source
     this.processor = processor
     this.sink = sink
     this.vad.reset()
+    track.addEventListener('ended', () => {
+      if (this.generation !== token || !this.active) return
+      this.active = false
+      this.listenerHooks.onEnded()
+    })
     this.active = true
   }
 
   async stop(): Promise<void> {
+    this.generation += 1
     this.active = false
     this.vad.reset()
     try {
@@ -606,11 +761,58 @@ export class WakeWordListener {
 }
 
 /** Qwen 实时回复的 PCM 播放器（24 kHz PCM16 单声道，按顺序排队）。 */
+export interface PcmPlayerHooks {
+  /** 播放态从「无排队音频」变成「有」或反过来时调用一次（loopback 门控同步用）。 */
+  onPlayingChange?: (playing: boolean) => void
+}
+
 export class PcmPlayer {
   private context: AudioContext | null = null
   private rate = 24000
   private nextAt = 0
   private sources = new Set<AudioBufferSourceNode>()
+  private playbackEndsAt = 0
+  private active = false
+  private endTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(private readonly hooks: PcmPlayerHooks = {}) {}
+
+  /** 队列里是否仍有音频在播（含已排到未来时间点的缓冲）。 */
+  get playing(): boolean {
+    return this.active || (this.sources.size > 0 && Date.now() < this.playbackEndsAt)
+  }
+
+  private markPlaying(next: boolean): void {
+    if (this.active === next) return
+    this.active = next
+    try {
+      this.hooks.onPlayingChange?.(next)
+    } catch {
+      // 回调抛错不影响播放
+    }
+  }
+
+  private clearEndTimer(): void {
+    if (this.endTimer !== null) {
+      clearTimeout(this.endTimer)
+      this.endTimer = null
+    }
+  }
+
+  private scheduleEndCheck(): void {
+    this.clearEndTimer()
+    if (!this.active) return
+    const delay = Math.max(0, this.playbackEndsAt - Date.now()) + 120
+    this.endTimer = setTimeout(() => {
+      this.endTimer = null
+      if (!this.active) return
+      if (this.sources.size === 0 || Date.now() >= this.playbackEndsAt) {
+        this.markPlaying(false)
+        return
+      }
+      this.scheduleEndCheck()
+    }, delay)
+  }
 
   play(base64: string, sampleRate = 24000): void {
     try {
@@ -643,10 +845,21 @@ export class PcmPlayer {
       const startAt = Math.max(context.currentTime + 0.02, this.nextAt)
       source.start(startAt)
       this.nextAt = startAt + buffer.duration
+      // 按墙钟估算的播放窗口：后台标签页里 AudioContext.currentTime 可能不走，
+      // 用 Date.now() 兜底保证 playing 能自己落到 false。
+      const remainingMs = Math.max(0, (this.nextAt - context.currentTime) * 1000)
+      this.playbackEndsAt = Math.max(this.playbackEndsAt, Date.now() + remainingMs + 80)
       this.sources.add(source)
       source.onended = () => {
         this.sources.delete(source)
+        if (this.sources.size === 0) {
+          this.playbackEndsAt = 0
+          this.clearEndTimer()
+          this.markPlaying(false)
+        }
       }
+      this.markPlaying(true)
+      this.scheduleEndCheck()
       if (this.sources.size > 64) {
         // 极端积压时丢掉最早的几块，避免延迟越滚越大
         const first = this.sources.values().next().value
@@ -657,6 +870,11 @@ export class PcmPlayer {
             // 已停止
           }
           this.sources.delete(first)
+          if (this.sources.size === 0) {
+            this.playbackEndsAt = 0
+            this.clearEndTimer()
+            this.markPlaying(false)
+          }
         }
       }
     } catch {
@@ -675,6 +893,9 @@ export class PcmPlayer {
     }
     this.sources.clear()
     this.nextAt = 0
+    this.playbackEndsAt = 0
+    this.clearEndTimer()
+    this.markPlaying(false)
   }
 
   dispose(): void {

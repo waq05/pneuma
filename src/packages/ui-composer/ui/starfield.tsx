@@ -63,12 +63,14 @@ export function Starfield({ active }: { active: boolean }): ReactNode {
     canvas.style.opacity = '1'
     let cssW = 0
     let cssH = 0
-    let raf = 0
+    let measuredW = 0
+    let measuredH = 0
     let timer = 0
     let stopped = false
     let elapsed = 0
     let last = performance.now()
-    const accent = (() => {
+    let visible = document.visibilityState !== 'hidden'
+    const readAccent = (): string => {
       const probe = document.createElement('span')
       probe.style.color = 'var(--dsc-text-tertiary)'
       probe.style.display = 'none'
@@ -76,7 +78,8 @@ export function Starfield({ active }: { active: boolean }): ReactNode {
       const value = getComputedStyle(probe).color || '#8a8f98'
       probe.remove()
       return value
-    })()
+    }
+    let accent = readAccent()
 
     const resize = (): void => {
       const box = canvas.getBoundingClientRect()
@@ -88,12 +91,18 @@ export function Starfield({ active }: { active: boolean }): ReactNode {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
 
+    const resizeIfNeeded = (): void => {
+      const box = canvas.getBoundingClientRect()
+      const w = Math.max(1, Math.round(box.width))
+      const h = Math.max(1, Math.round(box.height))
+      if (w === measuredW && h === measuredH) return
+      measuredW = w
+      measuredH = h
+      resize()
+    }
+
     const draw = (): void => {
-      if (stopped) return
-      if (document.visibilityState === 'hidden') {
-        timer = window.setTimeout(draw, TICK_MS)
-        return
-      }
+      if (stopped || !visible) return
       const now = performance.now()
       elapsed += now - last
       last = now
@@ -104,7 +113,6 @@ export function Starfield({ active }: { active: boolean }): ReactNode {
       }
       const fade = elapsed > IDLE_TIMEOUT_MS ? Math.max(0, 1 - (elapsed - IDLE_TIMEOUT_MS) / FADE_MS) : 1
       if (elapsed > IDLE_TIMEOUT_MS) canvas.style.opacity = String(fade)
-      resizeIfNeeded()
       ctx.clearRect(0, 0, cssW, cssH)
       const time = elapsed / 1000
       ctx.fillStyle = accent
@@ -129,28 +137,47 @@ export function Starfield({ active }: { active: boolean }): ReactNode {
       timer = window.setTimeout(draw, TICK_MS)
     }
 
-    let measuredW = 0
-    let measuredH = 0
-    const resizeIfNeeded = (): void => {
-      const box = canvas.getBoundingClientRect()
-      const w = Math.max(1, Math.round(box.width))
-      const h = Math.max(1, Math.round(box.height))
-      if (w === measuredW && h === measuredH) return
-      measuredW = w
-      measuredH = h
-      resize()
+    // 页面隐藏时停表（不空转轮询），恢复时把计时基准挪到现在——隐藏时间不计入 15s 超时。
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        visible = false
+        window.clearTimeout(timer)
+        timer = 0
+        return
+      }
+      if (visible) return
+      visible = true
+      last = performance.now()
+      if (!stopped) {
+        window.clearTimeout(timer)
+        timer = window.setTimeout(draw, TICK_MS)
+      }
     }
 
+    // 尺寸交给 ResizeObserver + 首帧量一次，不再每拍读写几何。
     resizeIfNeeded()
     last = performance.now()
-    timer = window.setTimeout(draw, TICK_MS)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resizeIfNeeded)
-    observer?.observe(canvas)
+    if (visible) timer = window.setTimeout(draw, TICK_MS)
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resizeIfNeeded)
+    resizeObserver?.observe(canvas)
+    // 主题切换（data-theme / data-theme-kind）时重取绘制用的文字色令牌。
+    const themeObserver = typeof MutationObserver === 'undefined'
+      ? null
+      : new MutationObserver(() => {
+          accent = readAccent()
+        })
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-theme-kind', 'style'],
+    })
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       stopped = true
+      visible = false
       window.clearTimeout(timer)
-      cancelAnimationFrame(raf)
-      observer?.disconnect()
+      resizeObserver?.disconnect()
+      themeObserver?.disconnect()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [active, enabled, reduced])
 

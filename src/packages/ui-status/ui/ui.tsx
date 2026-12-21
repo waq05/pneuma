@@ -1280,12 +1280,10 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
               </button>
               {menuOpen ? (
                 <>
-                  <div
-                    className="sp-mask"
-                    onClick={() => {
-                      setMenuOpen(false)
-                    }}
-                  />
+                  {/* 点击遮罩不放在 .sp-host 内：宿主带 translate3d（拖动位移），fixed inset:0
+                      会被困成宿主矩形、点面板外收不起菜单（F-66）。下面把它与面板分开 portal
+                      到同一个宿主容器（.topbar .tabs / 正文区），宿主容器没有 transform，
+                      fixed 相对视口定位；层级在输入区之上、.sp-host 之下。 */}
                   <div className="sp-menu" role="menu" aria-label={t('status.modeMenu.aria')}>
                     {MODE_ORDER.map((item) => (
                       <button
@@ -1426,6 +1424,18 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
       {/* 哨兵：只负责给出定位父级（正文区那一格），自己永远不可见也不占位。 */}
       <div ref={sentinel} hidden />
       {host === null ? null : createPortal(panel, host)}
+      {/* 遮罩单独 portal 到宿主容器：与 .sp-host 平级，脱离其 translate3d 包含块。 */}
+      {host === null || !menuOpen
+        ? null
+        : createPortal(
+            <div
+              className="sp-mask"
+              onClick={() => {
+                setMenuOpen(false)
+              }}
+            />,
+            host,
+          )}
     </>
   )
 }

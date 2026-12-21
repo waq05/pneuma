@@ -3,7 +3,7 @@
  *
  * @module dsc-ui-settings/ui/local-asr.spec
  */
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { RuntimeProvider, type HostChannel } from '@dsc/ui-runtime'
 import { createT, type LocalAsrStatusView } from '@dsc/ui'
@@ -102,6 +102,8 @@ async function flush(): Promise<void> {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
+  Reflect.deleteProperty(document, 'hidden')
   delete (globalThis as { dscNative?: unknown }).dscNative
 })
 
@@ -282,5 +284,158 @@ describe('LocalAsrPanel', () => {
     })
     expect(calls[1]).toEqual({ op: 'pickFile', args: [] })
     expect(harness.saves).toContainEqual(['local-asr', 'vadModelPath', 'E:\\models\\silero_vad.onnx'])
+  })
+
+  test('onChanged：仅就绪 / 失败信息变化时通知父页重取分区，同内容重复刷新不通知', async () => {
+    const harness = makeChannel(makeStatus())
+    const changed = vi.fn()
+    const { container } = render(
+      <RuntimeProvider channel={harness.channel}>
+        <LocalAsrPanel onChanged={changed} />
+      </RuntimeProvider>,
+    )
+    await flush()
+    // 初始 unprepared 且无失败原因：父页的信息行本来就是同一份状态，不必额外重取。
+    expect(changed).not.toHaveBeenCalled()
+
+    const refresh = (): HTMLButtonElement =>
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === t('localAsr.refresh'),
+      ) as HTMLButtonElement
+
+    harness.setStatus(makeStatus({ phase: 'ready', ready: true }))
+    await act(async () => {
+      refresh().click()
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    // 同一个状态再刷一次：内容等价（新对象但字段一致）→ 不重复通知。
+    await act(async () => {
+      refresh().click()
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    // 失败原因变化：信息行也要跟着变。
+    harness.setStatus(makeStatus({ phase: 'failed', problem: '校验失败：哈希不匹配' }))
+    await act(async () => {
+      refresh().click()
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
+
+  test('轮询退避：稳定态 3 秒一次；过渡态 500ms；不可见时暂停，恢复可见立刻取一次', async () => {
+    vi.useFakeTimers()
+    let statusCalls = 0
+    const stable = makeStatus()
+    const channel: HostChannel = {
+      getSnapshot: () => null,
+      getHello: () => null,
+      getStatus: () => 'open',
+      getHostError: () => null,
+      getPluginsFrame: () => null,
+      onPlugins: () => () => undefined,
+      onAsk: () => () => undefined,
+      subscribe: () => () => undefined,
+      invoke: (<T,>(method: string): Promise<T> => {
+        if (method === 'localAsrStatus') {
+          statusCalls += 1
+          return Promise.resolve({ ...stable } as unknown as T)
+        }
+        return Promise.resolve({ ok: true } as unknown as T)
+      }) as HostChannel['invoke'],
+      reconnect: () => undefined,
+      close: () => undefined,
+    }
+    render(
+      <RuntimeProvider channel={channel}>
+        <LocalAsrPanel />
+      </RuntimeProvider>,
+    )
+    await flush()
+    expect(statusCalls).toBe(1)
+
+    // 稳定态：还没满 3 秒不拉，满 3 秒拉一次（旧实现 500ms 一拍）。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2999)
+    })
+    expect(statusCalls).toBe(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(statusCalls).toBe(2)
+
+    // 页面不可见：暂停轮询，不会在后台每拍重算。
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(statusCalls).toBe(2)
+
+    // 恢复可见：立刻取一次。
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(statusCalls).toBe(3)
+  })
+
+  test('过渡态高频轮询：preparing 每 500ms 取一次进度', async () => {
+    vi.useFakeTimers()
+    let statusCalls = 0
+    const downloading = makeStatus({
+      phase: 'downloading',
+      preparing: true,
+      resource: 'model.int8.onnx',
+      completedBytes: 10,
+      totalBytes: 100,
+      percent: 10,
+    })
+    const channel: HostChannel = {
+      getSnapshot: () => null,
+      getHello: () => null,
+      getStatus: () => 'open',
+      getHostError: () => null,
+      getPluginsFrame: () => null,
+      onPlugins: () => () => undefined,
+      onAsk: () => () => undefined,
+      subscribe: () => () => undefined,
+      invoke: (<T,>(method: string): Promise<T> => {
+        if (method === 'localAsrStatus') {
+          statusCalls += 1
+          return Promise.resolve({ ...downloading } as unknown as T)
+        }
+        return Promise.resolve({ ok: true } as unknown as T)
+      }) as HostChannel['invoke'],
+      reconnect: () => undefined,
+      close: () => undefined,
+    }
+    render(
+      <RuntimeProvider channel={channel}>
+        <LocalAsrPanel />
+      </RuntimeProvider>,
+    )
+    await flush()
+    expect(statusCalls).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(499)
+    })
+    expect(statusCalls).toBe(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(statusCalls).toBe(2)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(statusCalls).toBe(3)
   })
 })

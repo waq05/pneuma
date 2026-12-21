@@ -15,7 +15,7 @@ import { useCallback, useMemo, useState, type KeyboardEvent as ReactKeyboardEven
 import { createT, type TranscriptEntry } from '@dsc/ui'
 import { IconChevronDown } from '@dsc/ui'
 import { formatDuration, roundDuration, type RoundInfo } from './timing'
-import { clearFold, clearFoldPrefix, readFold, writeFold } from './fold-state'
+import { clearFold, clearFoldPrefix, clearFoldRounds, clearFoldSession, readFold, roundFoldPrefixes, turnFoldKey, writeFold } from './fold-state'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -350,6 +350,10 @@ export function useFoldMemory(): {
   set(key: string, open: boolean): void
   clear(keys: readonly string[]): void
   clearPrefixes(prefixes: readonly string[]): void
+  /** 清掉整条会话的存档（`dsc/session-open` 重放 / 重开时用，F-45）。 */
+  clearSession(sessionId: string | null): void
+  /** 清掉一段连续轮号（含两端）的整轮、行与阶段组存档（编辑重发等，F-45）。 */
+  clearRounds(sessionId: string | null, fromRound: number, toRound: number): void
 } {
   const [map, setMap] = useState<Record<string, boolean>>({})
   const open = useCallback(
@@ -400,5 +404,42 @@ export function useFoldMemory(): {
       return next
     })
   }, [])
-  return useMemo(() => ({ open, set, clear, clearPrefixes }), [open, set, clear, clearPrefixes])
+  /** 整条会话的存档：模块 Map 与 React state 一起清（F-45 重放隔离）。 */
+  const clearSession = useCallback((sessionId: string | null): void => {
+    const prefix = `${sessionId ?? ''}:`
+    clearFoldSession(sessionId)
+    setMap((current) => {
+      let next = current
+      for (const key of Object.keys(current)) {
+        if (!key.startsWith(prefix)) continue
+        if (next === current) next = { ...current }
+        delete next[key]
+      }
+      return next
+    })
+  }, [])
+  /** 一段连续轮号的全部存档：精确清整轮格，前缀清行与阶段组（F-45 编辑重发逐轮清）。 */
+  const clearRounds = useCallback((sessionId: string | null, fromRound: number, toRound: number): void => {
+    if (toRound < fromRound) return
+    const exact = new Set<string>()
+    const prefixes: string[] = []
+    for (let round = fromRound; round <= toRound; round += 1) {
+      exact.add(turnFoldKey(sessionId, round))
+      prefixes.push(...roundFoldPrefixes(sessionId, round))
+    }
+    clearFoldRounds(sessionId, fromRound, toRound)
+    setMap((current) => {
+      let next = current
+      for (const key of Object.keys(current)) {
+        if (!exact.has(key) && !prefixes.some((prefix) => key.startsWith(prefix))) continue
+        if (next === current) next = { ...current }
+        delete next[key]
+      }
+      return next
+    })
+  }, [])
+  return useMemo(
+    () => ({ open, set, clear, clearPrefixes, clearSession, clearRounds }),
+    [open, set, clear, clearPrefixes, clearSession, clearRounds],
+  )
 }

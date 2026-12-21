@@ -18,8 +18,18 @@
     claude: { kind: 'light', page: '#faf9f5', accent: '#d97757', ink: '0,0,0' }
   }
   var match = /[?&]theme=([^&]+)/.exec(window.location.search)
-  var mode = match === null ? null : decodeURIComponent(match[1])
-  if (mode === 'system' || mode === null || themes[mode] === undefined) {
+  var mode = null
+  if (match !== null) {
+    try {
+      var requested = decodeURIComponent(match[1])
+      // 只认 themes 自己的键：constructor / __proto__ 这类原型键不是主题。
+      if (Object.prototype.hasOwnProperty.call(themes, requested)) mode = requested
+    } catch (error) {
+      // 坏百分号编码按无参数处理，别让一句 URIError 中断设色与 8 秒兜底定时器。
+      mode = null
+    }
+  }
+  if (mode === null) {
     mode = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   }
   var theme = themes[mode]

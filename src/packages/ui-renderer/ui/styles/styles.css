@@ -28,6 +28,14 @@
 
 .app {
   overflow-x: clip;
+  /* 侧栏此刻实际占的宽：展开态读 --dsc-sidebar-w（用户拖过的值或 tokens 默认 264），
+     折叠态读 --dsc-sidebar-rail（56）。dock 的 CSS 上限、app.tsx 的 fit 与 dock.tsx
+     的拖拽上限三处必须按同一个值算，否则折叠态仍按 264 预留会多出拖拽死区（F-56）。 */
+  --dsc-sidebar-current: var(--dsc-sidebar-w, 264px);
+}
+
+.app[data-rail='1'] {
+  --dsc-sidebar-current: var(--dsc-sidebar-rail, 56px);
 }
 
 /* ══════════ 工作区独立面板（布局 B：ZCode 同款骨架）══════════
@@ -96,7 +104,7 @@
 .workspace-panels > .dock:not(.collapsed):not(.mode-fullscreen) {
   max-width: min(
     820px,
-    max(300px, calc(100vw - var(--dsc-sidebar-w, 264px) - 480px - 3 * var(--dsc-panel-gap)))
+    max(300px, calc(100vw - var(--dsc-sidebar-current, 264px) - 480px - 3 * var(--dsc-panel-gap)))
   );
 }
 
@@ -126,13 +134,26 @@
 
 /* ══════════ 动效 A：停靠卡进/退场与工具栏标签滚动 ══════════ */
 
-/* 底部停靠卡（审批/计划/提问/队列/通知）统一进出场：只动 opacity / transform。 */
+/* 底部停靠卡（审批/计划/提问/队列/通知）统一进出场：只动 opacity / transform。
+   入场用 backwards（无 delay 时也等价 none）：终值回到常态，动画结束不把 transform
+   常驻成包含块/层叠上下文；退场那条保留 both 供 Presence 180ms 保持末帧。 */
 .dsc-dock-transition {
-  animation: dsc-dock-enter var(--dsc-dur-enter) var(--dsc-ease-enter) both;
+  animation: dsc-dock-enter var(--dsc-dur-enter) var(--dsc-ease-enter) backwards;
+  /* 包装层本身不吃指针：审批/计划/提问卡自带 width: calc(100% - 48px)，包装层两侧的
+     空白不能挡住正文点击与选区；真正的内容节点在下面重新打开。 */
+  pointer-events: none;
+}
+
+.dsc-dock-transition > * {
+  pointer-events: auto;
 }
 
 .dsc-dock-transition[data-dock-state='leaving'] {
   animation: dsc-dock-exit var(--dsc-dur-exit) var(--dsc-ease-standard) both;
+  pointer-events: none;
+}
+
+.dsc-dock-transition[data-dock-state='leaving'] > * {
   pointer-events: none;
 }
 
@@ -168,9 +189,23 @@
   max-width: min(var(--dsc-panel-lock-w, var(--dsc-thread-max)), 100%);
 }
 
+/* 停靠卡自带 max-width 与 calc(100% - 48px)：包装层不夹它，锁列宽挂在卡片本身上
+   （否则卡片相对被夹窄的包装层再减一次 48px）。 */
+.app.panel-animating .composer-zone > .slot-entry > .dsc-dock-transition:has(> .approval, > .plan-card, > .ask-card) {
+  max-width: none;
+}
+
+.app.panel-animating
+  .composer-zone
+  > .slot-entry
+  > .dsc-dock-transition:has(> .approval, > .plan-card, > .ask-card)
+  > :is(.approval, .plan-card, .ask-card) {
+  max-width: min(var(--dsc-panel-lock-w, var(--dsc-thread-max)), 100%);
+}
+
 /* 工具栏状态文字（模型名 / 档位）切换：200ms 纵向滚动 + 淡入（ZCode 同款）。 */
 .dsc-roll-text {
-  animation: dsc-roll-in 200ms var(--dsc-ease-standard) both;
+  animation: dsc-roll-in 200ms var(--dsc-ease-standard) backwards;
 }
 
 @keyframes dsc-roll-in {
@@ -199,7 +234,7 @@
 }
 
 .dsc-flip-char {
-  animation: dsc-flip-in 160ms var(--dsc-ease-standard) both;
+  animation: dsc-flip-in 160ms var(--dsc-ease-standard) backwards;
   display: inline-block;
   transform-origin: 50% 50%;
 }
@@ -217,7 +252,7 @@
 
 /* 流式正文增量：只动 opacity（ZCode 同口径），文字首帧就占最终位置，不改行高。 */
 .md-stream-new {
-  animation: dsc-stream-reveal 300ms ease-out both;
+  animation: dsc-stream-reveal 300ms ease-out backwards;
 }
 
 @keyframes dsc-stream-reveal {
@@ -255,7 +290,7 @@
 .welcome > p,
 .welcome > .welcome-cards,
 .welcome > .welcome-resume {
-  animation: dsc-welcome-rise 360ms var(--dsc-ease-enter) both;
+  animation: dsc-welcome-rise 360ms var(--dsc-ease-enter) backwards;
 }
 
 .welcome > p {
@@ -271,7 +306,7 @@
 }
 
 .welcome-card {
-  animation: dsc-welcome-rise 320ms var(--dsc-ease-enter) both;
+  animation: dsc-welcome-rise 320ms var(--dsc-ease-enter) backwards;
 }
 
 .welcome-card:nth-child(2) {
@@ -346,6 +381,13 @@
   margin-left: auto;
   margin-right: auto;
   max-width: var(--dsc-thread-max);
+}
+
+/* 停靠卡多包了一层 .dsc-dock-transition：卡片自身已经写了 max-width 与
+   width: calc(100% - 48px)，包装层不能再吃同宽规则的 max-width——否则卡片
+   相对被夹窄的包装层再减 48px，两侧各多出 24px 空白（F-59）。 */
+.composer-zone > .slot-entry > .dsc-dock-transition:has(> .approval, > .plan-card, > .ask-card) {
+  max-width: none;
 }
 
 /* 条目的错误边界：崩了的那一块自己长成一个盒子，接管它本该占的位置。 */
@@ -551,7 +593,7 @@
 }
 /* 一次性标：卡片头里跟在角色后。用浅底片，跟右边那个纯字的状态词分开。 */
 .shell-subagent-mode {
-  background: var(--dsc-fill-2);
+  background: var(--dsc-fill-quaternary);
   border-radius: var(--dsc-r-pill);
   color: var(--dsc-text-tertiary);
   font-size: var(--dsc-fs-tool);
@@ -794,7 +836,7 @@
    这段动画因此每次都重播——纯 CSS 拿到「值变了」的时机，不引动画库。
    只动 transform / opacity，200ms、末端过冲（y=1.56 就是那一下回弹）。 */
 .composer-model-chip .composer-effort-chip {
-  animation: dsc-roll-in 200ms var(--dsc-ease-standard) both;
+  animation: dsc-roll-in 200ms var(--dsc-ease-standard) backwards;
 }
 
 @keyframes effort-chip-land {
@@ -1201,7 +1243,7 @@
 }
 
 .effort-ignition::before {
-  animation: effort-ignite-wave 1000ms var(--dsc-ease-enter) both;
+  animation: effort-ignite-wave 1000ms var(--dsc-ease-enter) backwards;
   background: linear-gradient(90deg, transparent 25%, rgb(255 255 255 / 62%) 50%, transparent 75%);
   border-radius: inherit;
   content: '';
@@ -1211,11 +1253,11 @@
 }
 
 .effort-ignition[data-style='1']::before {
-  animation: effort-ignite-ribbon 1150ms var(--dsc-ease-enter) both;
+  animation: effort-ignite-ribbon 1150ms var(--dsc-ease-enter) backwards;
 }
 
 .effort-ignition[data-style='2']::before {
-  animation: effort-ignite-pulse 1000ms ease-out both;
+  animation: effort-ignite-pulse 1000ms ease-out backwards;
   background: radial-gradient(circle at 50% 50%, rgb(255 255 255 / 70%), transparent 62%);
   inset: -8px;
 }
@@ -1956,7 +1998,7 @@
   right: 0;
   z-index: var(--dsc-z-pop, 50);
   transform-origin: bottom center;
-  animation: dsc-pop-up-in 160ms var(--dsc-ease-enter) both;
+  animation: dsc-pop-up-in 160ms var(--dsc-ease-enter) backwards;
   -webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
   backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);
 }
@@ -3604,8 +3646,9 @@
 }
 
 /* ── 壳（两态共用）── 玻璃面在 ::before 上（浮层菜单档：popover + blur 24 + saturate 1.4）。
-   backdrop-filter 不直接挂 .sp：内部有 fixed 的 .sp-mask（展开策略菜单的点击遮罩），
-   挂上会把它的包含块锁进 .sp 里。::before 负一层画在内容后面，圆角跟着两态形变。 */
+   backdrop-filter 不直接挂 .sp：::before 负一层画在内容后面，圆角跟着两态形变；
+   `.sp-mask` 已由组件 portal 到宿主（`.topbar .tabs` / 正文区）下、位于 `.sp-host` 之外，
+   固定定位不再被宿主位移困成小矩形（F-66）。 */
 .sp {
   /* 面板内只有四档间距刻度（4/8 体系），往下所有 .sp-* 规则只许引用这四个变量：
    *   -sp-gap-row    行与行、分区头与内容之间
@@ -3733,11 +3776,14 @@
 }
 
 /* 展开策略的下拉：与 `.model-pop` 同一套（这里是浮层内的小菜单，宽度跟着内容走）。
-   入场 140ms 上浮淡入（与预览卡同一个 keyframe），收起仍按条件渲染直接消失。 */
+   入场 140ms 上浮淡入（与预览卡同一个 keyframe），收起仍按条件渲染直接消失。
+   点击遮罩由组件 portal 到宿主容器下（`.sp-host` 之外），固定定位铺满视口；
+   层级压在输入区（30）之上、`.sp-host`（`--dsc-z-menu` − 1 = 39）之下，点击面板外任何
+   位置都能关掉策略菜单，菜单本身仍在 `.sp-host` 内保持可点。 */
 .sp-mask {
   inset: 0;
   position: fixed;
-  z-index: 1;
+  z-index: calc(var(--dsc-z-composer, 30) + 1);
 }
 
 .sp-menu {
@@ -4212,7 +4258,7 @@
 /* 「一次性」标记：告诉人这条干完就结束了，点开只能看记录、传不进话。
    做成小号浅底片，跟角色名（纯灰字）拉开层次，又抢不过状态读数。 */
 .sp-row-mode {
-  background: var(--dsc-fill-2);
+  background: var(--dsc-fill-quaternary);
   border-radius: var(--dsc-r-pill);
   color: var(--dsc-text-tertiary);
   flex: none;
@@ -5767,7 +5813,7 @@
    读的人看到的就是内容在上下抽。座位与用户消息的 key 是稳定的，留着这条动画只有好处。 */
 .chat-inner .turn-seat,
 .chat-inner > .slot-entry > .entry-row:has(> .entry-user) {
-  animation: dsc-entry-in var(--dsc-dur-slow) var(--dsc-ease) both;
+  animation: dsc-entry-in var(--dsc-dur-slow) var(--dsc-ease) backwards;
 }
 
 /* 4. 拖拽影子：setDragImage 用的临时节点，放在视口外，只负责被浏览器截一张图。 */
@@ -5811,8 +5857,10 @@
 :root[data-motion='reduced'] *::before,
 :root[data-motion='reduced'] *::after {
   animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
   scroll-behavior: auto !important;
 }
 /* ── 会话行标题：放不下时悬停滚一遍（2026-10-27，用户：鼠标放到会话上，标题显示不全要能滚）──
@@ -5873,6 +5921,13 @@
     /* 不滚就回到省略号那一态：放开 max-width 会变成硬切，反而更读不出「还有」。 */
     max-width: 100%;
   }
+}
+
+/* 应用内「界面动效」总开关关掉时同样恢复省略号（与系统 reduced-motion 同一落点）。 */
+:root[data-motion='reduced'] .sess-item:hover .title[data-overflow='1'] .title-text,
+:root[data-motion='reduced'] .sess-item:focus-visible .title[data-overflow='1'] .title-text {
+  animation: none;
+  max-width: 100%;
 }
 
 
@@ -7037,7 +7092,7 @@ a.user-file-card:hover {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsc-accent) 45%, transparent);
 }
 
-/* 设置搜索弹窗：压在设置弹窗之上（DOM 上是 .settings-mask 的兄弟节点）。 */
+/* 设置搜索弹窗：压在设置弹窗之上（DOM 上是 `.settings` 的兄弟节点，同在 `.settings-mask` 内）。 */
 .settings-search-mask {
   position: fixed;
   inset: 0;
@@ -7397,7 +7452,7 @@ a.user-file-card:hover {
 }
 
 .pop-mask {
-  animation: dsc-mask-in var(--dsc-dur) var(--dsc-ease-standard) both;
+  animation: dsc-mask-in var(--dsc-dur) var(--dsc-ease-standard) backwards;
 }
 
 .pop-mask[data-leaving='1'] {
@@ -7407,7 +7462,7 @@ a.user-file-card:hover {
 
 .model-pop {
   transform-origin: bottom right;
-  animation: dsc-pop-up-in 180ms var(--dsc-ease-enter) both;
+  animation: dsc-pop-up-in 180ms var(--dsc-ease-enter) backwards;
 }
 
 .model-pop[data-leaving='1'] {
@@ -7429,7 +7484,7 @@ a.user-file-card:hover {
 .mention-pop,
 .select-pop {
   transform-origin: bottom center;
-  animation: dsc-pop-up-in 160ms var(--dsc-ease-enter) both;
+  animation: dsc-pop-up-in 160ms var(--dsc-ease-enter) backwards;
 }
 
 .slash-pop[data-leaving='1'],
@@ -7467,12 +7522,12 @@ a.user-file-card:hover {
 }
 
 .settings-mask {
-  animation: dsc-mask-in 200ms var(--dsc-ease-standard) both;
+  animation: dsc-mask-in 200ms var(--dsc-ease-standard) backwards;
 }
 
 /* 压过旧 `.settings { animation: dsc-pop-in }`（那一条只有 -4px / 0.99，几乎看不出来）。 */
 .settings-mask .settings {
-  animation: dsc-modal-in var(--dsc-dur-enter) var(--dsc-ease-enter) both;
+  animation: dsc-modal-in var(--dsc-dur-enter) var(--dsc-ease-enter) backwards;
 }
 
 .settings-mask[data-leaving='1'] {
@@ -7485,12 +7540,12 @@ a.user-file-card:hover {
 }
 
 .settings-search-mask {
-  animation: dsc-mask-in 180ms var(--dsc-ease-standard) both;
+  animation: dsc-mask-in 180ms var(--dsc-ease-standard) backwards;
 }
 
 .settings-search-dialog {
   transform-origin: top center;
-  animation: dsc-pop-down-in 180ms var(--dsc-ease-enter) both;
+  animation: dsc-pop-down-in 180ms var(--dsc-ease-enter) backwards;
 }
 
 .settings-search-mask[data-leaving='1'] {
@@ -7525,17 +7580,17 @@ a.user-file-card:hover {
 }
 
 .dsc-settings-page-in {
-  animation: dsc-page-in 180ms var(--dsc-ease-standard) both;
+  animation: dsc-page-in 180ms var(--dsc-ease-standard) backwards;
 }
 
 /* ── 4. 整页 / 页签切换 ── */
 .skills,
 .plugins {
-  animation: dsc-page-in 220ms var(--dsc-ease-enter) both;
+  animation: dsc-page-in 220ms var(--dsc-ease-enter) backwards;
 }
 
 .dsc-tab-panel-in {
-  animation: dsc-tab-in 200ms var(--dsc-ease-standard) both;
+  animation: dsc-tab-in 200ms var(--dsc-ease-standard) backwards;
 }
 
 /* 对话 / 轨迹页签入场：动画挂在定位壳 `.chat-wrap` / `.trace-page` 上，**不挂在滚动容器
@@ -7555,14 +7610,14 @@ a.user-file-card:hover {
 
 /* 分支创建弹框 / 手机配对弹窗也有入场，不再从虚空中瞬现。 */
 .git-dialog-backdrop {
-  animation: dsc-mask-in 160ms var(--dsc-ease-standard) both;
+  animation: dsc-mask-in 160ms var(--dsc-ease-standard) backwards;
 }
 
 .git-dialog {
-  animation: dsc-modal-in 200ms var(--dsc-ease-enter) both;
+  animation: dsc-modal-in 200ms var(--dsc-ease-enter) backwards;
 }
 
-/* ── 5. 直播行：ZCode 同款流光文字 + 球体↔Z 变形图标 ──
+/* ── 5. 直播行：ZCode 同款流光文字 + 球体↔n 字形变形图标 ──
  *
  * ZCode 的 `animated-gradient-text`：强色铺 0–34% / 66–100%，中间 50% 留一段透明带，
  * 背景宽 300%，`background-position` 4s 线性往复，形成一道宽亮带缓缓扫过整句。
@@ -7813,6 +7868,12 @@ a.user-file-card:hover {
   bottom: 0;
   isolation: isolate;
   left: 0;
+  /* 输入区高度上限：短窗口 / 手机软键盘下最多占正文区减 8px，超出部分在容器内滚动，
+     不覆盖顶栏、也不把审批卡 / 分支行裁到可视区外（F-61）。 */
+  max-height: calc(100% - 8px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0 24px 10px;
   pointer-events: none;
   position: absolute;
@@ -7845,6 +7906,22 @@ a.user-file-card:hover {
 .thread-main:not(.thread-main-empty) > .composer-zone > .statusbar,
 .thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > * {
   pointer-events: auto;
+}
+
+/* 停靠卡包装层（.dsc-dock-transition）只负责进退场，不该把两侧 24px 空白一起吃成命中区：
+   包装层本身不接指针，事件落到里面的卡片（子级）上；退场期子级也停掉（与上面的
+   [data-dock-state='leaving'] 规则同口径）。 */
+.thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > .dsc-dock-transition {
+  pointer-events: none;
+}
+
+.thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > .dsc-dock-transition > * {
+  pointer-events: auto;
+}
+
+.thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > .dsc-dock-transition[data-dock-state='leaving'],
+.thread-main:not(.thread-main-empty) > .composer-zone > .slot-entry > .dsc-dock-transition[data-dock-state='leaving'] > * {
+  pointer-events: none;
 }
 
 /* 正文给浮层让出底部空间：最后一条消息能滚到输入区上方而不是被压在玻璃底下。 */
@@ -7963,7 +8040,10 @@ body {
     padding: 4px 12px;
     position: relative;
     width: calc(100% - 32px);
-    z-index: calc(var(--dsc-z-handle, 24) + 1);
+    /* 抬到浮动输入区（--dsc-z-composer: 30）之上：顶栏是 isolation: isolate 的层叠上下文，
+       里面的状态面板 / 预设菜单 / 工作区菜单 / 固定遮罩再高也只在顶栏内比较，顶栏自身
+       若低于 30 就整块被输入区压住（F-62）。输入区已有 max-height 上限，不会顶到顶栏。 */
+    z-index: calc(var(--dsc-z-composer, 30) + 1);
   }
 
   .topbar::before {
@@ -8013,5 +8093,25 @@ body {
     .trace-page
     > .chat {
     padding-top: calc(var(--dsc-topbar-h, 76px) + 12px);
+  }
+
+  /* 浮动顶栏模式下 .thread-zone 被上提了一个顶栏高度（为让正文滚到玻璃卡后面），
+     输入区的可用高度上限要扣掉顶栏，避免可滚区顶部藏到顶栏卡片背后（与 F-61 联动）。 */
+  .main:has(> .topbar):not(:has(> .conn-banner, > .host-error))
+    > .thread-zone:not(:has(.thread-main-empty))
+    > .thread-main
+    > .composer-zone {
+    max-height: calc(100% - var(--dsc-topbar-h, 76px) - 8px);
+  }
+
+  /* 右缘刻度条同样把顶栏高度扣进可用高度（F-67）：减去 topbar 后仍保留 translateY(-50%)，
+     最大高度同步减 64px 留白，顶边最小值 = 顶栏下沿 + 32px，不被玻璃卡盖住。
+     只在浮动顶栏生效且非空会话的桌面档覆盖；手机档 / 空会话仍用基础规则。 */
+  .main:has(> .topbar):not(:has(> .conn-banner, > .host-error))
+    > .thread-zone:not(:has(.thread-main-empty))
+    .chat-wrap
+    > .jump-rail {
+    max-height: min(calc(100% - var(--dsc-topbar-h, 76px) - var(--dsc-composer-h, 160px) - 64px), 420px);
+    top: calc(var(--dsc-topbar-h, 76px) + (100% - var(--dsc-topbar-h, 76px) - var(--dsc-composer-h, 160px)) / 2);
   }
 }

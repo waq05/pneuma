@@ -30,6 +30,17 @@ describe('摘要纯规则', () => {
     expect(cleanSummaryLine('2025 年数据')).toBe('2025 年数据')
   })
 
+  test('不过度剥离：代码 / 非标题记号 / 双下划线标识符原样（F-48 B2-6）', () => {
+    expect(cleanSummaryLine('`__init__` 初始化')).toBe('`__init__` 初始化')
+    expect(cleanSummaryLine('__init__ 方法')).toBe('__init__ 方法')
+    expect(cleanSummaryLine('#include <stdio.h>')).toBe('#include <stdio.h>')
+    expect(cleanSummaryLine('#1 问题')).toBe('#1 问题')
+    expect(cleanSummaryLine('>5 个')).toBe('>5 个')
+    // 成对加粗仍然清掉（既有口径不回归）。
+    expect(cleanSummaryLine('**加粗** 与 __下划线__')).toBe('加粗 与 下划线')
+    expect(cleanSummaryLine('> 引用段')).toBe('引用段')
+  })
+
   test('直播取当前正在写的那段首行；该段空时回落上一段', () => {
     expect(summaryText('第一段写完了。\n\n还在写第二段', true)).toBe('还在写第二段')
     expect(summaryText('第一段写完了。\n\n还在写第二段\n细节', true)).toBe('还在写第二段')

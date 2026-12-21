@@ -620,16 +620,39 @@ function CodeBlock({ code, lang, streaming }: { code: string; lang: string; stre
   )
 }
 
-/** 代码块：围栏标注带语言的才走高亮（行内代码与无语言围栏维持原样）。 */
+/**
+ * 代码块：围栏标注带语言的才走高亮；无语言围栏仍保持**块级** `<pre><code>`。
+ *
+ * 为什么不能把无语言围栏退回行内 `<code>`（F-47，BASE 旧缺陷）：`pre` 组件返回 fragment
+ * 不包 `<pre>`，无语言块落到普通 `<code>` 后按浏览器默认 `white-space: normal` 把换行与
+ * 缩进塌成一行，而且没有块级外框。行内代码与块级代码必须分开判：块级 = 带语言标注、
+ * 或 children 含换行、或源位置跨多行。
+ */
 function MarkdownCode({ className, children, node }: {
   className?: string | undefined
   children?: ReactNode
-  node?: { position?: { start?: { offset?: number; line?: number } } | undefined } | undefined
+  node?: {
+    position?: {
+      start?: { offset?: number; line?: number } | undefined
+      end?: { offset?: number; line?: number } | undefined
+    } | undefined
+  } | undefined
 }): JSX.Element {
   const { streaming } = useContext(MARKDOWN_ENV)
   const match = /language-([\w-]+)/.exec(className ?? '')
-  const raw = String(children ?? '').replace(/\n$/, '')
-  if (match === null) return <code className={className}>{children}</code>
+  const text = String(children ?? '')
+  const raw = text.replace(/\n$/, '')
+  if (match === null) {
+    const startLine = node?.position?.start?.line
+    const endLine = node?.position?.end?.line
+    const block = text.includes('\n') || (startLine !== undefined && endLine !== undefined && endLine > startLine)
+    if (!block) return <code className={className}>{children}</code>
+    return (
+      <pre className="md-code-plain" data-line-start={startLine === undefined ? undefined : String(startLine)}>
+        <code>{raw}</code>
+      </pre>
+    )
+  }
   // key 用这块代码在源文本里的起始偏移：流式增长时前面的块偏移不变，React 才会复用
   // 同一个 CodeBlock 实例（连同已经算好的高亮），而不是按位置重建。
   const offset = node?.position?.start?.offset
@@ -640,7 +663,7 @@ function MarkdownCode({ className, children, node }: {
   if (lang === 'mermaid') {
     return (
       <div className="md-code-block md-code-block--mermaid" data-line-start={line === undefined ? undefined : String(line)}>
-        <MermaidView key={offset === undefined ? undefined : 'mermaid:' + String(offset)} code={raw} />
+        <MermaidView key={offset === undefined ? undefined : 'mermaid:' + String(offset)} code={raw} streaming={streaming} />
       </div>
     )
   }
@@ -648,7 +671,7 @@ function MarkdownCode({ className, children, node }: {
   if (lang === 'viz') {
     return (
       <div className="md-code-block md-code-block--viz" data-line-start={line === undefined ? undefined : String(line)}>
-        <VizBlock key={offset === undefined ? undefined : 'viz:' + String(offset)} json={raw} />
+        <VizBlock key={offset === undefined ? undefined : 'viz:' + String(offset)} json={raw} streaming={streaming} />
       </div>
     )
   }
@@ -657,7 +680,7 @@ function MarkdownCode({ className, children, node }: {
   if (lang === 'html-viz') {
     return (
       <div className="md-code-block md-code-block--htmlviz" data-line-start={line === undefined ? undefined : String(line)}>
-        <HtmlBlock key={offset === undefined ? undefined : 'html-viz:' + String(offset)} code={raw} />
+        <HtmlBlock key={offset === undefined ? undefined : 'html-viz:' + String(offset)} code={raw} streaming={streaming} />
       </div>
     )
   }

@@ -84,10 +84,10 @@ export function Select<T extends string>(props: {
   useLayoutEffect(() => {
     // 浏览器自己会贴（CSS 锚点定位）：不量、不设坐标，打开就是终态。
     if (cssAnchor) return
-    if (!open) {
-      setPlace(null)
-      return
-    }
+    // 关闭时不把 place 清空：Presence 还要留 180ms 播退场动画，退场期间保留最后一次位置
+    // 与宽度，节点才不会在 `visibility: hidden` 下原地消失（无锚点定位的内核，F-68）。
+    // 下次打开会在绘制前重新量一次并覆盖。
+    if (!open) return
     const button = buttonRef.current
     const pop = popRef.current
     if (button === null || pop === null) return

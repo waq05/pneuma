@@ -6,7 +6,7 @@ process.on('unhandledRejection', () => {})
  * 覆盖源码探针证不了的真实几何/渲染：
  *   1. `.workspace-panels` 把主区与 dock 分成独立圆角面板（gap/padding 4px、radius 12px）
  *   2. 侧栏默认宽 264px；折叠后回到 56px 且 .panel-animating 清理干净
- *   3. 状态胶囊宿主在输入区上方（`[data-composer-status-host]`）
+ *   3. 状态胶囊落在顶栏页签行（`.topbar .tabs` 下的 `.sp-host`）
  *   4. 新会话空态画出品牌画布与输入区星光；切到 data-motion=reduced 后星光停止
  *   5. 截图落 `desktop/shots/out/layout-b-*.png`
  *
@@ -117,7 +117,8 @@ try {
     const main = document.querySelector('.main[data-workspace-frame="conversation"]')
     const dock = document.querySelector('.dock-frame[data-workspace-frame="dock"]')
     const sidebar = document.querySelector('.sidebar')
-    const statusHost = document.querySelector('[data-composer-status-host]')
+    const tabs = document.querySelector('.topbar .tabs')
+    const statusHost = tabs === null ? null : tabs.querySelector('.sp-host')
     const rootStyle = getComputedStyle(document.documentElement)
     const pStyle = getComputedStyle(panels)
     const mStyle = getComputedStyle(main)
@@ -153,7 +154,7 @@ try {
   assert('对话面板独立成框：12px 圆角 + 细边框 + 裁切', geometry.mainRadius === '12px' && geometry.mainBorder !== '0px' && geometry.mainOverflow === 'hidden', JSON.stringify(geometry))
   assert('dock 独立成框：12px 圆角 + 细边框', geometry.dockExists && geometry.dockRadius === '12px' && geometry.dockBorder !== '0px', JSON.stringify({ dock: geometry.dockExists, radius: geometry.dockRadius, border: geometry.dockBorder }))
   assert('面板与侧栏有底色层次差（gap 露出侧栏底色）', geometry.panelBg !== geometry.mainBg, `${geometry.panelBg} vs ${geometry.mainBg}`)
-  assert('状态胶囊宿主在输入区上方存在', geometry.statusHost === true)
+  assert('状态胶囊宿主落在顶栏页签行（.topbar .tabs 下的 .sp-host）', geometry.statusHost === true, JSON.stringify({ statusHost: geometry.statusHost }))
   await cdp.shot(join(outDir, 'layout-b-dock.png'))
 
   // 侧栏折叠：点击收起钮，应立刻加 .panel-animating 并在 ~300ms 后清理；宽度落到 56px。
