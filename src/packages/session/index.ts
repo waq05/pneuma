@@ -25,12 +25,13 @@ import {
   readUserMessages,
   restoreSession,
   saveLastSession,
+  sessionsRoot,
   trashRoot,
 } from '@pneuma/runtime/core/session.js'
 import type { SessionSeeds } from '@pneuma/runtime/core/session.js'
 import { patchSessionMeta, readSessionMeta } from '@pneuma/runtime/core/session-meta.js'
 import { uuidOf, type SessionListItem } from '@pneuma/runtime/core/session.js'
-import { errText } from '@pneuma/runtime/adapter/transcript.js'
+import { errText, Transcript } from '@pneuma/runtime/adapter/transcript.js'
 import type {
   ArchivedPage,
   SessionForkResult,
@@ -279,8 +280,8 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
 
       restore(paths) {
         try {
-          for (const path of paths) restoreSession(path)
-          return { ok: true, notice: `已恢复 ${paths.length} 个会话` }
+          const restoredPaths = paths.map((path) => restoreSession(path))
+          return { ok: true, notice: `已恢复 ${paths.length} 个会话`, restoredPaths }
         } catch (error) {
           return { ok: false, error: errText(error) }
         }
@@ -336,6 +337,22 @@ export const sessionPlugin: Plugin.Object<SessionPluginOptions> = {
           ctx.emit('dsc/notice', `读取会话消息失败：${errText(error)}`)
           return []
         }
+      },
+
+      async peek(filePath) {
+        const root = sessionsRoot()
+        const resolved = resolve(filePath)
+        if (!resolved.startsWith(root + '\\') && !resolved.startsWith(root + '/')) {
+          throw new Error(`会话路径不在 ${root} 下：${filePath}`)
+        }
+        if (!resolved.endsWith('.jsonl') || !existsSync(resolved)) {
+          throw new Error(`会话文件不存在：${filePath}`)
+        }
+        // 只读：载入内存重放，不往那个文件写任何东西（也不拿写租约——它可能正被另一个窗口/running agent 写着）
+        const session = Session.load(resolved, true, { lease: false })
+        const replay = new Transcript()
+        replay.replayHistory(session.messages, session.toolErrors, session.fileChanges, session.presentations)
+        return [...replay.entries, ...replay.liveEntries()]
       },
 
       fork(path, index, options): SessionForkResult {

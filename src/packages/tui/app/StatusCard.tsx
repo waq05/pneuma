@@ -544,7 +544,19 @@ export function statusCardLines(view: StatusCardView, width: number): StatusCard
  * @param view - 状态视图（`StatusView` + 可选补充/覆盖）。
  * @param width - 外框总宽（含边框与左右 padding）；缺省按终端列扣页边距。
  */
-export function StatusCard({ view, width }: { view: StatusCardView; width?: number }): JSX.Element {
+export function StatusCard({
+  view,
+  width,
+  scroll = 0,
+  viewportLines,
+}: {
+  view: StatusCardView
+  width?: number
+  /** 行滚动偏移（0 基；越界由组件夹住）。 */
+  scroll?: number
+  /** 可见内容行数（省略 = 全量显示，兼容旧调用）。 */
+  viewportLines?: number
+}): JSX.Element {
   const { stdout } = useStdout()
   const outer = Math.max(
     24,
@@ -552,6 +564,15 @@ export function StatusCard({ view, width }: { view: StatusCardView; width?: numb
   )
   const inner = Math.max(8, outer - 4)
   const lines = statusCardLines(view, inner)
+  const total = lines.length
+  const viewport =
+    viewportLines !== undefined && Number.isFinite(viewportLines) && viewportLines > 0
+      ? Math.max(1, Math.floor(viewportLines))
+      : total
+  const maxScroll = Math.max(0, total - viewport)
+  const rawScroll = Number.isFinite(scroll) ? Math.floor(scroll) : 0
+  const start = Math.max(0, Math.min(rawScroll, maxScroll))
+  const visible = lines.slice(start, start + viewport)
   return (
     <Box
       borderStyle="round"
@@ -560,8 +581,8 @@ export function StatusCard({ view, width }: { view: StatusCardView; width?: numb
       flexDirection="column"
       width={outer}
     >
-      {lines.map((line, index) => (
-        <Text key={index} wrap="truncate-end">
+      {visible.map((line, index) => (
+        <Text key={start + index} wrap="truncate-end">
           {line.spans.map((span, spanIndex) => (
             <Text
               key={spanIndex}

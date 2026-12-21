@@ -30,7 +30,7 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { allowedWorkspaceRoots } from '@pneuma/runtime/core/config.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Box, Text, useInput, useStdout } from 'ink'
@@ -56,7 +56,7 @@ import type {
 import { DEFAULT_MOTION_PREFS, DEFAULT_STATUS_BAR_PREFS, normalizeMotionPrefs, normalizeStatusBarPrefs } from '@pneuma/runtime/contract.js'
 // 命令派发口由宿主注入（依赖方向：终端界面在 tui 包内，不能反过来 import 命令功能包）。
 import type { CommandContext } from '@pneuma/runtime/services/types.js'
-import { AgentsOverlay, buildAgentRows, type AgentsPrompt } from './AgentsOverlay.js'
+import { AGENTS_OVERLAY_CHROME_ROWS, AgentsOverlay, buildAgentRows, type AgentsPrompt } from './AgentsOverlay.js'
 import { absoluteLeft, absoluteTop, measuredHeight, measuredWidth, useClickRegion, type ClickEntry, type RegisterClick } from './click.js'
 import { ApprovalCard, APPROVAL_CONTENT_WINDOW, approvalContentHeight, type ApprovalAction } from './ApprovalCard.js'
 import { AskCard, SKIPPED_ANSWER, unansweredQuestions, withAskNote, type AskNotes } from './AskCard.js'
@@ -94,7 +94,7 @@ import {
 } from './settings-model.js'
 import { filterItems, listMoveIndex } from './list-selection.js'
 import { shortId, StatusBar, type StatusBarLayout } from './StatusBar.js'
-import { StatusCard } from './StatusCard.js'
+import { StatusCard, statusCardLines } from './StatusCard.js'
 import { ActivityLine, type ActivityLineStatus } from './ActivityLine.js'
 import { RAIL_MIN_COLUMNS, RAIL_WIDTH } from './scroll-model.js'
 import { QueueStrip } from './QueueStrip.js'
@@ -108,7 +108,7 @@ import {
 } from './SideAskOverlay.js'
 import { MAX_PROTOCOL_BYTES, detectImageProtocol, resolveImageRenderer } from './image-protocol.js'
 import { decodePngToRgba } from './png-decode.js'
-import { UsageOverlay } from './UsageOverlay.js'
+import { UsageOverlay, usageCardLines } from './UsageOverlay.js'
 import { WorktreeOverlay, worktreeActiveSessions, worktreeDeleteAllowed, worktreeDeleteNeedsForce } from './WorktreeOverlay.js'
 import { stepMatch, type SearchMatch } from './transcript-search.js'
 import { createSearchPager } from './transcript-search-pager.js'
@@ -474,9 +474,13 @@ export function App({
   const [draftHasText, setDraftHasText] = useState(false)
   /** 用量统计 / 旁问 / 工作树浮层（H5/H6）。 */
   const [statusOpen, setStatusOpen] = useState(false)
+  const [statusScroll, setStatusScroll] = useState(0)
+  const statusMaxScrollRef = useRef(0)
   const [statusProviderOutputs, setStatusProviderOutputs] = useState<Record<string, string>>({})
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null)
   const [usageOpen, setUsageOpen] = useState(false)
+  const [usageScroll, setUsageScroll] = useState(0)
+  const usageMaxScrollRef = useRef(0)
   const [usageStats, setUsageStats] = useState<UsageStatsView | null>(null)
   const [usageLoading, setUsageLoading] = useState(false)
   const [usageError, setUsageError] = useState<string | null>(null)
@@ -765,9 +769,13 @@ export function App({
   const lastPointerShape = useRef<'hand' | 'default' | 'text' | null>(null)
   /** 子代理浮层：名单 / 某个代理的只读转录（null = 关闭）。 */
   const [agentView, setAgentView] = useState<
-    { mode: 'list' } | { mode: 'transcript'; file: string; title: string } | null
+    | { mode: 'list' }
+    | { mode: 'transcript'; file: string; title: string; fromList?: boolean }
+    | null
   >(null)
   const [agentEntries, setAgentEntries] = useState<TranscriptEntry[] | null>(null)
+  /** 子代理转录加载失败原因（null = 正常/加载中）；显示在空态行，不再静默成空白。 */
+  const [agentPeekError, setAgentPeekError] = useState<string | null>(null)
   const [agentIndex, setAgentIndex] = useState(0)
   /** 子代理名单里的传话输入 / 移除确认态（null = 普通列表）。 */
   const [agentPrompt, setAgentPrompt] = useState<AgentsPrompt | null>(null)
@@ -785,6 +793,8 @@ export function App({
   const [pickerQuery, setPickerQuery] = useState('')
   const [pickerBuffer, setPickerBuffer] = useState<string | null>(null)
   const [pickerArmed, setPickerArmed] = useState(false)
+  /** 选择器内的操作失败提示（占底部提示行；打开成功/重开选择器即清）。 */
+  const [pickerNotice, setPickerNotice] = useState<string | null>(null)
   /**
    * 两级导航（0.6.63 对齐 dsh 的会话总管）：已钻取的工作区 cwd；null = 工作区层。
    * 工作区只有一个时派生为「直落会话层」（pickerWorkspace 保持 null，Esc 直接关）。
@@ -1345,9 +1355,12 @@ export function App({
 
   // ---- 会话选择器的数据整形：置顶优先、最近一轮在前，输入即筛选 ----
   const pickerSource: SessionSummary[] = useMemo(() => {
+    // 活动页只列活动区的会话：snapshot.sessions 是目录的合并视图（活动区 + 归档区，
+    // 归档行靠 archivedAt 区分），不滤掉会把归档会话画成普通行，点下去必被
+    // session.open 的归档校验拦下（见 packages/session/index.ts 的 open）。
     const source: SessionSummary[] =
       pickerPage === 'active'
-        ? [...snapshot.sessions]
+        ? snapshot.sessions.filter((session) => session.archivedAt === undefined)
         : archivedList.map((item) => ({
             id: item.path,
             cwd: item.cwd,
@@ -1557,6 +1570,14 @@ export function App({
 
   /** 回看 / 子代理转录浮层的视口行数（帧内扣掉状态栏与浮层框架）。翻页步长问视口要。 */
   const overlayViewportLines = Math.max(1, frameRows - statusbarLines - TRANSCRIPT_CHROME)
+  /** /agents 名单的可见行数（框内扣掉边框、标题与底部提示）。 */
+  const agentViewportLines = Math.max(1, frameRows - statusbarLines - AGENTS_OVERLAY_CHROME_ROWS)
+  /** /status 卡片可见行数：扣掉边框 2 + 间距 1 + 底部提示 1。 */
+  const statusCardViewportLines = Math.max(1, frameRows - statusbarLines - 4)
+  /** /usage 浮层可见行数：扣掉 PickerFrame 边框 2 + 标题 1，再扣掉 loading / error 行。 */
+  const usageCardViewportLines = Math.max(1, frameRows - statusbarLines - 3)
+  const usageVisibleExtra = (usageLoading ? 1 : 0) + (usageError !== null && usageError !== '' ? 1 : 0)
+  const usageViewport = Math.max(1, usageCardViewportLines - usageVisibleExtra)
   /** 当前层的行数（工作区层 = 工作区数，会话层 = 会话数）；窗口切片与点击映射都按它算。 */
   const pickerRowCount = isWorkspaceLevel ? workspaceList.length : pickerList.length
   /** 选择器列表窗口：框内除固定框架外全部让给列表（点击行号映射按它 1:1 对齐）。 */
@@ -1666,6 +1687,7 @@ export function App({
     setPickerBuffer(null)
     setPickerIndex(0)
     setPickerQuery('')
+    setPickerNotice(null)
     // 两页的工作区集合不同：切页回工作区层重新选（dsh 总管同语义）。
     setPickerWorkspace(null)
     if (pickerPage === 'active') {
@@ -1690,6 +1712,36 @@ export function App({
       )
   }
 
+  /**
+   * 打开一条会话并回报是否真的切过去了。
+   *
+   * `session.open` 把加载/写租约等错误收在内部（只发 dsc/notice，Promise 照样 resolve），
+   * 所以这里用快照的状态栏会话路径核对：真切成功了 sessionPath 一定是目标那条；
+   * 快照没给 sessionPath（测试 / 老宿主）时不判失败，保持旧行为。
+   */
+  const tryOpenSessionTarget = async (
+    targetPath: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      await Promise.resolve(runtime.openSession(targetPath))
+    } catch (cause) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+    }
+    const currentPath = runtime.getSnapshot().status.sessionPath
+    if (
+      currentPath !== undefined &&
+      currentPath !== '' &&
+      basename(currentPath) !== basename(targetPath)
+    ) {
+      return {
+        ok: false,
+        error: `会话没能打开：${basename(targetPath)}（可能被占用或已不可用，详情看会话流）`,
+      }
+    }
+    chatRef.current?.toTail()
+    return { ok: true }
+  }
+
   /** 打开当前选中会话（Enter 与「点击已选中行」共用）：归档页先恢复回活动区，成功后再打开。 */
   const openSelectedSession = (): void => {
     const selected = pickerList[pickerIndex]
@@ -1698,29 +1750,37 @@ export function App({
       setNotice('没有可打开的会话（列表为空或筛选无匹配）')
       return
     }
-    setPicker(false)
-    chatRef.current?.toTail()
+    setPickerNotice(null)
+    const finish = (result: { ok: boolean; error?: string }): void => {
+      if (!result.ok) {
+        setPickerNotice(result.error ?? '打开会话失败')
+        return
+      }
+      setPicker(false)
+      setPickerNotice(null)
+    }
     if (pickerPage === 'archived') {
       const targetId = selected.id
       void (async () => {
         try {
           const restored = await runtime.restoreSessions([targetId])
           if (restored.ok === false) {
-            setNotice(restored.error ?? '恢复归档会话失败')
+            setPickerNotice(restored.error ?? '恢复归档会话失败')
             reloadArchived()
             return
           }
+          // 恢复是一次 rename：旧归档路径上新文件已经不在，必须用恢复后的活动区路径
+          // 打开，否则 openSession 仍按「在归档区里」拒掉。
+          const activePath = restored.restoredPaths?.[0] ?? targetId
           reloadArchived()
-          await Promise.resolve(runtime.openSession(targetId))
+          finish(await tryOpenSessionTarget(activePath))
         } catch (cause) {
-          setNotice(cause instanceof Error ? cause.message : String(cause))
+          setPickerNotice(cause instanceof Error ? cause.message : String(cause))
         }
       })()
       return
     }
-    void Promise.resolve(runtime.openSession(selected.id)).catch((cause: unknown) =>
-      setNotice(cause instanceof Error ? cause.message : String(cause)),
-    )
+    void tryOpenSessionTarget(selected.id).then(finish)
   }
 
   /** 应用当前选中的模型（Enter 与「点击已选中项」共用）。 */
@@ -1756,8 +1816,12 @@ export function App({
       setNotice('没有匹配的技能（列表为空或筛选无匹配）')
       return
     }
+    if (!skill.enabled) {
+      setNotice(`技能 ${skill.name} 已停用：先到桌面端技能中心启用再调用`)
+      return
+    }
     if (!skill.userInvocable) {
-      setNotice(`技能 ${skill.name} 没注册成命令（不进模型目录），不能这样调用`)
+      setNotice(`技能 ${skill.name} 没注册成命令（没有 /${skill.name} 入口），不能这样调用`)
       return
     }
     setSkillsPicker(false)
@@ -2196,21 +2260,26 @@ export function App({
   }, [])
 
   // ---- 0.6.57：子代理查看 ----
-  /** 打开某个代理/后台会话的只读转录（peek 不改文件）。 */
+  /** 打开某个代理/后台会话的只读转录（peek 不改文件；fromList = 从 /agents 名单进入）。 */
   const openAgentTranscript = useCallback(
-    (file: string, title: string) => {
+    (file: string, title: string, fromList = false) => {
       const seq = agentPeekSeqRef.current + 1
       agentPeekSeqRef.current = seq
-      setAgentView({ mode: 'transcript', file, title })
+      setAgentView({ mode: 'transcript', file, title, ...(fromList ? { fromList: true } : {}) })
       setAgentEntries(null)
+      setAgentPeekError(null)
       lastPeek.current = Date.now()
       void runtime
         .peekTranscript(file)
         .then((entries) => {
-          if (agentPeekSeqRef.current === seq) setAgentEntries(entries)
+          if (agentPeekSeqRef.current !== seq) return
+          setAgentEntries(entries)
+          setAgentPeekError(null)
         })
-        .catch(() => {
-          if (agentPeekSeqRef.current === seq) setAgentEntries([])
+        .catch((cause: unknown) => {
+          if (agentPeekSeqRef.current !== seq) return
+          setAgentEntries([])
+          setAgentPeekError(cause instanceof Error ? cause.message : String(cause))
         })
     },
     [runtime],
@@ -2234,10 +2303,14 @@ export function App({
       void runtime
         .peekTranscript(file)
         .then((entries) => {
-          if (!cancelled && agentPeekSeqRef.current === seq) setAgentEntries(entries)
+          if (cancelled || agentPeekSeqRef.current !== seq) return
+          setAgentEntries(entries)
+          setAgentPeekError(null)
         })
-        .catch(() => {
-          if (!cancelled && agentPeekSeqRef.current === seq) setAgentEntries([])
+        .catch((cause: unknown) => {
+          if (cancelled || agentPeekSeqRef.current !== seq) return
+          setAgentEntries([])
+          setAgentPeekError(cause instanceof Error ? cause.message : String(cause))
         })
     }, wait)
     return () => {
@@ -2452,6 +2525,7 @@ export function App({
   /** `/usage`：拉用量统计并打开富卡片（浮层由 usageOpen 状态控制）。 */
   const openUsage = useCallback(() => {
     setUsageOpen(true)
+    setUsageScroll(0)
     loadUsageStats()
   }, [loadUsageStats])
   openUsageRef.current = openUsage
@@ -2571,14 +2645,31 @@ export function App({
       const known = snapshot.sessions.find((item) => item.id === session)
       const archived = known?.archivedAt !== undefined
       const run = async (): Promise<void> => {
+        let targetPath = session
         if (archived) {
           const restored = await runtime.restoreSessions([session])
           if (restored.ok === false) {
             setNotice(restored.error ?? '恢复归档会话失败')
             return
           }
+          // 同 /resume 归档页：恢复后必须用新活动区路径打开（旧路径仍带 .archived 前缀）。
+          targetPath = restored.restoredPaths?.[0] ?? session
         }
-        await Promise.resolve(runtime.openSession(session))
+        try {
+          await Promise.resolve(runtime.openSession(targetPath))
+        } catch (cause) {
+          setNotice(cause instanceof Error ? cause.message : String(cause))
+          return
+        }
+        const currentPath = runtime.getSnapshot().status.sessionPath
+        if (
+          currentPath !== undefined &&
+          currentPath !== '' &&
+          basename(currentPath) !== basename(targetPath)
+        ) {
+          setNotice(`会话没能打开：${basename(targetPath)}（可能被占用或已不可用，详情看会话流）`)
+          return
+        }
         setWorktreeOpen(false)
       }
       void run().catch((cause: unknown) => {
@@ -2606,6 +2697,7 @@ export function App({
     setPickerPage('active')
     setPickerWorkspace(null)
     setPickerPreviewScroll(0)
+    setPickerNotice(null)
     void runtime.refreshSessions()
   }, [runtime])
 
@@ -2617,13 +2709,30 @@ export function App({
     setPickerIndex(0)
     setPickerQuery('')
     setPickerArmed(false)
+    setPickerNotice(null)
   }
 
-  /** 名单浮层的行（队友在前、后台会话在后；与渲染同一条装配规则）。 */
+  /** 名单浮层的行（按会话分组：当前会话置顶、其他会话只列在跑的；与渲染同一条装配规则）。 */
   const agentRows =
     agentView !== null && agentView.mode === 'list'
-      ? buildAgentRows(runtime.listTeammates(), snapshot.sessionStates)
+      ? buildAgentRows(runtime.listTeammates(), snapshot.sessionStates, {
+          ...(snapshot.status.sessionId === null || snapshot.status.sessionId === undefined || snapshot.status.sessionId === ''
+            ? {}
+            : { currentSessionId: snapshot.status.sessionId }),
+          ...(snapshot.status.sessionPath === undefined || snapshot.status.sessionPath === ''
+            ? {}
+            : { currentSessionPath: snapshot.status.sessionPath }),
+          ...(sessionTitle === '' ? {} : { currentSessionTitle: sessionTitle }),
+          sessions: snapshot.sessions,
+        })
       : []
+
+  // 名册变短（收工/移除/切会话过滤）后把选中项夹回范围内，避免停在已不存在的行上。
+  useEffect(() => {
+    if (agentView === null || agentView.mode !== 'list') return
+    const maxIndex = Math.max(0, agentRows.length - 1)
+    setAgentIndex((current) => Math.max(0, Math.min(current, maxIndex)))
+  }, [agentView, agentRows.length])
 
   // ---- 卡片鼠标动作（与按键一一等价；键盘路由仍是唯一真源，这里只是映射）----
   const handleApprovalAction = (action: ApprovalAction): void => {
@@ -3095,7 +3204,19 @@ export function App({
       return
     }
     if (statusOpen) {
-      if (key.escape || input === 'q') setStatusOpen(false)
+      if (key.escape || input === 'q') {
+        setStatusOpen(false)
+        return
+      }
+      const max = statusMaxScrollRef.current
+      const page = Math.max(1, statusCardViewportLines - 1)
+      const base = (current: number): number => Math.min(max, Math.max(0, current))
+      if (key.upArrow) setStatusScroll((current) => Math.max(0, base(current) - 1))
+      else if (key.downArrow) setStatusScroll((current) => Math.min(max, base(current) + 1))
+      else if (key.pageUp) setStatusScroll((current) => Math.max(0, base(current) - page))
+      else if (key.pageDown) setStatusScroll((current) => Math.min(max, base(current) + page))
+      else if (key.home) setStatusScroll(0)
+      else if (key.end) setStatusScroll(max)
       return
     }
     if (worktreeOpen) {
@@ -3169,7 +3290,19 @@ export function App({
       return
     }
     if (usageOpen) {
-      if (key.escape || input === 'q') setUsageOpen(false)
+      if (key.escape || input === 'q') {
+        setUsageOpen(false)
+        return
+      }
+      const max = usageMaxScrollRef.current
+      const page = Math.max(1, usageViewport - 1)
+      const base = (current: number): number => Math.min(max, Math.max(0, current))
+      if (key.upArrow) setUsageScroll((current) => Math.max(0, base(current) - 1))
+      else if (key.downArrow) setUsageScroll((current) => Math.min(max, base(current) + 1))
+      else if (key.pageUp) setUsageScroll((current) => Math.max(0, base(current) - page))
+      else if (key.pageDown) setUsageScroll((current) => Math.min(max, base(current) + page))
+      else if (key.home) setUsageScroll(0)
+      else if (key.end) setUsageScroll(max)
       return
     }
     if (sideAsk !== null) {
@@ -3387,10 +3520,18 @@ export function App({
         if (key.escape) setAgentView(null)
         else if (key.return) {
           const row = agentRows[agentIndex]
-          if (row !== undefined) openAgentTranscript(row.file, row.title)
+          if (row !== undefined) openAgentTranscript(row.file, row.title, true)
         } else if (key.upArrow) setAgentIndex((current) => Math.max(0, current - 1))
         else if (key.downArrow)
           setAgentIndex((current) => Math.max(0, Math.min(agentRows.length - 1, current + 1)))
+        else if (key.pageUp)
+          setAgentIndex((current) => Math.max(0, current - Math.max(1, agentViewportLines - 1)))
+        else if (key.pageDown)
+          setAgentIndex((current) =>
+            Math.min(Math.max(0, agentRows.length - 1), current + Math.max(1, agentViewportLines - 1)),
+          )
+        else if (key.home) setAgentIndex(0)
+        else if (key.end) setAgentIndex(Math.max(0, agentRows.length - 1))
         else if (input === 's' || input === 'S') {
           const row = agentRows[agentIndex]
           if (row?.kind === 'teammate') {
@@ -3424,7 +3565,14 @@ export function App({
         peekRef.current.clearSelection()
         return
       }
-      if (agentAction === 'overlay.close' || routeKey(keymap, 'chat', input, key) === 'global.transcript') setAgentView(null)
+      if (routeKey(keymap, 'chat', input, key) === 'global.transcript') {
+        // Ctrl+O 是总开关：直接关掉整层，不留在名单里。
+        setAgentView(null)
+      } else if (agentAction === 'overlay.close') {
+        // Esc：从 /agents 名单进来的回到名单（保留位置）；从子代理卡直接点开的回聊天。
+        if ('fromList' in agentView && agentView.fromList === true) setAgentView({ mode: 'list' })
+        else setAgentView(null)
+      }
       else if (agentAction === 'overlay.scrollUp') peekRef.current?.scrollLines(1)
       else if (agentAction === 'overlay.scrollDown') peekRef.current?.scrollLines(-1)
       else if (agentAction === 'overlay.pageUp') peekRef.current?.scrollLines(peekRef.current.page())
@@ -4209,6 +4357,7 @@ export function App({
     const trimmed = text.trim()
     if (trimmed === '/status') {
       setStatusOpen(true)
+      setStatusScroll(0)
       loadUsageStats()
       return
     }
@@ -4559,6 +4708,19 @@ export function App({
     }
   }, [snapshot.status, snapshot.surfaces, snapshot.entries, snapshot.queued, snapshot.notices, sessionTitle, usageStats])
 
+  // /status 与 /usage 的滚动几何：总行数来自同一份纯函数，键位处理读 ref 里的最大偏移。
+  const statusCardOuterWidth = Math.max(24, columns - PAD.page * 2)
+  const statusTotalLines = statusCardLines(statusCardView, Math.max(8, statusCardOuterWidth - 4)).length
+  const statusMaxScroll = Math.max(0, statusTotalLines - statusCardViewportLines)
+  statusMaxScrollRef.current = statusMaxScroll
+  const statusScrollStart = Math.max(0, Math.min(statusScroll, statusMaxScroll))
+  const statusScrollEnd = Math.min(statusTotalLines, statusScrollStart + statusCardViewportLines)
+  const usageTotalLines =
+    usageStats === null ? 0 : usageCardLines(usageStats, Math.max(20, columns - 4)).length
+  const usageMaxScroll = Math.max(0, usageTotalLines - usageViewport)
+  usageMaxScrollRef.current = usageMaxScroll
+  const usageScrollStart = Math.max(0, Math.min(usageScroll, usageMaxScroll))
+
   /** 通用直播活动行：回合跑动/等审批/等回答/计划评审/压缩中/后台作业时显示。 */
   const activityStatus: ActivityLineStatus | null =
     approval !== null
@@ -4739,8 +4901,18 @@ export function App({
         </Box>
       ) : statusOpen ? (
         <Box flexDirection="column" alignItems="center" gap={GAP.tight}>
-          <StatusCard view={statusCardView} width={Math.max(24, columns - PAD.page * 2)} />
-          <Text {...TEXT.secondary}>Esc 关闭 · /usage 看用量统计</Text>
+          <StatusCard
+            view={statusCardView}
+            width={statusCardOuterWidth}
+            scroll={statusScroll}
+            viewportLines={statusCardViewportLines}
+          />
+          <Text {...TEXT.secondary}>
+            {statusTotalLines > statusCardViewportLines
+              ? `第 ${statusScrollStart + 1}–${statusScrollEnd}/${statusTotalLines} 行 · ↑↓ PgUp/PgDn 滚动 · `
+              : ''}
+            Esc 关闭 · /usage 看用量统计
+          </Text>
         </Box>
       ) : worktreeOpen ? (
         <WorktreeOverlay
@@ -4773,6 +4945,8 @@ export function App({
           loading={usageLoading}
           error={usageError}
           width={columns}
+          scroll={usageScroll}
+          viewportLines={usageViewport}
         />
       ) : sideAsk !== null ? (
         <SideAskOverlay
@@ -4809,10 +4983,11 @@ export function App({
           rows={agentRows}
           index={agentIndex}
           prompt={agentPrompt}
+          viewportLines={agentViewportLines}
           registerClick={registerClick}
           onOpenAgent={(index, row) => {
             setAgentIndex(index)
-            openAgentTranscript(row.file, row.title)
+            openAgentTranscript(row.file, row.title, true)
           }}
         />
       ) : agentView !== null && agentView.mode === 'transcript' ? (
@@ -4824,6 +4999,7 @@ export function App({
           columns={columns}
           viewportLines={overlayViewportLines}
           hint={PEEK_HINT}
+          {...(agentPeekError === null ? {} : { emptyHint: `加载失败：${agentPeekError}` })}
           registerClick={registerClick}
           toolOverrides={toolOverrides}
           toolDefaultOpen={toolDefaultOpen}
@@ -4859,6 +5035,7 @@ export function App({
             : {})}
           columns={columns}
           registerClick={registerClick}
+          notice={pickerNotice}
         />
       ) : transcriptOpen ? (
         <TranscriptOverlay

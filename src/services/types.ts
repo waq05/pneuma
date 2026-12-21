@@ -104,6 +104,7 @@ import type {
   TodoWriteResult,
   TranscriptEntry,
   SessionForkResult,
+  SessionRestoreResult,
   SessionSummary,
   SettingsField,
   SettingsGroupView,
@@ -305,8 +306,8 @@ export interface SessionService {
   archive(paths: string[]): Promise<SettingsMutation>
   /** 归档页数据（设置 → 归档的数据源）。 */
   archived(): ArchivedPage
-  /** 从归档区恢复一批会话。 */
-  restore(paths: string[]): SettingsMutation
+  /** 从归档区恢复一批会话；成功时带回恢复后的活动区路径（按入参顺序）。 */
+  restore(paths: string[]): SessionRestoreResult
   /**
    * 永久删除一批会话（移进回收站，30 天后清）。
    *
@@ -319,6 +320,11 @@ export interface SessionService {
   setPinned(path: string, pinned: boolean): SettingsMutation
   /** 一个会话里的用户消息清单（数组下标即分叉位置）。 */
   userMessages(path: string): string[]
+  /**
+   * 只读重放一个会话文件（普通会话 / 归档会话；队友文件由 subagent 的 team.peek 负责）。
+   * 不拿写租约、不改文件，供会话选择器预览与后台会话查看使用。
+   */
+  peek(filePath: string): Promise<import('../contract.js').TranscriptEntry[]>
   /** 分叉会话：复制到第 index 条用户消息之前，成功时给新会话路径。可带 cwd / worktree 覆盖落点。 */
   fork(
     path: string,
@@ -2201,6 +2207,7 @@ export type {
   ProviderView,
   RuntimeSnapshot,
   SessionForkResult,
+  SessionRestoreResult,
   SessionSummary,
   SettingsField,
   SettingsMutation,

@@ -86,20 +86,39 @@ export function UsageOverlay({
   loading = false,
   error = null,
   width = 80,
+  scroll = 0,
+  viewportLines,
 }: {
   stats: UsageStatsView | null
   loading?: boolean
   error?: string | null
   width?: number
+  /** 行滚动偏移（0 基；越界由组件夹住）。 */
+  scroll?: number
+  /** 可见内容行数（省略 = 全量显示）。 */
+  viewportLines?: number
 }): JSX.Element {
   const lines = stats === null ? [] : usageCardLines(stats, Math.max(20, width - 4))
+  const total = lines.length
+  const viewport =
+    viewportLines !== undefined && Number.isFinite(viewportLines) && viewportLines > 0
+      ? Math.max(1, Math.floor(viewportLines))
+      : total
+  const maxScroll = Math.max(0, total - viewport)
+  const rawScroll = Number.isFinite(scroll) ? Math.floor(scroll) : 0
+  const start = Math.max(0, Math.min(rawScroll, maxScroll))
+  const visible = lines.slice(start, start + viewport)
+  const overflow = total > viewport
   return (
     <PickerFrame>
       <Box>
         <Text {...TEXT.label} color={ACCENT}>
           📊 用量统计
         </Text>
-        <Text {...TEXT.secondary}> · Esc 关闭</Text>
+        <Text {...TEXT.secondary}>
+          {' '}
+          · Esc 关闭{overflow ? ` · 第 ${start + 1}–${start + visible.length}/${total} 行 · ↑↓ PgUp/PgDn 滚动` : ''}
+        </Text>
       </Box>
       {loading ? <Text {...TEXT.secondary}>正在读取用量…</Text> : null}
       {error !== null && error !== '' ? (
@@ -107,8 +126,8 @@ export function UsageOverlay({
           {error}
         </Text>
       ) : null}
-      {lines.map((line, index) => (
-        <Text key={index} {...TEXT.body} wrap="truncate-end">
+      {visible.map((line, index) => (
+        <Text key={start + index} {...TEXT.body} wrap="truncate-end">
           {line}
         </Text>
       ))}

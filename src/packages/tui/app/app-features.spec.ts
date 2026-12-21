@@ -808,9 +808,12 @@ describe('⑩ /agents 打开子代理浮层 → Enter 看转录', () => {
     expect(current.includes('writer-1（writer）') && current.includes('代理日志'), JSON.stringify(contentLines(current).slice(0, 6))).toBe(true)
   })
 
-  test('Esc 关闭子代理转录', async () => {
+  test('Esc 从转录回到名单，再按 Esc 关闭名单', async () => {
     await press('\x1b')
-    expect(frame()).not.toContain('writer-1（writer）')
+    expect(frame()).toContain('子代理与后台会话')
+    expect(frame()).toContain('writer-1')
+    await press('\x1b')
+    expect(frame()).not.toContain('子代理与后台会话')
   })
 })
 

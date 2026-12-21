@@ -294,6 +294,43 @@ describe('⑤ StatusCard 组件渲染（Ink）', () => {
 
   const clean = (frame: string): string => frame.replace(/\x1b\[[0-9;?<]*[A-Za-z]/g, '')
 
+  test('scroll + viewportLines 只画窗口内的行（越界夹住）', async () => {
+    const stdout = new PassThrough() as PassThrough & { columns: number; rows: number; isTTY: boolean }
+    stdout.columns = 80
+    stdout.rows = 40
+    stdout.isTTY = false
+    let output = ''
+    stdout.on('data', (chunk: Buffer) => {
+      output += String(chunk)
+    })
+    const instance = render(
+      createElement(StatusCard, { view: RICH_VIEW, width: 72, scroll: 2, viewportLines: 4 }),
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      },
+    )
+    try {
+      await settleFrame(() => output)
+      const at = output.lastIndexOf('\x1b[2K')
+      const frame = clean(at >= 0 ? output.slice(at) : output)
+      const lines = frame
+        .split('\n')
+        .map((line) => line.replace(/\r$/, ''))
+        .filter((line) => line.trim() !== '')
+      expect(lines.length).toBeLessThanOrEqual(8) // 4 内容行 + 上下边框 + 余量
+      const all = statusCardLines(RICH_VIEW, 68)
+      const firstVisible = all[2]?.text.trim().slice(0, 6) ?? ''
+      const firstLine = all[0]?.text.trim().slice(0, 6) ?? ''
+      const text = lines.join('\n')
+      if (firstVisible !== '') expect(text).toContain(firstVisible)
+      if (firstLine !== '') expect(text).not.toContain(firstLine)
+    } finally {
+      instance.unmount()
+    }
+  })
+
   test('宽 72 渲染出关键字段且所有可见行不超过 72 列', async () => {
     const stdout = new PassThrough() as PassThrough & { columns: number; rows: number; isTTY: boolean }
     stdout.columns = 80

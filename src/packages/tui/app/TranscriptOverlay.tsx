@@ -76,11 +76,13 @@ export interface TranscriptOverlayProps {
   copyHint?: string
   /** 动效总开关（透传给 Entry 的 spinner/扫光；缺省开）。 */
   animations?: boolean
+  /** 空态文案（缺省「（这个会话还没有条目）」；子代理转录加载失败时显示原因）。 */
+  emptyHint?: string
 }
 
 export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOverlayProps>(
   function TranscriptOverlay(
-    { entries, total, title, columns, viewportLines, hint, registerClick, expandedTools, toolOverrides, toolDefaultOpen, onToggleTool, thinkingOverrides, expandThinking = false, onToggleThinking, searchBar, searchHighlight, themeRevision, onOpenLink, toolCardExtras, rowExtras, copyHint, animations = true },
+    { entries, total, title, columns, viewportLines, hint, registerClick, expandedTools, toolOverrides, toolDefaultOpen, onToggleTool, thinkingOverrides, expandThinking = false, onToggleThinking, searchBar, searchHighlight, themeRevision, onOpenLink, toolCardExtras, rowExtras, copyHint, animations = true, emptyHint },
     ref,
   ): JSX.Element {
     const [hasSelection, setHasSelection] = useState(false)
@@ -107,7 +109,7 @@ export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOve
           toolOverrides={toolOverrides}
           toolDefaultOpen={toolDefaultOpen}
           registerClick={registerClick}
-          emptyHint="（这个会话还没有条目）"
+          emptyHint={emptyHint ?? '（这个会话还没有条目）'}
           header={(layout) => (
             <Text {...TEXT.label} color={ACCENT} wrap="truncate-end">
               {titleText(title, total, layout)}
