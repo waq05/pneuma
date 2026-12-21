@@ -20,6 +20,7 @@ import {
   trustThirdPartyUiPlugin,
 } from '@pneuma/runtime/core/ui-bundles.js'
 import { buildUsageStats } from '@pneuma/runtime/core/usage-log.js'
+import { isTeammateSessionFile } from '@pneuma/runtime/core/session.js'
 import { sideAskOnce } from '@pneuma/runtime/core/side-ask.js'
 import { shellCommandRejection, shellCommands } from '@pneuma/commands-core/commands-completion.js'
 import type {
@@ -581,8 +582,10 @@ export const runtimePlugin: Plugin.Object = {
 
       peekTranscript(file) {
         const team = ctx.get('team')
-        if (team === undefined) return Promise.reject(new Error('子智能体插件没开，看不到队友的运行记录'))
-        return team.peek(file)
+        if (team !== undefined && isTeammateSessionFile(file)) return team.peek(file)
+        // 普通会话 / 归档会话走 session 的只读重放：契约里的 peekTranscript 本来就不只服务队友
+        //（会话选择器右侧预览、/agents 的后台会话行都要读它们），只有队友记录才需要 team 的权限校验。
+        return ctx.session.peek(file)
       },
 
       // ── Super Agent 工单 ───────────────────────────────────────────────────

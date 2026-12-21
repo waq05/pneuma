@@ -64,6 +64,17 @@ export interface ArchivedSessionView {
   archivedAt: number
 }
 
+/**
+ * 恢复归档会话的结果：成功时附带恢复后的活动区路径。
+ *
+ * 为什么必须把新路径带回来：归档是一次 rename，恢复也是一次 rename；调用方（/resume
+ * 的归档页、工作树浮层）恢复后要立刻打开那条会话，拿旧归档路径去 `openSession` 会被
+ * 「归档区里不能直接打开」的校验拦下（`packages/session/index.ts` 的 open）。
+ */
+export type SessionRestoreResult =
+  | { ok: true; notice?: string; restoredPaths: string[] }
+  | { ok: false; error: string }
+
 /** 归档页的一页数据：条目 + 回收站情况。 */
 export interface ArchivedPage {
   items: ArchivedSessionView[]

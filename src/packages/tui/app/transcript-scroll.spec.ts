@@ -892,3 +892,42 @@ describe('[11] 连滚洪峰：一包 5 格 = 15 行、全程不回跳', () => {
     expect(jumps.length, jumps.slice(0, 4).join(' , ')).toBe(0)
   })
 })
+
+// ── ⑧ /agents 名单窗口：长名单可翻页，选中项始终在可见窗口内 ─────────────────────
+
+describe('⑧ /agents 名单窗口滚动', () => {
+  const many = Array.from({ length: 40 }, (_, index) => ({
+    name: `mate-${index}`,
+    role: 'explorer',
+    state: 'working',
+    task: `任务${index}`,
+    file: `/w/mate-${index}.jsonl`,
+    parent: 'lead',
+    depth: 1,
+    rounds: 1,
+    startedAt: 100 - index,
+    sessionId: '/w/s.jsonl',
+  }))
+
+  test('长名单做窗口切片；PgDn 翻到底部仍能看见选中项', async () => {
+    const app = await mountApp({ entries: multiTurnEntries(), teammates: many })
+    try {
+      await app.press('/agents')
+      await app.press('\r')
+      const first = app.frame()
+      expect(first).toContain('子代理与后台会话（40 个）')
+      expect(first).toContain('显示 1–')
+      expect(first).toContain('mate-0')
+      expect(first).not.toContain('mate-39')
+
+      await app.press('\x1b[6~') // PgDn
+      await app.press('\x1b[6~')
+      const last = app.frame()
+      expect(last).toContain('mate-39')
+      expect(last).toContain('显示 ')
+      expect(last).toContain('Esc 关闭')
+    } finally {
+      app.unmount()
+    }
+  })
+})

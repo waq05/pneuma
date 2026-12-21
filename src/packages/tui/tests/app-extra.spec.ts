@@ -181,6 +181,7 @@ interface MountOptions {
   presets?: Record<string, unknown> | null
   skills?: Array<Record<string, unknown>>
   archived?: Array<Record<string, unknown>>
+  restore?: { ok: true; notice?: string; restoredPaths?: string[] } | { ok: false; error: string }
   userMessages?: string[]
   fork?: { ok: true; path: string } | { ok: false; error: string }
   usePresetResult?: Record<string, unknown>
@@ -303,7 +304,7 @@ function makeRuntime(initial: RuntimeSnapshot, options: MountOptions): {
     },
     restoreSessions: (ids: string[]) => {
       calls.restore.push(...ids)
-      return Promise.resolve({ ok: true })
+      return Promise.resolve(options.restore ?? { ok: true })
     },
     purgeSessions: (ids: string[]) => {
       calls.purge.push(...ids)
@@ -1041,6 +1042,66 @@ describe('会话选择器 Ctrl 动作组', () => {
     await app.press('\r')
     expect(app.calls.rename).toEqual([['/w/s0.jsonl', '标题X']])
     expectNoFrame(app, '改名：')
+  })
+
+  test('活动页过滤归档行；归档页 Enter 恢复后按活动区新路径打开', async () => {
+    const archivedRow = {
+      id: '/w/old.jsonl',
+      cwd: '/w',
+      createdAt: 1,
+      updatedAt: 2,
+      title: '旧会话',
+      archivedAt: 99,
+    }
+    const app = await mount({
+      snapshot: makeSnapshot({ sessions: [...SESSIONS, archivedRow] }),
+      archived: [
+        {
+          path: '/w/old.jsonl',
+          cwd: '/w',
+          title: '旧会话',
+          createdAt: 1,
+          updatedAt: 2,
+          archivedAt: 99,
+        },
+      ],
+      restore: { ok: true, notice: '已恢复 1 个会话', restoredPaths: ['/w/old-active.jsonl'] },
+    })
+    try {
+      await app.press('/resume')
+      await app.press('\r')
+      expectFrame(app, '标题0')
+      expect(app.frame(), '活动页不该出现归档会话').not.toContain('旧会话')
+
+      await app.press('\t')
+      expectFrame(app, '旧会话')
+      await app.press('\r')
+      expect(app.calls.restore).toEqual(['/w/old.jsonl'])
+      expect(app.calls.open).toEqual(['/w/old-active.jsonl'])
+      expect(app.frame(), '打开成功后应关闭选择器').not.toContain('恢复会话')
+    } finally {
+      app.unmount()
+    }
+  })
+
+  test('打开失败时留在选择器并显示失败原因', async () => {
+    const app = await mount({
+      snapshot: makeSnapshot({
+        sessions: SESSIONS,
+        status: { ...BASE_STATUS, sessionPath: '/w/s0.jsonl' },
+      }),
+    })
+    try {
+      await app.press('/resume')
+      await app.press('\r')
+      await app.press('\x1b[B') // 选中 s1（打开后快照仍停在 s0 -> 视为失败）
+      await app.press('\r')
+      expect(app.calls.open).toEqual(['/w/s1.jsonl'])
+      expectFrame(app, '会话没能打开')
+      expectFrame(app, '恢复会话')
+    } finally {
+      app.unmount()
+    }
   })
 
   test('Tab 切归档页并列出条目，Ctrl+U 恢复，Esc 关闭', async () => {

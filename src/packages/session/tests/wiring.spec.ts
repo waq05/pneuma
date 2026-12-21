@@ -164,7 +164,7 @@ describe('启动与恢复', () => {
     expect(h.service.loading).toBe(false)
     expect(core.loadLastSessionPath()).toBe(path)
 
-    for (const method of ['open', 'refresh', 'archive', 'archived', 'restore', 'purge', 'rename', 'setPinned', 'userMessages', 'fork', 'rewind'] as const) {
+    for (const method of ['open', 'refresh', 'archive', 'archived', 'restore', 'purge', 'rename', 'setPinned', 'userMessages', 'peek', 'fork', 'rewind'] as const) {
       expect(typeof h.service[method], method).toBe('function')
     }
 
@@ -349,9 +349,22 @@ describe('归档 / 恢复 / 删除', () => {
     await h.service.archive([path])
     // 归档目标路径 = 归档根 + 原工作目录名 + 原文件名。
     const archivedPath = join(core.archivedRoot(), basename(dirname(path)), basename(path))
-    expect(h.service.restore([archivedPath])).toMatchObject({ ok: true })
+    expect(h.service.restore([archivedPath])).toMatchObject({ ok: true, restoredPaths: [path] })
     expect(existsSync(path)).toBe(true)
     expect(h.service.restore([join(core.archivedRoot(), 'nope.jsonl')]).ok).toBe(false)
+  })
+
+  test('peek：只读重放普通会话 / 归档会话，越界路径拒绝', async () => {
+    const h = boot({ cwd: WORK })
+    const path = await persisted(WORK, ['peek 这一句'])
+    const entries = await h.service.peek(path)
+    expect(entries.some((entry) => entry.kind === 'user' && entry.text === 'peek 这一句')).toBe(true)
+
+    await h.service.archive([path])
+    const archivedPath = join(core.archivedRoot(), basename(dirname(path)), basename(path))
+    const archivedEntries = await h.service.peek(archivedPath)
+    expect(archivedEntries.some((entry) => entry.kind === 'user' && entry.text === 'peek 这一句')).toBe(true)
+    await expect(h.service.peek(join(HOME, 'outside.jsonl'))).rejects.toThrow('不在')
   })
 
   test('归档区的会话不能直接打开：发一条通知，当前会话与目录都不动', async () => {

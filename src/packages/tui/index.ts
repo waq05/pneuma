@@ -27,6 +27,7 @@ import { TUI_SLOTS } from '@pneuma/ui-core/tui-plugin-api.js'
 import { DSC_VERSION } from '@pneuma/runtime/core/version.js'
 import type { InkComponent } from '@pneuma/ui-core/tui-plugins.js'
 import type { CommandService } from '@pneuma/runtime/services/types.js'
+import { TUI_LOCAL_COMMANDS } from './local-commands.js'
 import { installTerminalSignalRestore } from './app/signal-restore.js'
 
 const ENTER_ALT = '\x1b[?1049h\x1b[2J\x1b[H'
@@ -44,6 +45,29 @@ export const tuiPlugin: Plugin.Object = {
   apply(ctx) {
     const runtime = ctx.ui
     const stdout = process.stdout
+    // TUI 本地命令的 spec 注册进 commands 服务：补全、/help 与前缀展开读的是 allSpecs()。
+    // 真正的执行由 App 的输入处理直接截获（要改 TUI 状态/开浮层）；这里的 handler 只在
+    // 非输入框通道误触时兜一句提示。commands 是软依赖，没挂就跳过。
+    const localCommandDisposers: Array<() => void> = []
+    const commands = ctx.get('commands') as CommandService | undefined
+    if (commands !== undefined) {
+      for (const spec of TUI_LOCAL_COMMANDS) {
+        localCommandDisposers.push(
+          commands.register(spec, ({ ui }) => {
+            ui.notice(`/${spec.name} 请在 TUI 输入框里直接输入使用`)
+          }),
+        )
+      }
+    }
+    const disposeLocalCommands = (): void => {
+      for (const dispose of localCommandDisposers.splice(0)) {
+        try {
+          dispose()
+        } catch {
+          // 卸载时命令表可能已经被拆掉
+        }
+      }
+    }
     // 转录模式（P2）：alternate = 默认备用屏；inline / raw = 不进备用屏（DSC_TUI_INLINE=1 / DSC_TUI_RAW=1），
     // 把终端 scrollback / 原生选区还给终端；界面仍走 Ink 固定帧，后续可换非全屏后端。
     const transcriptMode =
@@ -66,6 +90,7 @@ export const tuiPlugin: Plugin.Object = {
       const rawTeardown = (goodbye: boolean): void => {
         if (rawDisposed) return
         rawDisposed = true
+        disposeLocalCommands()
         if (onProcessExit !== undefined) process.removeListener('exit', onProcessExit)
         offRawSignals?.()
         offRawSignals = undefined
@@ -178,6 +203,7 @@ export const tuiPlugin: Plugin.Object = {
     const teardown = (goodbye: boolean): void => {
       if (tornDown) return
       tornDown = true
+      disposeLocalCommands()
       offInkSignals()
       load.disposeAll()
       instance.unmount()

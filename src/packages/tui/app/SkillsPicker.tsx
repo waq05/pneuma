@@ -38,7 +38,9 @@ export function SkillsPicker({
   const safeIndex = Math.min(index, Math.max(0, skills.length - 1))
   const items: SkillsPickerItem[] = skills.map((skill, sourceIndex) => {
     const badges: ListSelectionBadge[] = []
-    if (!skill.userInvocable) badges.push({ text: '不进目录' })
+    // 两个开关语义不同：modelInvocable 管模型目录，userInvocable 管 /技能名 命令。
+    if (!skill.modelInvocable) badges.push({ text: '不进目录' })
+    if (!skill.userInvocable) badges.push({ text: '无斜杠命令' })
     if (!skill.enabled) badges.push({ text: '已停用', color: STATUS_COLOR.waiting })
     if (skill.problem !== undefined) badges.push({ text: `注意：${skill.problem}`, color: STATUS_COLOR.failed })
     return {

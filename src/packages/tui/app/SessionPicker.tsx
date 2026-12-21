@@ -258,6 +258,8 @@ export interface SessionPickerProps {
   rows?: number
   /** 可选：可点击区域注册（预览「加载更多」行点击）。 */
   registerClick?: RegisterClick
+  /** 可选：打开失败等就地提示（占底部提示行，不改变固定框架行数）。 */
+  notice?: string | null
 }
 
 /** 单个会话的预览分页缓存（组件生命周期内跨选中切换保留）。 */
@@ -306,6 +308,7 @@ export function SessionPicker({
   columns: columnsProp,
   rows: rowsProp,
   registerClick,
+  notice = null,
 }: SessionPickerProps): JSX.Element {
   const { stdout } = useStdout()
   const columns = columnsProp ?? stdout?.columns ?? 100
@@ -584,7 +587,11 @@ export function SessionPicker({
   )
 
   const hintLine =
-    buffer !== null ? null : (
+    buffer !== null ? null : notice !== null && notice !== '' ? (
+      <Text {...TEXT.label} color={STATUS_COLOR.failed} wrap="truncate-end">
+        ⚠ {notice}
+      </Text>
+    ) : (
       <Text {...TEXT.secondary} wrap="truncate-end">
         {workspaceLevel ? (
           <>

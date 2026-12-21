@@ -10,7 +10,7 @@ import type { ApprovalAnswer } from './approval.js'
 import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, EffortLevel } from './mode.js'
 import type { MarketBrowseResult, MarketSource, ModelChoiceView, PluginInfoView, SessionForkResult, SkillInfoView, SkillLoadResult, TeammateView, TeamBoardView, UiCommandView, UiTrustView } from './plugin.js'
 import type { PermissionPresetSurface, PresetDraft, PresetFileView, PresetSurface, RuntimeSurfaces, StatusView, ToolEntryView } from './runtime.js'
-import type { ArchivedPage, SessionSummary, UiPrefsView } from './session.js'
+import type { ArchivedPage, SessionRestoreResult, SessionSummary, UiPrefsView } from './session.js'
 import type { ConnectionTestView, ModelConfigView, ProviderDraft, SettingsMutation, SettingsSectionView, SettingsValue, SettingsValues } from './settings.js'
 import type { BackgroundOutputView, PlanDecision } from './task.js'
 import type { TranscriptEntry } from './transcript.js'
@@ -187,8 +187,8 @@ export interface DscRuntime {
   ): Promise<SideAskView>
   /** 取消一次正在进行中的旁问（票据不认识就什么都不做）。 */
   sideAskCancel(requestId: string): Promise<boolean>
-  /** 从归档区恢复一批会话。 */
-  restoreSessions(paths: string[]): Promise<SettingsMutation>
+  /** 从归档区恢复一批会话；成功时带回恢复后的活动区路径。 */
+  restoreSessions(paths: string[]): Promise<SessionRestoreResult>
   /** 永久删除一批会话：移进 `~/.dsc/.trash/`，30 天后自动清。 */
   purgeSessions(paths: string[]): Promise<SettingsMutation>
   /** 改会话显示名（写 meta.json，不动 jsonl 本体）。 */

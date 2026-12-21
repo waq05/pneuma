@@ -420,16 +420,61 @@ export const commandsPlugin: Plugin.Object = {
           ui.notice('还没有可复制的回复。')
           return
         }
-        const command =
-          process.platform === 'darwin' ? 'pbcopy' : process.platform === 'win32' ? 'clip' : 'wl-copy'
-        try {
-          const child = spawn(command, [], { stdio: ['pipe', 'ignore', 'ignore'] })
-          child.on('error', () => ui.notice(`复制失败：找不到 ${command} 命令`))
-          child.stdin?.end(text)
-          ui.notice(`已复制上一条回复（${text.length} 字符）到剪贴板`)
-        } catch (error) {
-          ui.notice(`复制失败：${errText(error)}`)
-        }
+        const content = text
+        // 与 TUI 的 clipboard.ts 同一套平台选择：Linux 先看 Wayland / X11，不再只认 wl-copy。
+        const wayland =
+          (process.env.WAYLAND_DISPLAY ?? '') !== '' ||
+          (process.env.XDG_SESSION_TYPE ?? '').toLowerCase() === 'wayland'
+        const hasX11 = (process.env.DISPLAY ?? '') !== ''
+        const candidates: Array<{ command: string; args: string[] }> =
+          process.platform === 'darwin'
+            ? [{ command: 'pbcopy', args: [] }]
+            : process.platform === 'win32'
+              ? [{ command: 'clip', args: [] }]
+              : wayland
+                ? [
+                    { command: 'wl-copy', args: [] },
+                    ...(hasX11 ? [{ command: 'xclip', args: ['-selection', 'clipboard'] }] : []),
+                  ]
+                : [
+                    ...(hasX11 ? [{ command: 'xclip', args: ['-selection', 'clipboard'] }] : []),
+                    { command: 'wl-copy', args: [] },
+                  ]
+        const attempt = (command: string, args: string[]): Promise<{ ok: boolean; error?: string }> =>
+          new Promise((resolve) => {
+            let settled = false
+            const finish = (result: { ok: boolean; error?: string }): void => {
+              if (settled) return
+              settled = true
+              resolve(result)
+            }
+            try {
+              const child = spawn(command, args, {
+                stdio: ['pipe', 'ignore', 'ignore'],
+                windowsHide: true,
+              })
+              child.on('error', (error) => finish({ ok: false, error: error.message }))
+              child.on('close', (code) =>
+                finish(code === 0 ? { ok: true } : { ok: false, error: `${command} 退出码 ${String(code)}` }),
+              )
+              child.stdin?.on('error', () => undefined)
+              child.stdin?.end(content)
+            } catch (error) {
+              finish({ ok: false, error: errText(error) })
+            }
+          })
+        void (async () => {
+          const failures: string[] = []
+          for (const candidate of candidates) {
+            const result = await attempt(candidate.command, candidate.args)
+            if (result.ok) {
+              ui.notice(`已复制上一条回复（${content.length} 字符）到剪贴板`)
+              return
+            }
+            failures.push(`${candidate.command}：${result.error ?? '失败'}`)
+          }
+          ui.notice(`复制失败：${failures.join('；')}`)
+        })()
       },
     )
     // 权限那三根旋钮各有一个入口，分工照着参考实现来：

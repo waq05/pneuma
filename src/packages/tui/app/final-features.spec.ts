@@ -649,7 +649,7 @@ describe('工作树浮层：删除口径 / 三态 / 竞态 / 归档会话（F-30
     }
   })
 
-  test('F-35：已归档会话先恢复再打开，成功后才关浮层；恢复失败留浮层并提示', async () => {
+  test('F-35：已归档会话先恢复、用恢复后的活动区路径打开，成功后才关浮层；恢复失败留浮层并提示', async () => {
     const restoreCalls: string[][] = []
     const openCalls: string[] = []
     const row = worktreeRow({ sessions: ['/w/arch.jsonl'], activeSessionCount: 0 })
@@ -661,15 +661,27 @@ describe('工作树浮层：删除口径 / 三态 / 竞态 / 归档会话（F-30
       title: '旧会话',
       archivedAt: 100,
     }
+    const baseSnapshot = snapshotOf(BASE_ENTRIES, { sessions: [archived] })
+    let openTarget: string | undefined
     const app = await mountApp(BASE_ENTRIES, { sessions: [archived] }, undefined, {
       listWorktrees: () => Promise.resolve([row]),
       restoreSessions: (paths: string[]) => {
         restoreCalls.push(paths)
-        return Promise.resolve({ ok: true })
+        return Promise.resolve({ ok: true, notice: '已恢复 1 个会话', restoredPaths: ['/w/arch-active.jsonl'] })
       },
       openSession: (path?: string) => {
-        if (path !== undefined) openCalls.push(path)
+        if (path !== undefined) {
+          openCalls.push(path)
+          openTarget = path
+        }
       },
+      getSnapshot: () =>
+        openTarget === undefined
+          ? baseSnapshot
+          : {
+              ...baseSnapshot,
+              status: { ...baseSnapshot.status, sessionPath: openTarget, sessionId: openTarget },
+            },
     })
     try {
       await app.press('/worktree')
@@ -677,7 +689,7 @@ describe('工作树浮层：删除口径 / 三态 / 竞态 / 归档会话（F-30
       await app.press('\r')
       await waitMs(300)
       expect(restoreCalls).toEqual([['/w/arch.jsonl']])
-      expect(openCalls).toEqual(['/w/arch.jsonl'])
+      expect(openCalls).toEqual(['/w/arch-active.jsonl'])
       expect(app.frame()).not.toContain('工作树 · /w')
     } finally {
       app.unmount()
