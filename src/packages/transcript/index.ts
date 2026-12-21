@@ -19,7 +19,7 @@ import { readSessionCostBuckets, readSessionUsage } from '@pneuma/runtime/core/u
 import { emptySegments } from '@pneuma/runtime/core/token-estimate.js'
 import type { NoticeMessageView, PlanView, QueuedMessageView, RuntimeSnapshot, StatusView, TranscriptEntry } from '@pneuma/runtime/contract.js'
 import type { AsyncInboxItem } from '@pneuma/runtime/core/session.js'
-import { contentText, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import { SUMMARY_BANNER } from '@pneuma/runtime/core/compact-anchors.js'
 import type { TranscriptService } from '@pneuma/runtime/services/types.js'
 
@@ -63,6 +63,7 @@ function sessionProgress(messages: readonly ChatMessage[]): { turns: number; ste
       continue
     }
     if (message.role !== 'user') continue
+    if (isContextMessage(message)) continue
     if (contentText(message.content).startsWith(SUMMARY_BANNER)) continue
     turns += 1
   }

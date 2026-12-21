@@ -36,7 +36,7 @@ import { SANDBOX_PERMISSION_EFFECT, readSandboxRequest } from '@pneuma/runtime/c
 import { resolveGuardSession } from '@pneuma/runtime/core/guard-session.js'
 import { REJECTED_TOOL_TEXT } from '@pneuma/runtime/core/session.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
-import { permissionOf, writePermissions } from '@pneuma/permission-core/permission-scope.js'
+import { permissionOf, storedPermissions, writePermissions } from '@pneuma/permission-core/permission-scope.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import { toolApprovalGuard, type ToolObserver } from '@pneuma/runtime/core/tool-guards.js'
 import type { ApprovalPolicy, ApprovalRequestView, ApprovalService } from '@pneuma/runtime/services/types.js'
@@ -50,7 +50,7 @@ import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 import { SUMMARY_BANNER } from '@pneuma/runtime/core/compact-anchors.js'
 import { REVIEW_FINDINGS_OPEN, TEAMMATE_REPORT_OPEN } from '@pneuma/runtime/core/team-board.js'
 import { TODO_REMINDER_TEXT } from '@pneuma/runtime/core/todo-reminder.js'
-import { contentText, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 
 /** 配置键（`~/.dsc/plugins.json` 条目树里 `file` 等于这个名字那一项的 `config`）。 */
 const CONFIG_KEY = 'approval'
@@ -363,6 +363,7 @@ function sameArguments(raw: string, wanted: string): boolean {
  * 只关心「界面上算不算一轮」，这里关心的是「能不能拿来授权」——后者更窄。
  */
 function reviewRoleOf(message: ChatMessage): ReviewRole {
+  if (isContextMessage(message)) return 'fact'
   if (message.origin === 'notice') return 'fact'
   const text = contentText(message.content).trim()
   if (text === '') return 'fact'
@@ -472,6 +473,8 @@ function buildReviewHistory(
 
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]
+    // world-state / 中断提醒不是人说的话，也不是授权：整条跳过（连 fact 不进判官视野）
+    if (isContextMessage(message)) continue
     if (message.role === 'user') {
       const text = contentText(message.content).trim()
       if (text === '') continue
@@ -1519,6 +1522,70 @@ function firstSentence(text: string): string {
     }
 
     ctx.provide('approval', service)
+
+    // world-state history 段：当前权限模式、审阅者、本会话已批准的同类操作（只展示内存态，
+    // 不持久化——「本会话允许」跨重启展开属于安全语义变更，另行决策）。
+    const wsService = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+      | { register?: (section: unknown) => () => void }
+      | undefined
+    if (typeof wsService?.register === 'function') {
+      // world-state 的读路径不能有副作用：用 storedPermissions 只读快照，别在外层
+      // 调 permissionOf 把默认档钉进会话状态（决定论/可重入约定）。
+      const summary = (session: Session): { policy: ApprovalPolicy; reviewer: ApprovalReviewer; grants: string[] } => {
+        const stored = storedPermissions(session)
+        return {
+          policy: stored.policy ?? defaultPolicy(),
+          reviewer: stored.reviewer ?? defaultReviewer(),
+          grants: [...(sessionGrants.get(session.meta.id) ?? new Set<string>())].sort(),
+        }
+      }
+      const block = (value: { policy: string; reviewer: string; grants: string[] }): string =>
+        [
+          '## 权限',
+          `- 审批策略：${value.policy}`,
+          `- 审阅者：${value.reviewer}`,
+          `- 本会话已批准的同类操作：${value.grants.length === 0 ? '（无）' : value.grants.join('、')}`,
+        ].join('\n')
+      /** 权限策略或审阅者变了 -> 整段替换；只是本会话新增授权 -> 只报新增项（codex compact_permissions 同口径）。 */
+      const permissionChange = (
+        next: { policy: string; reviewer: string; grants: string[] } | null,
+        prev: unknown,
+      ): string => {
+        if (next === null) return '## 权限（撤销）\n之前的权限说明不再适用。'
+        const before = prev as { policy?: unknown; reviewer?: unknown; grants?: unknown } | null | undefined
+        if (
+          before !== null &&
+          before !== undefined &&
+          before.policy === next.policy &&
+          before.reviewer === next.reviewer &&
+          Array.isArray(before.grants)
+        ) {
+          const previousGrants = before.grants.filter((grant): grant is string => typeof grant === 'string')
+          const previousSet = new Set(previousGrants)
+          const added = next.grants.filter((grant) => !previousSet.has(grant))
+          const removed = previousGrants.some((grant) => !next.grants.includes(grant))
+          if (added.length > 0 && !removed) {
+            return `## 权限（更新）\n之前的权限说明仍然有效；本会话新增已批准的同类操作：${added.join('、')}`
+          }
+        }
+        return `## 权限（替换）\n以下为当前权限说明，替换之前的权限说明。\n${block(next).split('\n').slice(1).join('\n')}`
+      }
+      const offPermissionState = wsService.register!({
+        id: 'permissions',
+        order: 160,
+        version: 1,
+        read(scope: { session: Session; stateSession?: Session }) {
+          return summary(scope.stateSession ?? scope.session)
+        },
+        renderFull(scope: { session: Session; stateSession?: Session }) {
+          return block(summary(scope.stateSession ?? scope.session))
+        },
+        renderChange(next: { policy: string; reviewer: string; grants: string[] } | null, prev: unknown) {
+          return permissionChange(next, prev)
+        },
+      })
+      ctx.effect(() => offPermissionState, 'approval: worldState.register permissions')
+    }
 
     // 这套裁决挂在守卫链上（模式那道闸门在先，审批在後），循环因此不认识「审批」这个功能。
     ctx.effect(() => ctx.guards.register(

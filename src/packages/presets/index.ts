@@ -36,6 +36,7 @@ import {
 } from '@pneuma/config-core/presets.js'
 import { audit } from '@pneuma/runtime/core/audit.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
+import { worldStateHash } from '@pneuma/runtime/core/world-state.js'
 
 /**
  * 设置面文案的取词器：语言来自 `config.yaml` 的 `language:`，字典是本包的
@@ -192,9 +193,84 @@ export const presetsPlugin: Plugin.Object = {
     }
     ctx.provide('presets', service)
 
-    // 1. 模式自己那段话：排在做事方式（10）之后、工具规范（20）之前。
-    // 空正文（标准档）会被 composePrompt 滤掉，所以默认档的系统提示逐字节不变。
-    ctx.effect(() => ctx.prompt.register('preset:persona', (scope) => specOf(scope).prompt, { order: 15 }), 'presets: prompt.register')
+    const wsService = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+      | {
+          register?: (section: unknown) => () => void
+          registerFilter?: (
+            id: string,
+            fn: (ids: readonly string[], scope?: { sessionId: string; cwd: string }) => readonly string[],
+          ) => () => void
+          isActive?: (sessionId: string) => boolean
+        }
+      | undefined
+    const worldStateActive = (scope?: AgentScope): boolean => {
+      if (typeof wsService?.register !== 'function') return false
+      if (typeof wsService.isActive !== 'function') return true
+      try {
+        return wsService.isActive(idOf(scope))
+      } catch {
+        return false
+      }
+    }
+
+    // 1. 模式自己那段话：world-state 在时走 history 段（order 180，首轮全量、切档替换）；
+    // 旧系统提示段始终登记：world-state 在本会话启用时返回空串不重复；插件不在或会话
+    // opt-out（superagent）时仍保留角色设定（order 15）。两个都空正文（标准档）不产出。
+    /** 状态按 owner 会话读：队友会话的 world-state 记录写在自己历史里，角色设定仍跟父会话的 preset。 */
+    const stateScopeOf = (scope?: {
+      sessionId?: string
+      cwd?: string
+      stateSession?: Session
+    }): AgentScope => {
+      if (scope?.stateSession === undefined) {
+        return {
+          ...(scope?.sessionId === undefined ? {} : { sessionId: scope.sessionId }),
+          ...(scope?.cwd === undefined ? {} : { cwd: scope.cwd }),
+        }
+      }
+      return {
+        sessionId: scope.stateSession.meta.id,
+        ...(scope?.cwd === undefined ? {} : { cwd: scope.cwd }),
+      }
+    }
+    if (typeof wsService?.register === 'function') {
+      const offPersona = wsService.register!({
+        id: 'persona',
+        order: 180,
+        version: 1,
+        read(scope: { sessionId?: string; stateSession?: Session }) {
+          const effective = stateScopeOf(scope)
+          const preset = presetIdOf(effective)
+          const prompt = specOf(effective).prompt.trim()
+          // 快照只存指纹与档名，不把整段角色设定存两份（正文由 renderFull/renderChange 现渲染）。
+          return prompt === '' ? null : { preset, digest: worldStateHash(prompt) }
+        },
+        renderFull(scope: { sessionId?: string; stateSession?: Session }) {
+          const prompt = specOf(stateScopeOf(scope)).prompt.trim()
+          return prompt === '' ? null : `## 角色设定\n${prompt}`
+        },
+        renderChange(
+          next: { preset: string; digest: string } | null,
+          _prev: unknown,
+          scope: { sessionId?: string; stateSession?: Session },
+        ) {
+          // next === null = 角色设定被撤销（切到无正文的档位，或模式过滤摘掉了本段）：
+          // 无论当前档位正文是否非空，都必须说清旧设定不再适用。
+          if (next === null) return '## 角色设定（撤销）\n之前的角色设定不再适用。'
+          const prompt = specOf(stateScopeOf(scope)).prompt.trim()
+          if (prompt === '') return null
+          return `## 角色设定（替换）\n以下角色设定替换之前的设定（之前的不再适用）。\n\n${prompt}`
+        },
+      })
+      ctx.effect(() => offPersona, 'presets: worldState.register persona')
+    }
+    ctx.effect(
+      () =>
+        ctx.prompt.register('preset:persona', (scope) => (worldStateActive(scope) ? '' : specOf(scope).prompt), {
+          order: 15,
+        }),
+      'presets: prompt.register',
+    )
 
     // 2. 骨架取舍：drop 里那几段整段不进提示词。
     // 只碰提示词文本——审批硬地板、命令策略、路径策略都在代码里，少几段叮嘱不等于放宽安全。
@@ -209,6 +285,33 @@ export const presetsPlugin: Plugin.Object = {
       const drop = preset.drop
       return drop.length === 0 ? ids : ids.filter((id) => !drop.includes(id))
     }), 'presets: prompt.registerSkeletonFilter')
+
+    // 2b. world-state 的 history 段同受同一份模式规格约束（world-state 插件不在时跳过）。
+    // 替换式模式（极简档）：只摘「啰嗦的叮嘱/资料」三段——instructions / skills / model；
+    // environment / mode / sandbox / permissions / goal / persona 全保留。旧路径里极简档的
+    // 环境快照仍会带 mode + sandbox（行为/安全约束），把它们藏掉是行为回归。
+    // 被摘掉但基线已送达的段由 world-state 的通用撤销机制补一条「撤销」。
+    const REPLACE_HIDDEN_SECTIONS: ReadonlySet<string> = new Set(['instructions', 'skills', 'model'])
+    const worldState = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+      | {
+          registerFilter?: (
+            id: string,
+            fn: (ids: readonly string[], scope?: { sessionId: string; cwd: string }) => readonly string[],
+          ) => () => void
+        }
+      | undefined
+    if (typeof worldState?.registerFilter === 'function') {
+      ctx.effect(
+        () =>
+          worldState.registerFilter!('preset', (ids, scope) => {
+            const preset = specOf(scope)
+            if (preset.replace) return ids.filter((id) => !REPLACE_HIDDEN_SECTIONS.has(id))
+            const drop = preset.drop
+            return drop.length === 0 ? ids : ids.filter((id) => !drop.includes(id))
+          }),
+        'presets: worldState.registerFilter',
+      )
+    }
 
     // 3. 工具目录投影：白名单取交集；带 presets 标签的工具只在它列出的模式里露面。
     // 直接写进白名单的工具名也算「露面」（用户的显式意图优先于标签）。

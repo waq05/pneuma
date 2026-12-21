@@ -207,6 +207,28 @@ export const agentPlugin: Plugin.Object = {
           // 压缩的取消信号跟着回合走（T41）：用户打断时压到一半的模型调用跟着停；
           // 压缩目标永远是这个 agent 自己的会话（0.6.48 起显式传入）。
           beforeRequest: (signal) => ctx.compact.check(signal, session),
+          // world-state：请求组装前同步一次（首轮全量、之后只追变化，写成 context 记录）。
+          // 插件没装（最小装配/单测）时 `ctx.get` 拿不到，自动跳过。
+          syncWorldState: () => {
+            const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+            const service =
+              typeof get === 'function'
+                ? (get.call(ctx, 'worldState') as
+                    | { sync?: (session: Session, options?: { route?: { provider: string; model: string } }) => void }
+                    | undefined)
+                : undefined
+            const before = session.messages.length
+            service?.sync?.(session, {
+              route: { provider: ctx.llm.providerOf(session), model: ctx.llm.modelOf(session) },
+            })
+            if (session.messages.length > before) {
+              for (const message of session.messages.slice(before)) {
+                if (message.contextView === undefined) continue
+                // 独立会话状态折叠卡（只给当前查看的会话；后台会话切回去时按日志重放同一张卡）。
+                ctx.transcript.emit({ type: 'world-state', state: message.contextView }, session.meta.id)
+              }
+            }
+          },
           // 请求因爆窗失败时压一次再重试（对齐 dsh 的溢出重试；压不出空间就把原错误抛回去）
           onContextOverflow: (signal) => ctx.compact.forceCompact(signal, session),
           rewrite: (messages) => {

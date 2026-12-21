@@ -230,7 +230,7 @@ describe('系统提示逐字稳定', () => {
   test('写一条记忆前后，整份系统提示与 sha256 都不变，静态段里没有索引正文', async () => {
     const wired = mount()
     const before = wired.ctx.prompt.systemPromptParts()
-    expect(before.text).toContain('长期记忆索引')
+    expect(before.text).toContain('memory_recall')
 
     const content = `本仓库用 pnpm 构建-${String(Date.now())}`
     await write(wired, content)
@@ -356,13 +356,13 @@ describe('尾部投影', () => {
     await write(wired, content)
     const projection = tailProjection(wired)
     const first = String(projection.apply(history()).at(-1)?.content)
-    expect(first).toContain('记忆副本已过期')
+    expect(first).toContain('本会话刚落盘过记忆写入/整理')
     const second = String(projection.apply(history()).at(-1)?.content)
     expect(second, '连续两次调用（同一回合）必须逐字相同').toBe(first)
 
     wired.handlers.get('dsc/turn-end')?.('completed')
     const afterTurn = String(projection.apply(history()).at(-1)?.content)
     expect(afterTurn).toContain(content)
-    expect(afterTurn).not.toContain('记忆副本已过期')
+    expect(afterTurn).not.toContain('本会话刚落盘过记忆写入/整理')
   })
 })

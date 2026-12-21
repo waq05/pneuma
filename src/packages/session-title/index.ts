@@ -16,7 +16,7 @@
 import type { Plugin } from '@deepseek-ai/cordis'
 import { Session } from '@pneuma/runtime/core/session.js'
 import { patchSessionMeta, readSessionMeta } from '@pneuma/runtime/core/session-meta.js'
-import { contentText } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage } from '@pneuma/runtime/core/llm.js'
 import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 
 /** 标题请求的超时（毫秒）：起标题不值得让用户等太久，超了就用兜底。 */
@@ -79,7 +79,7 @@ export const sessionTitlePlugin: Plugin.Object = {
         if (record?.title !== undefined || record?.autoTitle !== undefined) return
 
         const prompts = session.messages
-          .filter((message) => message.role === 'user')
+          .filter((message) => message.role === 'user' && !isContextMessage(message))
           .map((message) => contentText(message.content).replace(/\s+/g, ' ').trim())
           .filter((text) => text !== '')
           .slice(0, MAX_PROMPTS)

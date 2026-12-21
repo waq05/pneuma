@@ -44,10 +44,11 @@ function fakeSession(cwd: string) {
 }
 
 /** 假 ctx：记录插件挂了什么，按需返回 disposer。 */
-function fakeCtx(session: ReturnType<typeof fakeSession>) {
+function fakeCtx(session: ReturnType<typeof fakeSession>, worldState?: { active?: (id: string) => boolean }) {
   const guards: Array<{ id: string; order: number; decide: (input: unknown) => unknown }> = []
   const commands: Array<{ name: string; run: (args: unknown) => unknown }> = []
   const facts: Array<{ id: string; fn: (s: unknown) => string }> = []
+  const wsSections: unknown[] = []
   const notices: string[] = []
   const events: string[] = []
   let section: Record<string, unknown> | null = null
@@ -59,6 +60,15 @@ function fakeCtx(session: ReturnType<typeof fakeSession>) {
         return {
           sessionById: (id: string) => (id === 's1' ? session : undefined),
           sessionFor: () => undefined,
+        }
+      }
+      if (name === 'worldState' && worldState !== undefined) {
+        return {
+          register: (value: unknown) => {
+            wsSections.push(value)
+            return () => undefined
+          },
+          isActive: (id: string) => worldState.active?.(id) ?? true,
         }
       }
       return undefined
@@ -107,7 +117,7 @@ function fakeCtx(session: ReturnType<typeof fakeSession>) {
       },
     },
   }
-  return { ctx, guards, commands, facts, notices, events, provided, sectionOf: () => section }
+  return { ctx, guards, commands, facts, wsSections, notices, events, provided, sectionOf: () => section }
 }
 
 /** 服务形状（只取测试用到的成员）。 */
@@ -132,11 +142,11 @@ beforeAll(async () => {
   // 动态 import 要拉整条 sandbox 依赖链；全量并行时 5 秒钩子会抖红（单跑 ~1.2s）。
 }, 20_000)
 
-function boot(options: { mode?: string; networkAccess?: boolean } = {}) {
+function boot(options: { mode?: string; networkAccess?: boolean; worldState?: { active?: (id: string) => boolean } } = {}) {
   const cwd = join(HOME, 'work')
   mkdirSync(cwd, { recursive: true })
   const session = fakeSession(cwd)
-  const fake = fakeCtx(session)
+  const fake = fakeCtx(session, options.worldState)
   ;(sandboxPlugin.apply as (ctx: unknown, passed: unknown) => void)(fake.ctx, {
     mode: options.mode ?? 'workspace-write',
     networkAccess: options.networkAccess ?? false,
@@ -174,6 +184,16 @@ describe('装配面', () => {
     const booted = boot()
     const text = booted.facts.find((fact) => fact.id === 'sandbox')!.fn(booted.session)
     expect(text).toContain('workspace-write')
+  })
+
+  test('world-state 启用时旧 env-facts 返回空串；会话 opt-out 时仍给沙箱说明', () => {
+    let active = true
+    const booted = boot({ worldState: { active: () => active } })
+    expect(booted.wsSections).toHaveLength(1)
+    const fact = booted.facts.find((item) => item.id === 'sandbox')!
+    expect(fact.fn(booted.session)).toBe('')
+    active = false
+    expect(fact.fn(booted.session)).toContain('workspace-write')
   })
 })
 

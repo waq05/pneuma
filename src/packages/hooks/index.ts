@@ -67,7 +67,7 @@ import {
 } from './lifecycle-hooks.js'
 import type { LifecycleEvent, LifecycleHooksConfig, LifecyclePayload } from './lifecycle-hooks.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
-import { contentText } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage } from '@pneuma/runtime/core/llm.js'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
 import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type { ToolGuard, ToolGuardInput, ToolObserver } from '@pneuma/runtime/core/tool-guards.js'
@@ -559,7 +559,7 @@ export const hooksPlugin: Plugin.Object = {
       let prompt = ''
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         const message = messages[index]!
-        if (message.role === 'user') {
+        if (message.role === 'user' && !isContextMessage(message)) {
           prompt = contentText(message.content)
           break
         }

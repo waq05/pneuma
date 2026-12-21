@@ -252,12 +252,11 @@ export const askPlugin: Plugin.Object = {
         return (
           `当面问用户一个问题并等回答，最多 ${limits.maxQuestions} 个问题、` +
           `每个最多 ${limits.maxOptions} 个互斥选项。` +
-          '一次可以问多个问题：它们会挂在同一张卡上让用户逐题作答、统一提交，' +
-          '你在同一个工具结果里拿到全部答案（按你给的题序）。' +
-          '什么时候用：需求真的有多种合理解释、或者下一步不可逆（要删数据、要改别人的配置）而用户没指定。' +
+          '多个问题挂在同一张卡上逐题作答、统一提交，你在同一个工具结果里拿到全部答案（按题序）。' +
+          '什么时候用：需求有多种合理解释，或下一步不可逆（删数据、改别人配置）而用户没指定。' +
           '什么时候不用：能自己查代码查出来的别问；纯确认式的「我可以继续吗」别问——计划该不该做由评审卡决定。' +
-          `这张卡最多等 ${waitLabel(readWaitMs(passed))}：等到时限还没人答，你会拿到一句「用户没有回答」的实话，` +
-          '那不是用户说的话，别把它当答案；可以换个方式问，或者把要确认的点写进正文里。'
+          `这张卡最多等 ${waitLabel(readWaitMs(passed))}：到时限没人答你会拿到「用户没有回答」，那不是用户的话，` +
+          '别当答案；换个方式问，或把要确认的点写进正文。'
         )
       },
       parameters: {
@@ -265,20 +264,20 @@ export const askPlugin: Plugin.Object = {
         properties: {
           questions: {
             type: 'array',
-            description: `要问的问题（最多 ${limits.maxQuestions} 个，一次全挂在同一张卡上）`,
+            description: `要问的问题（最多 ${limits.maxQuestions} 个，同一张卡）`,
             items: {
               type: 'object',
               properties: {
                 question: { type: 'string', description: '问题本体，一句话' },
-                header: { type: 'string', description: '两三个字的短标签，界面显示在按钮上方' },
+                header: { type: 'string', description: '两三个字的短标签（按钮上方）' },
                 options: {
                   type: 'array',
-                  description: `选项（最多 ${limits.maxOptions} 个，推荐的放第一个并在 label 结尾写「（推荐）」）`,
+                  description: `选项（最多 ${limits.maxOptions} 个；推荐项放第一，label 末尾写「（推荐）」）`,
                   items: {
                     type: 'object',
                     properties: {
                       label: { type: 'string', description: '选项文字' },
-                      description: { type: 'string', description: '一句话说明这个选项的取舍' },
+                      description: { type: 'string', description: '一句话说明取舍' },
                     },
                     required: ['label'],
                   },

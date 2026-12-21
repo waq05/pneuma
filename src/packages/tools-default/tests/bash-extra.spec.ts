@@ -154,23 +154,27 @@ describe('createBashTool：参数校验与策略硬地板', () => {
 })
 
 describe('createBashTool：真跑短命令', () => {
-  test('成功：stdout 与 stderr 合并交回，退出码 0 不额外报码', async () => {
+  test('成功：stdout 与 stderr 合并交回，四段式元信息写明退出码 0', async () => {
     const result = await createBashTool().run(
       { command: nodeScript("process.stdout.write('OUT-MARK\\n'); process.stderr.write('ERR-MARK\\n')") },
       ctx(),
     )
     expect(result).toContain('OUT-MARK')
     expect(result).toContain('ERR-MARK')
+    expect(result).toContain('Exit code: 0')
+    expect(result).toContain('Wall time:')
+    expect(result).toContain('Total output lines: 2')
+    expect(result).toContain('Output:')
     expect(result).not.toContain('退出码')
   }, 20_000)
 
-  test('非 0 退出：正文保留，并附「退出码 N」', async () => {
+  test('非 0 退出：正文保留，并在元信息里写「Exit code: 3」', async () => {
     const result = await createBashTool().run(
       { command: nodeScript("console.log('BEFORE-FAIL'); process.exit(3)") },
       ctx(),
     )
     expect(result).toContain('BEFORE-FAIL')
-    expect(result).toContain('退出码 3')
+    expect(result).toContain('Exit code: 3')
   }, 20_000)
 
   test('工作目录就是 ctx.cwd（不是测试进程的 cwd）', async () => {
@@ -179,7 +183,7 @@ describe('createBashTool：真跑短命令', () => {
       { command: nodeScript("console.log(require('node:fs').realpathSync.native(process.cwd()))") },
       ctx(cwd),
     )
-    expect(String(result).trim()).toBe(realpathSync.native(cwd))
+    expect(String(result).trim().endsWith(realpathSync.native(cwd))).toBe(true)
   }, 20_000)
 
   test('环境脱敏：DSC_* 私有变量与密钥形状变量都进不去，普通变量照常继承', async () => {
@@ -214,9 +218,11 @@ describe('createBashTool：真跑短命令', () => {
     }
   }, 20_000)
 
-  test('命令没有任何输出：给「（无输出）」占位，而不是空串', async () => {
+  test('命令没有任何输出：Output 段给「（无输出）」占位，而不是空串', async () => {
     const result = await createBashTool().run({ command: nodeScript('') }, ctx())
-    expect(result).toBe('（无输出）')
+    expect(result).toContain('Exit code: 0')
+    expect(result).toContain('Total output lines: 0')
+    expect(result).toContain('（无输出）')
   }, 20_000)
 
   test('cwd 不存在：spawn 失败冒成异常（ENOENT），不挂在超时上', async () => {
