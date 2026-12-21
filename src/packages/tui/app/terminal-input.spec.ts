@@ -1,10 +1,12 @@
 /**
- * 终端协议输入序列：焦点上报 / 括弧粘贴起止标记识别与粘贴文本净化。
+ * 终端协议输入序列：焦点上报 / 括弧粘贴起止标记识别、粘贴文本净化与编辑键规范化。
  *
  * @module dsc-tui/app/terminal-input.spec
  */
 import { describe, expect, test } from 'vitest'
 import {
+  applyEditingKeyFlags,
+  editingKeyFromRaw,
   focusInputKind,
   isBracketedPasteEnd,
   isBracketedPasteStart,
@@ -30,6 +32,45 @@ describe('focusInputKind / 括弧粘贴标记', () => {
     expect(isBracketedPasteEnd('\x1b[201~')).toBe(true)
     expect(isBracketedPasteEnd('[200~')).toBe(false)
     expect(isBracketedPasteStart('paste')).toBe(false)
+  })
+})
+
+describe('editingKeyFromRaw / applyEditingKeyFlags', () => {
+  test('识别 Backspace：DEL / BS / 带 Meta 前缀 / Kitty 8u、127u', () => {
+    expect(editingKeyFromRaw('\x7f')).toBe('backspace')
+    expect(editingKeyFromRaw('\x08')).toBe('backspace')
+    expect(editingKeyFromRaw('\x1b\x7f')).toBe('backspace')
+    expect(editingKeyFromRaw('\x1b\x08')).toBe('backspace')
+    expect(editingKeyFromRaw('\x1b[8u')).toBe('backspace')
+    expect(editingKeyFromRaw('\x1b[127u')).toBe('backspace')
+    expect(editingKeyFromRaw('\x1b[127;2u')).toBe('backspace')
+    expect(editingKeyFromRaw('\x1b[127;1:1u')).toBe('backspace')
+  })
+
+  test('识别 Delete：ESC[3~ 及带修饰 / rxvt 形态', () => {
+    expect(editingKeyFromRaw('\x1b[3~')).toBe('delete')
+    expect(editingKeyFromRaw('\x1b[3;5~')).toBe('delete')
+    expect(editingKeyFromRaw('\x1b[3;1:1~')).toBe('delete')
+    expect(editingKeyFromRaw('\x1b[3$')).toBe('delete')
+    expect(editingKeyFromRaw('\x1b[3^')).toBe('delete')
+  })
+
+  test('其他输入不误判', () => {
+    expect(editingKeyFromRaw('')).toBeNull()
+    expect(editingKeyFromRaw('a')).toBeNull()
+    expect(editingKeyFromRaw('abc')).toBeNull()
+    expect(editingKeyFromRaw('\x1b[A')).toBeNull()
+    expect(editingKeyFromRaw('\x1b[3')).toBeNull()
+    expect(editingKeyFromRaw('[200~')).toBeNull()
+  })
+
+  test('applyEditingKeyFlags 纠正 Ink 误合并的 delete，并保留其他字段', () => {
+    const backspace = applyEditingKeyFlags({ delete: true, ctrl: false }, '\x7f')
+    expect(backspace).toEqual({ backspace: true, delete: false, ctrl: false })
+    const del = applyEditingKeyFlags({ delete: true, shift: true }, '\x1b[3;2~')
+    expect(del).toEqual({ backspace: false, delete: true, shift: true })
+    const plain = { delete: true }
+    expect(applyEditingKeyFlags(plain, 'abc')).toBe(plain)
   })
 })
 

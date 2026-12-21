@@ -300,3 +300,59 @@ describe('E-08 draftKey / preset', () => {
     }
   })
 })
+
+describe('Ink 原始序列下的 Backspace / Delete 区分', () => {
+  test('DEL（0x7f）在行尾删除前一个字（不是 deleteForward 空操作）', async () => {
+    const h = await mountComposer()
+    try {
+      await h.press('abc')
+      await h.press('\x7f')
+      expect(h.frame()).toContain('ab')
+      expect(h.frame()).not.toContain('abc')
+    } finally {
+      h.unmount()
+    }
+  })
+
+  test('DEL（0x7f）在光标位于中间时仍删左边', async () => {
+    const h = await mountComposer()
+    try {
+      await h.press('xyz')
+      await h.press(LEFT) // xy|z
+      await h.press('\x7f')
+      expect(h.frame()).toContain('xz')
+      expect(h.frame()).not.toContain('xyz')
+    } finally {
+      h.unmount()
+    }
+  })
+
+  test('ESC[3~ 只删光标右边；在行尾是无操作', async () => {
+    const h = await mountComposer()
+    try {
+      await h.press('xyz')
+      await h.press(END)
+      await h.press('\x1b[3~') // 行尾：不能误删左边的 z
+      await h.press('w')
+      expect(h.frame()).toContain('xyzw')
+      await h.press(LEFT)
+      await h.press('\x1b[3~') // 现在光标在 w 前：删右边 w
+      expect(h.frame()).toContain('xyz')
+      expect(h.frame()).not.toContain('xyzw')
+    } finally {
+      h.unmount()
+    }
+  })
+
+  test('Kitty 协议 ESC[127u 也按退格删左边', async () => {
+    const h = await mountComposer()
+    try {
+      await h.press('abc')
+      await h.press('\x1b[127u')
+      expect(h.frame()).toContain('ab')
+      expect(h.frame()).not.toContain('abc')
+    } finally {
+      h.unmount()
+    }
+  })
+})
