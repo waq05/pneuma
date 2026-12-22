@@ -355,6 +355,7 @@ export function SeatBody({
             open={groupOpen(head)}
             showDetail={liveDetail}
             onToggle={() => toggleGroup(head)}
+            resetKey={sessionKey}
             onRevealTurn={reveal}
             onTurnHidden={forgetMembers}
             // 整轮真的把它藏起来那一拍关掉这一组：清存档（复位成兜底），**不写**「手动收起」。

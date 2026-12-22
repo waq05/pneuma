@@ -398,6 +398,8 @@ export function StepGroupSeat(props: {
   open: boolean
   showDetail: boolean
   onToggle(): void
+  /** 会话身份：切会话时座位按轮号复用（render.tsx 的 key 只含轮号），靠它重挂组头的翻滚器。 */
+  resetKey?: string
   /** 整轮被收起时，浏览器查找命中要把它放出来的动作。 */
   onRevealTurn(): void
   onTurnHidden(): void
@@ -476,6 +478,7 @@ export function StepGroupSeat(props: {
           open={props.open}
           showDetail={props.showDetail}
           onToggle={props.onToggle}
+          {...(props.resetKey === undefined ? {} : { resetKey: props.resetKey })}
         />
         <div
           ref={bodyRef}

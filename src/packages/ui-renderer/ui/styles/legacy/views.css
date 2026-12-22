@@ -12532,8 +12532,9 @@ body.resizing iframe {
 
 /* 有实时详情时，详情吃掉剩余宽度（与旧 `.step-fold-text` 里详情 `flex: 1 1 0` 的布局一致），
    箭头被推到行尾；没有详情时滚性格收缩到标题宽度，箭头紧贴标题（2026-11-07 口径）。
-   只认当前项：离开副本里的详情不参与这一行布局。 */
-.step-fold-roll:has(> .step-fold-roll-item[data-roll-state='current'] .step-fold-detail) {
+   `data-roll-grow` 由组件按当前显示的项挂上——不用 `:has()`，手机壳可能碰得到
+   Chromium 103（仓库既有约定，见 styles.css 里 `.model-picker[data-flyout-side]` 那段注释）。 */
+.step-fold-roll[data-roll-grow] {
   flex: 1 1 0;
 }
 
@@ -12544,8 +12545,7 @@ body.resizing iframe {
   min-width: 0;
 }
 
-.step-fold-roll:has(> .step-fold-roll-item[data-roll-state='current'] .step-fold-detail)
-  > .step-fold-roll-item[data-roll-state='current'] {
+.step-fold-roll[data-roll-grow] > .step-fold-roll-item[data-roll-state='current'] {
   flex: 1 1 0;
 }
 

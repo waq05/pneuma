@@ -145,6 +145,11 @@ export function StepGroupRow(props: {
   /** 这一档要不要在组头里显示实时详情（dsh 的 liveProcessDetail：紧凑档为假）。 */
   showDetail: boolean
   onToggle(): void
+  /**
+   * 会话 / 组身份（切会话时座位按轮号复用，必须靠它换 key）：变了就重挂翻滚器，
+   * 清掉旧会话的离开副本、队列与定时器。
+   */
+  resetKey?: string
 }): JSX.Element {
   const closed = props.group.closed
   const live = useStableLiveTitle(liveTitleOf(props.group), !closed)
@@ -213,8 +218,10 @@ export function StepGroupRow(props: {
             运行中的组切换阶段时旧内容向上退、新内容从下方进；已定稿组与 reduced-motion /
             jsdom 直接渲染最新内容（见 queued-roll.tsx）。 */}
         <QueuedRoll
+          key={`${props.resetKey ?? ''}:${String(props.group.roundIndex)}:${String(props.group.seq)}`}
           contentKey={rollKey}
           enabled={!closed}
+          grow={detail !== ''}
           content={(
             <>
               {/* 标题行：只报类别（2026-11-07 起，与 dsh 一致）。

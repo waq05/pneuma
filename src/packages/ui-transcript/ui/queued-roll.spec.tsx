@@ -157,6 +157,79 @@ describe('queued-roll：翻滚与队列', () => {
     expect(currentText()).toBe('E')
     expect(view.container.textContent).not.toContain('D')
   })
+
+  test('key 回退到当前显示项（A→B→C→B）：清空过期队列，不闪回 C', () => {
+    stubMatchMedia(false)
+    vi.useFakeTimers()
+    const view = render(<QueuedRoll contentKey="a" content={<span>A</span>} enabled />)
+    const currentText = (): string =>
+      view.container.querySelector('.step-fold-roll-item[data-roll-state="current"]')?.textContent ?? ''
+    view.rerender(<QueuedRoll contentKey="b" content={<span>B</span>} enabled />)
+    view.rerender(<QueuedRoll contentKey="c" content={<span>C</span>} enabled />)
+    view.rerender(<QueuedRoll contentKey="b" content={<span>B</span>} enabled />)
+    expect(currentText()).toBe('B')
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS)
+    })
+    expect(currentText()).toBe('B')
+    expect(view.container.textContent).not.toContain('C')
+  })
+
+  test('key 回退到上一帧显示项（A→B→C→A）：丢弃过期队列，只回到 A', () => {
+    stubMatchMedia(false)
+    vi.useFakeTimers()
+    const view = render(<QueuedRoll contentKey="a" content={<span>A</span>} enabled />)
+    const currentText = (): string =>
+      view.container.querySelector('.step-fold-roll-item[data-roll-state="current"]')?.textContent ?? ''
+    // A 已显示时切到 B：B 被 promote，上一帧显示项是 A，800ms 周期开始
+    view.rerender(<QueuedRoll contentKey="b" content={<span>B</span>} enabled />)
+    view.rerender(<QueuedRoll contentKey="c" content={<span>C</span>} enabled />)
+    // 回到 A（上一帧显示项）：C 已过期，队列收敛成 [A]
+    view.rerender(<QueuedRoll contentKey="a" content={<span>A</span>} enabled />)
+    expect(currentText()).toBe('B')
+    expect(view.container.textContent).not.toContain('C')
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS)
+    })
+    expect(currentText()).toBe('A')
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS * 2)
+    })
+    expect(currentText()).toBe('A')
+    expect(view.container.textContent).not.toContain('C')
+  })
+
+  test('回退到已在队的 key（队列 [C, D] 时又来 C）：截掉它后面的过期项，D 不上屏', () => {
+    stubMatchMedia(false)
+    vi.useFakeTimers()
+    const view = render(<QueuedRoll contentKey="a" content={<span>A</span>} enabled />)
+    const currentText = (): string =>
+      view.container.querySelector('.step-fold-roll-item[data-roll-state="current"]')?.textContent ?? ''
+    view.rerender(<QueuedRoll contentKey="b" content={<span>B</span>} enabled />)
+    view.rerender(<QueuedRoll contentKey="c" content={<span>C</span>} enabled />)
+    view.rerender(<QueuedRoll contentKey="d" content={<span>D</span>} enabled />)
+    view.rerender(<QueuedRoll contentKey="c" content={<span>C</span>} enabled />)
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS)
+    })
+    expect(currentText()).toBe('C')
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS * 2)
+    })
+    expect(currentText()).toBe('C')
+    expect(view.container.textContent).not.toContain('D')
+  })
+
+  test('grow：按当前显示项挂 data-roll-grow（有详情撑满整行，无详情收缩）', () => {
+    stubMatchMedia(false)
+    const view = render(<QueuedRoll contentKey="a" content={<span>A</span>} enabled grow={false} />)
+    const roll = (): Element | null => view.container.querySelector('.step-fold-roll')
+    expect(roll()?.hasAttribute('data-roll-grow')).toBe(false)
+    view.rerender(<QueuedRoll contentKey="a" content={<span>A</span>} enabled grow />)
+    expect(roll()?.getAttribute('data-roll-grow')).toBe('1')
+    view.rerender(<QueuedRoll contentKey="a" content={<span>A</span>} enabled grow={false} />)
+    expect(roll()?.hasAttribute('data-roll-grow')).toBe(false)
+  })
 })
 
 describe('step-group-row 接线：准备中 ↔ 正在切换时翻滚', () => {
@@ -196,5 +269,67 @@ describe('step-group-row 接线：准备中 ↔ 正在切换时翻滚', () => {
       vi.advanceTimersByTime(ROLL_TRANSITION_MS)
     })
     expect(labels()).toEqual(['准备读取文件'])
+  })
+
+  test('组内真实回退序列（read|run → thinking → read|prep → read|run）：过期的「准备读取文件」不上屏', () => {
+    stubMatchMedia(false)
+    vi.useFakeTimers()
+    const view = render(<StepGroupRow group={groupOf()} open={false} showDetail onToggle={vi.fn()} />)
+    const labels = (): string[] =>
+      [...view.container.querySelectorAll('.step-fold-label')].map((node) => node.textContent ?? '')
+    // t=0: 正在读取文件；切到 thinking（组里没有运行中的工具）
+    view.rerender(
+      <StepGroupRow group={groupOf({ running: undefined })} open={false} showDetail onToggle={vi.fn()} />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(labels()).toContain('正在分析请求')
+    // t=150: 第二个 read 工具准备中
+    view.rerender(
+      <StepGroupRow group={groupOf({ preparing: true })} open={false} showDetail onToggle={vi.fn()} />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(labels()).not.toContain('准备读取文件')
+    // t=300: 第二个工具开跑，rollKey 回到 read|run（上一帧显示项）
+    view.rerender(<StepGroupRow group={groupOf()} open={false} showDetail onToggle={vi.fn()} />)
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    // 当前显示仍是「正在分析请求」，准备读取文件已从队列里被截掉
+    expect(labels()).toContain('正在分析请求')
+    expect(labels()).not.toContain('准备读取文件')
+    // thinking 的 800ms 周期到点后直接回到「正在读取文件」
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS)
+    })
+    expect(labels()).toEqual(['正在读取文件'])
+    act(() => {
+      vi.advanceTimersByTime(ROLL_TOTAL_MS * 2)
+    })
+    expect(labels()).toEqual(['正在读取文件'])
+  })
+
+  test('resetKey 变化（切会话复用座位）：清掉旧会话的离开副本与队列', () => {
+    stubMatchMedia(false)
+    vi.useFakeTimers()
+    const view = render(
+      <StepGroupRow group={groupOf()} resetKey="s1" open={false} showDetail onToggle={vi.fn()} />,
+    )
+    view.rerender(
+      <StepGroupRow group={groupOf({ preparing: true })} resetKey="s1" open={false} showDetail onToggle={vi.fn()} />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(view.container.querySelectorAll('.step-fold-label')).toHaveLength(2)
+    // 切到另一条会话的同号组：翻滚器按 resetKey 重挂，只剩当前标题
+    view.rerender(
+      <StepGroupRow group={groupOf({ preparing: true })} resetKey="s2" open={false} showDetail onToggle={vi.fn()} />,
+    )
+    expect(view.container.querySelectorAll('.step-fold-label')).toHaveLength(1)
+    expect(view.container.querySelector('.step-fold-label')?.textContent).toBe('准备读取文件')
   })
 })

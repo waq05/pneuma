@@ -7,6 +7,9 @@
  *   - 每条新内容至少停留 300ms 过渡 + 500ms 停留（共 800ms）；待播最多 2 条，
  *     队列满时只替换第二条（插队项）；主线程卡顿超过 250ms 时丢掉过期项、直接收敛到最新；
  *   - 同一个 key 内正文更新原地替换：不重播动画，也不换文本节点；
+ *   - key 回退（`A → B → C → A` / 回退到已在队的 key）：当前项与队列里排在最新目标之后的
+ *     过期快照全部丢弃，只留最新目标一条——组头的 `rollKey` 会在同组换工具时复用
+ *     （`read|run → thinking → read|prep → read|run`），不收敛就会把过期阶段推上屏；
  *   - 关闭动画、`prefers-reduced-motion`、`data-motion='reduced'`、jsdom（没有
  *     `window.matchMedia`）下直接渲染最新内容，不挂定时器——现有单测与降级路径拿到的
  *     是同一份 DOM（没有第二份离开副本）。
@@ -64,6 +67,7 @@ function getCurrentTimestamp(): number {
 interface RollSnapshot {
   key: string
   content: ReactNode
+  grow: boolean
 }
 
 export interface QueuedRollProps {
@@ -73,6 +77,11 @@ export interface QueuedRollProps {
   content: ReactNode
   /** 是否允许翻滚：仅运行中的组；已定稿 / 存量组直接渲染最新内容。 */
   enabled: boolean
+  /**
+   * 是否让滚性格吃掉整行剩余宽度（有实时详情时为真：详情占满、箭头贴行尾；
+   * 无详情时为假：收缩到标题宽度，箭头紧贴标题）。
+   */
+  grow?: boolean
 }
 
 export function QueuedRoll(props: QueuedRollProps): ReactNode {
@@ -81,15 +90,27 @@ export function QueuedRoll(props: QueuedRollProps): ReactNode {
   if (!shouldAnimateQueuedRoll({ enabled: props.enabled, reducedMotion: reduced, canAnimate })) {
     return <>{props.content}</>
   }
-  return <AnimatedRoll contentKey={props.contentKey} content={props.content} />
+  return (
+    <AnimatedRoll contentKey={props.contentKey} content={props.content} grow={props.grow === true} />
+  )
 }
 
-function AnimatedRoll({ contentKey, content }: { contentKey: string; content: ReactNode }): ReactNode {
-  const [displayed, setDisplayed] = useState<RollSnapshot>(() => ({ key: contentKey, content }))
+function AnimatedRoll({
+  contentKey,
+  content,
+  grow,
+}: {
+  contentKey: string
+  content: ReactNode
+  grow: boolean
+}): ReactNode {
+  const [displayed, setDisplayed] = useState<RollSnapshot>(() => ({ key: contentKey, content, grow }))
   const [leaving, setLeaving] = useState<RollSnapshot | null>(null)
   const [enteredOnce, setEnteredOnce] = useState(false)
-  const displayedRef = useRef<RollSnapshot>({ key: contentKey, content })
+  const displayedRef = useRef<RollSnapshot>({ key: contentKey, content, grow })
   const queuedRef = useRef<RollSnapshot[]>([])
+  /** 上一次显示项的 key：key 回退到它时，队列里排着的中间项都已过期。 */
+  const previousKeyRef = useRef<string | null>(null)
   const animationTimerRef = useRef<number | null>(null)
   const leaveTimerRef = useRef<number | null>(null)
   const isAnimatingRef = useRef(false)
@@ -109,12 +130,15 @@ function AnimatedRoll({ contentKey, content }: { contentKey: string; content: Re
     }
     const enqueue = (snapshot: RollSnapshot): void => {
       const queue = queuedRef.current
+      // 回退到上一帧显示项（A → B → C → A）：正在播与排队的都已过期，只留这一条。
+      if (previousKeyRef.current === snapshot.key) {
+        queuedRef.current = [snapshot]
+        return
+      }
       const existingIndex = queue.findIndex((item) => item.key === snapshot.key)
       if (existingIndex >= 0) {
-        // 同 key 的待播项就地刷新内容，不额外占一格，也不丢掉后到的最新正文。
-        const nextQueue = [...queue]
-        nextQueue[existingIndex] = snapshot
-        queuedRef.current = nextQueue
+        // 回退到已在队的 key：它后面的待播项都已过期，一并截掉；同 key 内容刷新成最新。
+        queuedRef.current = [...queue.slice(0, existingIndex), snapshot]
         return
       }
       if (queue.length === 0) {
@@ -127,6 +151,7 @@ function AnimatedRoll({ contentKey, content }: { contentKey: string; content: Re
     const promote = (snapshot: RollSnapshot): void => {
       const previous = displayedRef.current
       if (previous.key !== snapshot.key) {
+        previousKeyRef.current = previous.key
         setLeaving(previous)
         clearLeaveTimer()
         leaveTimerRef.current = window.setTimeout(() => {
@@ -156,10 +181,12 @@ function AnimatedRoll({ contentKey, content }: { contentKey: string; content: Re
       }, ROLL_TOTAL_MS)
     }
 
-    const nextContent: RollSnapshot = { key: contentKey, content }
+    const nextContent: RollSnapshot = { key: contentKey, content, grow }
     if (displayedRef.current.key === nextContent.key) {
       // 同 key：只更新已提交快照；渲染直接取最新 props（见 rendered），不在 effect 里 setState。
       displayedRef.current = nextContent
+      // 回退到当前显示项：先前排队的待播项全部过期，清掉，避免定时器到点把旧内容推上屏。
+      queuedRef.current = []
       return
     }
     if (isAnimatingRef.current) {
@@ -171,9 +198,9 @@ function AnimatedRoll({ contentKey, content }: { contentKey: string; content: Re
       return
     }
     promote(nextContent)
-    // 依赖里放 content：父组件每次渲染都是新节点。同 key 分支只写 ref，不触发额外渲染；
+    // 依赖里放 content / grow：父组件每次渲染都是新节点。同 key 分支只写 ref，不触发额外渲染；
     // 只有 key 变化才提交状态（与 ZCode 的 useEffect([content]) 同一套写法）。
-  }, [contentKey, content])
+  }, [contentKey, content, grow])
 
   useEffect(() => {
     return () => {
@@ -183,9 +210,10 @@ function AnimatedRoll({ contentKey, content }: { contentKey: string; content: Re
   }, [])
 
   // 同 key 的正文更新直接取最新输入；切换 / 排队期间显示冻结的快照。
-  const rendered = contentKey === displayed.key ? { key: contentKey, content } : displayedRef.current
+  const rendered =
+    contentKey === displayed.key ? { key: contentKey, content, grow } : displayedRef.current
   return (
-    <span className="step-fold-roll">
+    <span className="step-fold-roll" data-roll-grow={rendered.grow ? '1' : undefined}>
       {leaving === null ? null : (
         <span
           key={`leave-${leaving.key}`}
