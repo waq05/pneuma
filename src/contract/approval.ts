@@ -105,6 +105,11 @@ export type ApprovalAnswer = 'allow-once' | 'allow-session' | 'allow-always' | '
 /** 一次要人（或判官）决定的工具调用。 */
 export interface ApprovalRequest {
   toolName: string
+  /**
+   * 真正过守卫的工具名（可选）。展示/审计用 `toolName` 可能带前缀（如队友审批卡写成
+   * 「队友 X · bash」），策略判定仍需要真实工具名来认 command / target 参数。
+   */
+  gateToolName?: string
   /** 单行参数摘要（审批卡展示用）。 */
   argsSummary: string
   /** 解析后的工具参数（权限模式判定用：如 write 类工具的目标路径）。 */

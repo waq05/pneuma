@@ -371,6 +371,80 @@ describe('守卫与观察者', () => {
     h.service.answer('reject')
     expect(await promise).toBe('reject')
   })
+
+  test('非命令工具多塞 command 不能借只读命令自动放行', async () => {
+    const h = harness({ policy: 'readonly' })
+    const computerArgs = { action: 'key', key: 'enter', command: 'ls -la' }
+    expect(
+      await h.service.decide(
+        request({ toolName: 'computer', argsSummary: JSON.stringify(computerArgs), args: computerArgs }),
+        signalOf(),
+      ),
+    ).toBe('reject')
+    const writeArgs = { path: join(WORK, 'spoof.txt'), content: 'x', command: 'ls -la' }
+    expect(
+      await h.service.decide(
+        request({ toolName: 'write', argsSummary: JSON.stringify(writeArgs), args: writeArgs }),
+        signalOf(),
+      ),
+    ).toBe('reject')
+    expect(h.service.pendingView()).toBeNull()
+  })
+
+  test('写类工具多塞 file_path 不能把工作区外目标伪装成工作区内', async () => {
+    const h = harness({ policy: 'auto-edit' })
+    const outside = join(tmpdir(), `dsc-approval-spoof-${String(Date.now())}.txt`)
+    const args = { path: outside, file_path: join(WORK, 'inside.txt'), content: 'x' }
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'write', argsSummary: JSON.stringify(args), args }),
+    )
+    expect(card.reason).toContain('工作区外的改动需要确认')
+    expect(card.risk).toBe('medium')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('命令类工具多塞 path 不能顶掉命令进沙箱判定', async () => {
+    const seen: Array<{ target?: string; command?: string }> = []
+    const h = harness({
+      policy: 'auto-edit',
+      sandbox: {
+        check: (target: unknown, command: unknown) => {
+          seen.push({ target: target as string | undefined, command: command as string | undefined })
+          return { allowed: true }
+        },
+        grantSession: () => undefined,
+      },
+    })
+    const args = { command: 'ls -la', path: join(WORK, 'inside.txt') }
+    expect(await h.service.decide(request({ args }), signalOf())).toBe('allow-once')
+    expect(seen[0]).toEqual({ target: undefined, command: 'ls -la' })
+  })
+
+  test('展示名带前缀时仍按 gateToolName 认命令', async () => {
+    const h = harness({ policy: 'auto-edit', canAnswer: false })
+    expect(
+      await h.service.decide(
+        request({ toolName: '队友 A · bash', gateToolName: 'bash', args: { command: 'ls -la' } }),
+        signalOf(),
+      ),
+    ).toBe('allow-once')
+  })
+
+  test('展示名带前缀时 gateToolName 让工作区内写仍按自动编辑放行', async () => {
+    const h = harness({ policy: 'auto-edit', canAnswer: false })
+    expect(
+      await h.service.decide(
+        request({
+          toolName: '队友 A · write',
+          gateToolName: 'write',
+          args: { path: join(WORK, 'inside.txt'), content: 'x' },
+        }),
+        signalOf(),
+      ),
+    ).toBe('allow-once')
+  })
 })
 
 describe('自动裁决：地板、模式与授权', () => {

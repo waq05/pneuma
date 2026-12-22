@@ -14,7 +14,7 @@
  *
  * @module dsc/core/tool-guards
  */
-import type { ToolRisk } from './tools.js'
+import { callFacts, type ToolRisk } from './tools.js'
 
 /** 一次守卫裁决（deny / pass / defer 三种，见模块注释）。 */
 export type ToolGuardVerdict = { action: 'deny'; reason: string } | { action: 'pass' } | { action: 'defer' }
@@ -177,10 +177,14 @@ export class ToolGuardRegistry implements ToolGuardChain {
   async gate(input: ToolGuardInput): Promise<ToolGuardVerdict> {
     // 先解析会话归属再问人：队友的 `run_code` 这类不走适配器的调用，也照样按父会话的档位判。
     const resolved = this.resolveSession(input)
+    // 守卫链只认按工具真名重算出来的 target / command：调用方递进来的可能是旧通用
+    // 猜测的结果，模型多塞的 command / file_path 不能变成守卫看到的事实。
+    const { target: _ignoredTarget, command: _ignoredCommand, ...rest } = resolved
+    const normalized: ToolGuardInput = { ...rest, ...callFacts(resolved.args, resolved.cwd, resolved.toolName) }
     for (const guard of byOrder([...this.guards.values()])) {
       let verdict: ToolGuardVerdict
       try {
-        verdict = await guard.decide(resolved)
+        verdict = await guard.decide(normalized)
       } catch (error) {
         // 安全链上抛错一律按拒处理（fail closed）：坏掉的守卫不该等于放行，
         // 原因原样回给模型与用户，比悄悄放过一次危险操作好收拾。

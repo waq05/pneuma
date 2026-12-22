@@ -383,6 +383,10 @@ describe('modes：闸门分支', () => {
     expect(deniedWrite.action).toBe('deny')
     if (deniedWrite.action === 'deny') expect(deniedWrite.reason).toContain('计划模式不改工程文件')
 
+    // 非路径工具 / 未知工具多塞一个指向计划文件的 target，不能借自动放行过关。
+    expect(gate(modes.MODES.plan, { toolName: 'plugin_manager', risk: 'write', cwd, target: planFile }).action).toBe('deny')
+    expect(gate(modes.MODES.plan, { toolName: 'mcp__x__tool', risk: 'write', cwd, target: planFile }).action).toBe('deny')
+
     expect(gate(modes.MODES.plan, { toolName: 'bash', risk: 'exec', cwd, command: 'ls -la' })).toEqual({
       action: 'pass',
     })
@@ -418,6 +422,14 @@ describe('modes：闸门分支', () => {
     })
     expect(outside.action).toBe('deny')
     if (outside.action === 'deny') expect(outside.reason).toContain('工作目录内')
+
+    // 非路径工具 / 未知工具多塞工作区内 target 也不能在免打扰档自动放行。
+    expect(
+      gate(modes.MODES.quiet, { toolName: 'plugin_manager', risk: 'write', cwd, target: join(cwd, 'a.ts') }).action,
+    ).toBe('deny')
+    expect(
+      gate(modes.MODES.quiet, { toolName: 'mcp__x__tool', risk: 'write', cwd, target: join(cwd, 'a.ts') }).action,
+    ).toBe('deny')
 
     expect(gate(modes.MODES.quiet, { toolName: 'bash', risk: 'exec', cwd, command: 'ls -la' })).toEqual({
       action: 'pass',

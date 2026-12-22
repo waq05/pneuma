@@ -1203,7 +1203,7 @@ describe('审查通道与守卫', () => {
       teammate: 'ask-writer',
     })) as { action: string }
     expect(verdict.action).toBe('pass')
-    expect(harness.decisions[0]).toMatchObject({ sessionId: harness.session.meta.id })
+    expect(harness.decisions[0]).toMatchObject({ sessionId: harness.session.meta.id, gateToolName: 'bash' })
     expect(String(harness.decisions[0]?.['toolName'])).toContain('队友 ask-writer')
   })
 

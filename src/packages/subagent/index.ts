@@ -1156,6 +1156,7 @@ export const subagentPlugin: Plugin.Object = {
         const decision = await ctx.approval.decide(
           {
             toolName: `队友 ${teammate.name}（${teammate.role}）· ${input.toolName}`,
+            gateToolName: input.toolName,
             argsSummary: argsSummary(input.args),
             args: input.args,
             cwd: input.cwd,

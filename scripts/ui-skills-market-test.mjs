@@ -695,7 +695,8 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 服务转写入参），并在 `contract.ts` 转出一行。全是加法：老宿主/缺插件时界面按未准备画。
   'src/contract/local-asr.ts',
   // 审批卡可读性（2026-12-22）：ApprovalRequestView 加可选 `riskEstimated`，标记 risk 是
-  // 兜底值而非判官真实判断；纯加法，老界面读不到就按原来的风险档画。
+  // 兜底值而非判官真实判断；ApprovalRequest 加可选 `gateToolName`（队友卡展示名带前缀时
+  // 策略判定仍用真实工具名）。纯加法，老界面/老调用方读不到就按原来的字段画。
   'src/contract/approval.ts',
 ])
 const contractChangedFiles = contractStatus.stdout

@@ -51,6 +51,7 @@ interface FakeTool {
   parameters: Record<string, unknown>
   risk: string
   run(args: Record<string, unknown>, runCtx: any): Promise<string>
+  gateAs?(args: Record<string, unknown>, cwd: string): { name: string; risk: string; args: Record<string, unknown> } | undefined
 }
 
 interface McpTool {
@@ -394,6 +395,24 @@ describe('tool_describe 与 tool_call', () => {
     })
     expect(gate({ name: 'bash', arguments: '{坏 JSON' }, cwd)).toEqual({ name: 'bash', risk: 'write', args: {} })
     expect(gate({ name: 'read-file' }, cwd)).toEqual({ name: 'read-file', risk: 'read', args: {} })
+
+    // 被调工具自己的 gateAs 也要生效：ops_copy/ops_move 要把目标 to 折成 path。
+    const dest = join(HOME, 'outside', 'out.txt')
+    const opsCopy: FakeTool = {
+      ...entry('ops_copy', 'write', '复制', []),
+      gateAs(args) {
+        const to = typeof args.to === 'string' ? args.to : ''
+        if (to === '') return undefined
+        return { name: 'ops_copy', risk: 'write', args: { ...args, path: to } }
+      },
+    }
+    const bridged = mount({ config: { tier: 3 }, tools: [opsCopy] })
+    const bridgeGate = bridged.tool('tool_call').gateAs.bind(bridged.tool('tool_call'))
+    expect(bridgeGate({ name: 'ops_copy', arguments: { path: 'src.txt', to: dest } }, cwd)).toEqual({
+      name: 'ops_copy',
+      risk: 'write',
+      args: { path: dest, to: dest },
+    })
   })
 })
 

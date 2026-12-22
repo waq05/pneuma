@@ -71,6 +71,8 @@ interface CatalogItem {
   where: string
   /** 执行它：MCP 走 `mcp.call`，注册表工具直接 run 那条 ToolEntry。 */
   invoke: (args: Record<string, unknown>, runCtx: ToolContext) => Promise<string | ToolOutput>
+  /** 被调工具自己的守卫身份改写（如 ops_copy/ops_move 把目标 to 折成 path）；桥接时要一起应用。 */
+  gateAs?: (args: Record<string, unknown>, cwd: string) => { name: string; risk: ToolRisk; args: Record<string, unknown> } | undefined
 }
 
 export const toolSearchPlugin: Plugin.Object = {
@@ -169,6 +171,7 @@ export const toolSearchPlugin: Plugin.Object = {
           parameters: entry.parameters,
           risk: entry.risk,
           where: '已从台面上撤下，调用走 tool_call（调用时会按这个真名过一遍审批与安全钩子）',
+          ...(entry.gateAs === undefined ? {} : { gateAs: (args, cwd) => entry.gateAs?.(args, cwd) }),
           invoke: (callArgs, runCtx) =>
             entry.run(callArgs, {
               cwd: runCtx.cwd,
@@ -197,6 +200,7 @@ export const toolSearchPlugin: Plugin.Object = {
         parameters: live.parameters,
         risk: live.risk,
         where: '就在台面上，直接调用即可（经 tool_call 转调也是同一条工具、同一道审批）',
+        ...(live.gateAs === undefined ? {} : { gateAs: (args, cwd) => live.gateAs?.(args, cwd) }),
         invoke: (callArgs, runCtx) =>
           live.run(callArgs, {
             cwd: runCtx.cwd,
@@ -337,7 +341,7 @@ export const toolSearchPlugin: Plugin.Object = {
        * 交出被调工具的身份：循环按它过守卫链，桥自己不再判一遍（那是两张卡的来源）。
        * 名字拼错、参数坏掉时返回 undefined——循环退回按 tool_call 判定，错误留给 run 原样报给模型。
        */
-      gateAs(gateArgs) {
+      gateAs(gateArgs, cwd) {
         const name = String(gateArgs.name ?? '').trim()
         if (name === '' || BRIDGE_TOOL_NAMES.has(name)) return undefined
         const target = resolveTool(name)
@@ -348,6 +352,10 @@ export const toolSearchPlugin: Plugin.Object = {
         } catch {
           // 参数不是合法 JSON：run 里会原样报错，这里按真名与真实风险问一遍，别让一张卡都没有
         }
+        // 被调工具自己会改写入参（如 ops_copy/ops_move 把目标 to 折成 path）：桥接路径也要
+        // 应用它，否则守卫看到的是原始 path（源文件）而不是真正要写的目标。
+        const delegated = target.gateAs?.(callArgs, cwd)
+        if (delegated !== undefined) return delegated
         return { name: target.name, risk: target.risk, args: callArgs }
       },
       async run(args, runCtx) {

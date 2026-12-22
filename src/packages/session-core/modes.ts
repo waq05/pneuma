@@ -19,7 +19,7 @@
 import type { CollaborationMode } from '@pneuma/runtime/contract.js'
 import { classifyCommand, type PrefixRule } from '@pneuma/runtime/core/command-policy.js'
 import { isInsideCwd } from '@pneuma/runtime/core/path-policy.js'
-import type { ToolRisk } from '@pneuma/runtime/core/tools.js'
+import { hasKnownTargetArg, type ToolRisk } from '@pneuma/runtime/core/tools.js'
 
 /** 模式标识：就是 contract 的 CollaborationMode，不在这里再写一遍四个档位。 */
 export type ModeId = CollaborationMode
@@ -103,7 +103,9 @@ function readOnlyCommand(input: GateInput): boolean {
 function planGate(input: GateInput): GateResult {
   if (input.risk === 'read') return { action: 'pass' }
   if (input.risk === 'write') {
-    if (input.target !== undefined && isPlanFileWrite(input.cwd, input.target)) return { action: 'pass' }
+    if (input.target !== undefined && hasKnownTargetArg(input.toolName) && isPlanFileWrite(input.cwd, input.target)) {
+      return { action: 'pass' }
+    }
     return {
       action: 'deny',
       reason:
@@ -132,7 +134,9 @@ function exploreGate(input: GateInput): GateResult {
 function quietGate(input: GateInput): GateResult {
   if (input.risk === 'read') return { action: 'pass' }
   if (input.risk === 'write') {
-    if (input.target !== undefined && isInsideCwd(input.cwd, input.target)) return { action: 'pass' }
+    if (input.target !== undefined && hasKnownTargetArg(input.toolName) && isInsideCwd(input.cwd, input.target)) {
+      return { action: 'pass' }
+    }
     return {
       action: 'deny',
       reason: '免打扰模式只在工作目录内自动放行写入，工作区外的写操作需要用户当面确认。',

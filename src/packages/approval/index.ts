@@ -143,12 +143,13 @@ function diffViewOf(
   }
 }
 
-/** 参数里的路径收成绝对路径；相对路径没有 cwd 就不猜（返回 null）。 */
+/** 参数里的路径收成绝对路径（先 trim，与工具和守卫链口径一致）；相对路径没有 cwd 就不猜（返回 null）。 */
 function targetOf(raw: string, cwd: string | undefined): string | null {
-  if (raw === '') return null
-  if (isAbsolute(raw)) return raw
+  const text = raw.trim()
+  if (text === '') return null
+  if (isAbsolute(text)) return text
   if (cwd === undefined || cwd === '') return null
-  return resolve(cwd, raw)
+  return resolve(cwd, text)
 }
 
 /**
@@ -201,7 +202,7 @@ function applyOpsEdits(
  * 卡片回到只有参数摘要的常态。
  */
 export async function approvalDiffOf(request: ApprovalRequest): Promise<ApprovalDiffView | null> {
-  const name = request.toolName
+  const name = request.gateToolName ?? request.toolName
   if (!DIFF_PREVIEW_TOOLS.has(name)) return null
   const args = request.args ?? {}
   const rawPath = typeof args.path === 'string' ? args.path : ''
@@ -510,7 +511,7 @@ function buildReviewHistory(
       }
       if (skip < 0) {
         for (let i = calls.length - 1; i >= 0; i -= 1) {
-          if (calls[i].function.name === request.toolName) {
+          if (calls[i].function.name === (request.gateToolName ?? request.toolName)) {
             skip = i
             break
           }
@@ -531,7 +532,7 @@ function buildReviewHistory(
   }
 
   // 待审调用的定义也放在它自己前面（如果历史里还没出现过）。
-  pushSchema(request.toolName)
+  pushSchema(request.gateToolName ?? request.toolName)
 
   // 只留最近的一截：历史越长，判官越贵也越容易分心。任务状态不在这里，
   // 它由调用方追加在末尾，所以裁剪不会把它弄丢。
@@ -1109,7 +1110,7 @@ function firstSentence(text: string): string {
                   JSON.stringify(
                     {
                       kind: 'pending-call',
-                      tool: request.toolName,
+                      tool: request.gateToolName ?? request.toolName,
                       arguments: pendingArguments(request),
                     },
                     null,
@@ -1255,13 +1256,15 @@ function firstSentence(text: string): string {
         const cardMode = ctx.get('mode')?.modeFor(session.meta.id) ?? modeForCard
         // 安全钩子可以要求「这一次必须问人」：非空时下面所有自动放行档一律跳过。
         const forced = options?.forceAskReason?.trim() ?? ''
-        const facts = callFacts(request.args ?? {}, cwd)
+        // 展示名可能带前缀（队友审批卡）；认命令 / 目标参数要用真实工具名。
+        const gateToolName = request.gateToolName ?? request.toolName
+        const facts = callFacts(request.args ?? {}, cwd, gateToolName)
         const target = facts.target ?? null
         const command = facts.command ?? null
         const insideCwd = target !== null && isInsideCwd(cwd, target)
         // 卡片上给人看的两样东西：一行「这次要干什么」，一行命令原文。
         // 命令原文直接当参数摘要用（不再套 JSON 壳），认不出命令时退回原来的摘要。
-        const meaning = callMeaning({ toolName: request.toolName, command, target, args: request.args ?? {} })
+        const meaning = callMeaning({ toolName: gateToolName, command, target, args: request.args ?? {} })
         const summary = command ?? request.argsSummary
         const verdict = command === null ? null : classifyCommand(command, { rules: activeRules() })
         // 模型这次有没有在请求放宽沙箱（工具参数那条路）。有就摊到卡上，并据此收窄授权档位。
@@ -1278,7 +1281,7 @@ function firstSentence(text: string): string {
         // 「本会话允许」要并进可写根的那个路径：只有「留在沙箱内放宽写边界 + 写类工具 + 认得出目标」
         // 三者同时成立才给——命令类没有能静态界定的目标，给它 session 档等于永久放宽一个说不清的边界。
         const sandboxSessionRoot =
-          escalation !== null && escalation.permission === 'workspace-write' && target !== null && PATH_WRITE_TOOLS.has(request.toolName)
+          escalation !== null && escalation.permission === 'workspace-write' && target !== null && PATH_WRITE_TOOLS.has(gateToolName)
             ? target
             : null
 
@@ -1303,7 +1306,7 @@ function firstSentence(text: string): string {
         // 0.6.48：按发起调用的会话记账（后台 agent 的授权不看当前查看的会话）。
         const suggested = verdict?.prefixRule ?? null
         const grants = sessionGrants.get(sidOf(request))
-        const key = grantKeyOf(request.toolName, suggested, insideCwd)
+        const key = grantKeyOf(gateToolName, suggested, insideCwd)
         const grantHit = protectedWhy === null && forced === '' && (grants?.has(key) ?? false)
         if (grantHit) {
           autoLog('auto-allow', request, '本会话已允许同类操作', { scope: 'session' })
@@ -1349,7 +1352,7 @@ function firstSentence(text: string): string {
         // 在这里再判一次只能看到整段脚本源码，判不出实际效果，还平白多一次判官请求。
         // 「仅查看」仍拒它：那个模式的字面意思就是什么都别执行。
         if (
-          request.toolName === RUN_CODE_NAME &&
+          gateToolName === RUN_CODE_NAME &&
           escalation === null &&
           forced === '' &&
           protectedWhy === null &&
@@ -1380,7 +1383,7 @@ function firstSentence(text: string): string {
             if (policy !== 'auto-edit') return null
             // 工作区内免卡还要沙箱同意：沙箱档位是 read-only 时，同一个路径也不许写。
             // 少了这一半，只读档会先被审批放行、再被沙箱拒，模型拿到的是「自动放行失败」。
-            const writable = PATH_WRITE_TOOLS.has(request.toolName) && insideCwd && (fence?.allowed ?? true)
+            const writable = PATH_WRITE_TOOLS.has(gateToolName) && insideCwd && (fence?.allowed ?? true)
             if (writable) return '工作区内的文件改动，按「工作区自动编辑」放行'
             if (verdict !== null && verdict.decision === 'allow') return `只读命令：${verdict.reason}`
             return null

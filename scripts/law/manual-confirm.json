@@ -21,7 +21,7 @@
     },
     {
       "file": "src/packages/tool-search/index.ts",
-      "line": 365,
+      "line": 373,
       "reason": "工具代理按真名转发：方法名来自工具调用参数，安全钩子已在循环里先判过",
       "owner": "插件"
     },
