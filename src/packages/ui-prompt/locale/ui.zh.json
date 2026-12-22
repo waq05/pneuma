@@ -9,6 +9,7 @@
   "risk.medium": "中风险",
   "risk.high": "高风险",
   "risk.critical": "极高风险",
+  "risk.estimated": "风险待确认",
   "policy.readonly": "仅查看",
   "policy.autoEdit": "工作区自动",
   "policy.fullAccess": "完全访问",

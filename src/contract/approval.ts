@@ -59,14 +59,20 @@ export interface ApprovalRequestView {
    */
   argsSummary: string
   /**
-   * 这次调用「要干什么」的中文一句话（0.7.1）：命令类解读命令，写类说清动哪个文件。
-   * 卡片把它画在工具名下面——不用读命令行，也知道点「允许」是放行什么。缺省 = 认不出来。
+   * 这次调用「要干什么」的中文一句话（0.7.1）：命令类解读命令，写类说清动哪个文件，
+   * 电脑操作说清动作与目标。卡片把它画在工具名下面——不用读命令行，也知道点「允许」是放行什么。
+   * 缺省 = 认不出来。
    */
   meaning?: string
   /** 为什么要问：命中的危险模式或规则，中文一句话。 */
   reason: string
   /** 风险档位：critical 表示只有它不会被任何自动档带走。 */
   risk: 'low' | 'medium' | 'high' | 'critical'
+  /**
+   * true = 这个 risk 是兜底值（AI 复核没给出有效结论 / 没跑完），不是判官判出的真实档位。
+   * 界面据此显示「风险待确认」，别让用户以为判官真的判了中风险。
+   */
+  riskEstimated?: boolean
   /** 「永久允许」将往 `~/.dsc/policy.rules` 写的前缀；null = 这个动作不许持久化。 */
   suggestedRule: string[] | null
   /** true = 命中硬地板，界面不该给出任何放行按钮。 */

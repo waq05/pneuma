@@ -356,6 +356,25 @@ describe('审批卡：页脚语义、滚动窗口、语法高亮与决策展示'
     expect(hardFrame.plain).toContain('拒绝（命中硬地板，不可放行）')
     expect(hardFrame.plain).not.toContain('[y] 允许一次')
   })
+
+  test('渲染：兜底风险显示待确认，电脑操作显示中文名且摘要与含义相同不重复', async () => {
+    const req = approvalRequest({
+      toolName: 'computer',
+      argsSummary: '按键 enter',
+      meaning: '按键 enter',
+      risk: 'medium',
+      riskEstimated: true,
+    })
+    const { plain } = await renderFrame(
+      createElement(approval.ApprovalCard, { request: req, expanded: false }),
+      200,
+    )
+    expect(plain).toContain('操作电脑')
+    expect(plain).not.toContain('computer')
+    expect(plain).toContain('（风险待确认）')
+    expect(plain).not.toContain('中风险')
+    expect(plain.match(/按键 enter/g)?.length).toBe(1)
+  })
 })
 
 // ── 提问卡 ────────────────────────────────────────────────────────────────────

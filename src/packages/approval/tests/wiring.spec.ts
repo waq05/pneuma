@@ -347,6 +347,30 @@ describe('守卫与观察者', () => {
     expect(text).toContain('«redacted:secret»')
     expect(text).not.toContain('sk-abcdefghijklmnopqrstuvwxyz')
   })
+
+  test('电脑操作卡：含义说人话，原始参数仍保留，含义与摘要都遮红并清洗控制字符', async () => {
+    const h = harness()
+    const args = {
+      action: 'type',
+      text: 'echo sk-abcdefghijklmnopqrstuvwxyz\u001b[31m',
+      window: 80742922,
+    }
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'computer', argsSummary: JSON.stringify(args), args }),
+    )
+    expect(card.toolName).toBe('computer')
+    expect(String(card.meaning)).toContain('输入文本「echo ')
+    expect(String(card.meaning)).toContain('«redacted:secret»')
+    expect(String(card.meaning)).not.toContain('sk-abcdefghijklmnopqrstuvwxyz')
+    expect(String(card.meaning)).not.toContain('\u001b')
+    expect(String(card.meaning)).toContain('（窗口 #80742922）')
+    expect(String(card.argsSummary)).toContain('"action":"type"')
+    expect(String(card.argsSummary)).toContain('«redacted:secret»')
+    expect(String(card.argsSummary)).not.toContain('sk-abcdefghijklmnopqrstuvwxyz')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
 })
 
 describe('自动裁决：地板、模式与授权', () => {
@@ -595,7 +619,8 @@ describe('AI 复核（auto-review）', () => {
     const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
     h.llm.stream = async () => ({ text: '我觉得可以', reasoning: '', toolCalls: [], usage: null, finishReason: 'stop' })
     const { promise, card } = await ask(h, request())
-    expect(String(card.reason)).toContain('AI 复核输出不合协议')
+    expect(String(card.reason)).toContain('AI 复核没有给出有效结论')
+    expect(card.riskEstimated).toBe(true)
     h.service.answer('reject')
     expect(await promise).toBe('reject')
   })

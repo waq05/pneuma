@@ -9,6 +9,7 @@
   "risk.medium": "Medium risk",
   "risk.high": "High risk",
   "risk.critical": "Critical risk",
+  "risk.estimated": "Risk unconfirmed",
   "policy.readonly": "Read only",
   "policy.autoEdit": "Workspace auto",
   "policy.fullAccess": "Full access",

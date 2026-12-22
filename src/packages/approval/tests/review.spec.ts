@@ -50,13 +50,19 @@ describe('parseReviewOutput：判官回答的收口', () => {
     })
   })
 
+  test('allow 可带一个字符串 reason（忽略）；其他多余字段与坏理由仍拒绝', () => {
+    expect(parseReviewOutput('{"risk":"low","decision":"allow","reason":"x"}')).toEqual({ risk: 'low', decision: 'allow' })
+    expect(() => parseReviewOutput('{"risk":"low","decision":"allow","extra":"x"}')).toThrow(/只能有 risk、decision/)
+    expect(() => parseReviewOutput('{"risk":"low","decision":"allow","reason":1}')).toThrow(/放行理由必须是字符串/)
+  })
+
   test('形状不对逐条拒绝：没 JSON / 坏 JSON / 数组 / 重复字段 / 未知档 / 多余字段 / 坏理由', () => {
     expect(() => parseReviewOutput('没有对象')).toThrow(/没有输出 JSON 对象/)
     expect(() => parseReviewOutput('{bad}')).toThrow(/不是合法 JSON/)
     expect(() => parseReviewOutput('[1,2]')).toThrow(/没有输出 JSON 对象/)
     expect(() => parseReviewOutput('{"risk":"low","risk":"low","decision":"allow"}')).toThrow(/重复字段/)
     expect(() => parseReviewOutput('{"risk":"weird","decision":"allow"}')).toThrow(/未知风险档/)
-    expect(() => parseReviewOutput('{"risk":"low","decision":"allow","reason":"x"}')).toThrow(/只能有 risk 与 decision/)
+    expect(() => parseReviewOutput('{"risk":"low","decision":"allow","extra":"x"}')).toThrow(/只能有 risk、decision/)
     expect(() => parseReviewOutput('{"risk":"medium","decision":"deny","reason":1}')).toThrow(/理由必须是字符串/)
     expect(() => parseReviewOutput('{"risk":"medium","decision":"maybe"}')).toThrow(/未知结论/)
   })

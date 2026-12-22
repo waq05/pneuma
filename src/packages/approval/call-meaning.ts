@@ -15,6 +15,7 @@
  * @module dsc/core/call-meaning
  */
 import { splitSegments, type CommandSegment } from '../../core/command-policy.js'
+import { redact } from '../../core/secrets.js'
 
 /** 程序名 → 中文动作。键一律小写：去目录前缀、去 `.exe` 之后再查。 */
 const PROGRAM_VERBS: Readonly<Record<string, string>> = {
@@ -335,23 +336,166 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
   tool_call: '转调另一个工具',
   bash: '跑 shell 命令',
   pwsh: '跑 PowerShell 命令',
+  computer: '操作电脑',
+  computer_look: '查看屏幕',
+}
+
+/** 电脑操作的动作 → 中文动词（键是 computer-use 的规范动作名）。 */
+const COMPUTER_VERBS: Readonly<Record<string, string>> = {
+  click: '点击',
+  drag: '拖拽',
+  type: '输入文本',
+  paste: '粘贴',
+  key: '按键',
+  scroll: '滚动',
+  set_value: '给元素设值',
+  select_text: '选择元素文本',
+  perform_action: '执行元素动作',
+  stop: '急停电脑操作',
+  screenshot: '截屏',
+  get_app_state: '查看窗口控件',
+  list_windows: '列窗口',
+  list_apps: '列应用',
+  screens: '列显示器',
+  cursor: '查鼠标位置',
+}
+
+/** 电脑操作的目标参数（`{type:'element', index}` 或 `{type:'coordinate', x, y}`）压成一句话。 */
+function computerTargetText(value: unknown): string | null {
+  if (value === null || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  if (record.type === 'element' && typeof record.index === 'number' && Number.isFinite(record.index)) {
+    return `元素 #${String(record.index)}`
+  }
+  if (
+    record.type === 'coordinate' &&
+    typeof record.x === 'number' &&
+    typeof record.y === 'number' &&
+    Number.isFinite(record.x) &&
+    Number.isFinite(record.y)
+  ) {
+    return `坐标 (${String(record.x)}, ${String(record.y)})`
+  }
+  return null
 }
 
 /**
- * 一次工具调用的中文说法：命令类解读命令，写类说清动哪个文件。
+ * 电脑操作文本进卡片前的清洗：剥掉终端转义序列与控制字符，压成单行。
+ *
+ * 模型参数可能来自不可信内容（网页、剪贴板、文档）。审批卡（尤其终端里的）会把这句话
+ * 原样写进终端，带 ESC/OSC 的文本能改屏幕、写剪贴板甚至伪造后续输出；`argsSummary`
+ * 走 `JSON.stringify` 天然转义，新拼出来的含义没有那层保护，必须自己洗。
+ */
+function sanitizeComputerText(text: string): string {
+  return text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, ' ')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, ' ')
+    .replace(/\u001b[@-_]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** 文本参数压成一行并截断：卡片一行放不下整段 PowerShell 脚本；先遮红再截断，别把密钥切成半截漏出去。 */
+function clipComputerText(text: string, max = 36): string {
+  const flat = redact(sanitizeComputerText(text))
+  return flat.length > max ? `${flat.slice(0, max)}…（已截断）` : flat
+}
+
+/** 有限数值（不认 NaN / Infinity / 非数字）。 */
+function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+/**
+ * 电脑操作的中文说法：按动作说清点哪里 / 按什么键 / 输入什么。
+ *
+ * 这类调用没有命令原文，也没有文件目标（`target` 是对象），走不到命令解读与写类工具那两套；
+ * 不单独解读的话卡片上只剩 `{"action":"key","key":"enter","window":80742922}` 这串 JSON。
+ */
+function computerMeaning(toolName: string, args: Record<string, unknown>): string | null {
+  const action = typeof args.action === 'string' ? args.action.trim() : ''
+  if (action === '') return TOOL_VERBS[toolName] ?? null
+  const verb = COMPUTER_VERBS[action]
+  if (verb === undefined) {
+    const prefix = toolName === 'computer_look' ? '查看屏幕' : '电脑操作'
+    return `${prefix}：${clipComputerText(action, 24)}`
+  }
+  const target = computerTargetText(args.target)
+  const point =
+    target ??
+    (typeof args.x === 'number' && typeof args.y === 'number' && Number.isFinite(args.x) && Number.isFinite(args.y)
+      ? `坐标 (${String(args.x)}, ${String(args.y)})`
+      : null)
+  const windowText =
+    typeof args.window === 'string' && args.window.trim() !== ''
+      ? args.window.trim()
+      : typeof args.window === 'number' && Number.isFinite(args.window)
+        ? `#${String(Math.trunc(args.window))}`
+        : ''
+  const window = windowText === '' ? '' : `（窗口 ${clipComputerText(windowText, 24)}）`
+  if (action === 'click') {
+    const base = args.button === 'right' ? '右键' : args.button === 'middle' ? '中键' : ''
+    const clickVerb = args.double === true ? `${base}双击` : `${base}点击`
+    return `${clickVerb}${point === null ? '' : ` ${point}`}${window}`
+  }
+  if (action === 'drag') {
+    const from = computerTargetText(args.from)
+    const to = computerTargetText(args.to)
+    return `拖拽${from === null || to === null ? '' : ` ${from} → ${to}`}${window}`
+  }
+  if (action === 'type') {
+    const text = typeof args.text === 'string' ? args.text : ''
+    return `${verb}${text === '' ? '' : `「${clipComputerText(text)}」`}${window}`
+  }
+  if (action === 'paste') {
+    const text = typeof args.text === 'string' ? args.text : ''
+    return text === '' ? `粘贴剪贴板内容${window}` : `${verb}「${clipComputerText(text)}」${window}`
+  }
+  if (action === 'key') {
+    const key = typeof args.key === 'string' ? clipComputerText(args.key, 24) : ''
+    const repeatRaw = finiteNumber(args.repeat, 1)
+    const repeat = repeatRaw > 1 ? ` ×${String(Math.min(Math.trunc(repeatRaw), 50))}` : ''
+    const hold = finiteNumber(args.hold_seconds, 0)
+    const holdText = hold > 0 ? ` 按住 ${String(Math.min(hold, 10))} 秒` : ''
+    return `${verb}${key === '' ? '' : ` ${key}${repeat}${holdText}`}${window}`
+  }
+  if (action === 'scroll') {
+    const amount = Math.trunc(finiteNumber(args.amount, 3))
+    return `${verb} ${String(amount)} 档${point === null ? '' : ` ${point}`}${window}`
+  }
+  if (action === 'set_value') {
+    const value = typeof args.value === 'string' ? args.value : ''
+    return `${verb}${value === '' ? '' : `「${clipComputerText(value)}」`}${point === null ? '' : ` ${point}`}${window}`
+  }
+  if (action === 'perform_action') {
+    const pattern = typeof args.pattern === 'string' ? clipComputerText(args.pattern, 24) : ''
+    return `${verb}${pattern === '' ? '' : ` ${pattern}`}${point === null ? '' : ` ${point}`}${window}`
+  }
+  return `${verb}${point === null ? '' : ` ${point}`}${window}`
+}
+
+/**
+ * 一次工具调用的中文说法：命令类解读命令，写类说清动哪个文件，电脑操作说清动作与目标。
  *
  * @param input.toolName - 工具真名
  * @param input.command - 这次要跑的命令（命令类工具才有）
  * @param input.target - 这次要动的绝对路径（写类工具才有）
+ * @param input.args - 解析后的参数（电脑操作这类工具需要读动作与目标）
  * @returns 一句话；认不出来给 null（界面就不画那一行）
  */
 export function callMeaning(input: {
   toolName: string
   command?: string | null
   target?: string | null
+  args?: Record<string, unknown>
 }): string | null {
   const command = input.command ?? null
   if (command !== null && command.trim() !== '') return commandMeaning(command)
+  if (input.toolName === 'computer' || input.toolName === 'computer_look') {
+    const meaning = computerMeaning(input.toolName, input.args ?? {})
+    if (meaning !== null) return meaning
+  }
   const verb = TOOL_VERBS[input.toolName]
   if (verb === undefined) return null
   const target = input.target ?? null

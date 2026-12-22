@@ -626,13 +626,6 @@ export interface ReviewOutput {
 }
 
 /**
- * 解析判官输出：闭集协议，任何越界都算「没给出合法意见」。
- *
- * 为什么这么严：判官输出是安全决策，含糊的结论只能当成没结论。dsh 在
- * `parseDecision` 里用同一套口径（额外字段、重复成员、low+deny、high+allow 全是失败）。
- * 失败与「判官说不放行」在这里是两件事，去向由调用方决定。
- */
-/**
  * 数原始文本里顶层对象的成员数。
  *
  * 为什么要自己数：JSON.parse 遇到重复 key 只留最后一个，`{"risk":"high","risk":"low"}`
@@ -651,6 +644,17 @@ function topLevelMemberCount(text: string): number {
   return count
 }
 
+/**
+ * 解析判官输出：闭集协议，任何越界都算「没给出合法意见」。
+ *
+ * 为什么这么严：判官输出是安全决策，含糊的结论只能当成没结论。dsh 在
+ * `parseDecision` 里用同一套口径（额外字段、重复成员、low+deny、high+allow 全是失败）。
+ * 失败与「判官说不放行」在这里是两件事，去向由调用方决定。
+ *
+ * 唯一放宽的是 allow 可以带一个字符串 `reason`：模型经常在放行时顺手带一句理由
+ * （提示词仍要求不带，减少输出噪音），多这一个字段不改变「放行」的语义，直接忽略；
+ * 其他多余字段照样拒绝。
+ */
 export function parseReviewOutput(text: string): ReviewOutput {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
@@ -677,7 +681,12 @@ export function parseReviewOutput(text: string): ReviewOutput {
     throw new Error(`判官给了未知风险档：${String(risk)}`)
   }
   if (decision === 'allow') {
-    if (keys !== 'decision,risk') throw new Error('放行结论只能有 risk 与 decision 两个字段')
+    if (keys !== 'decision,risk' && keys !== 'decision,reason,risk') {
+      throw new Error('放行结论只能有 risk、decision 与可选的 reason 三个字段')
+    }
+    if (keys === 'decision,reason,risk' && typeof reason !== 'string') {
+      throw new Error('放行理由必须是字符串')
+    }
     // high + allow 是自相矛盾：一边判高风险、一边放行。按更保守的解释落地——
     // 不能让这条经「没跑完」的回落路径变成放行（dsh 在这里直接失败；dsc 的
     // 失败会回到权限档，full-access 下等于放行）。
@@ -851,6 +860,8 @@ function firstSentence(text: string): string {
       input: {
         reason: string
         risk: RiskLevel
+        /** true = 这个 risk 是兜底值，不是判官判出来的；界面显示「风险待确认」。 */
+        riskEstimated: boolean
         /**
          * 卡片上那行参数摘要。命令类调用传命令原文——给命令套一层 `{"command":"…"}`
          * 只增加噪音，而这一行本来就是给人读的（审计记的也是同一份）。
@@ -894,13 +905,17 @@ function firstSentence(text: string): string {
         }
         const id = randomUUID()
         const sid = sidOf(request)
+        // 含义与摘要一样可能带密钥形状的文本（computer type 输入、echo sk-…）：两行都要遮红。
+        const summary = redact(input.summary)
+        const meaning = input.meaning === null ? null : redact(input.meaning)
         const view: ApprovalRequestView = {
           id,
           toolName: request.toolName,
-          argsSummary: redact(input.summary),
-          ...(input.meaning === null ? {} : { meaning: input.meaning }),
+          argsSummary: summary,
+          ...(meaning === null ? {} : { meaning }),
           reason: input.reason,
           risk: input.risk,
+          ...(input.riskEstimated ? { riskEstimated: true } : {}),
           suggestedRule: input.suggestedRule,
           hardline: input.hardline,
           scopes: input.scopes,
@@ -1000,6 +1015,8 @@ function firstSentence(text: string): string {
       note: string
       /** 判官给的风险档：否决时卡面按它上色。 */
       risk?: RiskLevel
+      /** true = 这个风险档是兜底值（协议错 / 判官没跑完），不是判官判出来的。 */
+      riskEstimated?: boolean
       /**
        * true = 判官**没给意见**（超时、网络断、返回的不是 JSON）。
        *
@@ -1142,7 +1159,7 @@ function firstSentence(text: string): string {
         } catch (error) {
           const why = error instanceof Error ? error.message : String(error)
           autoLog('auto-deny', request, `AI 复核输出不合协议：${why}`)
-          return { decision: null, note: `AI 复核输出不合协议（${why}），这次交给你决定`, failed: false, risk: 'medium' }
+          return { decision: null, note: 'AI 复核没有给出有效结论，这次交给你决定', failed: false, risk: 'medium', riskEstimated: true }
         }
         if (verdict.decision === 'deny') {
           const why = verdict.reason?.trim() ?? ''
@@ -1158,16 +1175,16 @@ function firstSentence(text: string): string {
         // 这一轮被用户打断：不是判官的问题，也别写成「回落到人工卡」——卡不会弹。
         if (signal.aborted) {
           autoLog('auto-deny', request, `AI 复核被这一轮的中止打断：${why}`)
-          return { decision: null, note: `AI 复核被中止（${why}），这次不执行`, failed: true }
+          return { decision: null, note: `AI 复核被中止（${why}），这次不执行`, failed: true, riskEstimated: true }
         }
         // 判官超时、网络断：算「没跑完」。默认回到用户自己选的那一档（判官挂一次
         // 不该让任务停摆）；配置 `approval.failClosed` 打开时改成弹卡。
         if (failClosed()) {
           autoLog('auto-deny', request, `AI 复核没跑完，按「失败即拒绝」处理：${why}`)
-          return { decision: null, note: `AI 复核没跑完（${why}），按「失败即拒绝」处理`, failed: false, risk: 'medium' }
+          return { decision: null, note: `AI 复核没跑完（${why}），按「失败即拒绝」处理`, failed: false, risk: 'medium', riskEstimated: true }
         }
         autoLog('auto-deny', request, `AI 复核没跑完：${why}（这次不按复核否决处理）`)
-        return { decision: null, note: `AI 复核没跑完（${why}），这次交给你决定`, failed: true }
+        return { decision: null, note: `AI 复核没跑完（${why}），这次交给你决定`, failed: true, riskEstimated: true }
       }
     }
 
@@ -1244,7 +1261,7 @@ function firstSentence(text: string): string {
         const insideCwd = target !== null && isInsideCwd(cwd, target)
         // 卡片上给人看的两样东西：一行「这次要干什么」，一行命令原文。
         // 命令原文直接当参数摘要用（不再套 JSON 壳），认不出命令时退回原来的摘要。
-        const meaning = callMeaning({ toolName: request.toolName, command, target })
+        const meaning = callMeaning({ toolName: request.toolName, command, target, args: request.args ?? {} })
         const summary = command ?? request.argsSummary
         const verdict = command === null ? null : classifyCommand(command, { rules: activeRules() })
         // 模型这次有没有在请求放宽沙箱（工具参数那条路）。有就摊到卡上，并据此收窄授权档位。
@@ -1324,6 +1341,8 @@ function firstSentence(text: string): string {
         let reviewNote: string | null = null
         /** 判官这次给的风险档：否决时卡面按它上色，不再一律按「工作区外 = medium」猜。 */
         let reviewRisk: RiskLevel | null = null
+        /** true = reviewRisk 是兜底值（协议错 / 判官没跑完），不是判官判出来的。 */
+        let reviewRiskEstimated = false
 
         // 第 4.5 层：外层 run_code 不单独审（对齐 dsh）。脚本在 vm 里拿不到 process / require /
         // 文件系统，唯一出口是 sdk；它调起的每一次工具都在 PTC 里逐个过守卫与审批。
@@ -1375,6 +1394,7 @@ function firstSentence(text: string): string {
             if (reviewed.decision !== null) return reviewed.decision
             reviewNote = reviewed.note
             reviewRisk = reviewed.risk ?? null
+            reviewRiskEstimated = reviewed.riskEstimated === true
             // 判官**没给意见**（超时、网络断、返回的不是 JSON）不等于判官否决：
             // 这时结论回到用户自己选的那一档，不能因为对方网络抖一下就让用户来点卡。
             // 判官明确说不放行的（deny）不在此列，它照旧弹卡；这一轮被打断时也不放行。
@@ -1435,6 +1455,7 @@ function firstSentence(text: string): string {
         return askHuman(request, signal, {
           reason,
           risk,
+          riskEstimated: reviewRiskEstimated,
           summary,
           meaning,
           suggestedRule: suggested,

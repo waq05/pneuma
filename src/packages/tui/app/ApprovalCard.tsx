@@ -32,6 +32,14 @@ const RISK_LABEL: Record<ApprovalRequestView['risk'], { text: string; color: str
 }
 
 /**
+ * 工具真名 → 中文名：TUI 不依赖界面壳的 `KNOWN_TOOLS`，只补电脑操作这两个最容易被认成英文名的工具。
+ */
+const TOOL_LABELS: Readonly<Record<string, string>> = {
+  computer: '操作电脑',
+  computer_look: '查看屏幕',
+}
+
+/**
  * 「为何要问」里没有信息量的几句（与桌面两张卡同口径）：通用兜底不占版面，
  * 有话说的是复核否决、沙箱边界、安全钩子这类具体原因。新版仍在底部用次要色保留
  * 原文，保证「完整展示」不丢字段。
@@ -274,6 +282,12 @@ export function ApprovalCard({
   animations?: boolean
 }): JSX.Element {
   const risk = RISK_LABEL[request.risk] ?? RISK_LABEL.low
+  const riskEstimated = request.riskEstimated === true
+  const riskText = riskEstimated ? '风险待确认' : risk.text
+  const toolLabel = TOOL_LABELS[request.toolName] ?? request.toolName
+  /** 含义是宿主拼的一行中文；TUI 直接写终端，再过一次净化（去 ANSI/控制字符、压成一行）。 */
+  const meaningText =
+    request.meaning === undefined ? null : sanitizeApprovalText(request.meaning).replace(/\s+/g, ' ').trim()
   const rootRef = useRef<DOMElement | null>(null)
   const { stdout } = useStdout()
   const contentWidth = width ?? Math.max(16, (stdout?.columns ?? 80) - PAD.page * 2 - 2 - PAD.inline * 2)
@@ -315,19 +329,19 @@ export function ApprovalCard({
     >
       <Text>
         <Text {...TEXT.label} color={BORDER.alert}>
-          ⚠ 工具授权：{request.toolName}
+          ⚠ 工具授权：{toolLabel}
         </Text>
-        {request.risk === 'low' ? null : (
+        {request.risk === 'low' && !riskEstimated ? null : (
           <Text {...TEXT.label} color={risk.color}>
             {' '}
-            （{risk.text}）
+            （{riskText}）
           </Text>
         )}
       </Text>
       {/* 低风险此前完全省略；补一行次要色风险档，保证 risk 字段始终可读。 */}
-      {request.risk === 'low' ? <Text {...TEXT.secondary}>风险档：{risk.text}</Text> : null}
+      {request.risk === 'low' && !riskEstimated ? <Text {...TEXT.secondary}>风险档：{risk.text}</Text> : null}
       {/* 一行中文说清这次要干什么：多数人读不懂命令行原文。 */}
-      {request.meaning === undefined ? null : <Text {...TEXT.body}>{request.meaning}</Text>}
+      {meaningText === null || meaningText === '' ? null : <Text {...TEXT.body}>{meaningText}</Text>}
       {request.reason !== '' && !GENERIC_REASONS.has(request.reason) ? (
         <Text {...TEXT.label} color={STATUS_COLOR.waiting}>
           为何要问：{request.reason}
@@ -336,8 +350,9 @@ export function ApprovalCard({
       {request.reason !== '' && GENERIC_REASONS.has(request.reason) ? (
         <Text {...TEXT.secondary}>为何要问：{request.reason}</Text>
       ) : null}
-      {/* 有「将做的改动」时参数行是重复的（与桌面两张卡同口径）；否则按语言高亮 + 折行/滚动完整展示。 */}
-      {request.diff === undefined && content.total > 0 ? (
+      {/* 有「将做的改动」时参数行是重复的（与桌面两张卡同口径）；摘要与含义相同时也别重复画一遍
+          （极少数没有命令原文的调用，两者可能是同一句话）。否则按语言高亮 + 折行/滚动完整展示。 */}
+      {request.diff === undefined && request.argsSummary !== request.meaning && content.total > 0 ? (
         <Box flexDirection="column" gap={GAP.none}>
           {content.hiddenBefore > 0 ? (
             <Text {...TEXT.label} color={STATUS_COLOR.waiting}>

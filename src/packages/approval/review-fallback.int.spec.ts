@@ -43,6 +43,7 @@ interface Card {
   toolName: string
   reason: string
   risk: string
+  riskEstimated?: boolean
   scopes: string[]
 }
 
@@ -300,11 +301,12 @@ describe('② 协议错与自相矛盾：弹卡，绝不走「判官没说完就
   test('不是 JSON：协议错弹卡，即使权限档是「完全访问」也不回落', async () => {
     const probe = await boot({ judge: '这不是 JSON，我是判官' })
     const first = await decideWithCard(probe, requestOf(probe))
-    expect(first.card.reason).toContain('不合协议')
+    expect(first.card.reason).toContain('没有给出有效结论')
+    expect(first.card.riskEstimated).toBe(true)
     // 2026-11-06 复审：完全访问档下协议错也弹卡——回落等于放行，等于没审。
     probe.ctx.approval.setPolicy('full-access')
     const second = await decideWithCard(probe, requestOf(probe))
-    expect(second.card.reason).toContain('不合协议')
+    expect(second.card.reason).toContain('没有给出有效结论')
   })
 
   test('low + deny 自相矛盾：按否决落卡，不从「判官没给意见」那条路放行', async () => {
@@ -320,10 +322,15 @@ describe('② 协议错与自相矛盾：弹卡，绝不走「判官没说完就
     expect(card.reason).toContain('AI 复核')
   })
 
-  test('allow 带 reason：闭集外的形状，协议错弹卡', async () => {
-    const probe = await boot({ judge: '{"risk":"low","decision":"allow","reason":"多带理由也不行"}' })
-    const { card } = await decideWithCard(probe, requestOf(probe))
-    expect(card.reason).toContain('不合协议')
+  test('allow 带 reason：忽略理由直接放行；带未知多余字段仍算协议错', async () => {
+    const probe = await boot({ judge: '{"risk":"low","decision":"allow","reason":"多带理由也放行"}' })
+    expect(await decide(probe, requestOf(probe))).toBe('allow-once')
+    expect(probe.ctx.approval.pendingView()).toBeNull()
+
+    const bad = await boot({ judge: '{"risk":"low","decision":"allow","extra":"x"}' })
+    const { card } = await decideWithCard(bad, requestOf(bad))
+    expect(card.reason).toContain('没有给出有效结论')
+    expect(card.riskEstimated).toBe(true)
   })
 })
 
@@ -340,6 +347,7 @@ describe('③ 判官缺席：默认回落到权限档，工作区外照旧弹卡
     const { decision, card } = await decideWithCard(probe, requestOf(probe))
     expect(decision).toBe('reject')
     expect(card.reason).toContain('AI 复核没跑完')
+    expect(card.riskEstimated).toBe(true)
   })
 
   test('完全访问档：判官缺席时按该档放行', async () => {
@@ -360,6 +368,7 @@ describe('③ 判官缺席：默认回落到权限档，工作区外照旧弹卡
     const probe = await boot({ status: 401, failClosed: true })
     const { card } = await decideWithCard(probe, requestOf(probe, join(probe.session.cwd, 'b.txt')))
     expect(card.reason).toContain('失败即拒绝')
+    expect(card.riskEstimated).toBe(true)
   })
 })
 

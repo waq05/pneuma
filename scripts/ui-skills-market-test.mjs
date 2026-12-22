@@ -694,6 +694,9 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 本地离线语音识别（2026-12-19）：新建 `contract/local-asr.ts`（模型准备状态 / 三个宿主方法 /
   // 服务转写入参），并在 `contract.ts` 转出一行。全是加法：老宿主/缺插件时界面按未准备画。
   'src/contract/local-asr.ts',
+  // 审批卡可读性（2026-12-22）：ApprovalRequestView 加可选 `riskEstimated`，标记 risk 是
+  // 兜底值而非判官真实判断；纯加法，老界面读不到就按原来的风险档画。
+  'src/contract/approval.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)

@@ -144,7 +144,7 @@ describe('审批卡', () => {
     const harness = harnessOf({ pendingApproval: approval() })
     const { container } = mount(harness)
     await flush()
-    expect(textOf(container.querySelector('.approval'))).toContain('bash')
+    expect(textOf(container.querySelector('.approval'))).toContain('运行命令')
     expect(textOf(container.querySelector('.approval'))).toContain('删除构建产物')
     expect(textOf(container.querySelector('.approval'))).toContain('命中危险命令')
     expect(container.querySelector('.risk-badge')).not.toBeNull()
@@ -162,6 +162,36 @@ describe('审批卡', () => {
     await flush()
     expect(container.querySelector('.risk-badge')).toBeNull()
     expect(container.querySelectorAll('.approval-actions button')).toHaveLength(2)
+  })
+
+  test('电脑操作卡：工具名说人话，兜底风险显示待确认，摘要与含义相同时不重复画', async () => {
+    const harness = harnessOf({
+      pendingApproval: approval({
+        toolName: 'computer',
+        argsSummary: '按键 enter',
+        meaning: '按键 enter',
+        risk: 'medium',
+        riskEstimated: true,
+      }),
+    })
+    const { container } = mount(harness)
+    await flush()
+    const text = textOf(container.querySelector('.approval'))
+    expect(text).toContain('操作电脑')
+    expect(text).not.toContain('computer')
+    expect(text).toContain('按键 enter')
+    expect(text).toContain('风险待确认')
+    expect(text).not.toContain('中风险')
+    expect(container.querySelector('.approval-args')).toBeNull()
+  })
+
+  test('兜底风险即使是 low 也显示风险待确认（不能被低风险不画徽章的规则吞掉）', async () => {
+    const harness = harnessOf({
+      pendingApproval: approval({ risk: 'low', riskEstimated: true, scopes: ['once'] }),
+    })
+    const { container } = mount(harness)
+    await flush()
+    expect(textOf(container.querySelector('.risk-badge'))).toContain('风险待确认')
   })
 
   test('硬地板：一个放行按钮都不给，只留说明', async () => {

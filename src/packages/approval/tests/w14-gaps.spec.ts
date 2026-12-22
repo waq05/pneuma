@@ -285,7 +285,8 @@ test('判官否决结论里带多余字段：协议拒绝，落人工卡而不�
     finishReason: 'stop',
   })
   const { promise, card } = await ask(h, request())
-  expect(String(card.reason)).toContain('AI 复核输出不合协议')
+  expect(String(card.reason)).toContain('AI 复核没有给出有效结论')
+  expect(card.riskEstimated).toBe(true)
   h.service.answer('reject')
   expect(await promise).toBe('reject')
 })

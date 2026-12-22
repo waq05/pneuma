@@ -37,6 +37,7 @@ import {
 import {
   DockTransition,
   MarkdownView,
+  KNOWN_TOOLS,
   createT,
   defineUiPlugin,
   useHostChannel,
@@ -492,6 +493,8 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
   }, [])
 
   const risk = RISK[request.risk]
+  const riskEstimated = request.riskEstimated === true
+  const toolLabel = KNOWN_TOOLS[request.toolName]?.verb ?? request.toolName
   const keys: Array<{
     scope: 'once' | 'session' | 'always'
     answer: ApprovalAnswer
@@ -528,17 +531,22 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
   return (
     <div className={`approval risk-${risk.tone}`} title={modeLine}>
       <div className="approval-head">
-        <span className="tool-name">{request.toolName}</span>
+        <span className="tool-name">{toolLabel}</span>
         {/* 低风险不画徽章：每张卡都挂一枚「低风险」，看到第二张就成了背景噪音。
-            值得停下来看一眼的是「这次不是低风险」——只在那种时候占位。 */}
-        {request.risk === 'low' ? null : <span className={`risk-badge tone-${risk.tone}`}>{risk.label}</span>}
+            值得停下来看一眼的是「这次不是低风险」——只在那种时候占位。
+            兜底风险档（AI 复核没给出有效结论）不是判官判的，改画「风险待确认」。 */}
+        {request.risk === 'low' && !riskEstimated ? null : (
+          <span className={`risk-badge tone-${risk.tone}`}>
+            {riskEstimated ? t('risk.estimated') : risk.label}
+          </span>
+        )}
       </div>
       {/* 一行中文说清这次要干什么：多数人读不懂 `Get-Content x | %{…}`，
           但他看得懂「读文件内容 x」。命令原文仍在下一行。 */}
       {request.meaning === undefined ? null : <div className="approval-meaning">{request.meaning}</div>}
       {/* 「将做的改动」在场时参数行是重复的：那一段已经把「写哪个文件、增删几行」说全了，
-          而 write 的参数摘要就是一段被截断的 JSON 正文。 */}
-      {request.diff === undefined ? (
+          而 write 的参数摘要就是一段被截断的 JSON 正文。摘要与含义相同时也别重复画一遍。 */}
+      {request.diff === undefined && request.argsSummary !== request.meaning ? (
         <div className="approval-args" title={request.argsSummary}>
           {request.argsSummary}
         </div>
