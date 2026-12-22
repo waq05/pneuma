@@ -10771,14 +10771,18 @@ body.resizing iframe {
 }
 
 .plan-body {
-  color: var(--dsc-text-secondary);
-  font-family: var(--dsc-font-mono);
+  color: var(--dsc-text-primary);
   font-size: var(--dsc-fs-ui);
   line-height: 1.6;
   margin: 0;
   max-height: 320px;
   overflow: auto;
-  white-space: pre-wrap;
+}
+
+/* 计划正文走会话同款 markdown 渲染（MarkdownView / .file-md）：容器已经贴在卡片内距里，
+   不再叠一层 .file-md 的预览页内距；表格过宽时由外层 .plan-body 横向滚动。 */
+.plan-body .file-md {
+  padding: 0;
 }
 
 .plan-foot {

@@ -366,12 +366,17 @@ describe('计划卡的边界', () => {
     expect((second.container.querySelectorAll('.plan-btn')[0] as HTMLButtonElement).disabled).toBe(false)
   })
 
-  test('长计划正文原样渲染，不截断', async () => {
-    const longText = `# 长计划\n${'步骤内容。'.repeat(2_000)}`
+  test('计划正文按 markdown 渲染（标题 / 粗体 / GFM 表格），长文不截断', async () => {
+    const longText = `# 长计划\n\n**重点**\n\n| 维度 | 现状 |\n| --- | --- |\n| 放置 | 单一 |\n\n${'步骤内容。'.repeat(2_000)}`
     const harness = harnessOf({ surfaces: { pendingPlan: { ...PLAN, text: longText } } })
     const { container } = mount(harness)
     await flush()
-    expect(textOf(container.querySelector('.plan-body'))).toBe(longText)
+    const body = container.querySelector('.plan-body')
+    expect(body?.querySelector('h1')?.textContent).toBe('长计划')
+    expect(body?.querySelector('strong')?.textContent).toBe('重点')
+    expect(body?.querySelector('table')).not.toBeNull()
+    expect(textOf(body)).not.toContain('| 维度 |')
+    expect(textOf(body)).toContain('步骤内容。'.repeat(2_000))
   })
 })
 
