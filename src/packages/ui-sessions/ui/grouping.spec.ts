@@ -113,6 +113,15 @@ describe('手动拖过的顺序优先，活动组不抢位', () => {
   test('手动顺序下点会话也不位移', () => {
     expect(frame('C:\\Users\\waq', { order: ['C:\\Users\\waq', 'D:\\dsc'] })).toEqual(manual)
   })
+
+  test('新加工作区前插进 workspaceOrder 后，即使还没有会话也排第一', () => {
+    const fresh = frame('D:\\dsc', {
+      recentCwds: ['D:\\new-dir'],
+      order: ['D:\\new-dir', 'D:\\dsc'],
+    })
+    expect(fresh[0]).toBe('D:\\new-dir')
+    expect(fresh.slice(1)).toEqual(['D:\\dsc', 'C:\\Users\\waq'])
+  })
 })
 
 describe('时间档不受影响：只按时间，不看 cwd', () => {

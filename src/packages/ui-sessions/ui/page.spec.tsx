@@ -559,17 +559,52 @@ describe('工作区新增、改名与删除', () => {
     expect(toastText()).toContain(zh['toast.addWorkspaceNeedsDesktop'])
   })
 
-  test('选到目录：在那个目录开新会话、记进最近工作区，空组立刻出现', async () => {
+  test('选到目录：在那个目录开新会话、记进最近工作区，空组立刻出现并排第一', async () => {
     const harness = harnessOf({ nativeReplies: { pickDirectory: 'D:/brand-new' } })
     const { container } = mount(harness)
     await flush()
+    clearCalls(harness)
     const add = [...container.querySelectorAll('.head-actions .icon-btn')].at(-1) as HTMLElement
     fireEvent.click(add)
     await flush()
     expect(callsOf(harness, 'newSessionIn')[0]?.args).toEqual(['D:/brand-new'])
     expect(harness.nativeCalls.find((call) => call.op === 'rememberCwd')?.args).toEqual(['D:/brand-new'])
-    // 空工作区只能经这份清单进列表：补行之后组头就在了。
+    // 空工作区只能经这份清单进列表：补行之后组头就在了；前插 order 让它立刻排第一。
     expect(groupWhere(container, 'brand-new')).toBeTruthy()
+    expect(callsOf(harness, 'setUiPrefs')[0]?.args).toEqual([{ workspaceOrder: ['D:/brand-new'] }])
+    expect(groups(container)[0]?.querySelector('.dir')?.textContent).toBe('brand-new')
+  })
+
+  test('已有手动工作区顺序时，新加工作区前插到 workspaceOrder 首位', async () => {
+    const harness = harnessOf({
+      prefs: { workspaceOrder: ['D:/demo', 'D:/other'] },
+      nativeReplies: { pickDirectory: 'D:/brand-new' },
+    })
+    const { container } = mount(harness)
+    await flush()
+    clearCalls(harness)
+    fireEvent.click([...container.querySelectorAll('.head-actions .icon-btn')].at(-1) as HTMLElement)
+    await flush()
+    expect(callsOf(harness, 'setUiPrefs')[0]?.args).toEqual([
+      { workspaceOrder: ['D:/brand-new', 'D:/demo', 'D:/other'] },
+    ])
+    expect(groups(container).map((row) => textOf(row.querySelector('.dir')))).toEqual([
+      'brand-new',
+      'demo',
+      'other',
+    ])
+  })
+
+  test('给已有工作区新建会话不改 workspaceOrder', async () => {
+    const harness = harnessOf({ prefs: { workspaceOrder: ['D:/demo', 'D:/other'] } })
+    const { container } = mount(harness)
+    await flush()
+    const other = groupWhere(container, 'other')
+    clearCalls(harness)
+    fireEvent.click(other.querySelector(`[aria-label="${zh['group.newInLabel']}"]`) as HTMLElement)
+    await flush()
+    expect(callsOf(harness, 'newSessionIn')[0]?.args).toEqual(['D:/other'])
+    expect(callsOf(harness, 'setUiPrefs').some((call) => 'workspaceOrder' in (call.args[0] as object))).toBe(false)
   })
 
   test('选目录被取消（空串）：什么都不发', async () => {

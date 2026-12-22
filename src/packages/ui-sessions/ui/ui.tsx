@@ -455,11 +455,24 @@ function SessionList({
     if (prefs.expansion[target] === false) {
       patchPrefs({ expansion: { ...prefs.expansion, [target]: true } })
     }
+    const targetKey = pathKey(target)
+    // 之前没出现在侧栏里的目录才算「新增工作区」：给已有工作区新建会话不该动组序。
+    // 判据覆盖三种来源：会话（含归档）、空工作区占位清单、已保存的手动工作区顺序。
+    const newWorkspace =
+      !recentCwds.some((dir) => pathKey(dir) === targetKey) &&
+      !prefs.order.some((dir) => pathKey(dir) === targetKey) &&
+      !sessions.some((session) => pathKey(session.worktree?.repo ?? session.cwd) === targetKey)
     setShellPage(null)
     void (async () => {
       setFault(null)
       try {
         await channel.invoke('newSessionIn', [target])
+        // 新加的工作区立刻排最上面：manual 档只认 workspaceOrder 的组在前，表外组一律
+        // 排在表内之后——不把它前插进 order，空工作区会先落到底部，等建了会话才跳上去。
+        // 放在宿主确认目录可用之后做，失败时不留下一条指向不存在目录的顺序。
+        if (newWorkspace) {
+          patchPrefs({ order: [target, ...prefs.order.filter((dir) => pathKey(dir) !== targetKey)] })
+        }
         // 侧栏这份「最近工作区」要自己补一行（0.7.1 用户报障「能选目录，选完没显示」）：
         // 它只在挂载时读一次（见本组件上半部的 recentCwds），而空工作区（还没发过消息、
         // 磁盘上没有 jsonl）**只能**经由这份清单进列表（grouping 的 map.set(dir, [])）。
@@ -1936,6 +1949,11 @@ function readRecord(value: unknown): Record<string, boolean> {
     if (typeof item === 'boolean') out[key] = item
   }
   return out
+}
+
+/** 工作区路径比较键：斜杠方向、大小写与结尾分隔符都不算不同目录。 */
+function pathKey(dir: string): string {
+  return dir.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
 /** 从字符串数组字段读一份列表（workspaceOrder）；线上不是数组就给空表。 */
