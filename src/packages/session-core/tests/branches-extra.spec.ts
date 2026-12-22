@@ -387,6 +387,27 @@ describe('modes：闸门分支', () => {
     expect(gate(modes.MODES.plan, { toolName: 'plugin_manager', risk: 'write', cwd, target: planFile }).action).toBe('deny')
     expect(gate(modes.MODES.plan, { toolName: 'mcp__x__tool', risk: 'write', cwd, target: planFile }).action).toBe('deny')
 
+    // 多目标（复制/移动的源与目标）：源是工程文件、目标是计划文件时不能只按目标放行。
+    const otherPlan = join(cwd, '.dsc', 'plans', 'y.md')
+    expect(
+      gate(modes.MODES.plan, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: planFile,
+        targets: [join(cwd, 'src', 'x.ts'), planFile],
+      }).action,
+    ).toBe('deny')
+    expect(
+      gate(modes.MODES.plan, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: otherPlan,
+        targets: [planFile, otherPlan],
+      }),
+    ).toEqual({ action: 'pass' })
+
     expect(gate(modes.MODES.plan, { toolName: 'bash', risk: 'exec', cwd, command: 'ls -la' })).toEqual({
       action: 'pass',
     })
@@ -430,6 +451,26 @@ describe('modes：闸门分支', () => {
     expect(
       gate(modes.MODES.quiet, { toolName: 'mcp__x__tool', risk: 'write', cwd, target: join(cwd, 'a.ts') }).action,
     ).toBe('deny')
+
+    // 多目标：源在工作区外、目标在工作区内时不能按目标自动放行；两侧都在区内才放行。
+    expect(
+      gate(modes.MODES.quiet, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: join(cwd, 'a.ts'),
+        targets: [join(tmpdir(), 'outside-branches', 'a.ts'), join(cwd, 'a.ts')],
+      }).action,
+    ).toBe('deny')
+    expect(
+      gate(modes.MODES.quiet, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: join(cwd, 'b.ts'),
+        targets: [join(cwd, 'a.ts'), join(cwd, 'b.ts')],
+      }),
+    ).toEqual({ action: 'pass' })
 
     expect(gate(modes.MODES.quiet, { toolName: 'bash', risk: 'exec', cwd, command: 'ls -la' })).toEqual({
       action: 'pass',

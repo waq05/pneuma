@@ -748,17 +748,20 @@ function evaluate(
   shell: ShellFlavor = DEFAULT_SHELL,
 ): FloorOutcome {
   const command = input.command?.trim() ?? ''
-  const target = input.target
+  const targets = input.targets ?? (input.target === undefined ? [] : [input.target])
 
   // 只读工具不归地板管：读文件越界由路径护栏负责，地板只关心「跑什么」与「写哪里」。
   if (input.risk === 'read') return { action: 'defer', layer: 'none', reason: '只读工具不归地板管' }
 
   if (command === '') {
-    if (target === undefined) return { action: 'defer', layer: 'none', reason: '既没有命令也没有写目标，交给后面的守卫' }
-    const hit = denyHit([target], config.denyGlobs, false)
+    if (targets.length === 0) return { action: 'defer', layer: 'none', reason: '既没有命令也没有写目标，交给后面的守卫' }
+    const hit = denyHit(targets, config.denyGlobs, false)
     if (hit !== null) return { action: 'deny', layer: 'deny-list', reason: `写目标命中用户 deny 黑名单（${hit.glob}）` }
-    if (config.unattended && !isInsideCwd(input.cwd, target)) {
-      return { action: 'deny', layer: 'unattended', reason: `无人值守场景只放行工作区内的写入，这次是 ${target}` }
+    if (config.unattended) {
+      const outside = targets.find((target) => !isInsideCwd(input.cwd, target))
+      if (outside !== undefined) {
+        return { action: 'deny', layer: 'unattended', reason: `无人值守场景只放行工作区内的写入，这次是 ${outside}` }
+      }
     }
     return { action: 'defer', layer: 'none', reason: '写目标没命中黑名单，交给审批' }
   }

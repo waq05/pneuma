@@ -121,7 +121,10 @@ export interface HooksDoc {
 export interface HookFacts {
   toolName: string
   command: string
+  /** 主目标路径（单目标调用就是它；多目标时是主目标，没有主目标为空串）。 */
   target: string
+  /** 多目标调用的全部路径；单目标与无目标调用缺省。规则按每条路径分别匹配。 */
+  targets?: string[]
   argsText: string
 }
 
@@ -659,10 +662,23 @@ function ruleRegex(pattern: string): { regex: RegExp | null; literal: string } {
 
 /** 把一次守卫入参摊开成规则要比对的三个文本。 */
 export function hookFacts(input: ToolGuardInput): HookFacts {
+  const targets =
+    input.targets !== undefined && input.targets.length > 0
+      ? [...input.targets]
+      : input.target !== undefined && input.target !== ''
+        ? [input.target]
+        : []
+  const primary =
+    input.target !== undefined && input.target !== ''
+      ? input.target
+      : targets.length === 1
+        ? targets[0]!
+        : ''
   return {
     toolName: input.toolName,
     command: input.command ?? '',
-    target: input.target ?? '',
+    target: primary,
+    ...(targets.length > 1 ? { targets } : {}),
     argsText: JSON.stringify(input.args ?? {}),
   }
 }
@@ -671,13 +687,15 @@ export function hookFacts(input: ToolGuardInput): HookFacts {
 export function ruleHits(rule: HookRule, facts: HookFacts): boolean {
   if (!toolListHit(rule.tool, facts.toolName)) return false
   const { regex, literal } = ruleRegex(rule.pattern)
-  const fields: HookRuleField[] = rule.field === 'any' ? ['command', 'target', 'args'] : [rule.field]
-  for (const field of fields) {
-    const text = field === 'command' ? facts.command : field === 'target' ? facts.target : facts.argsText
-    if (text === '') continue
-    if (regex !== null ? regex.test(text) : text.toLowerCase().includes(literal.toLowerCase())) return true
+  const matches = (text: string): boolean => {
+    if (text === '') return false
+    return regex !== null ? regex.test(text) : text.toLowerCase().includes(literal.toLowerCase())
   }
-  return false
+  if (rule.field === 'command') return matches(facts.command)
+  if (rule.field === 'args') return matches(facts.argsText)
+  const targetTexts = facts.targets ?? (facts.target === '' ? [] : [facts.target])
+  if (rule.field === 'target') return targetTexts.some(matches)
+  return matches(facts.command) || targetTexts.some(matches) || matches(facts.argsText)
 }
 
 /** 工具名是否被脚本的 matcher 命中（不锚定的正则；写坏了退化成字面量）。 */
@@ -703,7 +721,10 @@ export interface HookPayload {
   mode: string
   /** 工具这次要动的命令与写目标（认不出来为空串）。 */
   command: string
+  /** 主目标（多目标时是主目标或空串）；`targets` 保留全部路径。 */
   target: string
+  /** 这次调用涉及的全部目标路径；脚本可逐条判断，不用解析 `target` 拼接串。 */
+  targets: string[]
   /** 除工具之外的补充信息（比如 turn-end 的结束原因、工具结果文本）。 */
   extra: Record<string, unknown>
 }

@@ -1126,6 +1126,7 @@ export const subagentPlugin: Plugin.Object = {
           risk: input.risk,
           cwd: input.cwd,
           target: input.target,
+          targets: input.targets,
           command: input.command,
           rules: activeRules(),
         })

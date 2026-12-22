@@ -375,6 +375,20 @@ describe('审批卡：页脚语义、滚动窗口、语法高亮与决策展示'
     expect(plain).not.toContain('中风险')
     expect(plain.match(/按键 enter/g)?.length).toBe(1)
   })
+
+  test('渲染：工具名是原型成员名时不会把函数当标签显示', async () => {
+    const req = approvalRequest({
+      toolName: 'constructor',
+      argsSummary: '{}',
+      risk: 'low',
+    })
+    const { plain } = await renderFrame(
+      createElement(approval.ApprovalCard, { request: req, expanded: false }),
+      200,
+    )
+    expect(plain).toContain('constructor')
+    expect(plain).not.toContain('native code')
+  })
 })
 
 // ── 提问卡 ────────────────────────────────────────────────────────────────────

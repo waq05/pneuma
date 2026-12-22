@@ -201,7 +201,7 @@ const TARGET_ARG_NAMES: Readonly<Record<string, string>> = {
   ops_read_pdf: 'path',
   ops_write_file: 'path',
   ops_edit_file: 'path',
-  // 复制 / 移动写的是 to（path 只是源）；直接调用时 gateAs 也把 to 写进 path，读 to 两种入口都成立。
+  // 复制 / 移动写的是 to（path 只是源）；守卫链会同时检查源与目标（见 callFacts 的 targets）。
   ops_copy: 'to',
   ops_move: 'to',
   ops_remove: 'path',
@@ -276,14 +276,16 @@ function targetFrom(args: Record<string, unknown>, key: string, cwd: string): st
  * @param args - 模型给的参数（已 JSON.parse）。
  * @param cwd - 会话工作目录（相对路径按它展开）。
  * @param toolName - 工具真名；缺省时不猜（返回空事实，交给守卫链补齐）。
- * @returns 认出来的绝对写目标与命令原文。
+ * @returns 认出来的绝对写目标、多目标列表与命令原文。`target` 是主目标（复制/移动为 `to`）；
+ *   `targets` 只在需要同时检查多个路径时出现：`ops_copy` / `ops_move` 的源与目标，以及
+ *   未知工具多候选键冲突时列出的全部候选（此时 `target` 缺省，审批层不得当作「无目标」跳过）。
  */
 export function callFacts(
   args: Record<string, unknown>,
   cwd: string,
   toolName?: string,
-): { target?: string; command?: string } {
-  const out: { target?: string; command?: string } = {}
+): { target?: string; targets?: string[]; command?: string } {
+  const out: { target?: string; targets?: string[]; command?: string } = {}
   if (toolName === undefined) return out
   const name = toolName.trim().toLowerCase()
   if (name === '') return out
@@ -292,21 +294,28 @@ export function callFacts(
     if (typeof command === 'string' && command.trim() !== '') out.command = command
     return out
   }
-  const targetKey = TARGET_ARG_NAMES[name]
+  const targetKey = Object.hasOwn(TARGET_ARG_NAMES, name) ? TARGET_ARG_NAMES[name] : undefined
   if (targetKey !== undefined) {
     const target = targetFrom(args, targetKey, cwd)
     if (target !== undefined) out.target = target
+    if (name === 'ops_copy' || name === 'ops_move') {
+      const source = targetFrom(args, 'path', cwd)
+      const all = [...new Set([source, target].filter((item): item is string => item !== undefined))]
+      if (all.length > 0) out.targets = all
+    }
     return out
   }
   if (NO_TARGET_TOOL_NAMES.has(name)) return out
   // 未知工具（MCP / dsh 外部插件）：保留目标兜底，但 command 一律不猜；
-  // 多个候选键同时出现时判不出真实目标（模型多塞一个就能顶掉），宁可不给。
+  // 多个候选键同时出现时判不出真实目标（模型多塞一个就能顶掉），此时不猜主目标，
+  // 但把所有候选交给下游逐一检查，不能因为「不确定」就让硬地板 / 说明书 / 沙箱全部跳过。
   const candidates = new Set<string>()
   for (const key of ['file_path', 'path', 'target', 'file']) {
     const target = targetFrom(args, key, cwd)
     if (target !== undefined) candidates.add(target)
   }
   if (candidates.size === 1) out.target = [...candidates][0]
+  else if (candidates.size > 1) out.targets = [...candidates]
   return out
 }
 

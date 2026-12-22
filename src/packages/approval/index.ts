@@ -836,9 +836,9 @@ function firstSentence(text: string): string {
     }
 
     /** 这次调用属于哪个「同类」：同一会话里再出现就不再问的粒度。 */
-    function grantKeyOf(toolName: string, suggested: string[] | null, insideCwd: boolean): string {
+    function grantKeyOf(toolName: string, suggested: string[] | null, insideCwd: boolean, pathScoped = false): string {
       if (suggested !== null) return `${toolName}:${suggested.join(' ')}`
-      if (PATH_WRITE_TOOLS.has(toolName)) return `${toolName}:${insideCwd ? 'inside-cwd' : 'outside-cwd'}`
+      if (PATH_WRITE_TOOLS.has(toolName) || pathScoped) return `${toolName}:${insideCwd ? 'inside-cwd' : 'outside-cwd'}`
       return toolName
     }
 
@@ -1260,8 +1260,10 @@ function firstSentence(text: string): string {
         const gateToolName = request.gateToolName ?? request.toolName
         const facts = callFacts(request.args ?? {}, cwd, gateToolName)
         const target = facts.target ?? null
+        // 多目标（ops_copy / ops_move 的源与目标、未知工具多候选键冲突）：全部列出来逐一检查。
+        const targets = facts.targets ?? (target === null ? [] : [target])
         const command = facts.command ?? null
-        const insideCwd = target !== null && isInsideCwd(cwd, target)
+        const insideCwd = targets.length > 0 && targets.every((item) => isInsideCwd(cwd, item))
         // 卡片上给人看的两样东西：一行「这次要干什么」，一行命令原文。
         // 命令原文直接当参数摘要用（不再套 JSON 壳），认不出命令时退回原来的摘要。
         const meaning = callMeaning({ toolName: gateToolName, command, target, args: request.args ?? {} })
@@ -1286,8 +1288,8 @@ function firstSentence(text: string): string {
             : null
 
         // 第 1 层：硬地板。灾难性命令与关键系统路径，任何模式都拒，连卡都不弹。
-        if (target !== null) {
-          const hard = writeHardBlockReason(target)
+        for (const candidate of targets) {
+          const hard = writeHardBlockReason(candidate)
           if (hard !== null) {
             autoLog('auto-deny', request, hard)
             return 'reject'
@@ -1300,20 +1302,48 @@ function firstSentence(text: string): string {
 
         // 第 2 层：说明书类文件（AGENTS.md / CLAUDE.md / .cursorrules / dsc 配置）。
         // 模型改自己的规则是最省事的作弊路径，所以这一条压过所有自动档。
-        const protectedWhy = target === null ? null : isProtectedInstruction(target, cwd)
+        let protectedWhy: string | null = null
+        for (const candidate of targets) {
+          const why = isProtectedInstruction(candidate, cwd)
+          if (why !== null) {
+            protectedWhy = why
+            break
+          }
+        }
 
-        // 第 3 层：已给授权。同会话同类动作不再问第二次；永久规则命中 exec 时也在此放行。
+        // 第 3 层：沙箱边界。沙箱守卫（order 8）对「能问的越界」只 defer，
+        // 最后一道落在这里：越过沙箱的事一律跳过所有自动放行，直接弹卡（只给一次）。
+        // 必须排在已给授权 / 规则 / 白名单与权限模式之前——否则「完全访问」或一次旧的
+        // 会话授权会把沙箱的拒绝吃掉。多目标调用逐个过沙箱，任一目标越界就按越界处理。
+        const sandbox = ctx.get('sandbox')
+        let fence =
+          targets.length === 0
+            ? sandbox?.check(undefined, command ?? undefined, cwd, request.sessionPath)
+            : undefined
+        for (const candidate of targets) {
+          const checked = sandbox?.check(candidate, command ?? undefined, cwd, request.sessionPath)
+          if (checked === undefined) continue
+          if (fence === undefined || !checked.allowed) fence = checked
+          if (!checked.allowed) break
+        }
+        const fenced = fence !== undefined && !fence.allowed
+
+        // 第 4 层：已给授权。同会话同类动作不再问第二次；永久规则命中 exec 时也在此放行。
         // 0.6.48：按发起调用的会话记账（后台 agent 的授权不看当前查看的会话）。
         const suggested = verdict?.prefixRule ?? null
         const grants = sessionGrants.get(sidOf(request))
-        const key = grantKeyOf(gateToolName, suggested, insideCwd)
-        const grantHit = protectedWhy === null && forced === '' && (grants?.has(key) ?? false)
+        // 带文件目标的调用把「工作区内 / 外」并进授权键：对区内 ops_move 的会话授权
+        // 不能顺带放行之后源或目标在工作区外的调用（未知写工具同理）。
+        const pathScoped = targets.length > 0 && command === null
+        const key = grantKeyOf(gateToolName, suggested, insideCwd, pathScoped)
+        const grantHit = protectedWhy === null && forced === '' && !fenced && (grants?.has(key) ?? false)
         if (grantHit) {
           autoLog('auto-allow', request, '本会话已允许同类操作', { scope: 'session' })
           return 'allow-once'
         }
         if (
           forced === '' &&
+          !fenced &&
           verdict !== null &&
           verdict.decision === 'allow' &&
           verdict.matchedRule !== null &&
@@ -1327,19 +1357,13 @@ function firstSentence(text: string): string {
         // （那样会把 order 20 的安全钩子与 order 25 的生命周期钩子一起跳掉），免卡这一步落在审批层。
         // 钩子要求当面看一次（forced）或目标是指明书类文件（protectedWhy）时白名单不生效。
         const floor = ctx.get('approvalFloor')
-        if (forced === '' && protectedWhy === null && command !== null && floor !== undefined) {
+        if (forced === '' && protectedWhy === null && !fenced && command !== null && floor !== undefined) {
           const prefix = floor.whitelist(command)
           if (prefix !== null) {
             autoLog('auto-allow', request, `命中危险命令硬拦截白名单「${prefix.join(' ')}」，免审批卡`)
             return 'allow-once'
           }
         }
-
-        // 第 4 层：沙箱边界。沙箱守卫（order 8）对「能问的越界」只 defer，
-        // 最后一道落在这里：越过沙箱的事一律跳过所有自动放行，直接弹卡（只给一次）。
-        // 这一层必须排在权限模式与审阅者之前——否则「完全访问」会把沙箱的拒绝吃掉。
-        const fence = ctx.get('sandbox')?.check(target ?? undefined, command ?? undefined, cwd, request.sessionPath)
-        const fenced = fence !== undefined && !fence.allowed
         /** 复核给出的「为什么没自动过」；null = 没跑复核，或复核放行了。要进卡片的理由。 */
         let reviewNote: string | null = null
         /** 判官这次给的风险档：否决时卡面按它上色，不再一律按「工作区外 = medium」猜。 */

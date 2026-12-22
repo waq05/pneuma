@@ -11,6 +11,7 @@
  * @module @pneuma/approval-floor/tests
  */
 import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setAuditEnabled } from '@pneuma/runtime/core/audit.js'
 import type { ToolGuardInput, ToolGuardVerdict } from '@pneuma/runtime/core/tool-guards.js'
@@ -99,6 +100,20 @@ test('README 的 Model Experience 与 Known Limitations 两段都在', () => {
   const readme = read('../README.md')
   expect(readme).toContain('## Model Experience')
   expect(readme).toContain('## Known Limitations')
+})
+
+test('多目标写：任一目标越出工作区都拒（ops_move 的源与目标一起看）', async () => {
+  const floor = floorOf({ config: { ...DEFAULT_FLOOR_CONFIG, unattended: true } })
+  const base = inputOf('', 'write')
+  const outside = join(tmpdir(), 'dsc-floor-outside-target')
+  const verdict = await decide(floor, {
+    ...base,
+    toolName: 'ops_move',
+    args: { path: process.cwd(), to: outside },
+    targets: [process.cwd(), outside],
+  })
+  expect(verdict.action).toBe('deny')
+  if (verdict.action === 'deny') expect(verdict.reason).toContain('无人值守')
 })
 
 // 白名单解析是设置页的输入口：星号位置与 shell 特殊字符写错，等于把一条任意命令写进白名单。

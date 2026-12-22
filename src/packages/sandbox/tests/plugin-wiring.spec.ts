@@ -308,6 +308,34 @@ describe('守卫判定', () => {
     expect(verdict.action).toBe('deny')
     expect(verdict.reason).toContain('会话已经结束')
   })
+
+  test('多目标写（ops_move 源+目标）：源越界或目标越界都 deny，两侧都在区内才 defer', () => {
+    const booted = boot()
+    const inside = join(HOME, 'work', 'a.txt')
+    const insideDest = join(HOME, 'work', 'c.txt')
+    const outside = join(HOME, 'elsewhere', 'b.txt')
+    expect(
+      booted.sandboxGuard.decide(
+        input({
+          toolName: 'ops_move',
+          args: { path: inside, to: insideDest },
+          target: insideDest,
+          targets: [inside, insideDest],
+        }),
+      ),
+    ).toEqual({ action: 'defer' })
+    const denied = booted.sandboxGuard.decide(
+      input({
+        toolName: 'ops_move',
+        args: { path: outside, to: inside },
+        target: inside,
+        targets: [outside, inside],
+      }),
+    ) as { action: string; reason: string }
+    // 源在工作区外、目标在工作区内：只按目标判会漏掉源侧的越界写/删。
+    expect(denied.action).toBe('deny')
+    expect(denied.reason).toContain('沙箱拒绝这次 ops_move')
+  })
 })
 
 describe('policy 暴露的一致性', () => {

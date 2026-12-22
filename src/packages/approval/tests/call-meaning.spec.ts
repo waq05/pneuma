@@ -83,6 +83,13 @@ describe('工具调用 → 中文', () => {
     expect(callMeaning({ toolName: 'mcp_thing' })).toBeNull()
   })
 
+  test('原型成员名不会被当成动作或工具动词', () => {
+    expect(callMeaning({ toolName: 'computer', args: { action: 'constructor' } })).toBe('电脑操作：constructor')
+    expect(callMeaning({ toolName: 'computer', args: { action: '__proto__' } })).toBe('电脑操作：__proto__')
+    expect(callMeaning({ toolName: 'constructor' })).toBeNull()
+    expect(commandMeaning('constructor')).toBe('运行 constructor 命令')
+  })
+
   test('没有命令也没有目标时只说动词', () => {
     expect(callMeaning({ toolName: 'write' })).toBe('写文件')
   })

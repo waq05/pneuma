@@ -396,14 +396,14 @@ describe('tool_describe 与 tool_call', () => {
     expect(gate({ name: 'bash', arguments: '{坏 JSON' }, cwd)).toEqual({ name: 'bash', risk: 'write', args: {} })
     expect(gate({ name: 'read-file' }, cwd)).toEqual({ name: 'read-file', risk: 'read', args: {} })
 
-    // 被调工具自己的 gateAs 也要生效：ops_copy/ops_move 要把目标 to 折成 path。
+    // 被调工具自己的 gateAs 也要生效：用一个与 fallback 可区分的返回值证明委托确实执行。
     const dest = join(HOME, 'outside', 'out.txt')
     const opsCopy: FakeTool = {
       ...entry('ops_copy', 'write', '复制', []),
       gateAs(args) {
         const to = typeof args.to === 'string' ? args.to : ''
         if (to === '') return undefined
-        return { name: 'ops_copy', risk: 'write', args: { ...args, path: to } }
+        return { name: 'ops_copy', risk: 'write', args: { ...args, delegated: true } }
       },
     }
     const bridged = mount({ config: { tier: 3 }, tools: [opsCopy] })
@@ -411,7 +411,29 @@ describe('tool_describe 与 tool_call', () => {
     expect(bridgeGate({ name: 'ops_copy', arguments: { path: 'src.txt', to: dest } }, cwd)).toEqual({
       name: 'ops_copy',
       risk: 'write',
-      args: { path: dest, to: dest },
+      args: { path: 'src.txt', to: dest, delegated: true },
+    })
+  })
+
+  test('真实 tool_call + 真实 ops_copy/ops_move：桥接保留源与目标参数', async () => {
+    // ops/tools 会拉起 path-policy，必须等本文件把 DSC_HOME 指进临时目录之后再加载。
+    const { createOpsTools } = await import('../../ops/tools.js')
+    const realOps = createOpsTools({ file: 'fake-worker', timeoutMs: 1_000, maxBytes: 1024 })
+    const copy = realOps.find((tool) => tool.name === 'ops_copy')!
+    const move = realOps.find((tool) => tool.name === 'ops_move')!
+    const harness = mount({ config: { tier: 3 }, tools: [copy as unknown as FakeTool, move as unknown as FakeTool] })
+    const gate = harness.tool('tool_call').gateAs.bind(harness.tool('tool_call'))
+    const cwd = join(HOME, 'work')
+    const callArgs = { path: 'src.txt', to: join(cwd, 'dst.txt') }
+    expect(gate({ name: 'ops_copy', arguments: callArgs }, cwd)).toEqual({
+      name: 'ops_copy',
+      risk: 'write',
+      args: callArgs,
+    })
+    expect(gate({ name: 'ops_move', arguments: callArgs }, cwd)).toEqual({
+      name: 'ops_move',
+      risk: 'write',
+      args: callArgs,
     })
   })
 })

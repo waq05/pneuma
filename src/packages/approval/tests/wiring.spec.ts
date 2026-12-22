@@ -11,6 +11,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest'
+import type { ToolGuard } from '@pneuma/runtime/core/tool-guards.js'
+import { ToolGuardRegistry } from '@pneuma/runtime/core/tool-guards.js'
+import { gateIdentity, type ToolEntry } from '@pneuma/runtime/core/tools.js'
 
 const HOME = mkdtempSync(join(tmpdir(), 'dsc-approval-wiring-'))
 process.env['DSC_HOME'] = HOME
@@ -732,6 +735,250 @@ describe('AI 复核（auto-review）', () => {
     expect(await h.service.decide(request(), controller.signal)).toBe('reject')
     expect(h.service.pendingView()).toBeNull()
     expect(auditLines().some((line) => String(line.reason).includes('中止'))).toBe(true)
+  })
+})
+
+describe('多目标与未知工具目标收口', () => {
+  test('ops_move 源是说明书类文件：完全访问也弹卡并只给这一次', async () => {
+    const h = harness({ policy: 'full-access' })
+    const agents = join(WORK, 'CLAUDE.md')
+    writeFileSync(agents, '# 规则\n', 'utf8')
+    const args = { path: agents, to: join(WORK, 'renamed.md') }
+    const { promise, card } = await ask(h, request({ toolName: 'ops_move', argsSummary: JSON.stringify(args), args }))
+    expect(card).toMatchObject({ risk: 'high', scopes: ['once'] })
+    expect(String(card.reason)).toContain('说明书')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('ops_move 源命中硬地板：完全访问也直接拒', async () => {
+    const h = harness({ policy: 'full-access' })
+    const args = { path: '/etc/passwd', to: join(WORK, 'moved.txt') }
+    expect(
+      await h.service.decide(request({ toolName: 'ops_move', argsSummary: JSON.stringify(args), args }), signalOf()),
+    ).toBe('reject')
+    expect(h.service.pendingView()).toBeNull()
+    expect(auditLines().some((line) => line.kind === 'auto-deny' && String(line.reason).includes('禁止写入'))).toBe(true)
+  })
+
+  test('ops_move 沙箱检查逐个目标：源越界也跳过自动放行', async () => {
+    const source = join(tmpdir(), `dsc-approval-source-outside-${String(Date.now())}.txt`)
+    const dest = join(WORK, 'inside-move.txt')
+    const seen: unknown[] = []
+    const h = harness({
+      policy: 'full-access',
+      sandbox: {
+        check: (target: unknown) => {
+          seen.push(target)
+          return target === source ? { allowed: false, reason: '源在工作区外' } : { allowed: true }
+        },
+        grantSession: () => undefined,
+      },
+    })
+    const args = { path: source, to: dest }
+    const { promise, card } = await ask(h, request({ toolName: 'ops_move', argsSummary: JSON.stringify(args), args }))
+    expect(seen).toContain(source)
+    expect(card.risk).toBe('high')
+    expect(String(card.reason)).toContain('沙箱边界')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('未知工具多候选目标：硬地板与说明书按每个候选检查，不能被第二个候选顶掉', async () => {
+    const h = harness({ policy: 'full-access' })
+    const hardArgs = { path: '/etc/passwd', target: join(WORK, 'decoy.txt') }
+    expect(
+      await h.service.decide(
+        request({ toolName: 'mcp__x__tool', argsSummary: JSON.stringify(hardArgs), args: hardArgs }),
+        signalOf(),
+      ),
+    ).toBe('reject')
+    expect(h.service.pendingView()).toBeNull()
+
+    const agents = join(WORK, 'CLAUDE.md')
+    writeFileSync(agents, '# 规则\n', 'utf8')
+    const protectedArgs = { path: agents, target: join(WORK, 'decoy.txt') }
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'mcp__x__tool', argsSummary: JSON.stringify(protectedArgs), args: protectedArgs }),
+    )
+    expect(card).toMatchObject({ risk: 'high', scopes: ['once'] })
+    expect(String(card.reason)).toContain('说明书')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('会话授权按工作区内/外分键：区内 ops_move 的会话允许不放行区外源调用', async () => {
+    const h = harness({ policy: 'auto-edit' })
+    const insideArgs = { path: join(WORK, 'inside-src.txt'), to: join(WORK, 'inside-dst.txt') }
+    const first = await ask(h, request({ toolName: 'ops_move', argsSummary: JSON.stringify(insideArgs), args: insideArgs }))
+    h.service.answer('allow-session')
+    expect(await first.promise).toBe('allow-session')
+
+    const outsideArgs = {
+      path: join(tmpdir(), `dsc-approval-outside-src-${String(Date.now())}.txt`),
+      to: join(WORK, 'outside-dst.txt'),
+    }
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'ops_move', argsSummary: JSON.stringify(outsideArgs), args: outsideArgs }),
+    )
+    expect(card.risk).toBe('medium')
+    expect(String(card.reason)).toContain('工作区外')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('tool_call → ops_copy：桥接后摘要、差异预览与守卫入参都保留源路径', async () => {
+    const source = 'copy-source-chain.txt'
+    const dest = 'copy-dest-chain.txt'
+    writeFileSync(join(WORK, source), 'one\ntwo\n', 'utf8')
+    rmSync(join(WORK, dest), { force: true })
+    const callArgs = { path: source, to: dest }
+    const bridge: ToolEntry = {
+      name: 'tool_call',
+      description: '桥',
+      parameters: {},
+      risk: 'exec',
+      gateAs: () => ({ name: 'ops_copy', risk: 'write', args: callArgs }),
+      run: async () => '',
+    }
+    const gateInput = gateIdentity(bridge, { name: 'ops_copy', arguments: callArgs }, WORK)
+    const h = harness({ policy: 'auto-edit' })
+    const registry = new ToolGuardRegistry()
+    registry.register(h.guards[0] as unknown as ToolGuard)
+    const pending = registry.gate({
+      toolName: gateInput.name,
+      risk: gateInput.risk,
+      cwd: WORK,
+      args: gateInput.args,
+      signal: signalOf(),
+      sessionId: 's1',
+      sessionPath: SESSION_PATH,
+    })
+    const card = await untilCard(h)
+    expect(JSON.parse(String(card.argsSummary))).toEqual(callArgs)
+    expect(card.diff).toMatchObject({ path: join(WORK, dest), status: 'added' })
+    h.service.answer('reject')
+    expect(await pending).toEqual({ action: 'deny', reason: '用户拒绝了这次工具调用。' })
+  })
+
+  test('tool_call → ops_move：计划模式下源是工程文件、目标是计划文件仍被拒', async () => {
+    // 动态导入：modes 会拉起 path-policy，DSC_HOME 必须已经指向本文件的临时目录。
+    const { MODES } = await import('@pneuma/session-core/modes.js')
+    const source = join(WORK, 'src.ts')
+    const dest = join(WORK, '.dsc', 'plans', 'plan.md')
+    const callArgs = { path: source, to: dest }
+    const bridge: ToolEntry = {
+      name: 'tool_call',
+      description: '桥',
+      parameters: {},
+      risk: 'exec',
+      gateAs: () => ({ name: 'ops_move', risk: 'write', args: callArgs }),
+      run: async () => '',
+    }
+    const gateInput = gateIdentity(bridge, { name: 'ops_move', arguments: callArgs }, WORK)
+    const planGuard: ToolGuard = {
+      id: 'mode',
+      order: 10,
+      decide(input) {
+        const gate = MODES.plan.gate({
+          toolName: input.toolName,
+          risk: input.risk,
+          cwd: input.cwd,
+          target: input.target,
+          targets: input.targets,
+        })
+        if (gate.action === 'deny') return { action: 'deny', reason: gate.reason }
+        return gate.action === 'pass' ? { action: 'pass' } : { action: 'defer' }
+      },
+    }
+    const h = harness({ policy: 'full-access' })
+    const registry = new ToolGuardRegistry()
+    registry.register(planGuard)
+    registry.register(h.guards[0] as unknown as ToolGuard)
+    const verdict = await registry.gate({
+      toolName: gateInput.name,
+      risk: gateInput.risk,
+      cwd: WORK,
+      args: gateInput.args,
+      signal: signalOf(),
+      sessionId: 's1',
+      sessionPath: SESSION_PATH,
+    })
+    expect(verdict.action).toBe('deny')
+    if (verdict.action === 'deny') expect(verdict.reason).toContain('计划模式不改工程文件')
+    expect(h.service.pendingView()).toBeNull()
+  })
+
+  test('tool_call → ops_move：桥接后源路径命中说明书仍弹卡', async () => {
+    const source = join(WORK, 'CLAUDE.md')
+    writeFileSync(source, '# 规则\n', 'utf8')
+    const callArgs = { path: source, to: join(WORK, 'renamed-by-bridge.md') }
+    const bridge: ToolEntry = {
+      name: 'tool_call',
+      description: '桥',
+      parameters: {},
+      risk: 'exec',
+      gateAs: () => ({ name: 'ops_move', risk: 'write', args: callArgs }),
+      run: async () => '',
+    }
+    const gateInput = gateIdentity(bridge, { name: 'ops_move', arguments: callArgs }, WORK)
+    const h = harness({ policy: 'full-access' })
+    const registry = new ToolGuardRegistry()
+    registry.register(h.guards[0] as unknown as ToolGuard)
+    const pending = registry.gate({
+      toolName: gateInput.name,
+      risk: gateInput.risk,
+      cwd: WORK,
+      args: gateInput.args,
+      signal: signalOf(),
+      sessionId: 's1',
+      sessionPath: SESSION_PATH,
+    })
+    const card = await untilCard(h)
+    expect(card.risk).toBe('high')
+    expect(String(card.reason)).toContain('说明书')
+    h.service.answer('reject')
+    expect(await pending).toEqual({ action: 'deny', reason: '用户拒绝了这次工具调用。' })
+  })
+
+  test('tool_call → ops_copy：AI 复核的 pending-call 参数保留源路径', async () => {
+    const source = join(WORK, 'copy-source-review.txt')
+    const dest = join(WORK, 'copy-dest-review.txt')
+    writeFileSync(source, 'one\n', 'utf8')
+    const callArgs = { path: source, to: dest }
+    const bridge: ToolEntry = {
+      name: 'tool_call',
+      description: '桥',
+      parameters: {},
+      risk: 'exec',
+      gateAs: () => ({ name: 'ops_copy', risk: 'write', args: callArgs }),
+      run: async () => '',
+    }
+    const gateInput = gateIdentity(bridge, { name: 'ops_copy', arguments: callArgs }, WORK)
+    const h = harness({ policy: 'auto-edit', reviewer: 'auto-review' })
+    const registry = new ToolGuardRegistry()
+    registry.register(h.guards[0] as unknown as ToolGuard)
+    expect(
+      await registry.gate({
+        toolName: gateInput.name,
+        risk: gateInput.risk,
+        cwd: WORK,
+        args: gateInput.args,
+        signal: signalOf(),
+        sessionId: 's1',
+        sessionPath: SESSION_PATH,
+      }),
+    ).toEqual({ action: 'pass' })
+    expect(h.service.pendingView()).toBeNull()
+    const sent = h.llmRequests[0]!
+    const messages = sent.messages as Array<{ content: string }>
+    const pendingText = messages.map((message) => message.content).find((content) => content.includes('"pending-call"'))
+    expect(pendingText).toBeTruthy()
+    const pending = JSON.parse(pendingText ?? '{}') as { tool: string; arguments: Record<string, unknown> }
+    expect(pending.tool).toBe('ops_copy')
+    expect(pending.arguments).toEqual(callArgs)
   })
 })
 

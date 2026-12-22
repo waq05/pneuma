@@ -342,12 +342,23 @@ export const sandboxPlugin: Plugin.Object = {
           return refuse(config, policy, mode, input.toolName, verdict)
         }
 
-        const verdict =
+        const writeTargets =
           input.risk === 'write'
-            ? writeVerdict(policy, input.target)
-            : input.risk === 'exec'
-              ? execVerdict(config, policy, input.command)
-              : PASS
+            ? (input.targets ?? (input.target === undefined ? [] : [input.target])).filter((item) => item.trim() !== '')
+            : []
+        let verdict: FenceVerdict = PASS
+        if (input.risk === 'write') {
+          // 多目标（ops_copy / ops_move 的源与目标、未知工具多候选）必须逐个判：任一越界就按越界拒绝。
+          for (const target of writeTargets) {
+            const checked = writeVerdict(policy, target)
+            if (!checked.allowed) {
+              verdict = checked
+              break
+            }
+          }
+        } else if (input.risk === 'exec') {
+          verdict = execVerdict(config, policy, input.command)
+        }
         if (verdict.allowed) return { action: 'defer' }
         // 请求完整（成对）→ 按**它要的那一档**办（两档在这里才真正分家）：
         //   danger-full-access 这一次跳过沙箱判定（defer 出去，卡上还会让用户点）；
@@ -356,14 +367,19 @@ export const sandboxPlugin: Plugin.Object = {
         // 少了这一步，「留在沙箱内」与「整个出沙箱」就是同一件事（以前就是这样，两档是死的）。
         if (request.kind === 'ok') {
           if (request.permission === 'danger-full-access') return { action: 'defer' }
-          const widened =
-            input.risk === 'write' && input.target !== undefined
-              ? checkWrite({ ...policy, roots: [...policy.roots, resolve(input.target)] }, input.target)
-              : null
           // 写目标认不出来（命令类）时没法「按更宽的边界重判」：只能整条 defer 出去，
           // 由审批卡兜底——这一条在卡片说明里写明了。
+          if (writeTargets.length === 0) return { action: 'defer' }
+          const widenedPolicy = { ...policy, roots: [...policy.roots, ...writeTargets.map((target) => resolve(target))] }
+          let widened: PathCheck | null = null
+          for (const target of writeTargets) {
+            const checked = checkWrite(widenedPolicy, target)
+            if (!checked.allowed) {
+              widened = checked
+              break
+            }
+          }
           if (widened === null) return { action: 'defer' }
-          if (widened.allowed) return { action: 'defer' }
           return refuse(config, policy, mode, input.toolName, {
             allowed: false,
             rule: widened.rule,

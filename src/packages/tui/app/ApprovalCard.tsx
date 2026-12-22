@@ -284,7 +284,9 @@ export function ApprovalCard({
   const risk = RISK_LABEL[request.risk] ?? RISK_LABEL.low
   const riskEstimated = request.riskEstimated === true
   const riskText = riskEstimated ? '风险待确认' : risk.text
-  const toolLabel = TOOL_LABELS[request.toolName] ?? request.toolName
+  const toolLabel = Object.hasOwn(TOOL_LABELS, request.toolName)
+    ? TOOL_LABELS[request.toolName]!
+    : request.toolName
   /** 含义是宿主拼的一行中文；TUI 直接写终端，再过一次净化（去 ANSI/控制字符、压成一行）。 */
   const meaningText =
     request.meaning === undefined ? null : sanitizeApprovalText(request.meaning).replace(/\s+/g, ' ').trim()

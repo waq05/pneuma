@@ -17,7 +17,7 @@
  */
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { noteRead, noteWrite, readBlockReason, staleEditReason, staleOverwriteReason, writeHardBlockReason } from '../../core/path-policy.js'
 import { absPath } from '../../core/tools/path-args.js'
 import { sandboxPermissionProperties } from '../../core/tools/sandbox-args.js'
@@ -500,15 +500,14 @@ export function createOpsTools(options: OpsToolOptions): ToolEntry[] {
   }
 
   /**
-   * 守卫链与审批卡只认 args.path 这类键（`core/tools.ts` 的 `callFacts`），而复制/移动真正
-   * 会写的是 `to`。不把这一调用按 `to` 的身份再过一次闸，目标落在工作区外时沙箱判不到、
-   * 审批卡也会按源路径画「工作区内改动」。返回的 args 只换 path，原参数照旧带给工具。
+   * 复制 / 移动会同时碰源（path）与目标（to）。守卫链按工具真名用 `callFacts` 认出
+   * 主目标是 `to`、并把源与目标一起放进 `targets` 逐项检查；这里只交出真名与风险，
+   * 不改写原始参数——改写会把审批卡的摘要、复核与差异预览里的源路径一起抹掉。
    */
-  const gateAsDestination = (name: string) => (args: Record<string, unknown>, cwd: string) => {
+  const gateAsDestination = (name: string) => (args: Record<string, unknown>, _cwd: string) => {
     const to = typeof args['to'] === 'string' ? args['to'].trim() : ''
     if (to === '') return undefined
-    const target = isAbsolute(to) ? to : resolve(cwd, to)
-    return { name, risk: 'write' as const, args: { ...args, path: target } }
+    return { name, risk: 'write' as const, args }
   }
 
   const copy: ToolEntry = {

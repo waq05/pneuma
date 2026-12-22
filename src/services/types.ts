@@ -383,7 +383,13 @@ export interface HookService {
   /** 一条脚本的批准状态与「现在到底能不能跑」；找不到这条脚本返回 null。 */
   trustOf(id: string): HookTrust | null
   /** 只看规则会命中什么（不跑脚本），给 `/hooks` 与自检用。 */
-  previewRules(input: { toolName: string; command?: string; target?: string; args?: Record<string, unknown> }): HookJudgement[]
+  previewRules(input: {
+    toolName: string
+    command?: string
+    target?: string
+    targets?: string[]
+    args?: Record<string, unknown>
+  }): HookJudgement[]
   /** 最近若干条钩子命中记录（新的在前，从 `~/.dsc/audit.jsonl` 里挑）。 */
   recent(limit?: number): AuditRecord[]
 }

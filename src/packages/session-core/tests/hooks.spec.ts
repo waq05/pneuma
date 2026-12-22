@@ -402,6 +402,43 @@ describe('规则匹配', () => {
     const ask = hooks.ruleJudgement({ ...deny, action: 'ask', reason: '要问我' } as unknown as HookRule)
     expect(ask).toMatchObject({ action: 'ask', message: '要问我' })
   })
+
+  test('多目标 target 规则逐条匹配：锚定正则不被拼接破坏，any 也看每个目标', () => {
+    const rule = {
+      id: 'r',
+      enabled: true,
+      tool: 'ops_move',
+      field: 'target' as const,
+      pattern: '^/work/secret/x\\.txt$',
+      action: 'deny' as const,
+      reason: '',
+    }
+    const facts = hooks.hookFacts({
+      toolName: 'ops_move',
+      command: '',
+      target: '/work/secret/x.txt',
+      targets: ['/work/src/a.txt', '/work/secret/x.txt'],
+      args: {},
+    } as never)
+    expect(facts.target).toBe('/work/secret/x.txt')
+    expect(facts.targets).toEqual(['/work/src/a.txt', '/work/secret/x.txt'])
+    expect(hooks.ruleHits(rule, facts)).toBe(true)
+    expect(hooks.ruleHits({ ...rule, pattern: '^/work/src/a\\.txt$' }, facts)).toBe(true)
+    expect(hooks.ruleHits({ ...rule, field: 'any' }, facts)).toBe(true)
+    expect(hooks.ruleHits({ ...rule, pattern: '^/work/nope$' }, facts)).toBe(false)
+
+    // 未知工具多候选：没有主目标，但规则仍按每个候选检查。
+    const ambiguous = hooks.hookFacts({
+      toolName: 'mcp__x__tool',
+      command: '',
+      target: undefined,
+      targets: ['/a/one.txt', '/b/two.txt'],
+      args: {},
+    } as never)
+    expect(ambiguous.target).toBe('')
+    expect(ambiguous.targets).toEqual(['/a/one.txt', '/b/two.txt'])
+    expect(hooks.ruleHits({ ...rule, tool: 'mcp__x__tool', pattern: '^/b/two\\.txt$' }, ambiguous)).toBe(true)
+  })
 })
 
 describe('parseScriptVerdict：三套脚本写法', () => {
@@ -556,6 +593,7 @@ describe('runHookScript：真子进程', () => {
       mode: 'build',
       command: '',
       target: '',
+      targets: [],
       extra: {},
     } as HookPayload
     const result = await hooks.runHookScript(script({ command: target.command }), payload, home.home, new AbortController().signal, 5_000)

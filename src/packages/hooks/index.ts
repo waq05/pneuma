@@ -201,7 +201,14 @@ export const hooksPlugin: Plugin.Object = {
     /** 拼递给脚本的 stdin 载荷。 */
     const payloadOf = (
       event: HookEvent,
-      input: { toolName: string; args: Record<string, unknown>; cwd: string; command: string; target: string },
+      input: {
+        toolName: string
+        args: Record<string, unknown>
+        cwd: string
+        command: string
+        target: string
+        targets?: string[]
+      },
       extra: Record<string, unknown>,
     ): import('@pneuma/session-core/hooks.js').HookPayload => ({
       hook_event_name: event,
@@ -214,6 +221,7 @@ export const hooksPlugin: Plugin.Object = {
       mode: '',
       command: input.command,
       target: input.target,
+      targets: input.targets ?? (input.target === '' ? [] : [input.target]),
       extra,
     })
 
@@ -395,7 +403,18 @@ export const hooksPlugin: Plugin.Object = {
           const facts = hookFacts(input)
           const run = await runHookScript(
             script,
-            payloadOf('pre-tool', { toolName: input.toolName, args: input.args, cwd: input.cwd, command: facts.command, target: facts.target }, {}),
+            payloadOf(
+              'pre-tool',
+              {
+                toolName: input.toolName,
+                args: input.args,
+                cwd: input.cwd,
+                command: facts.command,
+                target: facts.target,
+                targets: facts.targets ?? (facts.target === '' ? [] : [facts.target]),
+              },
+              {},
+            ),
             input.cwd,
             input.signal,
             doc.settings.scriptTimeoutMs,
@@ -516,6 +535,7 @@ export const hooksPlugin: Plugin.Object = {
           args: input.args ?? {},
           command: input.command,
           target: input.target,
+          targets: input.targets,
           signal: new AbortController().signal,
           sessionId: ctx.session.current().meta.id,
           sessionPath: ctx.session.current().filePath,

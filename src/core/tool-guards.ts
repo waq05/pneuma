@@ -28,8 +28,13 @@ export interface ToolGuardInput {
   cwd: string
   /** 模型给的参数（已 JSON.parse）。 */
   args: Record<string, unknown>
-  /** 从参数里认出来的写目标（绝对化后）；认不出来就没有。 */
+  /** 从参数里认出来的写目标（绝对化后）；认不出来或无法确定主目标时没有。 */
   target?: string
+  /**
+   * 这次调用涉及的全部写目标（绝对化后）。目前只有 `ops_copy` / `ops_move`（源与目标）
+   * 和未知工具多候选键冲突时出现；下游必须逐个检查，不能只读 `target` 就当成无目标。
+   */
+  targets?: string[]
   /** 从参数里认出来的命令原文；认不出来就没有。 */
   command?: string
   /** 这一轮的取消信号：要等人点卡的守卫拿它中止等待（用户按打断时用）。 */
@@ -177,9 +182,9 @@ export class ToolGuardRegistry implements ToolGuardChain {
   async gate(input: ToolGuardInput): Promise<ToolGuardVerdict> {
     // 先解析会话归属再问人：队友的 `run_code` 这类不走适配器的调用，也照样按父会话的档位判。
     const resolved = this.resolveSession(input)
-    // 守卫链只认按工具真名重算出来的 target / command：调用方递进来的可能是旧通用
+    // 守卫链只认按工具真名重算出来的 target / targets / command：调用方递进来的可能是旧通用
     // 猜测的结果，模型多塞的 command / file_path 不能变成守卫看到的事实。
-    const { target: _ignoredTarget, command: _ignoredCommand, ...rest } = resolved
+    const { target: _ignoredTarget, targets: _ignoredTargets, command: _ignoredCommand, ...rest } = resolved
     const normalized: ToolGuardInput = { ...rest, ...callFacts(resolved.args, resolved.cwd, resolved.toolName) }
     for (const guard of byOrder([...this.guards.values()])) {
       let verdict: ToolGuardVerdict

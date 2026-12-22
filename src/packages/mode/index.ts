@@ -149,6 +149,7 @@ export const modePlugin: Plugin.Object = {
           toolName: input.toolName,
           risk: input.risk,
           target: input.target,
+          targets: input.targets,
           command: input.command,
           cwd: input.cwd,
           rules: activeRules(),

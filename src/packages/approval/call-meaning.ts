@@ -17,6 +17,11 @@
 import { splitSegments, type CommandSegment } from '../../core/command-policy.js'
 import { redact } from '../../core/secrets.js'
 
+/** 普通对象查表：只认自有键，模型可控的 `constructor` / `__proto__` 不能命中原型成员。 */
+function lookup<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined
+}
+
 /** 程序名 → 中文动作。键一律小写：去目录前缀、去 `.exe` 之后再查。 */
 const PROGRAM_VERBS: Readonly<Record<string, string>> = {
   // 文件与目录
@@ -264,7 +269,7 @@ function phraseOfSegment(segment: CommandSegment): string {
   if (name === 'git') {
     const subIndex = rest.findIndex((token) => !isFlag(token))
     const sub = subIndex < 0 ? undefined : rest[subIndex]!
-    const phrase = sub === undefined ? '用 Git 做版本控制' : (GIT_VERBS[sub] ?? `执行 git ${sub}`)
+    const phrase = sub === undefined ? '用 Git 做版本控制' : (lookup(GIT_VERBS, sub) ?? `执行 git ${sub}`)
     // 只有「本来就对着一个路径/分支」的子命令才把操作数写上。
     // `git commit -m "修一处标点"` 的操作数是提交信息，写进卡片只会误导。
     const arg = sub === undefined || !GIT_TARGET_SUBS.has(sub) ? null : firstOperand(rest.slice(subIndex + 1))
@@ -284,10 +289,10 @@ function phraseOfSegment(segment: CommandSegment): string {
       const script = rest[subIndex + 1]
       return script === undefined ? '跑项目里定义的脚本' : `跑脚本 ${script}`
     }
-    return `${name} ${PKG_VERBS[sub] ?? sub}`
+    return `${name} ${lookup(PKG_VERBS, sub) ?? sub}`
   }
 
-  const verb = PROGRAM_VERBS[name]
+  const verb = lookup(PROGRAM_VERBS, name)
   if (verb === undefined) return `运行 ${name} 命令`
   const operands = operandsOf(rest)
   const first = operands[0]
@@ -415,8 +420,8 @@ function finiteNumber(value: unknown, fallback: number): number {
  */
 function computerMeaning(toolName: string, args: Record<string, unknown>): string | null {
   const action = typeof args.action === 'string' ? args.action.trim() : ''
-  if (action === '') return TOOL_VERBS[toolName] ?? null
-  const verb = COMPUTER_VERBS[action]
+  if (action === '') return lookup(TOOL_VERBS, toolName) ?? null
+  const verb = lookup(COMPUTER_VERBS, action)
   if (verb === undefined) {
     const prefix = toolName === 'computer_look' ? '查看屏幕' : '电脑操作'
     return `${prefix}：${clipComputerText(action, 24)}`
@@ -496,7 +501,7 @@ export function callMeaning(input: {
     const meaning = computerMeaning(input.toolName, input.args ?? {})
     if (meaning !== null) return meaning
   }
-  const verb = TOOL_VERBS[input.toolName]
+  const verb = lookup(TOOL_VERBS, input.toolName)
   if (verb === undefined) return null
   const target = input.target ?? null
   return target === null || target === '' ? verb : `${verb} ${shortenTarget(target)}`
