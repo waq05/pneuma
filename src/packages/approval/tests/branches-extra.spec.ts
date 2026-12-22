@@ -290,3 +290,36 @@ test('auto-review：超长参数在 pending-call 里只给截断预览', async (
   expect(payload).toContain('"truncated": true')
   expect(payload).toContain('"preview"')
 })
+
+test('auto-review：连续步骤的判官历史前缀稳定，只在跨批时换头', async () => {
+  const messages: Array<Record<string, unknown>> = [message('user', '把构建产物清掉')]
+  const harness = mount({
+    messages,
+    tools: [{ name: 'bash', description: '跑命令', parameters: { type: 'object' } }],
+  })
+  const heads: string[] = []
+  for (let step = 0; step < 70; step += 1) {
+    const callId = `call-${String(step)}`
+    const command = `rm -rf build-${String(step)}`
+    messages.push(
+      message('assistant', null, {
+        tool_calls: [
+          { id: callId, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } },
+        ],
+      }),
+    )
+    const decision = await harness.decide({ ...pendingRequest(), args: { command } } as ApprovalRequest)
+    expect(decision).toBe('allow-once')
+    const request = harness.llmRequests[step]
+    expect(request).toBeDefined()
+    // system + ENVIRONMENT 之后、pending-call 之前是历史条目；第一条永远是钉住的授权来源，
+    // 第二条是窗口头：超 60 条前是同一个工具定义，第 59 步裁一次后换成同一批的新头。
+    const entries = (request!.messages as Array<{ content: string }>).slice(2, -1)
+    expect(entries[0]!.content).toContain('user-instruction')
+    heads.push(entries[1]!.content)
+    messages.push(message('tool', `输出 ${String(step)}`, { tool_call_id: callId }))
+  }
+  expect(new Set(heads.slice(0, 59)).size).toBe(1)
+  expect(new Set(heads.slice(59)).size).toBe(1)
+  expect(heads[59]).not.toBe(heads[58])
+})

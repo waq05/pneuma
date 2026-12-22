@@ -290,10 +290,10 @@ type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
  * 但它们是程序写的。凭「role === 'user'」把它们当用户授权，正是 0.7.x 里
  * 「判官把作业通知当成用户只要求看输出」的根因。
  */
-type ReviewRole = 'user-instruction' | 'direct-parent-instruction' | 'constraint' | 'checkpoint' | 'fact'
+export type ReviewRole = 'user-instruction' | 'direct-parent-instruction' | 'constraint' | 'checkpoint' | 'fact'
 
 /** 一条历史：用户消息、历史工具调用，或任务状态摘要。 */
-interface ReviewEntry {
+export interface ReviewEntry {
   role: ReviewRole
   kind: 'user-message' | 'tool-call' | 'task-state' | 'tool-schema' | 'project-rules'
   text?: string
@@ -301,8 +301,17 @@ interface ReviewEntry {
   arguments?: string
 }
 
-/** 一次复核最多带多少条历史：再长就只留最近的一截（前缀缓存也因此保持有界）。 */
+/** 一次复核最多带多少条历史（上水位）：超过后按批裁到上水位减一批，历史不拖垮判官。 */
 const REVIEW_MAX_ENTRIES = 60
+/**
+ * 条数裁剪的批量（每次至少让出的条数）：
+ *
+ * 判官每步都发一次请求，历史是「上次的超集」才吃得到前缀缓存。逐条留最近 N 条
+ * 会让窗口每步整体前移一条，第一条保留历史每步都变，前缀从那儿全断（实测会话
+ * 0a9702f0：50 多次判官只命中 512–768 token）。改成攒够一批再裁一次，两次裁剪
+ * 之间的历史只往尾部追加，前缀逐字节稳定。
+ */
+const REVIEW_TRIM_BATCH_ENTRIES = 20
 /** 沙箱外层的 run_code：脚本本身没有 IO 出口，审它等于审一段看不懂的源码（对齐 dsh）。 */
 const RUN_CODE_NAME = 'run_code'
 
@@ -324,8 +333,10 @@ const REVIEW_USER_CHARS = 1200
 const REVIEW_ARGS_CHARS = 600
 /** 待审调用的参数最多留多少字：write 的正文要看清，但不能让一次超大写入撑爆请求。 */
 const REVIEW_PENDING_CHARS = 20_000
-/** 历史总字数上限：单条截断挡不住「60 条各 1200 字」堆出来的量。 */
+/** 历史总字数上限（上水位）：单条截断挡不住「60 条各 1200 字」堆出来的量。 */
 const REVIEW_TOTAL_CHARS = 48_000
+/** 字数裁剪的批量（每次至少让出的字数）：理由同 {@link REVIEW_TRIM_BATCH_ENTRIES}。 */
+const REVIEW_TRIM_BATCH_CHARS = 12_000
 
 /** 截断并标明截断，免得判官把半截内容当全文。 */
 function clipReviewText(text: string, limit: number): string {
@@ -533,18 +544,58 @@ function buildReviewHistory(
   // 待审调用的定义也放在它自己前面（如果历史里还没出现过）。
   pushSchema(request.toolName)
 
-  // 只留最近的一截：历史越长，判官越贵也越容易分心。任务状态不在这里，
-  // 它由调用方追加在末尾，所以裁剪不会把它弄丢。
-  if (entries.length <= REVIEW_MAX_ENTRIES) return entries
-  // 裁之前先钉住最近 3 条授权来源：长任务里最早那条「要做什么」如果被挤掉，
-  // 后面的 medium 动作都会因为「找不到授权」被否——正是 2026-11-06 报障的形状。
+  return trimReviewHistory(entries)
+}
+
+/** 一条历史在预算里的估算字符数：正文/参数加固定 JSON 外壳（与旧的逐条裁剪同口径）。 */
+function reviewEntryChars(entry: ReviewEntry): number {
+  return (entry.text?.length ?? 0) + (entry.arguments?.length ?? 0) + 80
+}
+
+/**
+ * 裁剪判官历史：条数与字数两道预算，只在跨过整批时动一次头，并钉住最近 3 条授权来源。
+ *
+ * 为什么要批量裁而不是每次只留最近 N 条：判官每步都发一次请求，历史必须是上一步的
+ * 超集才吃得到前缀缓存。逐条滑窗会让第一条保留历史每步都换，前缀从那儿全断；改成
+ * 按批对齐后，保留量落在「上水位减一批」与「上水位」之间，两次裁剪之间前缀逐字节稳定，
+ * 断前缀的频率从每步一次降到每批一次（实测会话 0a9702f0 判官只命中 512–768 token）。
+ *
+ * 授权来源固定：长任务里最早那条「要做什么」如果被挤掉，后面的 medium 动作都会
+ * 因为找不到授权被否（2026-11-06 报障的形状）——被裁掉的前缀里若还有最近 3 条
+ * user-instruction / direct-parent-instruction，原位置保留。
+ *
+ * @param entries - 按时间顺序的完整历史（{@link buildReviewHistory} 的产物）。
+ * @returns 裁剪后的历史；未超预算时返回原样的浅拷贝。
+ */
+export function trimReviewHistory(entries: readonly ReviewEntry[]): ReviewEntry[] {
+  // 条数：越过上水位后按整批对齐，下一次跨批前 cut 不变（头部稳定）。
+  const countCut =
+    entries.length <= REVIEW_MAX_ENTRIES
+      ? 0
+      : Math.ceil((entries.length - REVIEW_MAX_ENTRIES) / REVIEW_TRIM_BATCH_ENTRIES) *
+        REVIEW_TRIM_BATCH_ENTRIES
+  // 字数：同样按块对齐，越过上水位时至少让出一整批，避免每追加一条就滑一格。
+  let totalChars = 0
+  for (const entry of entries) totalChars += reviewEntryChars(entry)
+  let charCut = 0
+  if (totalChars > REVIEW_TOTAL_CHARS) {
+    const dropTarget =
+      Math.ceil((totalChars - REVIEW_TOTAL_CHARS) / REVIEW_TRIM_BATCH_CHARS) * REVIEW_TRIM_BATCH_CHARS
+    let dropped = 0
+    while (charCut < entries.length && dropped < dropTarget) {
+      dropped += reviewEntryChars(entries[charCut])
+      charCut += 1
+    }
+  }
+  const cut = Math.max(countCut, charCut)
+  if (cut === 0) return [...entries]
+  // 裁之前先钉住最近 3 条授权来源（理由见上）。
   const pinned = new Set<ReviewEntry>()
   for (let i = entries.length - 1; i >= 0 && pinned.size < 3; i -= 1) {
     const role = entries[i].role
     if (role === 'user-instruction' || role === 'direct-parent-instruction') pinned.add(entries[i])
   }
-  const recent = new Set(entries.slice(-REVIEW_MAX_ENTRIES))
-  return entries.filter((entry) => recent.has(entry) || pinned.has(entry))
+  return entries.filter((entry, index) => index >= cut || pinned.has(entry))
 }
 
 /**
@@ -556,25 +607,6 @@ function pendingArguments(request: ApprovalRequest): unknown {
   const text = JSON.stringify(args)
   if (text.length <= REVIEW_PENDING_CHARS) return args
   return { truncated: true, preview: text.slice(0, REVIEW_PENDING_CHARS) }
-}
-
-/**
- * 按总字数再收一次：从最近往前装，装不下就停。
- *
- * 单条上限能挡住一条巨长的写入，挡不住 60 条短历史叠出来的量；判官的请求每步都发一次，
- * 这里多一道闸，长任务才不会把上下文窗口撑爆。
- */
-function trimReviewBudget(entries: ReviewEntry[]): ReviewEntry[] {
-  let total = 0
-  const kept: ReviewEntry[] = []
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i]
-    const size = (entry.text?.length ?? 0) + (entry.arguments?.length ?? 0) + 80
-    if (kept.length > 0 && total + size > REVIEW_TOTAL_CHARS) break
-    total += size
-    kept.push(entry)
-  }
-  return kept.reverse()
 }
 
 /**
@@ -1048,13 +1080,11 @@ function firstSentence(text: string): string {
           memo.set(name, text)
           return text
         }
-        const history = trimReviewBudget(
-          buildReviewHistory(reviewSession, request, {
-            cwd: baseCwd(request),
-            childAgent: isChildAgent(request),
-            schemaOf,
-          }),
-        )
+        const history = buildReviewHistory(reviewSession, request, {
+          cwd: baseCwd(request),
+          childAgent: isChildAgent(request),
+          schemaOf,
+        })
         const taskState = taskStateEntry(reviewSession)
         const startedAt = Date.now()
         let firstDeltaAt: number | null = null
