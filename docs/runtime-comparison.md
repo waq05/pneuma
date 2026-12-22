@@ -282,6 +282,39 @@ Pneuma 是"子进程环境脱敏 + 输出遮红（观察者链 order 10）→ sp
 `tool-search` 插件走的是后者：把 MCP 的 schema 先收起来，需要时再暴露
 （`src/packages/tool-search/index.ts:1-14`）。
 
+### 4.5 工具 schema 体积实测与精简（2026-12-21）
+
+- **基线**：临时 HOME 起真实内核（默认插件集），取 `ctx.tools.visible()` 按
+  `toolSchemaDiagnostics` 口径统计 JSON 字符：28 件工具共 **20,754 字符**（按 Pneuma
+  `estimateTextTokens` 约 **13.5K token**；与上下文面板「工具定义 ~13.2K」吻合）。
+  默认内核没有 MCP 工具，top 10 全是内置工具、占 **60.8%**：memory 2,718（13.1%）、
+  bash 1,938、skill_write 1,560、wiki 1,183、ask_user 941、edit 938、learning 882、
+  write 874、plugin_manager 807、todo_write 774。
+- **精简**：压短 top 5 工具（memory / bash / skill_write / wiki / ask_user）的长
+  description 与重复参数说明，并收敛 edit/write/bash 共用的 `sandboxPermissionProperties`
+  文案（语义、安全约束、字段名一个不删）。复测 **19,721 字符（-5.0%）**，约
+  **12.8K token**；剩余大头仍是参数 JSON 结构（memory 仍 1.38K 参数字符）与各工具共用
+  的升权三参数，继续大砍要动工具语义说明，暂止于此。
+- **read 上限评估**（同一份 `10ac8545…` 日志 79 次 read）：超过 8,000 字符仅 5 次
+  （下调到 8K 最多省 9,706 字符 ≈ read 总量的 3%，代价是多 5 次续读往返）；超过 10,000
+  仅 2 次（省 2,844 字符）；超过 12,000 为 0 次。512K 窗口默认保持 16K；小窗口（如 128K）
+  按窗口 1.2% token 折算收紧到 6,000 字符（`tools-default.readMaxChars` 可调 4K–20K，
+  窗口未知回落配置值）。bash 输出同口径（默认 8K，小窗口收紧）；结果改为 codex 式四段
+  `Exit code / Wall time / Total output lines / Output`，只截 Output 段，元信息不进截断。
+- **tool-search 结论**：默认内核没有 MCP，档位 1（`deferMcpSchemas` 只撤 MCP）无收益；
+  档位 2/3 会撤内置写/执行工具，把一次调用变成 `tool_search → tool_call` 往返，默认
+  **不打开**（设置页 `schemaSummary()` 可看现状）。接入大量 MCP 时再按实测启用档位 1/2；
+  暂不移植 codex 的 `top_level_tools` 延迟发现协议。
+
+### 4.6 回放观测
+
+`scripts/context-replay-report.mjs <session.jsonl> [--usage usage.jsonl] [--tools-chars N]`
+固定输出：历史条数与分区字符/token（系统提示 / 工具结果 / 助手 / 用户 / world-state 上下文）、
+工具结果按工具的次数/总量/平均/最大/占比与 read 次数、自动压缩次数、按会话用量记录算的
+前缀缓存命中率。同一份 `10ac8545…` 会话实测：工具结果 524,123 字符（占重建历史估算 51%，
+其中 read 79 次 307,009 字符 / 58.6%）、自动压缩 0 次、164 次主请求输入 21,050,088 token、
+缓存命中率 95.8%。
+
 ## 5 效率怎么来
 
 ### 5.1 并行
@@ -353,12 +386,17 @@ codex 按模型目录的 `truncation_policy`。共同点是**"先落盘再决定
 内容按 mtime 缓存、变了才重发。代价是模型对它的"重视程度"可能下降——可以用措辞补偿
 （"下面是这个项目必须遵守的规则，与用户指令同等效力"）。
 
+**2026-12-21 已做**：收窄版 world-state（`src/packages/world-state/`）把 AGENTS.md /
+技能目录 / 模型 / 环境 / 模式 / 沙箱 / 权限 / 目标 / 角色设定做成 history 段，首轮全量、
+变化时只发替换/撤销；系统提示只留稳定段。
+
 ### 7.3 工具结果用 codex 那种四段式（低）
 
-现在 Pneuma 的 bash 结果就是"退出码 1\n<输出>"。codex 的四段式
-（`Exit code / Wall time / Total output lines / Output`）把"这命令成没成、跑了多久、
-输出被截了没"提到正文外，模型不用再猜。改动只在 `spawnShell` 的 `finish` 里，
-成本几乎为零。
+**2026-12-21 已做**：Pneuma 的 bash 结果现在也是四段式
+（`Exit code / Wall time / Total output lines / Output`），把"这命令成没成、跑了多久、
+输出被截了没"提到正文外；`truncateBashOutput` 只截 Output 段，元信息不参与截断
+（`src/packages/tools-default/bash.ts` 的 `spawnShell` `finish`）。UI 的 `bashOutcomeOf`
+同时解析新四段式与老日志的「退出码 N」。
 
 ### 7.4 压缩摘要复用前缀这件事已经做了，可以再补一件（低）
 
@@ -371,10 +409,44 @@ provider/model/tools/窗口记录进会话日志，只在变化时追加（`dsh-
 
 - **codex 的 world-state 差异注入**：省 token 是真省，但 `core/src/context/world_state/`
   接近 8000 行，且每加一类上下文都要维护"当前渲染 + 快照结构 + 旧片段匹配 + 压缩后重建"。
-  Pneuma 的上下文种类远少于十种，用"末尾整段重发"更划算。
+  Pneuma 当前只有 9 段状态（内置 instructions / skills / model / environment + 插件
+  mode / sandbox / permissions / goal / persona），单次 sync 仍合并成一条 user 消息，
+  用"末尾整段重发"更划算。
+  **2026-12-21 修订**：已落地一个**收窄版** world-state（`src/packages/world-state/`）：
+  只接管 instructions / skills / model / environment / mode / sandbox / permissions / goal /
+  persona 这些低中频状态，落成 `context` 记录进历史；**不存独立快照状态**，基线从可见
+  context 记录派生（compact/rewind 自动失效重发全量），不做旧片段匹配机器；高频事实
+  （秒级时钟、git 脏状态、token 预算提醒）仍走请求尾部的临时投影。详见该包 README。
 - **dsh 的"文档纪律代替缓存机制"**：靠 README 里逐条写"这改动会让缓存从第几个 token 失效"，
   在插件可以随便加权重的架构里迟早失守。要么加显式 cache 断点，要么在组装阶段就断言
   "前缀段只能由固定集合贡献"。
+
+### 7.6 批 5 调研与落地（2026-12-22）
+
+把「放置策略 / `compact_permissions` / `turn-aborted` / 独立折叠卡 / `top_level_tools`」五项按
+codex 口径核过代码后，结论分三类：
+
+| 项 | 结论 | 依据与落地 |
+|---|---|---|
+| 放置策略 A/B | **不做** | A（`mergeable`/`standalone`）：Pneuma 所有段都是同一 `user` role，拆 `standalone` 只增加消息封装开销；B（`prefix`/窗口前缀）：codex 的前缀收益依赖其窗口保留机制，Pneuma 压缩用摘要重写历史头，前缀本来就已断，且 9 段都是低中频状态，统一拼一条最省（`world-state/README.md`）。 |
+| `compact_permissions` | **做（不拆段）** | codex 在 `include_permissions_instructions=false` 时用 `CompactPermissionsState` 只发新增授权；Pneuma 权限段只有约 85 字符，拆段收益近零。改为在 `approval/index.ts` 的 permissions 段 `renderChange` 里比较 `prev/next`：策略/审阅者不变且只是新增 grants 时只发 `## 权限（更新）` + 新增项；策略变更/授权减少/撤销仍整段替换 / 撤销。 |
+| `turn-aborted` 提醒 | **做** | 对齐 codex `context/turn_aborted.rs`：`Session.appendTurnAborted` 写入 `context` 记录与 `contextKind: 'turn-aborted'` 的 user 消息（`core/session.ts`），`loop.ts` 在 abort 回合的 `finally`、收尾出账前调用一次；`isContextMessage` 覆盖两种内部上下文，轮次/标题/体量统计与重放 UI 都排除；提示内容说明上一轮是用户主动中断、后台进程与已发出的工具可能部分执行，继续前先核查状态。 |
+| 转录层独立折叠卡 | **做** | 新增契约条目 `world-state`（`contract/transcript.ts`）、core 展示摘要 `worldStateEntryViewOf`（段 id / 全量·替换·撤销 / 字数 / 200 字预览，`core/world-state.ts`），消息隐藏字段 `contextView` 不上 wire；实时事件 `world-state` 与 `Session.load` 重放折同一张卡（`adapter/transcript.ts`、`packages/agent/index.ts`），UI 新增 `WorldStateCard`（`ui-transcript/ui/rows/world-state-card.tsx`）并接进整轮折叠/分轮/欢迎态判据；TUI 的 default（alternate）与 raw scrollback 视图都渲染一行摘要，轨迹页跳过它；旧日志无 `contextView` 时按 `contextStates` 兜底。 |
+| `top_level_tools` / 延迟发现协议 | **不移植** | codex 的增量工具目录依赖 Responses Lite 的 `AdditionalTools`/`ToolSearchOutput` 与内置 deferred namespace；Pneuma 当前只走 chat-completions 的整份 `tools` 数组（`core/llm.ts`），没有可增量更新的工具声明协议。本地等价能力是 `@pneuma/tool-search` 的三个桥接工具（默认关，档位 1 只撤 MCP）；默认内核无 MCP，实测工具定义 19,721 字符（约 12.8K token），开启延迟发现会让动手类调用多 `tool_search → tool_call` 往返，等 MCP 工具占大头或协议切到 Responses 后再评估。 |
+
+验证：`pnpm run typecheck`、`typecheck:spec`、`pnpm run build`、`node scripts/check-core.mjs`
+（26/27，`sandbox-win-token-test` 的 ConPTY `0x03` 为本机既有环境问题）、`pnpm run check:plugin`
+（59/59、换包 e2e 17/17）、相关 spec 与 UI 探针通过；`check:ui` 56/58（`ui-frame-merge` /
+`ui-sidebar-order` 两个 esbuild 探针因本机 esbuild 无法写系统 temp 失败，与本轮改动无关）；
+`test:unit` 仅 2 个文件 3 项既有环境失败（`context-config` 的 `DSC_HOME` 覆盖、`web-search`
+的真实 key 覆盖）。
+
+独立子代理审查（2026-12-22）后补齐的项：opt-out 会话（superagent）mode / sandbox / persona
+旧通道回退；world-state 段版本升级后状态消失与插件注销段的撤销；队友 world-state 按 owner
+会话读状态（`stateSession`）并补当天日期；空系统提示（极简档 + world-state）的 invariant 与
+compact 请求不再带空 system；world-state 读路径不再补钉权限默认值；context-budget 2→1→2
+滞回；bash `Exit code: unknown` 徽章与四段头严格识别；TUI alternate 渲染 world-state 摘要；
+探针登记、回放脚本口径与健壮性、损坏 `context` 记录容错；dispose 后不再写 `turn-aborted`。
 
 ## 附：证据来源
 
