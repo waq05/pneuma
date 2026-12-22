@@ -169,3 +169,100 @@ describe('F-69：悬空变量清零', () => {
     expect(tokens).toContain('--dsc-z-pop: 50;')
   })
 })
+
+describe('输入区与状态栏浮层：锚点定位脱离 composer-zone 裁剪', () => {
+  const anchored = blockOf(styles, '@supports (position-anchor: --dsc-anchor-probe) and (bottom: anchor(top)) {')
+
+  /** 在 anchored 文本里按选择器前缀取一条规则的声明体（这些规则里没有嵌套花括号）。 */
+  function ruleIn(text: string, selector: string): string {
+    const at = text.indexOf(selector)
+    if (at < 0) return ''
+    const open = text.indexOf('{', at)
+    const close = text.indexOf('}', open)
+    return open < 0 || close < 0 ? '' : text.slice(open + 1, close)
+  }
+
+  test('锚定块受 @supports 保护；F-61 的 overflow 裁剪与旧 absolute 回退都保留', () => {
+    expect(anchored).not.toBe('')
+    expect(blockOf(styles, '.thread-main:not(.thread-main-empty) > .composer-zone {')).toContain('overflow-y: auto;')
+    // 不支持锚点定位的环境走原规则：legacy 里基础 `.model-pop` / `.ctx-card` 仍是 absolute，不许提前 fixed
+    expect(blockOf(views, '.model-pop {')).toContain('position: absolute;')
+    expect(blockOf(views, '.model-pop {')).not.toContain('position: fixed;')
+    expect(blockOf(views, '.ctx-card {')).toContain('position: absolute;')
+    expect(blockOf(views, '.ctx-card {')).not.toContain('position: fixed;')
+  })
+
+  test('各触发元素挂锚点名；状态栏只在 composer-zone 内那三段挂（页模式不撞名）', () => {
+    expect(anchored).toContain('.composer { anchor-name: --dsc-anchor-composer; }')
+    expect(anchored).toContain('.composer-git .git-btn { anchor-name: --dsc-anchor-git; }')
+    expect(anchored).toContain('.composer .model-anchor-sheet > .model-btn { anchor-name: --dsc-anchor-perm; }')
+    expect(anchored).toContain('.composer .model-anchor > .composer-model-chip { anchor-name: --dsc-anchor-model; }')
+    expect(anchored).toContain('.composer-zone .statusbar .seg-turn .ctx-trigger { anchor-name: --dsc-anchor-seg-turn; }')
+    expect(anchored).toContain('.composer-zone .statusbar .seg-tokens .ctx-trigger { anchor-name: --dsc-anchor-seg-token; }')
+    expect(anchored).toContain('.composer-zone .statusbar .seg-context .ctx-trigger { anchor-name: --dsc-anchor-seg-context; }')
+  })
+
+  test('分支 / 权限 / 模型菜单：fixed 锚到触发钮，间距与对齐照旧', () => {
+    const git = ruleIn(anchored, '.composer-git .model-pop.git-pop')
+    expect(git).toContain('position: fixed;')
+    expect(git).toContain('position-anchor: --dsc-anchor-git;')
+    expect(git).toContain('bottom: calc(anchor(top) + 10px);')
+    expect(git).toContain('left: anchor(left);')
+    expect(git).toContain('right: auto;')
+
+    // 权限面板旧样式就是左对齐（右对齐会向左探出输入框），锚定后保持不变
+    const policy = ruleIn(anchored, '.composer .model-anchor-sheet > .model-pop.policy-pop')
+    expect(policy).toContain('position: fixed;')
+    expect(policy).toContain('position-anchor: --dsc-anchor-perm;')
+    expect(policy).toContain('bottom: calc(anchor(top) + 10px);')
+    expect(policy).toContain('left: anchor(left);')
+    expect(policy).toContain('right: auto;')
+
+    const model = ruleIn(
+      anchored,
+      '.composer .model-anchor > .model-pop.model-sheet,\n  .composer .model-anchor > .model-pop.model-picker,\n  .composer .model-anchor > .model-pop.effort-pop',
+    )
+    expect(model).toContain('position: fixed;')
+    expect(model).toContain('position-anchor: --dsc-anchor-model;')
+    expect(model).toContain('bottom: calc(anchor(top) + 10px);')
+    expect(model).toContain('right: anchor(right);')
+    expect(model).toContain('left: auto;')
+  })
+
+  test('`/` 命令、`@` 提及、加号菜单：贴输入框上沿 6px、左右同宽', () => {
+    const pops = ruleIn(anchored, '.composer > .slash-pop,\n  .composer > .mention-pop,\n  .composer > .add-pop')
+    expect(pops).toContain('position: fixed;')
+    expect(pops).toContain('position-anchor: --dsc-anchor-composer;')
+    expect(pops).toContain('bottom: calc(anchor(top) + 6px);')
+    expect(pops).toContain('left: anchor(left);')
+    expect(pops).toContain('right: anchor(right);')
+  })
+
+  test('状态栏三张悬停卡：fixed 到触发钮上方 6px，左右夹进视口', () => {
+    const card = ruleIn(anchored, '.composer-zone .statusbar .ctx-card')
+    expect(card).toContain('position: fixed;')
+    expect(card).toContain('bottom: calc(anchor(top) + 6px);')
+    expect(card).toContain('right: clamp(8px, anchor(right), calc(100vw - 280px));')
+    expect(card).toContain('left: auto;')
+
+    const turn = ruleIn(anchored, '.composer-zone .statusbar .seg-turn .ctx-card')
+    expect(turn).toContain('position-anchor: --dsc-anchor-seg-turn;')
+    expect(turn).toContain('left: clamp(8px, anchor(left), calc(100vw - 280px));')
+    expect(turn).toContain('right: auto;')
+
+    expect(anchored).toContain('.composer-zone .statusbar .seg-tokens .ctx-card { position-anchor: --dsc-anchor-seg-token; }')
+    expect(anchored).toContain('.composer-zone .statusbar .seg-context .ctx-card { position-anchor: --dsc-anchor-seg-context; }')
+  })
+
+  test('手机档权限面板仍贴输入卡片（锚点换 composer、左右各留 8px）', () => {
+    const mobile = ruleIn(
+      styles,
+      '.composer .composer-bar .model-anchor-sheet > .model-pop.policy-pop',
+    )
+    expect(mobile).toContain('bottom: calc(anchor(top) + 10px);')
+    expect(mobile).toContain('left: calc(anchor(left) + 8px);')
+    expect(mobile).toContain('position-anchor: --dsc-anchor-composer;')
+    expect(mobile).toContain('right: calc(anchor(right) + 8px);')
+    expect(mobile).toContain('width: auto;')
+  })
+})

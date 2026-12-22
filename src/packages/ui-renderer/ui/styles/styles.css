@@ -8115,3 +8115,113 @@ body {
     top: calc(var(--dsc-topbar-h, 76px) + (100% - var(--dsc-topbar-h, 76px) - var(--dsc-composer-h, 160px)) / 2);
   }
 }
+
+/* ══════════ 输入区与状态栏浮层：脱离裁剪容器的锚点定位（2026-12-21）══════════
+ *
+ * 报障：非空会话里输入框上方出现一条空白遮挡（分支菜单只剩底边一条）；悬停底部
+ * 状态栏的 token 读数时，弹出的卡顶部被切掉（标题只剩半截）。根因是 F-61 给
+ * `.thread-main:not(.thread-main-empty) > .composer-zone` 加了 `overflow-y: auto`：
+ * 这道裁剪的本意只是给「短窗口 / 手机软键盘下的输入区」限高滚动，但它同时变成了
+ * 所有向上弹的绝对定位浮层的祖先——浮层从顶边溢出的部分被直接剪掉，向上溢出不可
+ * 滚动，等于整块消失。受影响的：状态栏三张 `.ctx-card`、分支 `.git-pop`、权限
+ * `.policy-pop`、模型根页 / 模型 / 档位三张卡、`/` 命令、`@` 提及、加号菜单。
+ *
+ * 修法：不动 F-61 的限高滚动，改浮层自身的定位方式——用 CSS 锚点定位（Chromium
+ * 125+；Electron 44 桌面端与同内核的远程页都支持）把浮层挂到各自触发元素上，并
+ * 设 `position: fixed`。fixed 的包含块是视口，不在 `.composer-zone` 的裁剪框里，
+ * 从此和那道 overflow 互不干扰；锚点还让浮层在滚动 / 窗口变化时由浏览器自己重算，
+ * 不引入测量-重排的中间帧。不支持锚点定位的浏览器整块 `@supports` 不生效，退回
+ * 原来的 absolute 规则（行为与修前一致，不更坏）。
+ *
+ * 锚点名用固定名：每页 `.composer` 只有一个；状态栏只在 `.composer-zone` 内挂这三
+ * 段（页模式那份 `.statusbar` 不在 `.composer-zone` 里、本来也不被裁，不挂名）。
+ * 方向与对齐逐条照搬旧 absolute 规则（间距、左右对齐都照旧），只是把 `100%` 换成
+ * `anchor(...)`：
+ *   - 分支菜单：向上 10px、左对齐（原 `.model-pop.git-pop { left: 0 }`）
+ *   - 权限菜单：向上 10px、左对齐（旧样式特意从右改左，见上面 `.model-pop.policy-pop`）
+ *   - 模型三张：向上 10px、右对齐（原 `.model-pop { right: 0 }`）
+ *   - `/`、`@`、加号：贴输入框上沿 6px、左右与输入框同宽（原 `left:0; right:0`）
+ *   - 状态栏三张卡：贴触发钮上方 6px；turn 段左对齐，另两段右对齐 */
+@supports (position-anchor: --dsc-anchor-probe) and (bottom: anchor(top)) {
+  /* 锚点：挂在各自触发元素上（按钮盒与旧 absolute 的定位基准 `.model-anchor` 同宽同高）。 */
+  .composer { anchor-name: --dsc-anchor-composer; }
+  .composer-git .git-btn { anchor-name: --dsc-anchor-git; }
+  .composer .model-anchor-sheet > .model-btn { anchor-name: --dsc-anchor-perm; }
+  .composer .model-anchor > .composer-model-chip { anchor-name: --dsc-anchor-model; }
+  .composer-zone .statusbar .seg-turn .ctx-trigger { anchor-name: --dsc-anchor-seg-turn; }
+  .composer-zone .statusbar .seg-tokens .ctx-trigger { anchor-name: --dsc-anchor-seg-token; }
+  .composer-zone .statusbar .seg-context .ctx-trigger { anchor-name: --dsc-anchor-seg-context; }
+
+  /* 分支菜单：向上 10px、左对齐。`.composer-git` 在 `.composer-shell` 里、是 `.composer`
+     的兄弟（分支行不住输入框里），所以不能挂在 `.composer` 后代下面选。 */
+  .composer-git .model-pop.git-pop {
+    bottom: calc(anchor(top) + 10px);
+    left: anchor(left);
+    position: fixed;
+    position-anchor: --dsc-anchor-git;
+    right: auto;
+  }
+
+  /* 权限菜单：向上 10px、左对齐（权限旋钮在底栏左组第一颗，右对齐会向左探出输入框）。 */
+  .composer .model-anchor-sheet > .model-pop.policy-pop {
+    bottom: calc(anchor(top) + 10px);
+    left: anchor(left);
+    position: fixed;
+    position-anchor: --dsc-anchor-perm;
+    right: auto;
+  }
+
+  /* 模型根页 / 模型清单 / 档位三张卡：向上 10px、右对齐到模型 chip 右缘。 */
+  .composer .model-anchor > .model-pop.model-sheet,
+  .composer .model-anchor > .model-pop.model-picker,
+  .composer .model-anchor > .model-pop.effort-pop {
+    bottom: calc(anchor(top) + 10px);
+    left: auto;
+    position: fixed;
+    position-anchor: --dsc-anchor-model;
+    right: anchor(right);
+  }
+
+  /* `/` 命令、`@` 提及与加号菜单：贴输入框上沿 6px、左右与输入框同宽。 */
+  .composer > .slash-pop,
+  .composer > .mention-pop,
+  .composer > .add-pop {
+    bottom: calc(anchor(top) + 6px);
+    left: anchor(left);
+    position: fixed;
+    position-anchor: --dsc-anchor-composer;
+    right: anchor(right);
+  }
+
+  /* 状态栏三张悬停卡：底边贴触发钮上方 6px。两侧夹进视口 8px——旧版横向出框会被
+     `.composer-zone` 静默裁掉，fixed 之后没有那道裁剪，窄窗下不夹会直接探出窗口。
+     280 = 卡宽 272 + 右侧 8px 留白。 */
+  .composer-zone .statusbar .ctx-card {
+    bottom: calc(anchor(top) + 6px);
+    left: auto;
+    position: fixed;
+    right: clamp(8px, anchor(right), calc(100vw - 280px));
+  }
+
+  .composer-zone .statusbar .seg-turn .ctx-card {
+    left: clamp(8px, anchor(left), calc(100vw - 280px));
+    position-anchor: --dsc-anchor-seg-turn;
+    right: auto;
+  }
+
+  .composer-zone .statusbar .seg-tokens .ctx-card { position-anchor: --dsc-anchor-seg-token; }
+  .composer-zone .statusbar .seg-context .ctx-card { position-anchor: --dsc-anchor-seg-context; }
+}
+
+/* 手机档（≤560px）：权限面板本来就不锚 chip，而是贴输入卡片、左右各留 8px（见上面
+   ≤560 那一块）。锚点定位下仍按同一几何，改挂到 `.composer` 锚点上。不支持锚点定位
+   的浏览器里这几条 `anchor()` / `position-anchor` 声明无效，退回原 absolute 规则。 */
+@media (max-width: 560px) {
+  .composer .composer-bar .model-anchor-sheet > .model-pop.policy-pop {
+    bottom: calc(anchor(top) + 10px);
+    left: calc(anchor(left) + 8px);
+    position-anchor: --dsc-anchor-composer;
+    right: calc(anchor(right) + 8px);
+    width: auto;
+  }
+}
