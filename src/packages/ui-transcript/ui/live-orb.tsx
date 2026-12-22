@@ -1,28 +1,27 @@
 /**
- * 直播行的变形图标：105 个点组成的球体，每隔 ~5 秒收束成 n 字形再散回球体
+ * 直播行的变形图标：105 个点组成的球体，每隔 ~5 秒收束成大写 N 字形再散回球体
  * （对照 ZCode `packages/ui/src/components/ai-elements/chat-loading.tsx` 的 `ChatLoadingOrbs`）。
  *
- * 几何只生成一次（模块级常量）：球面用 Fibonacci 点阵，n 字用点阵抽 18 个锚点，
+ * 几何只生成一次（模块级常量）：球面用 Fibonacci 点阵，大写 N 字用点阵抽 18 个锚点，
  * 其余点按间隔索引落在锚点附近的连线位置。每帧只改 SVG 的 cx/cy/opacity，不动布局。
  *
  * 降级：
- *   - `prefers-reduced-motion: reduce` 或设置里的 `data-motion='reduced'`：停成静态 n 字形；
- *   - 无 rAF 的纯 DOM 测试环境：同样静态 n（不挂循环定时器，测试不留句柄）。
+ *   - `prefers-reduced-motion: reduce` 或设置里的 `data-motion='reduced'`：停成静态大写 N 字形；
+ *   - 无 rAF 的纯 DOM 测试环境：同样静态大写 N（不挂循环定时器，测试不留句柄）。
  *
  * @module dsc-ui-shell/plugins/transcript/live-orb
  */
 import { useEffect, useRef, type ReactNode } from 'react'
 import { usePrefersReducedMotion } from '@dsc/ui-primitives'
 
-/** n 字点阵的锚点（20×20 视口坐标）；顶部横梁 + 左右两条竖线，居中在 (10, 10)。 */
+/** 大写 N 字点阵的锚点（20×20 视口坐标）；左右两条竖线 + 左上到右下的斜线，居中在 (10, 10)。 */
 const ORB_N_POINTS = [
-  [5, 4], [7, 4], [9, 4], [11, 4], [13, 4], [15, 4],
-  [5, 6], [15, 6],
-  [5, 8], [15, 8],
-  [5, 10], [15, 10],
-  [5, 12], [15, 12],
-  [5, 14], [15, 14],
-  [5, 16], [15, 16],
+  // 左竖线
+  [5, 4], [5, 6], [5, 8], [5, 10], [5, 12], [5, 14], [5, 16],
+  // 右竖线
+  [15, 4], [15, 6], [15, 8], [15, 10], [15, 12], [15, 14], [15, 16],
+  // 斜线（左上角 → 右下角，与两条竖线的端点相接）
+  [7, 6.4], [9, 8.8], [11, 11.2], [13, 13.6],
 ] as const
 const ORB_POINT_COUNT = 105
 const ORB_N_TARGETS = new Map(
