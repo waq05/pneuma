@@ -301,7 +301,10 @@ export interface ReviewEntry {
   arguments?: string
 }
 
-/** 一次复核最多带多少条历史（上水位）：超过后按批裁到上水位减一批，历史不拖垮判官。 */
+/**
+ * 一次复核未钉住的历史最多带多少条（条数上水位）：只约束窗口里的条目；
+ * 最近 3 条授权来源单独钉住、不占这条预算（见 {@link trimReviewHistory}）。
+ */
 const REVIEW_MAX_ENTRIES = 60
 /**
  * 条数裁剪的批量（每次至少让出的条数）：
@@ -309,7 +312,7 @@ const REVIEW_MAX_ENTRIES = 60
  * 判官每步都发一次请求，历史是「上次的超集」才吃得到前缀缓存。逐条留最近 N 条
  * 会让窗口每步整体前移一条，第一条保留历史每步都变，前缀从那儿全断（实测会话
  * 0a9702f0：50 多次判官只命中 512–768 token）。改成攒够一批再裁一次，两次裁剪
- * 之间的历史只往尾部追加，前缀逐字节稳定。
+ * 之间的未钉住窗口只往尾部追加，前缀逐字节稳定。
  */
 const REVIEW_TRIM_BATCH_ENTRIES = 20
 /** 沙箱外层的 run_code：脚本本身没有 IO 出口，审它等于审一段看不懂的源码（对齐 dsh）。 */
@@ -333,7 +336,10 @@ const REVIEW_USER_CHARS = 1200
 const REVIEW_ARGS_CHARS = 600
 /** 待审调用的参数最多留多少字：write 的正文要看清，但不能让一次超大写入撑爆请求。 */
 const REVIEW_PENDING_CHARS = 20_000
-/** 历史总字数上限（上水位）：单条截断挡不住「60 条各 1200 字」堆出来的量。 */
+/**
+ * 未钉住的历史总字数上水位：单条截断挡不住「60 条各 1200 字」堆出来的量；
+ * 最近 3 条授权来源单独钉住、不占这条预算。
+ */
 const REVIEW_TOTAL_CHARS = 48_000
 /** 字数裁剪的批量（每次至少让出的字数）：理由同 {@link REVIEW_TRIM_BATCH_ENTRIES}。 */
 const REVIEW_TRIM_BATCH_CHARS = 12_000
@@ -557,45 +563,55 @@ function reviewEntryChars(entry: ReviewEntry): number {
  *
  * 为什么要批量裁而不是每次只留最近 N 条：判官每步都发一次请求，历史必须是上一步的
  * 超集才吃得到前缀缓存。逐条滑窗会让第一条保留历史每步都换，前缀从那儿全断；改成
- * 按批对齐后，保留量落在「上水位减一批」与「上水位」之间，两次裁剪之间前缀逐字节稳定，
- * 断前缀的频率从每步一次降到每批一次（实测会话 0a9702f0 判官只命中 512–768 token）。
+ * 按批对齐后，未钉住窗口的保留量落在 `(上水位−一批, 上水位]`（条数 41..60），
+ * 两次跨批之间只往尾部追加、前缀逐字节稳定，断前缀的频率从每步一次降到每批一次
+ * （实测会话 0a9702f0 判官只命中 512–768 token）。
  *
  * 授权来源固定：长任务里最早那条「要做什么」如果被挤掉，后面的 medium 动作都会
- * 因为找不到授权被否（2026-11-06 报障的形状）——被裁掉的前缀里若还有最近 3 条
- * user-instruction / direct-parent-instruction，原位置保留。
+ * 因为找不到授权被否（2026-11-06 报障的形状）——最近 3 条 user-instruction /
+ * direct-parent-instruction 单独钉住，按原位置保留且不占条数/字数预算（最多多 3 条）。
+ * 注意：尾部新增授权来源会让「最近 3 条」集合变化，被挤出去的旧条目随之不再钉住，
+ * 这一步会改变保留历史的前缀；语义与旧实现一致，不是每批之间绝对稳定。
+ *
+ * 单条自身超过字数上水位时仍保留最后一条未钉住的条目，绝不会裁空；空输入返回空数组。
  *
  * @param entries - 按时间顺序的完整历史（{@link buildReviewHistory} 的产物）。
- * @returns 裁剪后的历史；未超预算时返回原样的浅拷贝。
+ * @returns 裁剪后的历史；不需要裁剪时返回原样的浅拷贝。
  */
 export function trimReviewHistory(entries: readonly ReviewEntry[]): ReviewEntry[] {
-  // 条数：越过上水位后按整批对齐，下一次跨批前 cut 不变（头部稳定）。
-  const countCut =
-    entries.length <= REVIEW_MAX_ENTRIES
-      ? 0
-      : Math.ceil((entries.length - REVIEW_MAX_ENTRIES) / REVIEW_TRIM_BATCH_ENTRIES) *
-        REVIEW_TRIM_BATCH_ENTRIES
-  // 字数：同样按块对齐，越过上水位时至少让出一整批，避免每追加一条就滑一格。
-  let totalChars = 0
-  for (const entry of entries) totalChars += reviewEntryChars(entry)
-  let charCut = 0
-  if (totalChars > REVIEW_TOTAL_CHARS) {
-    const dropTarget =
-      Math.ceil((totalChars - REVIEW_TOTAL_CHARS) / REVIEW_TRIM_BATCH_CHARS) * REVIEW_TRIM_BATCH_CHARS
-    let dropped = 0
-    while (charCut < entries.length && dropped < dropTarget) {
-      dropped += reviewEntryChars(entries[charCut])
-      charCut += 1
-    }
-  }
-  const cut = Math.max(countCut, charCut)
-  if (cut === 0) return [...entries]
-  // 裁之前先钉住最近 3 条授权来源（理由见上）。
+  if (entries.length === 0) return []
+  // 先钉住最近 3 条授权来源（理由见上）；它们不参与下面的预算计算。
   const pinned = new Set<ReviewEntry>()
   for (let i = entries.length - 1; i >= 0 && pinned.size < 3; i -= 1) {
     const role = entries[i].role
     if (role === 'user-instruction' || role === 'direct-parent-instruction') pinned.add(entries[i])
   }
-  return entries.filter((entry, index) => index >= cut || pinned.has(entry))
+  const window = entries.filter((entry) => !pinned.has(entry))
+  if (window.length === 0) return [...entries]
+  // 条数：越过上水位后按整批对齐，下一次跨批前 cut 不变（头部稳定）。
+  const countCut =
+    window.length <= REVIEW_MAX_ENTRIES
+      ? 0
+      : Math.ceil((window.length - REVIEW_MAX_ENTRIES) / REVIEW_TRIM_BATCH_ENTRIES) *
+        REVIEW_TRIM_BATCH_ENTRIES
+  // 字数：同样按块对齐，越过上水位时至少让出一整批，避免每追加一条就滑一格。
+  let totalChars = 0
+  for (const entry of window) totalChars += reviewEntryChars(entry)
+  let charCut = 0
+  if (totalChars > REVIEW_TOTAL_CHARS) {
+    const dropTarget =
+      Math.ceil((totalChars - REVIEW_TOTAL_CHARS) / REVIEW_TRIM_BATCH_CHARS) * REVIEW_TRIM_BATCH_CHARS
+    let dropped = 0
+    while (charCut < window.length && dropped < dropTarget) {
+      dropped += reviewEntryChars(window[charCut])
+      charCut += 1
+    }
+  }
+  // 至少留最后一条未钉住的条目：单条超上水位也不裁空（与旧 trimReviewBudget 的守卫同口径）。
+  const start = Math.min(Math.max(countCut, charCut), window.length - 1)
+  if (start === 0) return [...entries]
+  const kept = new Set(window.slice(start))
+  return entries.filter((entry) => pinned.has(entry) || kept.has(entry))
 }
 
 /**
