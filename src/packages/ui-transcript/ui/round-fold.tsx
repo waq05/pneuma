@@ -103,7 +103,13 @@ export const TURN_INDEPENDENT: ReadonlySet<TranscriptEntry['kind']> = new Set([
  * {@link TURN_INDEPENDENT} 删掉是不够的，收起之后它们照样留在屏幕上。
  */
 function isRoundProcessKind(kind: TranscriptEntry['kind']): boolean {
-  return kind === 'thinking' || kind === 'tool' || kind === 'system-prompt' || kind === 'context-injection'
+  return (
+    kind === 'thinking' ||
+    kind === 'tool' ||
+    kind === 'system-prompt' ||
+    kind === 'context-injection' ||
+    kind === 'world-state'
+  )
 }
 
 /**

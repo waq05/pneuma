@@ -17,7 +17,9 @@
  */
 import type { TranscriptEntry } from '@pneuma/runtime/contract.js'
 import { displayWidth } from './display-width.js'
+import { wrapSpans } from './line-model.js'
 import { layoutMarkdown } from './markdown-layout.js'
+import { worldStateLineOf } from './world-state-line.js'
 
 /** 窗口上下各多渲染几行：滚动时不留白，也不至于把整篇都拉进来。 */
 export const OVERSCAN_LINES = 8
@@ -159,6 +161,14 @@ export function estimateLines(
       return 2
     case 'system':
       return (entry.compaction === undefined ? 0 : 1) + Math.max(1, folded(entry.text, usable, INDENT_DETAIL))
+    // world-state 卡：一行 `◈ 会话状态 …`（与 entryVisualLines / ChatView 同一折行口径）
+    case 'world-state':
+      return Math.max(1, wrapSpans([{ text: worldStateLineOf(entry) }], usable).length)
+    // 请求侧两张账单卡在默认 alternate 视图不画（桌面端与 raw scrollback 画）；
+    // 不画就是 0 行，不能走 default 的 1 行，否则每张卡多占一行、点击/选区行号错位。
+    case 'system-prompt':
+    case 'context-injection':
+      return 0
     // 以下都是一行平铺文字（轮尾标记、重试行、文件改动、截断提示）
     default:
       return 1

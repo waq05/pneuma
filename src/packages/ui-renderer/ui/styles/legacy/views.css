@@ -14868,6 +14868,125 @@ body.resizing iframe {
   white-space: nowrap;
 }
 
+/* ── 会话状态卡（world-state 的独立折叠卡）：一行读数 + 展开段清单表 ──
+   与上面的系统提示 / 上下文注入卡共用一套视觉语言，但不共用类名：它是历史里的状态
+   更新（不是每轮请求的账单），单独一张卡便于折叠时折叠存档与账对。 */
+.entry-state {
+  display: flex;
+  flex-direction: column;
+}
+
+.entry-state-head {
+  align-items: center;
+  border-radius: var(--dsc-r-control);
+  color: var(--dsc-text-tertiary);
+  cursor: pointer;
+  display: flex;
+  font-size: var(--dsc-fs-tool);
+  gap: var(--proc-gap);
+  min-height: var(--dsc-process-row-h);
+  padding: 0 var(--proc-pad);
+  user-select: none;
+}
+
+.entry-state-head:hover {
+  color: var(--dsc-text-secondary);
+}
+
+.entry-state-head:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--dsc-accent);
+  outline: none;
+}
+
+.entry-state-glyph {
+  color: var(--dsc-text-quaternary);
+  flex: none;
+}
+
+.entry-state-label {
+  color: var(--dsc-text-secondary);
+  flex: none;
+}
+
+.entry-state-dot {
+  background: var(--dsc-stroke-1);
+  border-radius: var(--dsc-r-pill);
+  flex: none;
+  height: 3px;
+  width: 3px;
+}
+
+.entry-state-meta {
+  color: var(--dsc-text-tertiary);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.entry-state-chevron {
+  color: var(--dsc-text-quaternary);
+  flex: none;
+  margin-left: auto;
+  transition: transform var(--dsc-dur) var(--dsc-ease);
+}
+
+.entry-state[data-open] .entry-state-chevron {
+  transform: rotate(180deg);
+}
+
+.entry-state-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dsc-sp-1);
+  padding: var(--dsc-sp-1) var(--proc-pad) var(--dsc-sp-2);
+}
+
+.entry-state-table {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--dsc-fs-tool);
+  gap: 2px;
+  padding-left: 18px;
+}
+
+.entry-state-tr {
+  align-items: baseline;
+  display: grid;
+  gap: var(--dsc-sp-3);
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  line-height: 1.6;
+}
+
+.entry-state-head-row {
+  color: var(--dsc-text-quaternary);
+  font-size: var(--dsc-fs-label);
+}
+
+.entry-state-head-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry-state-id {
+  color: var(--dsc-text-secondary);
+  font-family: var(--dsc-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry-state-action {
+  color: var(--dsc-text-tertiary);
+  white-space: nowrap;
+}
+
+.entry-state-num {
+  color: var(--dsc-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* ── 手机窄屏：媒体卡与放大浮层（2026-11-23「手机端媒体显示」批）──
    基准视口是 390×844 与 360×640（手机壳与桌面壳是同一份产物，只能靠视口宽分辨）。
    这一档只补「窄屏上会坏」的三处，不动桌面档：

@@ -216,4 +216,27 @@ describe('③ 其余可见行表的确定性对齐', () => {
     expect(entryVisualLines(failed, { width: 60 })).toHaveLength(2)
     expect(await renderEntry(failed, 60)).toHaveLength(2)
   })
+
+  test('world-state 卡在 alternate 视图渲染一行摘要，与行估算/可见行表同口径', async () => {
+    const entry: TranscriptEntry = {
+      kind: 'world-state',
+      id: 33,
+      state: {
+        sections: [
+          { id: 'instructions', action: 'full', chars: 100 },
+          { id: 'model', action: 'replace', chars: 20 },
+        ],
+        chars: 1500,
+      },
+    }
+    expect(estimateLines(entry, 80)).toBe(1)
+    const visual = entryVisualLines(entry, { width: 80 })
+    expect(visual).toHaveLength(1)
+    expect(visual[0]?.text).toBe('◈ 会话状态 instructions、model · 1500 字')
+    expect(await renderEntry(entry, 80)).toHaveLength(1)
+    const narrow = entryVisualLines(entry, { width: 20 })
+    expect(narrow.length).toBeGreaterThan(1)
+    expect(estimateLines(entry, 20)).toBe(narrow.length)
+    expect(await renderEntry(entry, 20)).toHaveLength(narrow.length)
+  })
 })

@@ -66,6 +66,47 @@ test('正文不 trim（输出自己的缩进原样保留）', () => {
   expect(bashOutcomeOf('退出码 1\n    缩进两格\n').body).toBe('    缩进两格\n')
 })
 
+test('四段式（新格式）：取 Exit code 并把头部元信息摘掉，只留 Output 正文', () => {
+  const outcome = bashOutcomeOf('Exit code: 2\nWall time: 0.12 seconds\nTotal output lines: 2\nOutput:\n第一行\n第二行\n')
+  expect(outcome.code).toBe(2)
+  expect(outcome.body).toBe('第一行\n第二行\n')
+})
+
+test('四段式成功（Exit code: 0）与无输出占位照样解析', () => {
+  const outcome = bashOutcomeOf('Exit code: 0\nWall time: 0.01 seconds\nTotal output lines: 0\nOutput:\n（无输出）')
+  expect(outcome.code).toBe(0)
+  expect(outcome.body).toBe('（无输出）')
+})
+
+test('四段式 Exit code: unknown（被终止没拿到退出码）→ code=null、unknown，正文仍取 Output 段', () => {
+  const outcome = bashOutcomeOf(
+    'Exit code: unknown\nWall time: 20.00 seconds\nTotal output lines: 1\nOutput:\n命令超时（1000ms），已请求终止',
+  )
+  expect(outcome.code).toBeNull()
+  expect(outcome.unknown).toBe(true)
+  expect(outcome.body).toBe('命令超时（1000ms），已请求终止')
+})
+
+test('老日志正文里出现独立一行 `Exit code: N` 不会被误当四段式', () => {
+  const outcome = bashOutcomeOf('退出码 3\nExit code: 7\n输出')
+  expect(outcome.code).toBe(3)
+  expect(outcome.unknown).toBeUndefined()
+  expect(outcome.body).toBe('Exit code: 7\n输出')
+})
+
+test('四段头不完整（缺 Output: 等）不当成四段式，正文原样保留', () => {
+  const raw = 'Exit code: 7\n这是一段普通输出'
+  expect(bashOutcomeOf(raw)).toEqual({ code: null, body: raw })
+})
+
+test('CRLF 换行同样能解析旧格式与新四段式', () => {
+  expect(bashOutcomeOf('退出码 3\r\n输出')).toEqual({ code: 3, body: '输出' })
+  const structured = bashOutcomeOf(
+    'Exit code: 2\r\nWall time: 0.12 seconds\r\nTotal output lines: 1\r\nOutput:\r\n第一行',
+  )
+  expect(structured).toEqual({ code: 2, body: '第一行' })
+})
+
 // ── 命令解析：参数键是 `command` ─────────────────────────────────────────────
 
 test('正常参数 → 拿到命令原文', () => {
@@ -118,6 +159,21 @@ test('done + 没写退出码那一行：宿主成功时本来就不写，按 0 �
   const badge = card.container.querySelector('.tc-bash-exit') as HTMLElement
   expect(badge.textContent).toBe('退出码 0')
   expect(badge.getAttribute('data-exit')).toBe('ok')
+})
+
+test('done + 四段式 Exit code: unknown：徽章说「退出码未知」，不按成功 0 画', () => {
+  const card = render(
+    <BashBody
+      call={callOf(
+        'done',
+        'Exit code: unknown\nWall time: 1.00 seconds\nTotal output lines: 1\nOutput:\n命令超时（1000ms），已请求终止',
+      )}
+    />,
+  )
+  const badge = card.container.querySelector('.tc-bash-exit') as HTMLElement
+  expect(badge.textContent).toBe('退出码未知')
+  expect(badge.getAttribute('data-exit')).toBe('none')
+  expect(card.container.querySelector('.tc-bash-out')?.textContent).toBe('命令超时（1000ms），已请求终止')
 })
 
 test('被拒 / 中止 / 跑挂：三种文案各归各的档，都不是「退出码 0」', () => {

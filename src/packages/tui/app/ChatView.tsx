@@ -30,6 +30,7 @@ import { TranscriptViewport, type TranscriptViewportApi } from './TranscriptView
 import { ACCENT, DIFF_COLOR, GAP, INDENT, PAD, PALETTE, STATUS_COLOR, TEXT, mixHex } from './theme.js'
 import { oneLine } from '@pneuma/runtime/core/strings.js'
 import { compactTokens } from '@pneuma/runtime/core/text-format.js'
+import { worldStateLineOf } from './world-state-line.js'
 
 /** 流式思考的盲文 spinner 帧（dsh 同款字符，80-120ms 一拍）。 */
 const BRAILLE = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
@@ -702,6 +703,8 @@ export const Entry = memo(function Entry({
         </Text>
       )
     }
+    case 'world-state':
+      return <Text {...TEXT.secondary}>{worldStateLineOf(entry)}</Text>
     default:
       return null
   }

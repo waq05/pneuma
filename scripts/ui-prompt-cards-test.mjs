@@ -216,7 +216,7 @@ console.log('[5] 样式：组件用到的每个类名都在 views.css 里有规�
     region !== '' && !/rgba?\(|hsla?\(/.test(region) && !/#[0-9a-fA-F]{3,8}/.test(region), region.slice(0, 80))
 }
 
-console.log('[6] 文案：31 个键在 zh / en 都在，真译过，占位符两边都留')
+console.log('[6] 文案：32 个键在 zh / en 都在，真译过，占位符两边都留')
 {
   const keys = Object.keys(zh).filter((key) => key.startsWith('transcript.prompt.') || key.startsWith('transcript.injection.'))
   // 26 → 27（2026-11-11）：注入卡头行多了一句口径提示（`transcript.injection.newOnlyTip`），
@@ -225,7 +225,8 @@ console.log('[6] 文案：31 个键在 zh / en 都在，真译过，占位符两
   // （`transcript.injection.kind.teamBoard`），否则卡片只能显示裸 kind。
   // 28 → 31（2026-11-18，P0）：记忆索引 / 经验沉淀 / 定时任务三个尾部注入各要一个中文标签
   // （`transcript.injection.kind.memoryIndex|selfImprove|schedule`）。
-  check('两张卡一共 31 个键', keys.length === 31, String(keys.length))
+  // 31 → 32（2026-12-21）：上下文用量提醒（`transcript.injection.kind.contextBudget`）。
+  check('两张卡一共 32 个键', keys.length === 32, String(keys.length))
   for (const key of keys) {
     check(`zh 有 ${key}`, typeof zh[key] === 'string' && zh[key] !== '')
     check(`en 有 ${key}`, typeof en[key] === 'string' && en[key] !== '')

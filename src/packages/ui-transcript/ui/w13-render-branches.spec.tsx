@@ -100,6 +100,22 @@ describe('plan', () => {
     expect(card?.querySelector('.plan-file')?.textContent).toBe('.dsc/plan.md')
   })
 
+  test('计划正文按 markdown 渲染（标题 / 粗体），不是原始源码', () => {
+    const { container } = render(
+      <RowBody
+        row={rowOf(
+          entryOf('plan', {
+            plan: { decision: 'pending', title: 'T', text: '# 标题\n\n**重点**', file: 'p.md' },
+          }),
+        )}
+      />,
+    )
+    const body = container.querySelector('.plan-body')
+    expect(body?.querySelector('h1')?.textContent).toBe('标题')
+    expect(body?.querySelector('strong')?.textContent).toBe('重点')
+    expect(body?.textContent).not.toContain('# 标题')
+  })
+
   test('settled 的计划卡：判定文案跟着 approved / rejected 变', () => {
     const approved = render(
       <RowBody row={rowOf(entryOf('plan', { plan: { decision: 'approved', title: 'A', text: 'x', file: 'a.md' } }))} />,

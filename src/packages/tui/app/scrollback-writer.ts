@@ -26,6 +26,7 @@ import { clipToWidth, wrapSpans, type StyledSpan } from './line-model.js'
 import { layoutMarkdown, type MarkdownLine } from './markdown-layout.js'
 import { osc8Close, osc8Open } from './links.js'
 import { PALETTE, STATUS_COLOR } from './theme.js'
+import { worldStateLineOf } from './world-state-line.js'
 
 /** 单条渲染选项。 */
 export interface RenderEntryOptions {
@@ -733,6 +734,14 @@ function renderContextInjection(
   return renderWrappedSpans([span(text, { dim: true, color: PALETTE.inactive })], ctx.width, ctx)
 }
 
+function renderWorldState(
+  entry: Extract<TranscriptEntry, { kind: 'world-state' }>,
+  ctx: RenderContext,
+): string[] {
+  const text = sanitizeText(worldStateLineOf(entry))
+  return renderWrappedSpans([span(text, { dim: true, color: PALETTE.inactive })], ctx.width, ctx)
+}
+
 function makeRenderContext(width: number, options: RenderEntryOptions): RenderContext {
   const color = options.color !== false
   return {
@@ -775,6 +784,8 @@ function renderEntryWithContext(entry: TranscriptEntry, ctx: RenderContext): str
       return renderSystemPrompt(entry, ctx)
     case 'context-injection':
       return renderContextInjection(entry, ctx)
+    case 'world-state':
+      return renderWorldState(entry, ctx)
     default:
       return []
   }
