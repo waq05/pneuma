@@ -98,6 +98,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   'memory-index': t('transcript.injection.kind.memoryIndex'),
   'self-improve': t('transcript.injection.kind.selfImprove'),
   schedule: t('transcript.injection.kind.schedule'),
+  'context-budget': t('transcript.injection.kind.contextBudget'),
 }
 
 /** 一类注入在收起行里的写法（认不出的类别退回原始 kind）。 */

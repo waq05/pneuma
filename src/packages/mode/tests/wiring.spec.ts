@@ -38,12 +38,13 @@ function makeSession(id: string, mode = 'build', cwd = '/tmp/work'): FakeSession
 }
 
 /** 假 ctx：只实现 mode 插件会碰的面。 */
-function fakeContext(initial: FakeSession) {
+function fakeContext(initial: FakeSession, worldState?: { active?: (id: string) => boolean }) {
   const emitted: Array<{ event: string; args: unknown[] }> = []
   const services = new Map<string, unknown>()
   const commands: Array<{ spec: { name: string; args?: string; description?: string }; handler: (input: unknown) => void }> = []
   const guards: Array<{ id: string; order: number; decide(input: Record<string, unknown>): Promise<unknown> | unknown }> = []
   const envFacts: Array<(session?: { meta: { id: string } }) => string> = []
+  const wsSections: unknown[] = []
   const handlers = new Map<string, (...args: never[]) => void>()
   const offs: string[] = []
   let current = initial
@@ -95,9 +96,17 @@ function fakeContext(initial: FakeSession) {
             sessionById: (id: string) => roster.get(id),
             sessionFor: (path: string) => [...roster.values()].find((session) => session.filePath === path),
           }
-        : undefined,
+        : serviceName === 'worldState' && worldState !== undefined
+          ? {
+              register: (section: unknown) => {
+                wsSections.push(section)
+                return () => {}
+              },
+              isActive: (id: string) => worldState.active?.(id) ?? true,
+            }
+          : undefined,
   }
-  return { ctx, emitted, services, commands, guards, envFacts, handlers, offs, roster, setCurrent: (next: FakeSession) => (current = next) }
+  return { ctx, emitted, services, commands, guards, envFacts, wsSections, handlers, offs, roster, setCurrent: (next: FakeSession) => (current = next) }
 }
 
 type Harness = ReturnType<typeof fakeContext>
@@ -113,8 +122,11 @@ afterEach(() => {
 })
 
 /** 装一次插件。 */
-function mount(initial = makeSession('s1')): { harness: Harness; service: Record<string, unknown>; dispose: () => void } {
-  const harness = fakeContext(initial)
+function mount(
+  initial = makeSession('s1'),
+  worldState?: { active?: (id: string) => boolean },
+): { harness: Harness; service: Record<string, unknown>; dispose: () => void } {
+  const harness = fakeContext(initial, worldState)
   const dispose = modePlugin.apply(harness.ctx as unknown as Context, undefined) as unknown
   const service = harness.services.get('mode') as Record<string, unknown>
   return { harness, service, dispose: () => (typeof dispose === 'function' ? (dispose as () => void)() : undefined) }
@@ -144,6 +156,16 @@ describe('装配：服务、环境快照、守卫与四档清单', () => {
     expect(harness.envFacts[0]?.()).toContain('当前模式：计划')
     // 不认识的会话 id 回落当前查看的会话。
     expect((service['modeFor'] as (id?: string) => string)('unknown-id')).toBe('plan')
+  })
+
+  test('world-state 启用时旧 env-facts 返回空串；会话 opt-out 时仍给模式条款', () => {
+    let active = true
+    const plan = makeSession('s-plan', 'plan')
+    const { harness } = mount(plan, { active: () => active })
+    expect(harness.wsSections).toHaveLength(1)
+    expect(harness.envFacts[0]?.({ meta: { id: 's-plan' } })).toBe('')
+    active = false
+    expect(harness.envFacts[0]?.({ meta: { id: 's-plan' } })).toContain('当前模式：计划')
   })
 })
 

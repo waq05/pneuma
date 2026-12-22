@@ -195,6 +195,20 @@ describe('renderEntryLines 条目渲染', () => {
         },
         expectText: '检查测试',
       },
+      {
+        entry: {
+          kind: 'world-state',
+          id: 18,
+          state: {
+            sections: [
+              { id: 'instructions', action: 'full', chars: 2000 },
+              { id: 'model', action: 'replace', chars: 49 },
+            ],
+            chars: 2200,
+          },
+        },
+        expectText: '会话状态 instructions、model',
+      },
     ]
     for (const { entry, expectText } of entries) {
       const text = renderEntryLines(entry, 80, { color: false }).join('\n')

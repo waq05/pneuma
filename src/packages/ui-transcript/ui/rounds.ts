@@ -129,7 +129,7 @@ export function splitRounds(entries: readonly TranscriptEntry[]): RoundSplit {
     //   原来这里只放过 system，于是开场那条注入会把 answered 直接置真、endIndex 也推到它——
     //   界面据此认为「这一轮已经答完了」，整轮折叠、轮尾用时、跑动状态全都判错。
     if (current === undefined || entry.kind === 'system' || entry.kind === 'system-prompt'
-      || entry.kind === 'context-injection') return
+      || entry.kind === 'context-injection' || entry.kind === 'world-state') return
     current.endIndex = index
     current.answered = true
     const ts = tsOf(entry)

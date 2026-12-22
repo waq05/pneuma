@@ -27,6 +27,7 @@ import { SubagentRow, ToolRow } from './rows/tool-row'
 import { ChangesCard } from './rows/changes-card'
 import { CompactionRow } from './rows/compaction-row'
 import { ContextInjectionCard, SystemPromptCard } from './rows/prompt-card'
+import { WorldStateCard } from './rows/world-state-card'
 import { RoundFoot } from './rows/foot'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
@@ -56,7 +57,7 @@ const ROW_FOLD_KEY_KINDS: ReadonlySet<string> = new Set([
   // 系统提示卡与上下文注入卡（2026-11-17）：它们已经跟着整轮一起收了（见 round-fold.tsx 的
   // TURN_INDEPENDENT 注释），收起那一刻同样要把自己那句「点开过」的存档抹掉，否则切走再切回
   // 会带着收起之前的展开态回来。
-  'system-prompt', 'context-injection',
+  'system-prompt', 'context-injection', 'world-state',
 ])
 // 这张表只服务「整轮收起时抹掉这一行自己的展开存档」（见下面 `rowFoldKey` 与 `RowSeat` 的
 // `onHidden`）：行不进这张表，收起时就不会清它。system 通知不在这里——它本来就不藏。
@@ -557,6 +558,11 @@ function builtinRowBody(
       const storeKey = `${sessionId ?? ''}:${row.stable}`
       return <ContextInjectionCard parts={entry.parts} count={entry.count} storeKey={storeKey} />
     }
+    case 'world-state': {
+      // 一批会话状态更新（world-state context 记录）：独立折叠卡，只画段清单与动作摘要。
+      const storeKey = `${sessionId ?? ''}:${row.stable}`
+      return <WorldStateCard state={entry.state} storeKey={storeKey} />
+    }
     case 'turn-max-tokens':
       return (
         <div className="entry-system" data-turn-notice="max-tokens">
@@ -585,7 +591,9 @@ function builtinRowBody(
                   : t('transcript.plan.rejected')}
             </span>
           </div>
-          <pre className="plan-body">{entry.plan.text}</pre>
+          <div className="plan-body">
+            <MarkdownView text={entry.plan.text} path="" baseDir={cwd} />
+          </div>
           <div className="plan-foot">
             <span className="plan-file" title={entry.plan.file}>
               {entry.plan.file}

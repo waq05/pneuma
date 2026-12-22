@@ -19,7 +19,7 @@
  *
  * @module dsc/core/reasoning-replay
  */
-import type { ChatMessage } from './llm.js'
+import { isContextMessage, type ChatMessage } from './llm.js'
 
 /** 思考重放策略。 */
 export type ReasoningReplayPolicy = 'all' | 'last-turn' | 'last-assistant' | 'none'
@@ -70,7 +70,8 @@ export function applyReasoningReplay(
   let keepOnly = -1
   if (policy === 'last-turn') {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index]?.role === 'user') {
+      const message = messages[index]
+      if (message?.role === 'user' && !isContextMessage(message)) {
         keepFrom = index
         break
       }

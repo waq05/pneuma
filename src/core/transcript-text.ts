@@ -10,13 +10,15 @@
  *
  * @module dsc/core/transcript-text
  */
-import { contentText, type ChatMessage } from './llm.js'
+import { contentText, isContextMessage, type ChatMessage } from './llm.js'
 
 /** 最后一条用户消息的纯文本；没有用户消息返回空串。 */
 export function lastUserText(messages: readonly ChatMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message !== undefined && message.role === 'user') return contentText(message.content).trim()
+    if (message !== undefined && message.role === 'user' && !isContextMessage(message)) {
+      return contentText(message.content).trim()
+    }
   }
   return ''
 }
@@ -26,7 +28,7 @@ export function previousUserText(messages: readonly ChatMessage[]): string {
   let seen = 0
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message === undefined || message.role !== 'user') continue
+    if (message === undefined || message.role !== 'user' || isContextMessage(message)) continue
     seen += 1
     if (seen === 2) return contentText(message.content).trim()
   }

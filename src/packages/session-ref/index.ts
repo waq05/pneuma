@@ -13,7 +13,7 @@
  * @module dsc/plugins/session-ref
  */
 import type { Plugin } from '@deepseek-ai/cordis'
-import { contentText, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import { buildSessionReferenceReminder } from '@pneuma/runtime/core/mention.js'
 import { listArchivedSessions, listSessions, Session, uuidOf, type SessionListItem } from '@pneuma/runtime/core/session.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
@@ -60,12 +60,16 @@ export function readRecentMessages(
   let used = 0
   let kept = 0
   let total = 0
+  const countable = (message: ChatMessage): boolean => {
+    if (isContextMessage(message)) return false
+    return message.role === 'user' || message.role === 'assistant' || message.role === 'tool'
+  }
   for (const message of messages) {
-    if (message.role === 'user' || message.role === 'assistant' || message.role === 'tool') total += 1
+    if (countable(message)) total += 1
   }
   for (let index = messages.length - 1; index >= 0 && kept < limit; index -= 1) {
     const message = messages[index]
-    if (message === undefined) continue
+    if (message === undefined || isContextMessage(message)) continue
     const role =
       message.role === 'user'
         ? '用户'
@@ -172,7 +176,7 @@ export function sessionReferenceProjection(messages: ChatMessage[], session: imp
   let lastUser: ChatMessage | undefined
   for (let index = session.messages.length - 1; index >= 0; index -= 1) {
     const message = session.messages[index]
-    if (message?.role === 'user') {
+    if (message?.role === 'user' && !isContextMessage(message)) {
       lastUser = message
       break
     }

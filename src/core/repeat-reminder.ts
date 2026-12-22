@@ -39,7 +39,7 @@
  *
  * @module dsc/core/repeat-reminder
  */
-import type { ChatMessage } from './llm.js'
+import { isContextMessage, type ChatMessage } from './llm.js'
 
 /**
  * 默认阈值：连续第 3、5、8 次各提醒一条（口径与理由见模块头）。
@@ -164,6 +164,8 @@ export function countRepeatedTail(messages: readonly ChatMessage[]): RepeatedTai
   const tail: { tool: string; normalized: string; arguments: string }[] = []
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
+    // world-state / 中断提醒是程序附上的上下文，不是「换了一件事」：跳过，不要把重复调用链打断
+    if (isContextMessage(message)) continue
     if (message.role === 'tool') continue
     const calls = message.role === 'assistant' ? message.tool_calls : undefined
     if (calls === undefined || calls.length === 0) break

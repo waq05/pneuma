@@ -10,7 +10,7 @@
  *
  * @module dsc/core/session-export
  */
-import { contentText } from '../../core/llm.js'
+import { contentText, isContextMessage } from '../../core/llm.js'
 import type { ChatMessage } from '../../core/llm.js'
 
 /** 单条工具结果进导出的字符预算（超过截断并注明原长）。 */
@@ -63,7 +63,8 @@ export function exportSessionMarkdown(input: SessionExportInput, toolCharBudget 
     '',
   ]
   for (const message of input.messages) {
-    if (message.role === 'system') continue
+    // system 与 world-state 状态上下文不是用户发言，导出的对话流里跳过。
+    if (message.role === 'system' || isContextMessage(message)) continue
     if (message.role === 'user') {
       lines.push('## 用户', '', contentText(message.content), '')
       continue

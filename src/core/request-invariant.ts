@@ -138,6 +138,7 @@ export function firstMutatedIndex(before: readonly ChatMessage[], after: readonl
  */
 const RUNTIME_INJECTION_MARKERS = [
   '本条是程序在每次请求时自动附上的当前环境快照',
+  '（本条是程序自动附上的上下文提醒，不是用户发言）',
   '【LSP 诊断】',
   '<external_content source="hook:',
 ]

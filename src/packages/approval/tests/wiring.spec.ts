@@ -67,6 +67,8 @@ interface Options {
   messages?: unknown[]
   goal?: unknown
   todos?: unknown[]
+  /** true = 提供假的 worldState 服务并收集注册段，供段渲染测试直接调。 */
+  worldState?: boolean
 }
 
 interface Harness {
@@ -92,6 +94,8 @@ interface Harness {
   perms: { sandbox: string | null; policy: string | null; reviewer: string | null }
   llmRequests: Array<Record<string, unknown>>
   llm: { stream: (...args: never[]) => Promise<unknown>; routeForSession: () => unknown; providerOf: () => string }
+  /** fake worldState 收集到的段（options.worldState 为 true 时才有）。 */
+  wsSections: Array<Record<string, unknown>>
 }
 
 /** 假 ctx：默认能弹卡、能解析会话；断言点在返回值里。 */
@@ -139,6 +143,15 @@ function harness(options: Options = {}): Harness {
   if (options.sandbox !== undefined) optional.set('sandbox', options.sandbox)
   if (options.floor !== undefined) optional.set('approvalFloor', options.floor)
   if (options.subagent !== undefined) optional.set('subagent', options.subagent)
+  const wsSections: Array<Record<string, unknown>> = []
+  if (options.worldState === true) {
+    optional.set('worldState', {
+      register(section: unknown) {
+        wsSections.push(section as Record<string, unknown>)
+        return () => undefined
+      },
+    })
+  }
 
   const llm = {
     routeForSession: () => ({ api: 'fake-api', baseUrl: 'https://fake', apiKey: 'k', model: 'judge-model', cacheControl: true }),
@@ -212,6 +225,7 @@ function harness(options: Options = {}): Harness {
     perms,
     llmRequests,
     llm,
+    wsSections,
   }
 }
 
@@ -619,5 +633,42 @@ describe('AI 复核（auto-review）', () => {
     expect(await h.service.decide(request(), controller.signal)).toBe('reject')
     expect(h.service.pendingView()).toBeNull()
     expect(auditLines().some((line) => String(line.reason).includes('中止'))).toBe(true)
+  })
+})
+
+describe('world-state permissions 段：只新增授权时发增量、其余整段替换', () => {
+  type PermissionSection = {
+    renderChange(
+      next: { policy: string; reviewer: string; grants: string[] } | null,
+      prev: unknown,
+      scope?: unknown,
+    ): string
+  }
+  const sectionOf = (): PermissionSection => {
+    const h = harness({ worldState: true })
+    const section = h.wsSections.find((item) => item['id'] === 'permissions')
+    expect(section).toBeTruthy()
+    return section as unknown as PermissionSection
+  }
+  const base = { policy: 'auto-edit', reviewer: 'user', grants: ['bash:npm install'] }
+
+  test('策略/审阅者不变且只新增 grants：只发新增项，不重复整段权限说明', () => {
+    const text = sectionOf().renderChange({ ...base, grants: [...base.grants, 'write:D:\\repo\\a.ts'] }, base)
+    expect(text).toContain('## 权限（更新）')
+    expect(text).toContain('之前的权限说明仍然有效')
+    expect(text).toContain('write:D:\\repo\\a.ts')
+    expect(text).not.toContain('bash:npm install')
+    expect(text).not.toContain('审批策略')
+  })
+
+  test('策略变更、授权减少或撤销：回落到整段替换 / 撤销', () => {
+    const section = sectionOf()
+    const policyChanged = section.renderChange({ ...base, policy: 'readonly' }, base)
+    expect(policyChanged).toContain('## 权限（替换）')
+    expect(policyChanged).toContain('- 审批策略：readonly')
+    const grantRemoved = section.renderChange({ ...base, grants: [] }, base)
+    expect(grantRemoved).toContain('## 权限（替换）')
+    expect(grantRemoved).toContain('（无）')
+    expect(section.renderChange(null, base)).toContain('## 权限（撤销）')
   })
 })

@@ -138,6 +138,8 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
         apiKey: provider.apiKey,
         model: modelName,
         maxTokens: model?.maxTokens,
+        // 工具结果预算等按实际路由取窗口（最小窗口收紧），别拿当前查看会话的模型算。
+        contextWindow: model?.contextWindow ?? 128_000,
         temperature: config.temperature,
         thinking: wire.thinking,
         reasoningEffort: wire.reasoningEffort,

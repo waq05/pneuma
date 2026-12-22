@@ -333,7 +333,12 @@ export async function compactSession(
       ...(route.cacheControl === true ? { cacheControl: true } : {}),
       signal,
       ...(context.tools === undefined || context.tools.length === 0 ? {} : { tools: [...context.tools] }),
-      messages: [{ role: 'system', content: context.system }, ...replayRegion, { role: 'user', content: COMPACT_PROMPT }],
+      // 与主请求同口径：极简档 + world-state 下系统提示为空，不发空 system 消息。
+      messages: [
+        ...(context.system.trim() === '' ? [] : [{ role: 'system' as const, content: context.system }]),
+        ...replayRegion,
+        { role: 'user', content: COMPACT_PROMPT },
+      ],
     },
     { onDelta() {} },
   )

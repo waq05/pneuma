@@ -67,6 +67,7 @@ function makeHost(store: InstanceType<typeof Store>, over: any = {}) {
       if (name === 'guards') return over.guards
       if (name === 'prompt') return over.prompt
       if (name === 'compact') return over.compact
+      if (name === 'worldState') return over.worldState
       return undefined
     },
     effect: (fn: () => () => void) => { const disposer = fn(); recorded.disposers.push(disposer); return disposer },
@@ -163,8 +164,7 @@ describe('app/sessions', () => {
     } finally { close() }
   })
 
-  it('ensure 复用已建会话：同一句柄、不重建会话，但标题照写；空标题不改', async () => {
-    const { sessions, close } = setup()
+  it('ensure 复用已建会话：同一句柄、不重建会话，但标题照写；空标题不改', async () => {    const { sessions, close } = setup()
     try {
       const first = await sessions.ensure('orchestrator-1', root, 'First', 'orchestrator')
       const messages = first.session.messages.length
@@ -177,6 +177,24 @@ describe('app/sessions', () => {
       await sessions.ensure('orchestrator-1', root, '   ', 'orchestrator')
       const after = JSON.parse(readFileSync(join(root, 'sessions', 'meta.json'), 'utf8')) as { sessions: Record<string, { title?: string }> }
       expect(after.sessions['orchestrator-1']?.title).toBe('Second')
+    } finally { close() }
+  })
+
+  it('world-state 按会话 opt-out：主会话与 worker 建会话时调 disableFor，复用不重复调', async () => {
+    const calls: string[] = []
+    const worldState = {
+      disableFor(id: string) {
+        calls.push(id)
+        return () => undefined
+      },
+    }
+    const { sessions, close } = setup({ worldState })
+    try {
+      await sessions.ensure('orchestrator-1', root, '主会话', 'orchestrator')
+      await sessions.ensure('worker-t1', root, '核', 'worker')
+      expect(calls).toEqual(['orchestrator-1', 'worker-t1'])
+      await sessions.ensure('orchestrator-1', root, '主会话2', 'orchestrator')
+      expect(calls, '已登记句柄复用时不重调').toEqual(['orchestrator-1', 'worker-t1'])
     } finally { close() }
   })
 

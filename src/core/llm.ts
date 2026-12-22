@@ -73,6 +73,25 @@ export interface ChatMessage {
    * 界面据此把这类消息画成一行内部触发行，而不是一个可编辑的用户气泡（见 adapter/transcript）。
    */
   origin?: 'user' | 'notice'
+  /**
+   * 内部标记：这是程序整理的状态上下文，不是用户发言。
+   * - `world-state`：多段状态批次（带 `contextStates` 比较快照）；
+   * - `turn-aborted`：上一轮被用户中断后的持久说明，提醒模型别盲重跑、先核查状态。
+   * 与 ts 同一条纪律：只在内存/jsonl 里活着，{@link serializeMessages} 发请求前剥掉。
+   */
+  contextKind?: 'world-state' | 'turn-aborted'
+  /**
+   * 这条状态上下文消息里各段的比较快照（world-state 基线派生用；同样不上 wire）。
+   * 键 = 段 id，值 = 该段上次送达时的版本/哈希/快照。
+   */
+  contextStates?: import('./world-state.js').WorldStateMessageState
+  /** 这一批 world-state 更新的展示摘要（只给界面卡；同样不上 wire）。 */
+  contextView?: import('./world-state.js').WorldStateEntryView
+}
+
+/** 这条消息是不是程序附上的上下文说明（world-state 状态或中断提醒，不是用户发言）。 */
+export function isContextMessage(message: ChatMessage): boolean {
+  return message.contextKind === 'world-state' || message.contextKind === 'turn-aborted'
 }
 
 /**
@@ -99,6 +118,11 @@ export interface LlmRoute {
    * 写了 `cacheControl: true` 才会是 true（见 core/config.ts）。
    */
   cacheControl?: boolean
+  /**
+   * 该模型声明的上下文窗口（token；查不到按 128000）。工具结果预算等按它收紧，
+   * 必须跟着**本次实际路由**而不是当前查看会话的模型（队友工牌模型可能不同）。
+   */
+  contextWindow?: number
 }
 
 export interface StreamRequest {
@@ -803,6 +827,9 @@ export function serializeMessages(messages: ChatMessage[]): unknown[] {
     delete wire.ts
     delete wire.files
     delete wire.origin
+    delete wire.contextKind
+    delete wire.contextStates
+    delete wire.contextView
     if (wire.role !== 'assistant') return wire
     return {
       role: wire.role,

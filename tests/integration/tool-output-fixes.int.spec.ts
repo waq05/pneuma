@@ -155,7 +155,10 @@ describe('③ bash：中文文件名的回显与退出码透传', () => {
   test('退出码仍然透传（exit 3）', async () => {
     // `exit 3` 在 sh 与 PowerShell 里都成立，所以不按平台 skip。
     const output = await bash.run({ command: 'exit 3' }, toolContext(dir))
-    expect(output).toContain('退出码 3')
+    expect(output).toContain('Exit code: 3')
+    expect(output).toContain('Wall time:')
+    expect(output).toContain('Total output lines:')
+    expect(output).toContain('Output:')
   })
 })
 

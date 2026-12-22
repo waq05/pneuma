@@ -530,18 +530,32 @@ describe('设置分区', () => {
     await expect(section.action('nope')).rejects.toThrow(/这个分区没有这个按钮/)
   })
 
-  test('提示词：白名单与动作上限各追加一行，缩放系数现读', () => {
+  test('提示词：白名单与动作上限各追加一行，缩放系数不进系统提示', () => {
     const plain = mount()
     const plainText = plain.prompts.at(-1)!()
     expect(plainText).toContain('computer 一个工具')
     expect(plainText).not.toContain('+ computer_look（截屏')
-    expect(plainText).toContain('当前缩放系数是 1.00')
+    // 缩放系数属于易变内容（每次截图可能变），只放在截图结果里，系统提示逐字稳定。
+    expect(plainText).not.toContain('当前缩放系数是')
+    expect(plainText).toContain('换算系数')
 
     const limited = mount({ allowedApps: 'notepad, code', actionsPerScreenshot: 5, lookWithoutApproval: true })
     const limitedText = limited.prompts.at(-1)!()
     expect(limitedText).toContain('computer（点击/拖拽/输入/粘贴/按键/滚动/元素动作/急停）+ computer_look')
     expect(limitedText).toContain('你被限定只能操作这些应用：notepad、code')
     expect(limitedText).toContain('自上次截屏起最多连做 5 个动作')
+  })
+
+  test('连续截图且缩放系数变化时系统提示逐字不变（前缀缓存稳定）', async () => {
+    const mounted = mount({ lookWithoutApproval: true })
+    const look = toolNamed(mounted, 'computer_look')
+    const prompt = mounted.prompts.at(-1)!
+    const before = prompt()
+    m.s.shotResult = { scale: 2.5, text: 'shot-2', images: [] }
+    await runTool(look, { action: 'screenshot' })
+    const after = prompt()
+    expect(after).toBe(before)
+    expect(after).not.toContain('2.50')
   })
 })
 

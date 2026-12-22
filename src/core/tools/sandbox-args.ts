@@ -45,20 +45,19 @@ export const sandboxPermissionProperties: Record<string, unknown> = {
     type: 'string',
     enum: [...SANDBOX_PERMISSION_VALUES],
     description:
-      '仅当沙箱（sandbox 插件）以「超出可写范围」为由拒绝过这次操作、且这个操作确实必要时才填：' +
-      '请求把这一次调用放宽到该档位（workspace-write = 留在沙箱内只放宽写边界；' +
-      'danger-full-access = 这一次整个出沙箱）。必须与 justification 同时给出；' +
-      '放宽请求会照常弹审批卡，用户不点同意就不会执行。',
+      '仅当沙箱（sandbox 插件）以「超出可写范围」拒绝过这次操作、且确实必要时才填：请求这一次放宽到该档位' +
+      '（workspace-write = 留在沙箱内只放宽写边界；danger-full-access = 这一次整个出沙箱）。' +
+      '必须与 justification 同时给出；仍会弹审批卡，用户不点同意就不会执行。',
   },
   justification: {
     type: 'string',
-    description: '与 sandbox_permissions 成对出现：一句话说明为什么必须写到可写范围之外（用户据此决定批不批）。',
+    description: '与 sandbox_permissions 成对：一句话说明为什么必须写到可写范围之外（用户据此决定批不批）。',
   },
   sandbox_scope: {
     type: 'string',
     enum: [...SANDBOX_SCOPE_VALUES],
     description:
-      '可选，与 sandbox_permissions 一起给：这一档放宽要持续多久。once（默认）= 只这一次；' +
+      '可选，与 sandbox_permissions 一起给：once（默认）= 只这一次；' +
       'session = 本会话内同类放宽不再问（用户仍要在卡上点「本会话允许」才生效）。',
   },
 }

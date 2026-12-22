@@ -39,10 +39,11 @@ import { errText } from '@pneuma/runtime/core/err-text.js'
 import { DSC_HOME } from '@pneuma/runtime/core/path-policy.js'
 import { bootNoticeOnce } from '@pneuma/runtime/core/boot-notices.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { worldStateHash } from '@pneuma/runtime/core/world-state.js'
 import { registerCommandRunner } from '@pneuma/runtime/core/tools/command-runner.js'
 import { readSandboxRequest } from '@pneuma/runtime/core/tools/sandbox-args.js'
 import { resolveGuardSession } from '@pneuma/runtime/core/guard-session.js'
-import { permissionOf, writePermissions } from '@pneuma/permission-core/permission-scope.js'
+import { permissionOf, storedPermissions, writePermissions } from '@pneuma/permission-core/permission-scope.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import type { ToolGuard } from '@pneuma/runtime/core/tool-guards.js'
 import { createDockerRunner, probeDocker } from './backends.js'
@@ -193,6 +194,8 @@ export const sandboxPlugin: Plugin.Object = {
       sessionOf(sessionId, sessionPath) ?? ctx.session.current()
     /** 某个会话现在生效的沙箱档位。 */
     const modeOf = (session: Session): SandboxMode => permissionOf(session, 'sandbox', defaultMode())
+    /** 只读 peek（不补钉默认值）：world-state 的读路径必须无副作用、可重入。 */
+    const peekModeOf = (session: Session): SandboxMode => storedPermissions(session).sandbox ?? defaultMode()
 
     /**
      * 组一份当前策略快照：设置与会话状态都现读，所以设置页改完立刻生效，不用重启宿主。
@@ -429,9 +432,10 @@ export const sandboxPlugin: Plugin.Object = {
       return `${level} —— ${enforcementText(level)}`
     }
 
-    const promptText = (scope?: { sessionId?: string; cwd?: string }): string => {
+    const promptText = (scope?: { sessionId?: string; cwd?: string }, options?: { peek?: boolean }): string => {
       // 这个 agent 自己的档位（后台会话不该拿「你此刻点开的会话」的沙箱说明）。
-      const mode = modeOf(sessionOrCurrent(scope?.sessionId))
+      const session = sessionOrCurrent(scope?.sessionId)
+      const mode = options?.peek === true ? peekModeOf(session) : modeOf(session)
       const { config, policy, problems } = snapshot(scope?.cwd, undefined, mode)
       if (mode === 'danger-full-access') {
         return '【沙箱】档位 danger-full-access：沙箱不设围栏，写盘与命令只受权限模式与审批卡约束。'
@@ -464,10 +468,57 @@ export const sandboxPlugin: Plugin.Object = {
     // 档位一改系统提示词就变，服务端前缀缓存从那一行起全失效（实测切一次权限，
     // 下一次请求 59K 未命中、只命中 4K）。挪到快照之后前缀稳定，模型每轮照样看到最新档位。
     // 子代理不受影响：它本来就不拿系统提示词里的这段（见 subagent 插件自己的提示词）。
-    const offPrompt = ctx.prompt.registerEnvFacts('sandbox', (session) =>
-      promptText({ sessionId: session?.meta.id, cwd: session?.meta.cwd }),
-    )
-    ctx.effect(() => offPrompt, 'sandbox: prompt.registerEnvFacts')
+    // world-state history 段：沙箱说明从每轮环境快照改为「首轮全量、变化时整段替换」。
+    // 旧的 env-facts 通道始终登记：world-state 在本会话启用时返回空串不重复；插件不在
+    // （最小装配 / 假 ctx）或会话 opt-out（superagent）时仍拿到沙箱说明。
+    let offPrompt: (() => void) | undefined
+    const wsService = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+      | {
+          register?: (section: unknown) => () => void
+          isActive?: (sessionId: string) => boolean
+        }
+      | undefined
+    const worldStateActive = (sessionId: string): boolean => {
+      if (typeof wsService?.register !== 'function') return false
+      if (typeof wsService.isActive !== 'function') return true
+      try {
+        return wsService.isActive(sessionId)
+      } catch {
+        return false
+      }
+    }
+    if (typeof wsService?.register === 'function') {
+      const offSandboxState = wsService.register!({
+        id: 'sandbox',
+        order: 150,
+        version: 1,
+        budget: 8_000,
+        read(scope: { sessionId: string; cwd: string; stateSession?: Session }) {
+          const stateId = scope.stateSession?.meta.id ?? scope.sessionId
+          const mode = peekModeOf(sessionOrCurrent(stateId))
+          const text = promptText({ sessionId: stateId, cwd: scope.cwd }, { peek: true })
+          // 快照只留状态与正文指纹：正文每次 sync 现渲染，不把整段说明重复存进日志。
+          return { mode, enforcement: effectiveEnforcement(mode), digest: worldStateHash(text) }
+        },
+        renderFull(scope: { sessionId: string; cwd: string; stateSession?: Session }) {
+          const stateId = scope.stateSession?.meta.id ?? scope.sessionId
+          return `## 沙箱\n${promptText({ sessionId: stateId, cwd: scope.cwd }, { peek: true })}`
+        },
+        renderChange(next: { mode: SandboxMode; enforcement: string; digest: string } | null, _prev: unknown, scope: { sessionId: string; cwd: string; stateSession?: Session }) {
+          if (next === null) return '## 沙箱（撤销）\n之前的沙箱说明不再适用。'
+          const stateId = scope.stateSession?.meta.id ?? scope.sessionId
+          return `## 沙箱（替换）\n以下为当前沙箱说明，替换之前的说明（之前的不再适用）。\n\n${promptText({ sessionId: stateId, cwd: scope.cwd }, { peek: true })}`
+        },
+      })
+      ctx.effect(() => offSandboxState, 'sandbox: worldState.register')
+    }
+    offPrompt = ctx.prompt.registerEnvFacts('sandbox', (session) => {
+      const sessionId = session?.meta.id ?? ctx.session.current().meta.id
+      return worldStateActive(sessionId)
+        ? ''
+        : promptText({ sessionId: session?.meta.id, cwd: session?.meta.cwd })
+    })
+    ctx.effect(() => offPrompt ?? (() => {}), 'sandbox: prompt.registerEnvFacts')
 
     // ── 后端探测与降级 ────────────────────────────────────────────────────────
 
@@ -1225,7 +1276,7 @@ export const sandboxPlugin: Plugin.Object = {
       offReviewCommand()
       offCommand()
       offSection()
-      offPrompt()
+      offPrompt?.()
       offReviewGuard()
       offGuard()
     }

@@ -15,6 +15,7 @@ import { layoutMarkdown } from './markdown-layout.js'
 import { wrapSpans, type StyledSpan } from './line-model.js'
 import { displayWidth } from './display-width.js'
 import { selectionSpansForLine } from './transcript-selection.js'
+import { worldStateLineOf } from './world-state-line.js'
 
 export interface VisualLine {
   entryId: number
@@ -300,6 +301,9 @@ export function entryVisualLines(entry: TranscriptEntry, options: EntryVisualOpt
       texts = [`✎ 本轮改动 ${entry.files.length} 个文件（+${added} −${removed}）`]
       break
     }
+    case 'world-state':
+      texts = wrapPlain(worldStateLineOf(entry), width)
+      break
     default:
       texts = []
   }

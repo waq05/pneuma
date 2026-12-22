@@ -151,9 +151,9 @@ export const myPlugin: Plugin.Object = {
 | 自定义单文件 | `~/.dsc/plugins/*.js` | 可拨，默认开 | dsh 风格插件（走兼容层） |
 
 「运行内核」这一档不再存在：每个包都能停用，停了以后依赖它的行会挂不上并逐个报出原因。
-默认关的仍是那 13 个（见下），只是判据从元数据表换成了行上的 `disabled: true`。
+默认关的仍是那 16 个（见下），只是判据从元数据表换成了行上的 `disabled: true`。
 
-功能档一览（85 个功能包里默认开 6 个、关 15 个；下表最后五个收在「实验」档，不在官方档里；钩子只占一个包与一个设置页）：
+功能档一览（97 个功能包里默认关 16 个；下表最后五个收在「实验」档，不在官方档里；钩子只占一个包与一个设置页）：
 
 | 插件 | 默认 | 设置分区 | 干什么 |
 | --- | --- | --- | --- |
@@ -178,12 +178,12 @@ export const myPlugin: Plugin.Object = {
 | `ocr` OCR 识图 | 关（实验） | `ocr` | 一个 `ocr_image` 工具把本地图片里的文字读成纯文本：视觉模型 / Windows 本地 WinRT / 阿里云读光三引擎，默认引擎不可用时按配置的回落顺序自动换下一个，每次回落发一条通知说明原因。限制：阿里云引擎**未实测**（签名用官方验证向量钉住，服务端是否接受待有账号的人跑一次）、Windows 引擎要系统装了 OCR 语言包；默认关，密钥只写不读 |
 | `media-view` 媒体显示 | 开 | `media-view` | 两个工具。`display_media`：把本地文件或 http(s) 直链的图片 / 视频放进会话区媒体卡（图点开灯箱、视频就地播放、浏览器放不了的容器退成下载卡）；字节落附件仓库（内容寻址去重、图片 ≤20MiB、视频 ≤200MiB），卡片只带同源 `/api/attachments/<sha>` 引用，类型按文件头魔数判、不信扩展名。`view_video`：用 ffmpeg 在 10%–90% 区间抽 1–12 张静帧交给视觉模型（**模型真的能看到画面了**），抽出来的帧同时画成一张「关键帧」卡；依赖本机 ffmpeg，设置里可填路径、留空就找 PATH。图片格式 PNG / JPEG / WebP / GIF / BMP / SVG / ICO / AVIF，其中只有前四种能喂视觉端点：BMP 现场转成 PNG，SVG / ICO / AVIF 只显示不喂模型。大文件全程流式（本地视频入库、http(s) 下载、附件落盘都不整段进内存）。不连外部服务、不要密钥，所以默认开。限制：同一批只能是图片或只能是视频；帧与帧之间的运动看不到；没有 ffmpeg 时 `view_video` 直接报一句可操作的错。同批还改了三处现有界面：标准档 `read` 读到图片时出图卡（并额外带一份媒体卡数据，供不开放 dock 的手机端显示），dock 预览页签点开 mp4/webm/ogg 能直接播、mov/avi 给下载入口，手机端媒体卡在 390px 宽度下网格两列、视频不超屏、点图开全屏 |
 
-默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 13 个：`subagent`（含任务板）、`computer-use`、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`、`media-gen`、`ocr`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。`office` 不在这条规矩里：它不拉外部进程，默认关的理由是随包带三个 npm 库（解包约五十 MB）且会往磁盘落文件。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 workspace-write 不挡正常的工作区读写。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
+默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 16 个：`subagent`（含任务板）、`computer-use`、`live-computer`（实时看屏）、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`、`media-gen`、`ocr`、`superagent`、`superagent-webhook`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。`office` 不在这条规矩里：它不拉外部进程，默认关的理由是随包带三个 npm 库（解包约五十 MB）且会往磁盘落文件。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 workspace-write 不挡正常的工作区读写。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
 
 行清单在 `src/packages/<id>/cordis.patch.yml`，包元数据（标题、描述、默认关、设置分区、行序）在同一个目录的 `package.json` 的 `pneuma` 段。新增一个功能包的三步写在 [plugin-development.md §3.4](plugin-development.md)。
 
-**换掉一个自带包**：55 个包的 `pneuma.resolution` 是 `overridable`，把改过的同名包放进
-`~/.dsc/profiles/default/node_modules/@pneuma/<id>/` 就顶替应用那份，重启生效；19 个 `pinned` 包
+**换掉一个自带包**：77 个包的 `pneuma.resolution` 是 `overridable`，把改过的同名包放进
+`~/.dsc/profiles/default/node_modules/@pneuma/<id>/` 就顶替应用那份，重启生效；20 个 `pinned` 包
 （`llm`/`session`/`tools`/`approval` 这些核心服务）不认覆盖，profile 里有同名副本时告警并写清哪份不生效。
 `numa plugin list` 每行末尾标的就是这件事：`← profile 覆盖`，或者 pinned 让路那句说明。
 
@@ -192,7 +192,7 @@ export const myPlugin: Plugin.Object = {
 启动跳过它；`profile 的 compatibility.json` 里登记包名可以放行。dsh 包的 `engines.dsh` 只在整包那一次判，
 否则老插件的 `peerDependencies: @deepseek-ai/dsh ^0.1` 会在行级被误杀。
 
-**清单快照**：`docs/baseline/0.9.0/inventory.json`（83 插件 / 28 设置分区 / 22 界面单元）。改完插件清单跑
+**清单快照**：`docs/baseline/0.9.0/inventory.json`（95 插件 / 33 设置分区 / 23 界面单元）。改完插件清单跑
 `node scripts/plugin-inventory-check.mjs`，它逐项 diff，不一致就红；确认变化是有意的再 `--write` 重写快照。
 
 ### 界面壳那侧也走 cordis（2026-10-26 起）

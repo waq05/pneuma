@@ -10,7 +10,7 @@ import { closeSync, createWriteStream, existsSync, mkdirSync, openSync, readdirS
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { ChatContentPart, ChatMessage, ToolCall } from './llm.js'
+import { isContextMessage, type ChatContentPart, type ChatMessage, type ToolCall } from './llm.js'
 import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, ContextInjectionView, EffortLevel, GoalSnapshot, PlanHistoryItem, PlanView, SandboxMode, SystemPromptView, TodoItemView, ToolPresentationView } from '../contract.js'
 import { sameContextInjections } from '../contract.js'
 import { stripBaseline, type FileChangeSummary } from './tools.js'
@@ -21,6 +21,7 @@ import { acquireLock, withExclusiveLock, type FileLock } from './lockfile.js'
 import { dscPath } from './path-policy.js'
 import { fileHandleText, parseAttachmentUrl, resolveImageForRequest, type UserFileAttachment } from './attachments.js'
 import { REVIEW_FINDINGS_OPEN, TEAMMATE_REPORT_OPEN } from './team-board.js'
+import { formatContextBatch, worldStateEntryViewOf, type WorldStateContextItem, type WorldStateMessageState } from './world-state.js'
 
 /**
  * 会话所在的工作树。
@@ -362,6 +363,14 @@ type SessionRecord =
    */
   | { type: 'note'; id: string; text: string; ts?: number }
   /**
+   * 会话状态上下文批次（world-state）：程序附上的、模型可见的状态（指令/技能/模型/环境…）。
+   * 首轮或变化时追加一条；重放为一条带 `contextKind` 标记的 user 消息（发请求前剥掉标记）。
+   * 每项自带比较快照，后续请求从可见的 context 记录派生基线，不另存状态条目。
+   */
+  | { type: 'context'; kind?: 'world-state'; items: WorldStateContextItem[]; ts?: number }
+  /** 上一轮被中断的模型可见提醒（`contextKind: 'turn-aborted'`，不是用户发言）。 */
+  | { type: 'context'; kind: 'turn-aborted'; text: string; ts?: number }
+  /**
    * 回合提示（2026-11-07）：模型重试、这一轮为什么失败。
    *
    * 与 note 的区别在「谁要看」：note 是给模型侧留底、界面不显示；notice 是给**人**看的，
@@ -488,6 +497,16 @@ const INTERRUPTED_TOOL_TEXT =
   '副作用（写文件、跑命令、发请求）。先核查实际状态（读文件、查进程、看输出），再决定下一步：' +
   '只读调用可以直接重试；有副作用的调用在核实之前不要盲目重跑。'
 
+/**
+ * 上一轮被中断后的持久提醒（用户停止 / 插话打断；由循环在回合 finally 里追加）。
+ * 对齐 codex 的 `<turn_aborted>`：模型得知道上一轮是有意中断的、后台可能还有进程在跑、
+ * 已发出的工具可能只执行了一部分，下一轮别把未完成的事当成已完成或盲目重跑。
+ */
+export const TURN_ABORTED_TEXT =
+  '（上一轮被中断：这是用户主动停止或打断了那一轮，不是执行失败。仍在后台运行的命令或进程可能还在跑；' +
+  '已经发出的工具调用可能只执行了一部分。继续之前先核查实际状态，别盲目重跑，也别把未完成的事当成已完成。）\n' +
+  '（本条是程序自动附上的，不是用户发言）'
+
 /** 压缩 cwd 为目录名：`C:\Users\waq` → `C-Users-waq`。 */
 export function slugCwd(cwd: string): string {
   return cwd.replace(/[\\/:]+/g, '-')
@@ -595,6 +614,7 @@ function commonDirectory(paths: Iterable<string>): string | null {
  */
 function isHumanUserMessage(message: ChatMessage): boolean {
   if (message.role !== 'user') return false
+  if (isContextMessage(message)) return false
   if (message.origin === 'notice') return false
   const text =
     typeof message.content === 'string'
@@ -861,6 +881,46 @@ export class Session {
           if (record.presentation !== undefined) presentations.set(record.callId, record.presentation)
           break
         }
+        case 'context': {
+          if (record.kind === 'turn-aborted') {
+            messages.push({
+              role: 'user',
+              content: String(record.text ?? ''),
+              ...(record.ts === undefined ? {} : { ts: record.ts }),
+              contextKind: 'turn-aborted',
+            })
+            break
+          }
+          // 容错：损坏/手改的 context 记录（items 非数组、元素缺 id/text）跳过坏项，
+          // 不能让一条坏记录把整条会话的 Session.load 炸掉。
+          const items = (Array.isArray(record.items) ? record.items : []).filter(
+            (item): item is WorldStateContextItem =>
+              item !== null &&
+              typeof item === 'object' &&
+              typeof (item as { id?: unknown }).id === 'string' &&
+              typeof (item as { text?: unknown }).text === 'string',
+          )
+          const texts = items.map((item) => item.text).filter((text) => text.trim() !== '')
+          if (texts.length === 0) break
+          const states: WorldStateMessageState = {}
+          for (const item of items) {
+            if (item.text.trim() === '') continue
+            states[item.id] = {
+              version: item.version ?? 1,
+              hash: item.hash ?? '',
+              snapshot: item.snapshot === undefined ? null : item.snapshot,
+            }
+          }
+          messages.push({
+            role: 'user',
+            content: formatContextBatch(texts),
+            ...(record.ts === undefined ? {} : { ts: record.ts }),
+            contextKind: 'world-state',
+            contextStates: states,
+            contextView: worldStateEntryViewOf(items),
+          })
+          break
+        }
         case 'summary': {
           // 摘要之前的原始记录还留在磁盘上（append-only），逐条读回来等于这次压缩白做；
           // 所以这里把已经读到的消息换成「摘要 + 末尾 keep 条」。尾部必须在清空之前取。
@@ -978,6 +1038,48 @@ export class Session {
       ...(notice ? { origin } : {}),
       ts,
     })
+  }
+
+  /**
+   * 追加一批 world-state 状态上下文（history 通道）。
+   *
+   * 一次 sync 最多一条：多个段的正文合进同一条 user 消息，每段自带标题与替换/撤销说明。
+   * 比较快照挂在消息的隐藏字段 `contextStates` 上（发请求前剥掉）与日志项里，
+   * 后续 sync 从可见消息派生基线——compact/rewind 截掉记录就等于「下次重发全量」。
+   */
+  appendContext(items: readonly WorldStateContextItem[]): void {
+    const texts = items.map((item) => item.text).filter((text) => text.trim() !== '')
+    if (texts.length === 0) return
+    const ts = Date.now()
+    const states: WorldStateMessageState = {}
+    for (const item of items) {
+      if (item.text.trim() === '') continue
+      states[item.id] = {
+        version: item.version ?? 1,
+        hash: item.hash ?? '',
+        snapshot: item.snapshot === undefined ? null : item.snapshot,
+      }
+    }
+    this.messages.push({
+      role: 'user',
+      content: formatContextBatch(texts),
+      ts,
+      contextKind: 'world-state',
+      contextStates: states,
+      contextView: worldStateEntryViewOf(items),
+    })
+    this.write({ type: 'context', kind: 'world-state', items: items.map((item) => ({ ...item })), ts })
+  }
+
+  /**
+   * 追加一条「上一轮被中断」的上下文提醒（用户停止 / 插话后由循环调用）。
+   * 持久落进会话历史（模型下一轮可见），重放时带 `contextKind: 'turn-aborted'`；
+   * {@link isContextMessage} 让轮次统计、标题、压缩等把它当内部上下文而不是用户发言。
+   */
+  appendTurnAborted(text: string = TURN_ABORTED_TEXT): void {
+    const ts = Date.now()
+    this.messages.push({ role: 'user', content: text, ts, contextKind: 'turn-aborted' })
+    this.write({ type: 'context', kind: 'turn-aborted', text, ts })
   }
 
   /**
@@ -1147,7 +1249,9 @@ export class Session {
         last = index
         break
       }
-      if (message.role === 'user') break // 回到用户消息还没见着带调用的 assistant：没有待修复的尾巴
+      // world-state 状态上下文不是用户发言：跳过它继续往前找（别让一条状态记录
+      // 把扫描提前截断，导致更早的孤儿 tool_calls 漏修）。
+      if (message.role === 'user' && !isContextMessage(message)) break // 回到用户消息还没见着带调用的 assistant：没有待修复的尾巴
     }
     if (last < 0) return
     for (const call of this.messages[last]!.tool_calls!) {

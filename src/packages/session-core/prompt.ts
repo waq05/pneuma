@@ -286,12 +286,12 @@ function gitLine(cwd: string, args: string[]): string | null {
 
 /**
  * 跑一条 git 命令拿**原样输出**：porcelain 的状态码带前导空格（` M file`），
- * `trim()` 会把第一行的状态码削掉，所以这条路径不做 trim。
+ * `trim()` 会把第一行的状态码削掉，所以这条路径不做 trim；空串是合法结果（干净的仓库），
+ * 只有命令失败（不是 git 仓库 / 没装 git）才返回 null。
  */
 function gitText(cwd: string, args: string[]): string | null {
   try {
-    const out = execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
-    return out.trim() === '' ? null : out
+    return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
   } catch {
     return null
   }
@@ -304,7 +304,7 @@ function gitText(cwd: string, args: string[]): string | null {
  * 模型据此决定命令怎么写（`ls -la` 还是 `Get-ChildItem`）。只写「Windows」会让它
  * 按 PowerShell 写，而实际执行的是 bash。
  */
-function platformLine(): string {
+export function platformLine(): string {
   // 用**实际执行器**而不是配置值（2026-12-02）：沙箱档位下 Git Bash 起不来，bash 工具
   // 已经换成 PowerShell（core/terminal-env.ts 的 executorShellChoice）。这一行还写 Git Bash
   // 的话，提示词和工具说明互相打架，模型会照上一句写 POSIX。
@@ -324,6 +324,62 @@ function platformLine(): string {
  */
 const ENV_TTL_MS = 30_000
 const envCache = new Map<string, { text: string; expires: number }>()
+
+/**
+ * 当前 git 分支（不是仓库返回 null）。world-state 的 environment 段用。
+ * 30 秒 TTL：与 {@link environmentText} / {@link gitDirtyText} 同口径，别每请求 spawn git。
+ */
+const branchCache = new Map<string, { text: string | null; expires: number }>()
+
+export function gitBranchOf(cwd: string): string | null {
+  const cached = branchCache.get(cwd)
+  if (cached !== undefined && cached.expires > Date.now()) return cached.text
+  const text = gitLine(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branchCache.size > 8) branchCache.clear()
+  branchCache.set(cwd, { text, expires: Date.now() + ENV_TTL_MS })
+  return text
+}
+
+/** git 脏状态摘要缓存（30 秒 TTL，与 environmentText 同口径：别每请求跑 git）。 */
+const dirtyCache = new Map<string, { text: string; expires: number }>()
+
+/**
+ * 工作区脏状态摘要（tail 段 `env-dirty` 用）：干净返回「工作区干净」，不是仓库返回空串。
+ * 30 秒 TTL：agent 每步都请求，但 git status 在大仓库会冻结事件循环（见 environmentText 的注释）。
+ */
+export function gitDirtyText(cwd: string): string {
+  const cached = dirtyCache.get(cwd)
+  if (cached !== undefined && cached.expires > Date.now()) return cached.text
+  const status = gitText(cwd, ['-c', 'core.quotePath=false', 'status', '--porcelain'])
+  let text = ''
+  if (status !== null) {
+    const dirty = status.split('\n').filter((line) => line.trim() !== '')
+    if (dirty.length === 0) text = '工作区干净'
+    else {
+      const shown = dirty.slice(0, 5).map((line) => (line.length > 80 ? `${line.slice(0, 79)}…` : line))
+      const more = dirty.length > shown.length ? ` 等 ${String(dirty.length)} 项` : ''
+      text = `工作区有未提交改动：${shown.join('、')}${more}`
+    }
+  }
+  if (dirtyCache.size > 8) dirtyCache.clear()
+  dirtyCache.set(cwd, { text, expires: Date.now() + ENV_TTL_MS })
+  return text
+}
+
+/**
+ * 秒级当前时间（tail 段 `clock` 用）：本地时区带偏移 + UTC 时分秒。
+ * 每请求现算、不落历史：秒级值放进持久状态会每步触发 diff、刷满历史。
+ */
+export function clockText(now: Date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const local = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+  const offsetMinutes = -now.getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? '+' : '-'
+  const abs = Math.abs(offsetMinutes)
+  const offset = `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+  const utc = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`
+  return `当前时间：${local} ${offset}（UTC ${utc}）`
+}
 
 export function environmentText(cwd: string): string {
   const cached = envCache.get(cwd)
@@ -367,12 +423,15 @@ export function environmentText(cwd: string): string {
  * 刻意不查 git 分支：子代理每轮都要现算这段文本，跑同步 git 子进程不值当；它瞎猜路径的
  * 痛点在 cwd 与平台，不在分支。所以这个函数是纯的（除当天的日期），便于探针直读。
  */
+/** 当天本地日期（YYYY-MM-DD）；子代理环境文本等复用。 */
+export function todayDateOf(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
 export function subagentEnvironmentText(cwd: string, model: string): string {
-  const now = new Date()
-  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   return [
     '环境事实：',
-    `- 今天：${date}`,
+    `- 今天：${todayDateOf()}`,
     `- 平台：${platformLine()}`,
     `- 工作目录：${cwd}`,
     `- 你用的模型：${model}`,
@@ -383,6 +442,11 @@ export function subagentEnvironmentText(cwd: string, model: string): string {
 export interface SystemPromptOptions {
   /** 技能服务的 `<available_skills>` 文本（空串 = 没有可用技能）。 */
   skills?: string
+  /**
+   * 是否把指令文件拼进系统提示。缺省 true（老路径）；world-state 接管后传 false——
+   * 指令文件改由 history 通道的 context 记录携带，不再进系统提示前缀。
+   */
+  includeInstructions?: boolean
   /**
    * 指令文件总预算，**以字符计**（UTF-16 code unit，不是字节；换算见
    * {@link DEFAULT_INSTRUCTION_BUDGET} 的注释）；缺省 {@link DEFAULT_INSTRUCTION_BUDGET}。
@@ -428,7 +492,15 @@ export function buildSystemPromptParts(cwd: string, options: SystemPromptOptions
   const contributions = options.contributions ?? []
   // 段的候选清单先摆出来，再交给 keep 决定留哪些；keep 一个都不去时下面走的
   // 就是原先那条路（同样的段、同样的顺序），所以默认档的提示词逐字节不变。
-  const ids = ['identity', 'behavior', 'tool-rules', ...contributions.map((section) => section.id), 'instructions', 'skills']
+  const includeInstructions = options.includeInstructions !== false
+  const ids = [
+    'identity',
+    'behavior',
+    'tool-rules',
+    ...contributions.map((section) => section.id),
+    ...(includeInstructions ? ['instructions'] : []),
+    'skills',
+  ]
   const keep = options.keep
   const kept = keep === undefined ? null : new Set(keep(ids))
   const wants = (id: string): boolean => kept === null || kept.has(id)
@@ -442,7 +514,7 @@ export function buildSystemPromptParts(cwd: string, options: SystemPromptOptions
   const agentsMdParts = contributions
     .filter((section) => section.block === 'agents-md' && wants(section.id))
     .map((section) => section.text)
-  const instructions = wants('instructions') ? instructionsText(cwd, budget) : ''
+  const instructions = includeInstructions && wants('instructions') ? instructionsText(cwd, budget) : ''
   const agentsMdText = renderAgentsMd(instructions, agentsMdParts)
   if (agentsMdText !== '') sections.push({ id: 'instructions', order: 200, text: agentsMdText })
   for (const section of contributions) {

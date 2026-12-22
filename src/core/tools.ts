@@ -63,6 +63,12 @@ export interface ToolContext {
    * （dsh 的 run_code 卡就是这么画嵌套调用的）。
    */
   callId?: string
+  /**
+   * 本次请求实际路由的模型上下文窗口（token；来自 `LlmRoute.contextWindow`）。
+   * 工具结果预算按它收紧——必须跟本次真实路由走，不能拿当前查看会话的模型，
+   * 否则队友工牌指定小窗口模型时会被按父会话的大窗口放行。缺省 = 未知。
+   */
+  contextWindow?: number
 }
 
 /**

@@ -1089,7 +1089,7 @@ export function groupSteps(
       }
       // 系统提示卡与上下文注入卡：**不进组、但封组**，与 system 同一条路
       //（口径与理由见本文件上面那段「在分组器里的待遇」注释）。
-      if (entry.kind === 'system-prompt' || entry.kind === 'context-injection') {
+      if (entry.kind === 'system-prompt' || entry.kind === 'context-injection' || entry.kind === 'world-state') {
         flush(true)
         continue
       }

@@ -553,6 +553,13 @@ describe('prompt：环境事实', () => {
     const repo = prompt.environmentText(process.cwd())
     expect(repo).toContain('git 分支')
     expect(prompt.subagentEnvironmentText('C:\\w', 'model-x')).toContain('你用的模型：model-x')
+    expect(prompt.todayDateOf()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  test('gitDirtyText：非仓库空串；真实仓库区分干净与脏（空输出不再误判成失败）', () => {
+    expect(prompt.gitDirtyText(workDir())).toBe('')
+    // 当前工作区通常有未提交改动；无论干净还是脏都必须是明确读数，不能是空串。
+    expect(prompt.gitDirtyText(process.cwd())).toMatch(/^工作区(干净|有未提交改动)/)
   })
 })
 
@@ -739,6 +746,35 @@ describe('loop.runTurn：上下文爆窗与流中断', () => {
     expect(retry?.['delayMs']).toBe(0)
     expect(harness.session.messages.filter((message) => message.role === 'assistant')).toHaveLength(2)
     harness.agent.dispose()
+  })
+
+  test('用户取消：收尾前追加一条 turn-aborted 上下文提醒；正常完成不追加', async () => {
+    const aborted = makeHarness({
+      stream: (_api, request, _handlers) =>
+        new Promise<StreamResult>((_resolve, reject) => {
+          if (request.signal?.aborted === true) {
+            reject(new Error('aborted'))
+            return
+          }
+          request.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        }),
+    })
+    aborted.agent.followup('先做一半')
+    setTimeout(() => aborted.agent.cancel(), 10)
+    await settle(aborted.agent)
+    expect(aborted.events.some((event) => event.type === 'turn/end' && event['reason'] === 'aborted')).toBe(true)
+    const markers = aborted.session.messages.filter((message) => message.contextKind === 'turn-aborted')
+    expect(markers).toHaveLength(1)
+    expect(markers[0]?.role).toBe('user')
+    expect(String(markers[0]?.content)).toContain('上一轮被中断')
+    expect(String(markers[0]?.content)).toContain('不是用户发言')
+    aborted.agent.dispose()
+
+    const normal = makeHarness({ stream: async () => okResult('好了') })
+    normal.agent.followup('正常一问')
+    await settle(normal.agent)
+    expect(normal.session.messages.some((message) => message.contextKind === 'turn-aborted')).toBe(false)
+    normal.agent.dispose()
   })
 })
 

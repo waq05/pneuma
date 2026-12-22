@@ -30,6 +30,7 @@ import {
 } from '@pneuma/runtime/core/session.js'
 import type { SessionSeeds } from '@pneuma/runtime/core/session.js'
 import { patchSessionMeta, readSessionMeta } from '@pneuma/runtime/core/session-meta.js'
+import { isContextMessage } from '@pneuma/runtime/core/llm.js'
 import { uuidOf, type SessionListItem } from '@pneuma/runtime/core/session.js'
 import { errText, Transcript } from '@pneuma/runtime/adapter/transcript.js'
 import type {
@@ -547,7 +548,7 @@ function localRow(session: Session): SessionSummary {
 /** 内存里第一条用户消息的文字（压成一行、截 60，与 `readSessionFileUncached` 同口径）。 */
 function firstUserTitle(session: Session): string | undefined {
   for (const message of session.messages) {
-    if (message.role !== 'user') continue
+    if (message.role !== 'user' || isContextMessage(message)) continue
     const text = textOfContent(message.content)
     // 首条是纯图片/文件、没有一个字：就按「没标题」处理，别拿空串占位。
     return text === undefined || text === '' ? undefined : text.replace(/\s+/g, ' ').trim().slice(0, 60)
@@ -559,7 +560,9 @@ function firstUserTitle(session: Session): string | undefined {
 function lastUserAt(session: Session): number | undefined {
   for (let index = session.messages.length - 1; index >= 0; index -= 1) {
     const message = session.messages[index]
-    if (message?.role === 'user' && typeof message.ts === 'number') return message.ts
+    if (message?.role === 'user' && !isContextMessage(message) && typeof message.ts === 'number') {
+      return message.ts
+    }
   }
   return undefined
 }

@@ -17,7 +17,7 @@
  *
  * @module @pneuma/subagent/board-snapshot
  */
-import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import type { TeamActivity, TeamBoard, TeamTask } from '@pneuma/runtime/core/team-board.js'
 import { isReady } from '@pneuma/runtime/core/team-board.js'
 
@@ -167,7 +167,8 @@ export function userTurnKey(messages: readonly ChatMessage[]): string {
   let count = 0
   let lastTs = 0
   for (const message of messages) {
-    if (message.role !== 'user') continue
+    // world-state 状态上下文不是用户发言（与 adapter/transcript、session.ts 同一判定）。
+    if (message.role !== 'user' || isContextMessage(message)) continue
     count += 1
     if (typeof message.ts === 'number') lastTs = message.ts
   }

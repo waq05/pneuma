@@ -161,7 +161,13 @@ function newWorkspace(): string {
 }
 
 /** 假 ctx：apply 用到的面全实现，`effect` 真跑回调，事件处理器收下供用例触发。 */
-function fakeCtx(options: { decision?: 'allow-once' | 'reject'; cwd?: string } = {}): Harness {
+function fakeCtx(
+  options: {
+    decision?: 'allow-once' | 'reject'
+    cwd?: string
+    worldState?: boolean | { isActive?: (sessionId: string) => boolean }
+  } = {},
+): Harness {
   const tools: CapturedTool[] = []
   const prompts: CapturedPrompt[] = []
   const projections: CapturedProjection[] = []
@@ -190,6 +196,12 @@ function fakeCtx(options: { decision?: 'allow-once' | 'reject'; cwd?: string } =
   }
 
   const ctx = {
+    get(name: string) {
+      if (name !== 'worldState') return undefined
+      if (options.worldState === true) return {}
+      if (typeof options.worldState === 'object') return options.worldState
+      return undefined
+    },
     session: { current: () => harness.session },
     tools: {
       register(entry: CapturedTool) {
@@ -467,7 +479,7 @@ describe('工具写入与读回', () => {
 
     const first = tail(harness)
     expect(first).toContain(content)
-    expect(first).toContain('记忆副本已过期')
+    expect(first).toContain('本会话刚落盘过记忆写入/整理')
     // 尾消息最后一行是固定标记句（P1 靠它排除合成的 user 消息）。
     expect(first?.split('\n').at(-1)).toBe('（本条是程序自动附上的，不是用户发言）')
     // 留底按正文哈希去重：同一段正文只落一条会话状态。
@@ -479,8 +491,48 @@ describe('工具写入与读回', () => {
     harness.handlers.get('dsc/turn-end')?.('completed')
     const after = tail(harness)
     expect(after).toContain(content)
-    expect(after).not.toContain('记忆副本已过期')
+    expect(after).not.toContain('本会话刚落盘过记忆写入/整理')
     expect(harness.states.filter((item) => item.id === 'memory-index'), '正文变了再落一条').toHaveLength(2)
+  })
+
+  test('world-state 启用：尾部不再注入三格索引；memory_recall 提供 list / search / read', async () => {
+    const harness = fakeCtx({ worldState: { isActive: () => true } })
+    const a = `事实甲-${String(Date.now())}`
+    const b = `偏好乙-${String(Date.now())}`
+    await runTool(harness, { target: 'memory', action: 'add', content: a })
+    await runTool(harness, { target: 'profile', action: 'add', content: b })
+
+    const recall = harness.tools.find((entry) => entry.name === 'memory_recall')
+    expect(recall, '应注册 memory_recall 工具').toBeDefined()
+    expect(recall?.risk).toBe('read')
+
+    // 先用过期提醒产生的差异确认尾部投影仍在；回合结束清掉提醒后没有可注入内容 → 原样返回
+    const withStale = tail(harness)
+    expect(withStale).toContain('memory_recall')
+    harness.handlers.get('dsc/turn-end')?.('completed')
+    expect(tail(harness), 'world-state 启用后三格索引不再进尾部').toBeUndefined()
+
+    const runRecall = (args: Record<string, unknown>): Promise<string> =>
+      runToolAs(harness, 'memory_recall', args, harness.session.meta.id)
+    const listed = await runRecall({ action: 'list' })
+    expect(listed).toContain(a)
+    expect(listed).toContain(b)
+    const searched = await runRecall({ action: 'search', query: '事实甲' })
+    expect(searched).toContain(a)
+    expect(searched).not.toContain(b)
+    const read = await runRecall({ action: 'read', old_text: a })
+    expect(read).toContain(a)
+    const onlyUser = await runRecall({ action: 'list', target: 'user' })
+    expect(onlyUser).toContain(b)
+    expect(onlyUser).not.toContain(a)
+  })
+
+  test('world-state 对会话 opt-out：尾部仍注入三格索引（旧口径）', async () => {
+    const harness = fakeCtx({ worldState: { isActive: () => false } })
+    const content = `opt-out 也要看到索引-${String(Date.now())}`
+    await runTool(harness, { target: 'memory', action: 'add', content })
+    harness.handlers.get('dsc/turn-end')?.('completed')
+    expect(tail(harness)).toContain(content)
   })
 
   test('别名归一：memory/global/project 都落全局，profile 落用户，cwd 落工作区', async () => {

@@ -38,7 +38,7 @@ import {
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 import { MiniAgent } from '@pneuma/session-core/loop.js'
-import { subagentEnvironmentText } from '@pneuma/session-core/prompt.js'
+import { subagentEnvironmentText, todayDateOf } from '@pneuma/session-core/prompt.js'
 import { activeRules } from '@pneuma/runtime/core/command-policy.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
 import { modeSpec } from '@pneuma/session-core/modes.js'
@@ -1251,38 +1251,88 @@ export const subagentPlugin: Plugin.Object = {
 
       /** 正文按行攒的缓冲（delta 碎片凑整行进瀑布）。 */
       let lineBuffer = ''
+      const routeOf = () => {
+        // 模型：显式指定优先；否则跟着父会话的端点/模型走。
+        // 思考强度要单独覆盖：即使模型跟随会话，spawn/角色文件给的 effort 也得生效，
+        // 所以这里用 routeTo（不改当前选择）而不是直接 routeForSession。
+        if (teammate.badge.model !== null) {
+          const at = teammate.badge.model.indexOf('/')
+          const provider = at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
+          const modelId = at > 0 ? teammate.badge.model.slice(at + 1) : ''
+          // 最后一项传派它的会话：工牌指定模型时也要继承 SDK 设的输出上限
+          // （协议：caps each SDK-created agent and its in-process descendants）。
+          return ctx.llm.routeTo(provider, modelId, teammate.badge.effort ?? 'default', teammate.parentSession)
+        }
+        if (teammate.badge.effort !== null) {
+          return ctx.llm.routeTo(
+            ctx.llm.providerOf(teammate.parentSession),
+            ctx.llm.modelOf(teammate.parentSession),
+            teammate.badge.effort,
+          )
+        }
+        return ctx.llm.routeForSession(teammate.parentSession)
+      }
       teammate.agent = new MiniAgent(
         {
-          route: () => {
-            // 模型：显式指定优先；否则跟着父会话的端点/模型走。
-            // 思考强度要单独覆盖：即使模型跟随会话，spawn/角色文件给的 effort 也得生效，
-            // 所以这里用 routeTo（不改当前选择）而不是直接 routeForSession。
-            if (teammate.badge.model !== null) {
-              const at = teammate.badge.model.indexOf('/')
-              const provider = at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
-              const modelId = at > 0 ? teammate.badge.model.slice(at + 1) : ''
-              // 最后一项传派它的会话：工牌指定模型时也要继承 SDK 设的输出上限
-              // （协议：caps each SDK-created agent and its in-process descendants）。
-              return ctx.llm.routeTo(provider, modelId, teammate.badge.effort ?? 'default', teammate.parentSession)
+          route: routeOf,
+          // 队友也走 world-state（首轮全量、之后只追变化）；state 基线与记录都在队友自己的会话里。
+          // 实际模型身份用 teammate 的 route（工牌模型 / 父会话模型），不是全局当前选择。
+          syncWorldState: () => {
+            const ws = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+              | {
+                  sync?: (
+                    session: Session,
+                    options?: { route?: { provider: string; model: string }; stateSession?: Session },
+                  ) => void
+                }
+              | undefined
+            if (typeof ws?.sync !== 'function') return
+            const route = routeOf()
+            const provider =
+              teammate.badge.model !== null
+                ? (() => {
+                    const at = teammate.badge.model.indexOf('/')
+                    return at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
+                  })()
+                : ctx.llm.providerOf(teammate.parentSession)
+            const before = teammate.session.messages.length
+            // 模式/沙箱/权限/目标/角色设定按派它的 owner 会话读（与 teammateGuardChain 同归属），
+            // 记录仍写进队友自己的历史——否则模型看到的状态会和实际守卫判的不一致。
+            ws.sync(teammate.session, {
+              route: { provider, model: route.model },
+              stateSession: ownerSession(teammate),
+            })
+            // 与主 agent 的 syncWorldState 同口径：新追加的 world-state 消息广播成折叠卡事件，
+            // 队友只读浮层实时可见（不广播就只能等重载重放）。
+            if (teammate.session.messages.length > before) {
+              for (const message of teammate.session.messages.slice(before)) {
+                if (message.contextView === undefined) continue
+                ctx.transcript.emit({ type: 'world-state', state: message.contextView }, teammate.session.meta.id)
+              }
             }
-            if (teammate.badge.effort !== null) {
-              return ctx.llm.routeTo(
-                ctx.llm.providerOf(teammate.parentSession),
-                ctx.llm.modelOf(teammate.parentSession),
-                teammate.badge.effort,
-              )
-            }
-            return ctx.llm.routeForSession(teammate.parentSession)
           },
-          // 子代理的 deps 没有 rewrite（主会话的 env-facts 投影对子代理不生效），
-          // 又没有尾部快照那条路，所以环境/模型事实直接写进它自己的系统提示词。
-          // cwd 取派它的那个会话（子代理在父会话的 cwd 下干活），模型取冻结的工牌。
+          // 队友的 deps 没有 rewrite（主会话的 env-facts 投影对子代理不生效）。
+          // world-state 在时环境/模型事实由 history 段携带；不在时回落旧的系统提示写法。
           systemPrompt: () => {
+            let wsOn = false
+            try {
+              const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+              const ws =
+                typeof get === 'function'
+                  ? (get.call(ctx, 'worldState') as { isActive?: (sessionId: string) => boolean } | undefined)
+                  : undefined
+              wsOn = ws !== undefined && (typeof ws.isActive !== 'function' || ws.isActive(teammate.session.meta.id))
+            } catch {
+              wsOn = false
+            }
+            // world-state 启用时平台/cwd/分支/模型由 history 段携带，但日期没有对应段
+            //（主会话的日期在 tail 投影里，队友没有 rewrite）；这里只补当天日期，避免丢「今天」。
+            const environment = wsOn
+              ? `环境事实：\n- 今天：${todayDateOf()}\n\n`
+              : `${subagentEnvironmentText(input.parentSession.meta.cwd, teammate.badge.model ?? ctx.llm.model)}\n\n`
             const text = `${input.prompt}
 
-${subagentEnvironmentText(input.parentSession.meta.cwd, teammate.badge.model ?? ctx.llm.model)}
-
-# 你在团队里的位置
+${environment}# 你在团队里的位置
 你是队友「${teammate.name}」（角色 ${teammate.role}），派你活的是「${teammate.parent}」。
 ${
             teammate.badge.maxTurns > 0

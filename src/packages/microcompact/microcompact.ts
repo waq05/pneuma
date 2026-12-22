@@ -13,7 +13,7 @@
  *
  * @module dsc/core/microcompact
  */
-import type { ChatMessage } from '../../core/llm.js'
+import { isContextMessage, type ChatMessage } from '../../core/llm.js'
 import { estimateTextTokens } from '../../core/token-estimate.js'
 import { TODO_REMINDER_TEXT } from '../../core/todo-reminder.js'
 
@@ -283,6 +283,7 @@ export const AUTO_APPENDED_NOTICE = '（本条是程序自动附上的，不是�
  * 不认具体是哪个插件注入的——以后新增尾部注入不必回来改这里。
  */
 export function isSyntheticUserMessage(message: ChatMessage): boolean {
+  if (isContextMessage(message)) return true
   if (message.role !== 'user') return false
   const text = typeof message.content === 'string' ? message.content : ''
   if (text === TODO_REMINDER_TEXT) return true
