@@ -12514,6 +12514,97 @@ body.resizing iframe {
   overflow: hidden;
 }
 
+/* ── 组头切换翻滚（对齐 ZCode QueuedSummaryContent，逻辑见 queued-roll.tsx）──
+   运行中的组切阶段（准备读取文件 ↔ 正在读取文件、换下一类工具）时，旧内容向上退出、
+   新内容从下方进入：300ms cubic-bezier(.4,0,.2,1)，随后停留 500ms。
+   离开副本 absolute 浮在格子里（新内容决定行宽，旧内容不撑宽也不占位），
+   `.step-fold-roll` 的 overflow: hidden 把 ±0.8em 的位移裁在这一行内，不抖行高。
+   不支持的 / reduced-motion / 已定稿组走静态路径，组件根本不挂这层 wrapper。 */
+.step-fold-roll {
+  align-items: center;
+  display: flex;
+  flex: 0 1 auto;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+/* 有实时详情时，详情吃掉剩余宽度（与旧 `.step-fold-text` 里详情 `flex: 1 1 0` 的布局一致），
+   箭头被推到行尾；没有详情时滚性格收缩到标题宽度，箭头紧贴标题（2026-11-07 口径）。
+   `data-roll-grow` 由组件按当前显示的项挂上——不用 `:has()`，手机壳可能碰得到
+   Chromium 103（仓库既有约定，见 styles.css 里 `.model-picker[data-flyout-side]` 那段注释）。 */
+.step-fold-roll[data-roll-grow] {
+  flex: 1 1 0;
+}
+
+.step-fold-roll-item {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.step-fold-roll[data-roll-grow] > .step-fold-roll-item[data-roll-state='current'] {
+  flex: 1 1 0;
+}
+
+.step-fold-roll-item[data-roll-state='leaving'] {
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  width: 100%;
+}
+
+.step-fold-roll-item[data-roll-enter] {
+  animation: dsc-step-roll-in 300ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.step-fold-roll-item[data-roll-leave] {
+  animation: dsc-step-roll-out 300ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes dsc-step-roll-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.8em);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dsc-step-roll-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(-0.8em);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-fold-roll-item[data-roll-enter],
+  .step-fold-roll-item[data-roll-leave] {
+    animation: none;
+  }
+
+  .step-fold-roll-item[data-roll-state='leaving'] {
+    display: none;
+  }
+}
+
+/* 应用内「动效」总开关：全局规则把动画压到 0.01ms，离开副本要隐藏而不是瞬时叠在新字上。 */
+:root[data-motion='reduced'] .step-fold-roll-item[data-roll-state='leaving'] {
+  display: none;
+}
+
 .step-fold-label {
   color: var(--dsc-text-secondary);
   /* 标题默认按内容取宽、不主动让位（挤的时候先牺牲后面的详情）；但**允许**被压缩：

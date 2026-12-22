@@ -45,6 +45,7 @@ import {
   liveTitleDecision, liveTitleOf, sameLiveTitle, stepGroupTitle,
   type LiveProcessTitle, type ProcessActivity, type StepGroup,
 } from './process-groups'
+import { QueuedRoll } from './queued-roll'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -144,6 +145,11 @@ export function StepGroupRow(props: {
   /** 这一档要不要在组头里显示实时详情（dsh 的 liveProcessDetail：紧凑档为假）。 */
   showDetail: boolean
   onToggle(): void
+  /**
+   * 会话 / 组身份（切会话时座位按轮号复用，必须靠它换 key）：变了就重挂翻滚器，
+   * 清掉旧会话的离开副本、队列与定时器。
+   */
+  resetKey?: string
 }): JSX.Element {
   const closed = props.group.closed
   const live = useStableLiveTitle(liveTitleOf(props.group), !closed)
@@ -161,6 +167,9 @@ export function StepGroupRow(props: {
     props.group.aborted ?? 0,
   )
   const detail = closed || !props.showDetail ? '' : live.detail
+  // 切换身份：类别 / 准备中 / 标题任一变化才翻滚（准备读取文件 ↔ 正在读取文件、换下一阶段）；
+  // 同一个身份里详情继续长（参数前缀）只原地替换文本，不重播动画。
+  const rollKey = `${activity}|${live.preparing ? 'prep' : 'run'}|${label}`
   // 次数与实时详情不上面面，但要留在 DOM 上：截图用例与探针靠它断言「这一组收进去几条什么类别的调用」
   const counts = props.group.counts.map((item) => `${item.kind}=${String(item.count)}`).join(',')
   // 提示语带上失败数：点一下会发生什么、里面有没有坑，读提示就能答（不必先点一次试）。
@@ -205,26 +214,39 @@ export function StepGroupRow(props: {
           改成一排后仍由详情自己 `flex: 1 1 auto` + `min-width: 0` + 右缘渐隐收口，
           截断宽度是组头剩下的宽度，照样出不了会话；标题 `flex: none` 永远读得全。 */}
       <span className="step-fold-text">
-        {/* 标题行：只报类别（2026-11-07 起，与 dsh 一致）。
-            10-30 到 11-06 期间这里还挂一句「· 文件路径」，本意是补一句「具体干了什么」，
-            实际上把组头读成了一条操作：读者看到「已读取文件 · D:\\...\\market.ts」，
-            不会再往下找「这一组还收了什么」。收起态的组头要回答的是「这一阶段干过哪类活」，
-            具体是哪个文件，点开就看得到。 */}
-        <span className="step-fold-line">
-          <span
-            className="step-fold-label"
-            // 跑动中的扫光：属性值就是 ::after 要复制的那串文字（见 styles.css 里那条共用规则）。
-            // 收口的组不给——它已经不动了，扫光反而像还在干活（对照 dsh 的 active={!data.closed}）。
-            data-shimmer={closed ? undefined : label}
-          >
-            {label}
-          </span>
-        </span>
-        {detail !== '' && (
-          <span className="step-fold-detail" data-shimmer={detail}>
-            {detail}
-          </span>
-        )}
+        {/* 标题与实时详情作为一个整体翻滚（ZCode QueuedSummaryContent 同款节奏）：
+            运行中的组切换阶段时旧内容向上退、新内容从下方进；已定稿组与 reduced-motion /
+            jsdom 直接渲染最新内容（见 queued-roll.tsx）。 */}
+        <QueuedRoll
+          key={`${props.resetKey ?? ''}:${String(props.group.roundIndex)}:${String(props.group.seq)}`}
+          contentKey={rollKey}
+          enabled={!closed}
+          grow={detail !== ''}
+          content={(
+            <>
+              {/* 标题行：只报类别（2026-11-07 起，与 dsh 一致）。
+                  10-30 到 11-06 期间这里还挂一句「· 文件路径」，本意是补一句「具体干了什么」，
+                  实际上把组头读成了一条操作：读者看到「已读取文件 · D:\\...\\market.ts」，
+                  不会再往下找「这一组还收了什么」。收起态的组头要回答的是「这一阶段干过哪类活」，
+                  具体是哪个文件，点开就看得到。 */}
+              <span className="step-fold-line">
+                <span
+                  className="step-fold-label"
+                  // 跑动中的扫光：属性值就是 ::after 要复制的那串文字（见 styles.css 里那条共用规则）。
+                  // 收口的组不给——它已经不动了，扫光反而像还在干活（对照 dsh 的 active={!data.closed}）。
+                  data-shimmer={closed ? undefined : label}
+                >
+                  {label}
+                </span>
+              </span>
+              {detail !== '' && (
+                <span className="step-fold-detail" data-shimmer={detail}>
+                  {detail}
+                </span>
+              )}
+            </>
+          )}
+        />
         {/* 箭头跟在整排文字之后（而不是标题与详情之间）：这一排现在读起来是
             「图标 + 类别 + 在干什么 + ∨」，箭头放末尾才是「点这一行能展开」的位置；
             没有详情时它仍紧贴标题，与 2026-11-07 的观感一致（见 .step-fold-chevron 的注释）。 */}
