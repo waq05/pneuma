@@ -7617,7 +7617,7 @@ a.user-file-card:hover {
   animation: dsc-modal-in 200ms var(--dsc-ease-enter) backwards;
 }
 
-/* ── 5. 直播行：ZCode 同款流光文字 + 球体↔n 字形变形图标 ──
+/* ── 5. 直播行：ZCode 同款流光文字 + 球体↔大写 N 字形变形图标 ──
  *
  * ZCode 的 `animated-gradient-text`：强色铺 0–34% / 66–100%，中间 50% 留一段透明带，
  * 背景宽 300%，`background-position` 4s 线性往复，形成一道宽亮带缓缓扫过整句。
