@@ -36,6 +36,7 @@ import {
 } from 'react'
 import {
   DockTransition,
+  MarkdownView,
   createT,
   defineUiPlugin,
   useHostChannel,
@@ -688,6 +689,9 @@ function DiffRows({ hunks }: { hunks: readonly DiffHunkView[] }): ReactNode {
 /** 计划评审卡：计划正文就地可读，批准 / 拒绝决定切不切回执行档；拒绝可附反馈原话。 */
 const PlanReview = memo(function PlanReview({ plan }: { plan: PlanView }): ReactNode {
   const channel = useHostChannel()
+  // 计划正文走会话同款 markdown 渲染（MarkdownView）：正文里写的相对路径文件链接要按
+  // 当前工作目录拼绝对路径，否则点一下只能得到一个空 href（与正文那条口径一致）。
+  const cwd = useHostSelector(readCwd)
   const pending = plan.decision === 'pending'
   const [rejecting, setRejecting] = useState(false)
   const [feedback, setFeedback] = useState('')
@@ -722,7 +726,9 @@ const PlanReview = memo(function PlanReview({ plan }: { plan: PlanView }): React
           {pending ? t('plan.pending') : plan.decision === 'approved' ? t('plan.approved') : t('plan.rejected')}
         </span>
       </div>
-      <pre className="plan-body">{plan.text}</pre>
+      <div className="plan-body">
+        <MarkdownView text={plan.text} path="" baseDir={cwd} />
+      </div>
       {pending && rejecting ? (
         <textarea
           className="plan-feedback"
