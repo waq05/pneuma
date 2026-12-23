@@ -19,7 +19,8 @@
  *   （Windows 上会 spawn PowerShell）、关会话标题（多发一次标题请求）；
  * - `config.yaml` 给一个模型名，插件按它找路由。
  *
- * 临时目录**不删**：红了要留着看会话日志与锁文件，删掉等于毁掉现场。
+ * 临时目录**成功路径由各基准在 finally 删除**；失败时保留现场（会话日志与锁文件），
+ * 删掉等于毁掉现场。
  *
  * ## 结果协议
  *
@@ -57,8 +58,12 @@ export function createTempHome(prefix = 'dsc-bench-') {
   const home = mkdtempSync(join(tmpdir(), prefix))
   process.env.HOME = home
   process.env.USERPROFILE = home
-  // 继承的 DSC_HOME 会让隔离整个失效，且失效时不会报错——只是安静地写真实目录。
+  // 继承的 DSC_HOME / DSC_PROFILE 会让隔离整个失效（profile 优先级高于 HOME 推导），
+  // 且失效时不会报错——只是安静地写真实目录或挂载开发者的 profile。
   delete process.env.DSC_HOME
+  delete process.env.DSC_PROFILE
+  // DSC_HOT=0 会跳过热更装配，让「启动更快」变成假象；基准固定按默认路径测。
+  delete process.env.DSC_HOT
   return home
 }
 

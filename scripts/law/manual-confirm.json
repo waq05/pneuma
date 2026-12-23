@@ -39,7 +39,7 @@
     },
     {
       "file": "src/packages/ui-settings/ui/models.tsx",
-      "line": 418,
+      "line": 420,
       "reason": "设置写入封装：模型配置页多个按钮共用一条 native.invoke 通道，op 由调用点传入",
       "owner": "界面"
     },

@@ -314,7 +314,18 @@ const probeInput = {
 let asked = null
 if (askLiteral !== null) {
   try {
-    asked = new Function('input', 'argsSummary', `return (${askLiteral})`)(probeInput, () => '')
+    // 源码对象里带 TS 的类型断言（如 `as const`）：优先用 node:module 的剥离器处理，
+    // 拿不到剥离能力时再退回只去 `as const` 的正则（不依赖字符串内容里恰好没有这几个词）。
+    let jsLiteral = null
+    if (typeof stripTypes === 'function') {
+      try {
+        jsLiteral = stripTypes(`(${askLiteral})`, { mode: 'strip' }).trim()
+      } catch {
+        jsLiteral = null
+      }
+    }
+    if (jsLiteral === null) jsLiteral = askLiteral.replace(/\s+as\s+const\b/g, '')
+    asked = new Function('input', 'argsSummary', `return (${jsLiteral})`)(probeInput, () => '')
   } catch {
     asked = null
   }
@@ -431,10 +442,16 @@ check(
   /if \(session === null\) \{[\s\S]{0,240}?action: 'deny'/.test(sandboxSource),
   '没找到 session === null 的拒绝分支',
 )
+const modeNullAt = modeSource.indexOf('if (session === null)')
+const modeNullBrace = modeNullAt < 0 ? -1 : modeSource.indexOf('{', modeNullAt)
+const modeNullEnd = modeNullBrace < 0 ? -1 : matchBrace(modeSource, modeNullBrace)
+const modeNullBlock = modeNullEnd < 0 ? '' : modeSource.slice(modeNullBrace, modeNullEnd + 1)
 check(
   'mode 闸门取不到会话时按 explore 兜底',
-  /const mode = session === null \? 'explore' : modeOf\(session\)/.test(modeSource),
-  '没找到 explore 兜底',
+  modeNullBlock.includes("modeSpec('explore')") &&
+    modeNullBlock.includes("action: 'deny'") &&
+    modeNullBlock.includes("action: 'defer'"),
+  '没找到 session === null 块内的 explore 兜底',
 )
 check(
   'mode 闸门不再回落「用户正看着的那条会话」',

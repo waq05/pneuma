@@ -12,7 +12,8 @@
  * 跑法：cd D:\dsc && pnpm run build && pnpm run build:ui && node scripts/ui-switch-check.mjs
  *
  * 命名故意不叫 `ui-*-test.mjs`：`check:ui` 按文件名自动发现，多一条会改变那道门禁的
- * 条数（54 → 55）。要把它并进门禁，改名成 `ui-switch-test.mjs` 即可，别的都不用动。
+ * 条数（以 `node scripts/check-ui.mjs --list` 为准）。要把它并进门禁，改名成
+ * `ui-switch-test.mjs` 即可，别的都不用动。
  *
  * @module dsc/scripts/ui-switch-check
  */
@@ -104,7 +105,7 @@ const initial = collectUiArtifactsForPlatform('web', { force: true })
 const total = initial.entries.length
 check('transcript 在产物表里', inTable(initial, 'transcript'))
 check('没有被停用的单元', initial.disabled.length === 0, JSON.stringify(initial.disabled))
-check('内置产物 22 个界面单元（20 个单元 + 布局 + 渲染器）', total === 22, String(total))
+check('内置产物 23 个界面单元（21 个单元 + 布局 + 渲染器）', total === 23, String(total))
 const initialGraph = composeUiBootGraph(host, toUiPluginRows(initial.entries), initial.disabled)
 check('transcript 在启动图里', inGraph(initialGraph, 'transcript'))
 check('启动图没有「被停用」段', initialGraph.disabled === undefined, JSON.stringify(initialGraph.disabled))
@@ -119,7 +120,7 @@ check('其余单元照旧（只少这一个）', off.entries.length === total - 
 const offGraph = composeUiBootGraph(host, toUiPluginRows(off.entries), off.disabled)
 check('transcript 不在启动图里', !inGraph(offGraph, 'transcript'))
 check('启动图把它记进 disabled', (offGraph.disabled ?? []).includes('transcript'), JSON.stringify(offGraph.disabled))
-check('启动图剩 18 条', offGraph.entries.length === total - 1, String(offGraph.entries.length))
+check('启动图只剩被停用的那一个（其余照旧）', offGraph.entries.length === total - 1, String(offGraph.entries.length))
 check('批里也没有它', offGraph.batches.every((batch) => !batch.entries.includes('transcript')))
 check('别的单元没被牵连（composer 仍在）', inGraph(offGraph, 'composer'))
 
@@ -134,15 +135,15 @@ writeSwitch('ui-transcript', true)
 const on = collectUiArtifactsForPlatform('web')
 check('transcript 回到产物表', inTable(on, 'transcript'))
 check('disabled 又空了', on.disabled.length === 0, JSON.stringify(on.disabled))
-check('单元数回来了（18 → 19）', on.entries.length === total, String(on.entries.length))
+check('单元数回来了（恢复停用前数量）', on.entries.length === total, String(on.entries.length))
 const onGraph = composeUiBootGraph(host, toUiPluginRows(on.entries), on.disabled)
 check('transcript 回到启动图', inGraph(onGraph, 'transcript'))
 check('整图 rev 与出厂态一致（内容没变）', onGraph.rev === initialGraph.rev, onGraph.rev + ' ≠ ' + initialGraph.rev)
 
-console.log('22 个单元逐个停用/启用')
+console.log('23 个单元逐个停用/启用')
 {
   const ids = initial.entries.map((entry) => entry.id).sort()
-  check('出厂态 22 个单元（逐个开关的前提）', ids.length === 22, String(ids.length))
+  check('出厂态 23 个单元（逐个开关的前提）', ids.length === 23, String(ids.length))
   const missed = []
   const collateral = []
   for (const id of ids) {
@@ -155,11 +156,11 @@ console.log('22 个单元逐个停用/启用')
   check('停一个只少一个（没有牵连别的单元）', collateral.length === 0, collateral.join(';'))
   writeSwitches(ids.map((id) => 'ui-' + id), false)
   const allOff = collectUiArtifactsForPlatform('web')
-  check('22 个全停：产物表为空', allOff.entries.length === 0, String(allOff.entries.length))
-  check('22 个全停：disabled 报满 22 个', allOff.disabled.length === ids.length, String(allOff.disabled.length))
+  check('23 个全停：产物表为空', allOff.entries.length === 0, String(allOff.entries.length))
+  check('23 个全停：disabled 报满 23 个', allOff.disabled.length === ids.length, String(allOff.disabled.length))
   writeSwitches(ids.map((id) => 'ui-' + id), true)
   const allOn = collectUiArtifactsForPlatform('web')
-  check('22 个全开：都回到产物表', allOn.entries.length === ids.length, String(allOn.entries.length))
+  check('23 个全开：都回到产物表', allOn.entries.length === ids.length, String(allOn.entries.length))
   const allOnGraph = composeUiBootGraph(host, toUiPluginRows(allOn.entries), allOn.disabled)
   check(
     '全开后整图 rev 与出厂态一致（内容没变）',

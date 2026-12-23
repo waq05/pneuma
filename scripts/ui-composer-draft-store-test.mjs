@@ -3,7 +3,9 @@
  *
  * 报障现场：新会话里打了一半的话，去侧栏的「技能 / 插件」页看一眼再回来，话没了。
  * 根因是草稿只存在组件的 useRef 里，输入区随页面切换被卸载重挂，state 一没就全空。
- * 用户 2026-10-29 明确「先不做跨重启」，所以存档只放在模块级 Map 里。
+ * 后续已补 localStorage 持久化（draft-persist.ts），同源刷新后能恢复正文、历史与
+ * 已完成上传的附件（桌面壳换随机端口属于跨源，宿主镜像另算）；存档仍是模块级常量，
+ * 组件只 useRef 过去。
  *
  * 三组断言：
  *   [1] 源码钉：存档是模块级常量，组件只 useRef 过去；组件里不再 new Map。
@@ -39,7 +41,7 @@ const composer = read('src/packages/ui-composer/ui/ui.tsx')
 
 console.log('1. 源码钉：存档住模块级，组件只借用')
 {
-  check('模块级 DRAFT_STORE 存在', /^const DRAFT_STORE = new Map</m.test(composer))
+  check('模块级 DRAFT_STORE 存在（启动时从 localStorage 恢复）', /^const DRAFT_STORE = loadComposerDrafts\(\)/m.test(composer))
   check('组件用 useRef(DRAFT_STORE) 而不是自建一份', composer.includes('useRef(DRAFT_STORE)'))
   check(
     '组件里不再 new Map<string, ComposerDraft>()',
@@ -54,8 +56,13 @@ console.log('2. 源码钉：随打随存，且排在换会话搬运之前')
   const carryAt = composer.indexOf('const next = carryDraft(drafts.current')
   check('有随打随存的 effect', saveAt > 0, String(saveAt))
   check('它在换会话那一段之前声明', saveAt > 0 && carryAt > 0 && saveAt < carryAt, `${String(saveAt)} vs ${String(carryAt)}`)
-  check('挂回来时会捡回存档（只捡一次）', composer.includes('const restored = useRef(false)') && composer.includes('DRAFT_STORE.get(key)'))
+  const restoreAt = composer.indexOf('const restored = useRef(false)')
+  check('挂回来时会捡回存档（只捡一次）', restoreAt > 0 && composer.includes('DRAFT_STORE.get(key)'))
+  check('恢复 effect 在随打随存之前声明（否则空正文先覆盖存档）', restoreAt > 0 && saveAt > restoreAt, `${String(restoreAt)} vs ${String(saveAt)}`)
   check('存档里存的是正文 + 历史 + 附件', composer.includes('{ value: text, history: history.current, attachments }'))
+  check('随打随存走防抖落盘', composer.includes('scheduleComposerDraftsSave(DRAFT_STORE)'))
+  check('关页/失焦/卸载会立即 flush', composer.includes('flushComposerDrafts()'))
+  check('宿主镜像水合完成前不写空草稿', composer.includes('if (!hydrated) return') && composer.includes('hydratedRef.current'))
 }
 
 console.log('3. 行为：draft.ts 的搬运规则没被带坏')

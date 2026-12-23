@@ -110,6 +110,9 @@ const makeSession = (id, filePath) => {
       states.set(name, value)
       writes.push({ name, value })
     },
+    appendNote(kind, text) {
+      writes.push({ name: 'note', kind, text })
+    },
   }
 }
 

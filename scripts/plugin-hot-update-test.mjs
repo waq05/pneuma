@@ -298,7 +298,11 @@ export const mount = runtime.mountExternalPlugin
   )
   check('core 的解析结果没有代数戳', !beforeProbe.resolved.includes('g='), String(beforeProbe.resolved))
   check('core 仍是同一模块实例（没有第二份）', beforeProbe.mount === loader.mountExternalPlugin && afterProbe.mount === loader.mountExternalPlugin)
-  check('运行时重定向仍然生效（解析到应用内的运行时包）', beforeProbe.resolved.includes('@pneuma/runtime'), String(beforeProbe.resolved))
+  check(
+    '运行时重定向仍然生效（解析到应用内的 lib 产物）',
+    beforeProbe.resolved.includes('@pneuma/runtime') || beforeProbe.resolved.includes('/lib/core/'),
+    String(beforeProbe.resolved),
+  )
   check('探针那一次 bump 没有踩到 core', bumped > 0, String(bumped))
 }
 
