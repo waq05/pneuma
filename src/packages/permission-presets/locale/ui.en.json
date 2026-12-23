@@ -1,10 +1,10 @@
 {
   "preset.read-only.label": "Read-only",
   "preset.read-only.description": "Reading files and checking state goes through directly; writes, commands, and machine changes require your approval for that single action.",
-  "preset.workspace.label": "Workspace write",
-  "preset.workspace.description": "File changes inside the workspace are allowed automatically; writes and commands outside it require approval (default).",
+  "preset.workspace.label": "Autonomous mode",
+  "preset.workspace.description": "Ordinary reads, writes and commands run directly; explicitly dangerous commands ask once (default).",
   "preset.full-access.label": "Full access",
   "preset.full-access.description": "No prompts: edits inside or outside the workspace and commands run directly (catastrophic commands are still refused).",
   "preset.auto-review.label": "AI review",
-  "preset.auto-review.description": "Each call is reviewed by a model first: allowed calls proceed directly; high-risk or unclear ones go to your approval."
+  "preset.auto-review.description": "Each call is reviewed once by the current session model: allowed calls run directly; denials ask you; review failures are rejected."
 }

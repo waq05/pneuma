@@ -376,7 +376,7 @@ export function ApprovalCard({
         </Box>
       ) : null}
       <Text {...TEXT.secondary}>
-        权限 {request.policy === 'readonly' ? '仅查看' : request.policy === 'auto-edit' ? '工作区自动' : '完全访问'} · 审阅{' '}
+        权限 {request.policy === 'readonly' ? '仅查看' : request.policy === 'auto-edit' ? '工作区自动' : request.policy === 'guarded' ? '自主模式' : '完全访问'} · 审阅{' '}
         {request.reviewer === 'user' ? '本人' : 'AI 复核'} · 模式 {request.mode}
         {request.sessionPath !== undefined ? ` · 来自后台会话 ${shortId(request.sessionPath)}` : ''}
       </Text>

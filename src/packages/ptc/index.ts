@@ -31,6 +31,7 @@ import {
   ptcResultBody,
 } from '@pneuma/runtime/core/ptc.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { resolveGuardSession } from '@pneuma/runtime/core/guard-session.js'
 
 /** PTC 的模式名（与 packages/config-core/presets.ts 的 PTC_PRESET 同一个值）。 */
 const PTC_PRESET = 'ptc'
@@ -267,6 +268,7 @@ export const ptcPlugin: Plugin.Object = {
             signal,
             sessionId: session.id,
             sessionPath: session.path,
+            ptcInner: true,
             ...callFacts(gateInput.args, cwd),
           }),
         )
@@ -277,6 +279,20 @@ export const ptcPlugin: Plugin.Object = {
             session.id,
           )
           return `【被拒绝】${verdict.reason}`
+        }
+        // 自动审查历史需要看到 PTC inner 调用：只有真正获准执行的调用才记旁路记录，
+        // 被拒绝的调用不能作为「历史事实」误导后续判官。
+        try {
+          if (typeof (ctx as unknown as { get?: unknown }).get === 'function') {
+            resolveGuardSession(ctx, { sessionId: session.id, sessionPath: session.path })?.appendPtcCall({
+              callId,
+              name: gateInput.name,
+              arguments: JSON.stringify(gateInput.args),
+              ...(parentCallId === undefined ? {} : { parentCallId }),
+            })
+          }
+        } catch {
+          // 审查历史旁路记录失败不影响工具执行
         }
         try {
           // T38：写/执行走独占闸，只读走并发闸（闸的规矩见上面的注释）

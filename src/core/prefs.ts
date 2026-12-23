@@ -75,7 +75,7 @@ function isLegacyDefaultSources(sources: readonly MarketSource[]): boolean {
 export interface DscPrefs {
   defaultPolicy: ApprovalPolicy | null
   /**
-   * 新会话默认的审阅者（`user` / `auto-review`）。null = 用内核默认（本人点卡）。
+   * 新会话默认的审阅者（只允许 `user`；`auto-review` 只能按会话启用）。null = 用内核默认（本人点卡）。
    * 与 defaultPolicy 是两根独立的轴，可以只设其中一根。
    */
   defaultReviewer: ApprovalReviewer | null
@@ -147,12 +147,12 @@ export const REMOTE_PORT_MIN = 1024
 export const REMOTE_PORT_MAX = 65535
 export const REMOTE_PORT_DEFAULT = 17321
 
-const POLICIES: readonly ApprovalPolicy[] = ['readonly', 'auto-edit', 'full-access']
-const REVIEWERS: readonly ApprovalReviewer[] = ['user', 'auto-review']
+const POLICIES: readonly ApprovalPolicy[] = ['readonly', 'auto-edit', 'guarded', 'full-access']
+/** 全局默认审阅者只能是 user；AI 复核（auto-review）只能按会话启用。 */
+const REVIEWERS: readonly ApprovalReviewer[] = ['user']
 /**
- * 旧档名 `ai-review` 的迁移：那一档的真实语义是「每一次调用都先给模型判官」
- * （它既不自动放行工作区内写，也不跳过只读命令），在新模型里等价于
- * 「完全访问 + AI 复核」（审阅者跑在自动放行之前）。这样老用户升级后行为不变。
+ * 旧档名 `ai-review` 的迁移：旧版把它当全局默认档；新模型禁止把 AI 复核设为全局默认，
+ * 因此降级为「自主模式 + 本人审阅」（危险命令仍会弹卡），不再把完整会话发给判官。
  */
 const LEGACY_AI_REVIEW = 'ai-review'
 const EFFORTS: readonly EffortLevel[] = ['default', 'off', 'low', 'high', 'max']
@@ -526,11 +526,11 @@ export function readPrefs(): DscPrefs {
       prefs.ui.panelWidths = readPanelWidths(ui.panelWidths)
     }
     // 权限档与审阅者：读两个键，兼容旧档名。旧 `ai-review` 落成
-    // 「完全访问 + AI 复核」（理由见 LEGACY_AI_REVIEW）；显式写了 reviewer 时以它为准。
+    // 「自主模式 + 本人审阅」（AI 复核不能作为全局默认）；显式写了 reviewer 时只认 user。
     const rawReviewer = typeof doc.defaultReviewer === 'string' ? doc.defaultReviewer : ''
     if (doc.defaultPolicy === LEGACY_AI_REVIEW) {
-      prefs.defaultPolicy = 'full-access'
-      prefs.defaultReviewer = 'auto-review'
+      prefs.defaultPolicy = 'guarded'
+      prefs.defaultReviewer = 'user'
     } else {
       if (typeof doc.defaultPolicy === 'string' && POLICIES.includes(doc.defaultPolicy as ApprovalPolicy)) {
         prefs.defaultPolicy = doc.defaultPolicy as ApprovalPolicy
@@ -587,6 +587,8 @@ export function writePrefs(patch: Partial<DscPrefs>): DscPrefs {
     ui: { ...current.ui, ...patch.ui },
     remote: { ...current.remote, ...patch.remote },
   }
+  // AI 复核只能按会话启用：全局默认审阅者永远落回 user。
+  if (next.defaultReviewer === 'auto-review') next.defaultReviewer = 'user'
   mkdirSync(dirname(DSC_SETTINGS_JSON), { recursive: true })
   writeFileSync(DSC_SETTINGS_JSON, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
   return next

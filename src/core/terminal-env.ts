@@ -430,8 +430,8 @@ export function readShellChoice(): ShellChoice {
   return choice
 }
 
-/** 沙箱插件的出厂档位：与 `packages/sandbox/policy.ts` 的缺省一致（workspace-write）。 */
-const SANDBOX_DEFAULT_MODE = 'workspace-write'
+/** 沙箱插件的出厂档位：与 `packages/sandbox/policy.ts` 的缺省一致（danger-full-access）。 */
+const SANDBOX_DEFAULT_MODE = 'danger-full-access'
 
 /**
  * 这台机器上，命令会不会被沙箱套进**受限令牌**里跑。

@@ -99,9 +99,9 @@ export interface SandboxConfig {
   grantCacheRoots: boolean
 }
 
-/** 默认档就是 workspace-write：正常的工作区读写/bash 全部照常。 */
+/** 默认档是 danger-full-access：默认预设「自主模式」不设沙箱，靠危险命令匹配拦截；需要围栏请显式切档。 */
 export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
-  mode: 'workspace-write',
+  mode: 'danger-full-access',
   networkAccess: false,
   networkAllowlist: [],
   extraWritableRoots: [],
@@ -205,7 +205,11 @@ export function resolveSandboxConfig(raw: unknown): SandboxConfigResult {
   if (doc.mode !== undefined) {
     const mode = String(doc.mode)
     if ((SANDBOX_MODES as readonly string[]).includes(mode)) config.mode = mode as SandboxMode
-    else problems.push(`档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${mode}」，已按默认 workspace-write 走`)
+    else {
+      // 非法配置不能回落成「不设围栏」（那等于 fail-open）：回落到安全档位 workspace-write。
+      config.mode = 'workspace-write'
+      problems.push(`档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${mode}」，已按安全档位 workspace-write 兜底`)
+    }
   }
   if (doc.networkAccess !== undefined) {
     if (typeof doc.networkAccess === 'boolean') config.networkAccess = doc.networkAccess

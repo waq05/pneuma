@@ -89,7 +89,7 @@ function fakeSession(id = 'sess-1', cwd = 'C:/work'): FakeSession {
 }
 
 /** 假沙箱：setMode 与真插件一样顺手把会话那一栏写掉。 */
-function fakeSandbox(session: FakeSession, mode = 'workspace-write'): SandboxDouble {
+function fakeSandbox(session: FakeSession, mode = 'danger-full-access'): SandboxDouble {
   return {
     mode,
     defaulted: [],
@@ -113,12 +113,12 @@ function fakeCtx(options: {
 } = {}): Harness {
   const session = options.session ?? fakeSession()
   const prefs: Record<string, unknown> = {
-    defaultPolicy: 'auto-edit',
+    defaultPolicy: 'guarded',
     defaultReviewer: 'user',
     defaultPermissionPreset: '',
     ...options.prefs,
   }
-  const approval = { policy: 'auto-edit', reviewer: 'user' }
+  const approval = { policy: 'guarded', reviewer: 'user' }
   if (typeof prefs['defaultPolicy'] === 'string') approval.policy = prefs['defaultPolicy']
   if (typeof prefs['defaultReviewer'] === 'string') approval.reviewer = prefs['defaultReviewer']
   const sandbox = options.sandbox === false ? undefined : fakeSandbox(session, options.sandboxMode)
@@ -237,18 +237,18 @@ describe('服务投影与按会话补钉', () => {
     expect(h.surfaces.get('permissionPresets')?.()).toMatchObject({ current: 'workspace' })
     // 启动只补钉 policy / reviewer；沙箱那一栏由第一次读取（surface/use）补上默认值。
     expect(h.session.state('permissions')).toMatchObject({
-      policy: 'auto-edit',
+      policy: 'guarded',
       reviewer: 'user',
-      sandbox: 'workspace-write',
+      sandbox: 'danger-full-access',
     })
   })
 
   test('换会话补钉缺项、不覆盖已有值；蹲不到沙箱时也拼得出预设名', () => {
     const h = fakeCtx({ sandbox: false })
     const next = fakeSession('sess-2')
-    next.setState('permissions', { sandbox: null, policy: 'full-access', reviewer: null })
+    next.setState('permissions', { sandbox: null, policy: 'guarded', reviewer: null })
     h.openSession(next)
-    expect(next.state('permissions')).toMatchObject({ policy: 'full-access', reviewer: 'user' })
+    expect(next.state('permissions')).toMatchObject({ policy: 'guarded', reviewer: 'user' })
     expect(h.service.name).toBe('workspace')
   })
 })
@@ -256,12 +256,12 @@ describe('服务投影与按会话补钉', () => {
 describe('use：应用预设', () => {
   test('只写实际不同的旋钮，回执、广播与审计都落地；偏好默认值不被顺手改', () => {
     const h = fakeCtx()
-    expect(h.service.use('read-only')).toBe('权限预设切到「只读」（沙箱→read-only）')
+    expect(h.service.use('read-only')).toBe('权限预设切到「只读」（沙箱→read-only、权限→auto-edit）')
     expect(h.sandbox?.mode).toBe('read-only')
     expect(h.approval).toMatchObject({ policy: 'auto-edit', reviewer: 'user' })
-    expect(h.notices).toEqual(['权限预设切到「只读」（沙箱→read-only）'])
+    expect(h.notices).toEqual(['权限预设切到「只读」（沙箱→read-only、权限→auto-edit）'])
     expect(h.events).toContain('dsc/changed')
-    expect(h.prefs).toMatchObject({ defaultPolicy: 'auto-edit', defaultReviewer: 'user', defaultPermissionPreset: '' })
+    expect(h.prefs).toMatchObject({ defaultPolicy: 'guarded', defaultReviewer: 'user', defaultPermissionPreset: '' })
 
     const record = auditRecords().at(-1)
     expect(record).toMatchObject({ kind: 'mode-change', sessionId: 'sess-1' })
@@ -270,7 +270,7 @@ describe('use：应用预设', () => {
 
   test('三根都不同时逐项写；三项都没变时只留一句「已是」', () => {
     const h = fakeCtx()
-    expect(h.service.use('full-access')).toBe('权限预设切到「完全访问」（沙箱→danger-full-access、权限→full-access）')
+    expect(h.service.use('full-access')).toBe('权限预设切到「完全访问」（权限→full-access）')
     expect(h.approval).toMatchObject({ policy: 'full-access', reviewer: 'user' })
 
     const again = h.service.use('full-access')
@@ -285,7 +285,7 @@ describe('use：应用预设', () => {
     expect(notice).toContain('权限→auto-edit')
     expect(notice).toContain('沙箱插件没开，read-only 这一半没落地')
     // 沙箱那一半没落地：会话里读到的仍是缺省档，不会被改成 read-only。
-    expect(h.session.state('permissions')?.sandbox).toBe('workspace-write')
+    expect(h.session.state('permissions')?.sandbox).toBe('danger-full-access')
   })
 
   test('custom 与未知名字都拒绝，并给能照做的提示', () => {
@@ -325,6 +325,77 @@ describe('setDefault 与 defaultName', () => {
       sandboxMode: 'danger-full-access',
       prefs: { defaultPolicy: 'full-access', defaultReviewer: 'auto-review' },
     })
-    expect(empty.service.defaultName).toBe('auto-review')
+    // 全局默认审阅者只能是 user；auto-review 被重置后按 full-access 推。
+    expect(empty.prefs['defaultReviewer']).toBe('user')
+    expect(empty.service.defaultName).toBe('full-access')
+  })
+})
+
+describe('升级迁移与全局默认限制', () => {
+  test('旧「工作区可写」会话三元组升级为自主模式并提示一次', () => {
+    const session = fakeSession('legacy')
+    session.setState('permissions', { sandbox: 'workspace-write', policy: 'auto-edit', reviewer: 'user' })
+    const h = fakeCtx({ session })
+    expect(session.state('permissions')).toMatchObject({
+      sandbox: 'danger-full-access',
+      policy: 'guarded',
+      reviewer: 'user',
+    })
+    expect(h.notices.some((text) => text.includes('旧「工作区可写」已升级为「自主模式」'))).toBe(true)
+  })
+
+  test('旧会话 sandbox 为 null（延迟钉住）也按旧默认识别并升级', () => {
+    const session = fakeSession('legacy-null')
+    session.setState('permissions', { sandbox: null, policy: 'auto-edit', reviewer: 'user' })
+    const h = fakeCtx({ session })
+    expect(session.state('permissions')).toMatchObject({
+      sandbox: 'danger-full-access',
+      policy: 'guarded',
+      reviewer: 'user',
+    })
+    expect(h.notices.some((text) => text.includes('旧「工作区可写」已升级为「自主模式」'))).toBe(true)
+  })
+
+  test('旧 workspace 偏好升级：默认权限改 guarded、沙箱默认改 danger-full-access', () => {
+    const h = fakeCtx({
+      prefs: { defaultPermissionPreset: 'workspace', defaultPolicy: 'auto-edit', defaultReviewer: 'user' },
+    })
+    expect(h.prefs).toMatchObject({
+      defaultPermissionPreset: 'workspace',
+      defaultPolicy: 'guarded',
+      defaultReviewer: 'user',
+    })
+    expect(h.sandbox?.defaulted).toEqual(['danger-full-access'])
+  })
+
+  test('历史 auto-review 全局默认被重置回 workspace / guarded / user', () => {
+    const h = fakeCtx({
+      prefs: { defaultPermissionPreset: 'auto-review', defaultPolicy: 'full-access', defaultReviewer: 'auto-review' },
+    })
+    expect(h.prefs).toMatchObject({
+      defaultPermissionPreset: 'workspace',
+      defaultPolicy: 'guarded',
+      defaultReviewer: 'user',
+    })
+    expect(h.sandbox?.defaulted).toEqual(['danger-full-access'])
+  })
+
+  test('全局 defaultReviewer=auto-review 在启动时被降回 user', () => {
+    const h = fakeCtx({ prefs: { defaultPermissionPreset: '', defaultPolicy: 'guarded', defaultReviewer: 'auto-review' } })
+    expect(h.prefs['defaultReviewer']).toBe('user')
+  })
+
+  test('沙箱插件缺席时 setDefault 仍把默认档写进 plugins.json', () => {
+    const h = fakeCtx({ sandbox: false })
+    expect(h.service.setDefault('read-only')).toContain('新会话默认权限预设已设为「只读」')
+    const file = join(HOME, 'plugins.json')
+    expect(existsSync(file)).toBe(true)
+    expect(readFileSync(file, 'utf8')).toContain('"mode": "read-only"')
+  })
+
+  test('AI 复核禁止设为全局默认预设', () => {
+    const h = fakeCtx()
+    expect(() => h.service.setDefault('auto-review')).toThrow('AI 复核只能按会话启用，不能设为全局默认预设')
+    expect(h.prefs['defaultPermissionPreset']).toBe('')
   })
 })

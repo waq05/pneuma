@@ -1057,7 +1057,11 @@ export const subagentPlugin: Plugin.Object = {
             sessionId: teammate.ownerSession.meta.id,
             sessionPath: teammate.ownerSession.filePath,
             // 原始执行者：写后诊断这类观察者要记回队友会话，不能记到派活会话上。
-            facts: { teammate: teammate.name, teammateSessionId: teammate.session.meta.id },
+            facts: {
+              teammate: teammate.name,
+              teammateSessionId: teammate.session.meta.id,
+              teammateSessionPath: teammate.session.filePath,
+            },
           }
         }
         return undefined
@@ -1096,8 +1100,10 @@ export const subagentPlugin: Plugin.Object = {
           sessionId: owner.meta.id,
           sessionPath: owner.filePath,
           teammate: teammate.name,
-          // 原始执行者（本适配器直接改写、不经解析器，所以这里也要带上）：LSP 诊断按它归属。
+          // 原始执行者（本适配器直接改写、不经解析器，所以这里也要带上）：LSP 诊断按它归属，
+          // 自动审查按它取队友会话的历史与模型。
           teammateSessionId: teammate.session.meta.id,
+          teammateSessionPath: teammate.session.filePath,
         }
         return ctx.guards.gate(marked)
       },
@@ -1133,7 +1139,13 @@ export const subagentPlugin: Plugin.Object = {
         if (gate.action === 'deny') {
           return { action: 'deny', reason: `父会话在「${spec.label}」模式：${gate.reason}` }
         }
-        return gate.action === 'pass' ? { action: 'pass' } : { action: 'defer' }
+        if (gate.action === 'pass') {
+          if ((ctx.approval.reviewerFor?.(ownerSession(teammate)) ?? 'user') === 'auto-review') {
+            return { action: 'defer' }
+          }
+          return { action: 'pass' }
+        }
+        return { action: 'defer' }
       },
     }
     ctx.effect(() => ctx.guards.register(teammateModeGuard), 'subagent: guards.register (teammate-mode)')
@@ -1150,10 +1162,16 @@ export const subagentPlugin: Plugin.Object = {
         const teammate = teammateOf(input)
         // 外层 decide 已经筛过：这里找不到只可能是注册后队友被移出表，按拒处理（fail closed）。
         if (teammate === undefined) return false
-        const rank = Math.min(APPROVAL_RANK[config.approval], APPROVAL_RANK[teammate.badge.approval])
-        const canAsk = rank >= APPROVAL_RANK.foreground && (rank === APPROVAL_RANK.ask || !teammate.background)
-        if (!canAsk) return false
         const owner = ownerSession(teammate)
+        const reviewer = ctx.approval.reviewerFor?.(owner) ?? 'user'
+        // dsh Auto 语义：父会话开了自动审查时，进程内子代理的调用交给判官；
+        // 判官拒绝/失败是最终结果（不弹用户卡），允许则直接执行（仍受沙箱/模式/hooks/工具限制）。
+        if (reviewer !== 'auto-review') {
+          const rank = Math.min(APPROVAL_RANK[config.approval], APPROVAL_RANK[teammate.badge.approval])
+          const canAsk = rank >= APPROVAL_RANK.foreground && (rank === APPROVAL_RANK.ask || !teammate.background)
+          if (!canAsk) return false
+        }
+        let rejectReason: string | undefined
         const decision = await ctx.approval.decide(
           {
             toolName: `队友 ${teammate.name}（${teammate.role}）· ${input.toolName}`,
@@ -1165,10 +1183,26 @@ export const subagentPlugin: Plugin.Object = {
             // 否则权限模式会拿错档（2026-10-28 按会话隔离后这条必须显式给）。
             sessionId: owner.meta.id,
             sessionPath: owner.filePath,
+            risk: input.risk,
+            executorSessionId: teammate.session.meta.id,
+            executorSessionPath: teammate.session.filePath,
+            ...(input.ptcInner === true ? { toolMode: 'ptc-inner' as const } : {}),
           },
           input.signal,
+          {
+            ...(reviewer === 'auto-review' ? { reviewDenialIsFinal: true } : {}),
+            onRejectReason: (reason) => { rejectReason = reason },
+          },
         )
-        return decision !== 'reject'
+        if (decision !== 'reject') return true
+        return rejectReason === undefined ? false : { allow: false, reason: rejectReason }
+      },
+      needsApproval: (input) => {
+        if (input.risk !== 'read') return true
+        const teammate = teammateOf(input)
+        if (teammate === undefined) return false
+        const owner = ownerSession(teammate)
+        return (ctx.approval.reviewerFor?.(owner) ?? 'user') === 'auto-review'
       },
       deniedReason: REJECTED_TOOL_TEXT,
     })
@@ -1249,6 +1283,39 @@ export const subagentPlugin: Plugin.Object = {
         outputLines: [],
         tokens: 0,
         agent: undefined as unknown as MiniAgent,
+      }
+
+      // 把实际路由写进队友会话的 model 状态：自动审查（routeForSession/usage）与
+      // 任何按会话取模型的路径都按它走，不会落到全局默认端点。
+      const selectionOf = (): { provider: string; model: string; effort: EffortLevel } | null => {
+        if (input.badge.model !== null) {
+          const at = input.badge.model.indexOf('/')
+          return {
+            provider: at > 0 ? input.badge.model.slice(0, at) : input.badge.model,
+            model: at > 0 ? input.badge.model.slice(at + 1) : '',
+            effort: input.badge.effort ?? 'default',
+          }
+        }
+        // 最小假 ctx 没有 providerOf/modelOf：不写状态，仍走 routeForSession。
+        if (typeof ctx.llm.providerOf !== 'function' || typeof ctx.llm.modelOf !== 'function') return null
+        return {
+          provider: ctx.llm.providerOf(input.parentSession),
+          model: ctx.llm.modelOf(input.parentSession),
+          effort:
+            input.badge.effort ??
+            (typeof ctx.llm.effortOf === 'function' ? ctx.llm.effortOf(input.parentSession) : 'default'),
+        }
+      }
+      const selected = selectionOf()
+      if (selected !== null) {
+        const savedModel = input.session.state('model')
+        if (
+          savedModel?.provider !== selected.provider ||
+          savedModel?.model !== selected.model ||
+          savedModel?.effort !== selected.effort
+        ) {
+          input.session.appendState('model', selected)
+        }
       }
 
       /** 正文按行攒的缓冲（delta 碎片凑整行进瀑布）。 */
@@ -1739,6 +1806,22 @@ ${body}
     // 队友清单、只读查看与两条管理通道：UI 因此不必知道队友文件放在哪，
     // 插件关着时这个服务也不存在。
     const teamService: TeamService = {
+      liveSession: (sessionId?: string, filePath?: string): Session | null => {
+        if (sessionId === undefined && filePath === undefined) return null
+        for (const teammate of teammates.values()) {
+          if (sessionId !== undefined && teammate.session.meta.id === sessionId) return teammate.session
+          if (filePath !== undefined && teammate.session.filePath === filePath) return teammate.session
+        }
+        return null
+      },
+      ownerOfSession: (sessionId?: string, filePath?: string): Session | null => {
+        if (sessionId === undefined && filePath === undefined) return null
+        for (const teammate of teammates.values()) {
+          if (sessionId !== undefined && teammate.session.meta.id === sessionId) return teammate.ownerSession
+          if (filePath !== undefined && teammate.session.filePath === filePath) return teammate.ownerSession
+        }
+        return null
+      },
       list: (): TeammateView[] => {
         const views: TeammateView[] = []
         for (const record of readRoster()) {

@@ -293,8 +293,8 @@ describe('③ 权限预设的两条写入口（真内核）', () => {
     expect(typeof notice).toBe('string')
     // 会话侧：三项已经落到当前会话。
     expect(session().current().state('permissions')).toMatchObject({
-      sandbox: 'workspace-write',
-      policy: 'auto-edit',
+      sandbox: 'danger-full-access',
+      policy: 'guarded',
       reviewer: 'user',
     })
     // 偏好侧：apply 这条路不写偏好（老实现会顺手把「新会话默认」也改掉）。

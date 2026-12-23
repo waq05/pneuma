@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApprovalRequest } from '@pneuma/runtime/contract.js'
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { approvalDiffOf, approvalPlugin, parseReviewOutput } from '../index.js'
+import { approvalDiffOf, approvalPlugin } from '../index.js'
+import { parseAutoReviewOutput } from '../../../core/security/auto-review.js'
 
 let root: string
 
@@ -102,40 +103,21 @@ test('ops 写类工具同一套推演：新建/删除/复制各自给出正确�
   expect(await approvalDiffOf(requestOf('ops_remove', {}))).toBeNull()
 })
 
-test('判官输出：合法形状原样落地（allow 可带一个字符串 reason，忽略之）', () => {
-  const cases = [
-    ['{"risk":"low","decision":"allow"}', { risk: 'low', decision: 'allow' }],
-    ['{"risk":"medium","decision":"allow"}', { risk: 'medium', decision: 'allow' }],
-    ['{"risk":"low","decision":"allow","reason":"顺手带的理由"}', { risk: 'low', decision: 'allow' }],
-    ['{"risk":"medium","decision":"deny"}', { risk: 'medium', decision: 'deny' }],
-    ['{"risk":"high","decision":"deny","reason":"外泄"}', { risk: 'high', decision: 'deny', reason: '外泄' }],
-  ] as const
-  for (const [text, expected] of cases) expect(parseReviewOutput(text), text).toEqual(expected)
-})
-
-test('判官输出：自相矛盾的组合按保守解释落地', () => {
-  expect(parseReviewOutput('{"risk":"low","decision":"deny"}')).toEqual({
+test('判官输出：dsh 严格协议', () => {
+  expect(parseAutoReviewOutput('{"risk":"low","decision":"allow"}')).toEqual({ risk: 'low', decision: 'allow' })
+  expect(parseAutoReviewOutput('{"risk":"medium","decision":"deny","reason":"x"}')).toEqual({
     risk: 'medium',
     decision: 'deny',
-    reason: '判官判了低风险却又否决，按否决处理',
+    reason: 'x',
   })
-  const high = parseReviewOutput('{"risk":"high","decision":"allow"}')
-  expect(high.risk).toBe('high')
-  expect(high.decision).toBe('deny')
-  const highWithReason = parseReviewOutput('{"risk":"high","decision":"allow","reason":"顺手带的理由"}')
-  expect(highWithReason.risk).toBe('high')
-  expect(highWithReason.decision).toBe('deny')
-})
-
-test('判官输出：越界形状一律算失败', () => {
-  const cases = [
-    ['{"risk":"low","decision":"allow","reason":1}', /放行理由必须是字符串/],
-    ['{"risk":"low","decision":"allow","extra":"x"}', /只能有 risk、decision/],
-    ['{"risk":"low","decision":"allow","reason":"a","reason":"b"}', /重复字段/],
-    ['{"risk":"critical","decision":"deny"}', /未知风险档/],
-    ['不是 JSON', /判官没有输出 JSON 对象/],
-    ['{ 坏掉的 }', /不是合法 JSON/],
-    ['{"risk":"high","risk":"low","decision":"allow"}', /重复字段/],
-  ] as const
-  for (const [text, reason] of cases) expect(() => parseReviewOutput(text), text).toThrow(reason)
+  for (const bad of [
+    '{"risk":"low","decision":"allow","reason":"x"}',
+    '{"risk":"low","decision":"deny"}',
+    '{"risk":"high","decision":"allow"}',
+    '{"risk":"low","decision":"allow","extra":"x"}',
+    '{"risk":"low","risk":"low","decision":"allow"}',
+    '前缀 {"risk":"low","decision":"allow"}',
+  ]) {
+    expect(() => parseAutoReviewOutput(bad), bad).toThrow()
+  }
 })

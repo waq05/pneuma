@@ -66,7 +66,7 @@ export function sandboxCheck(getSandbox: () => SandboxService | undefined): Heal
       ].join('\n')
       // 完全访问是用户自己选的，不算错；只在「策略后端 + 网络放行」这种组合上提醒一句
       if (sandbox.mode === 'danger-full-access') {
-        return { status: 'warn', summary: '当前是完全访问档，不拦写入与网络', detail, fix: '不需要时在设置里降回「工作区可写」' }
+        return { status: 'warn', summary: '当前是完全访问档，不拦写入与网络', detail, fix: '不需要时在设置里切回「只读」，或把沙箱档切回「工作区可写」' }
       }
       return { status: 'ok', summary: `${sandbox.mode} · ${sandbox.enforcement}`, detail }
     },

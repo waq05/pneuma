@@ -27,11 +27,10 @@ describe('parseManagedSecurity / loadManagedSecurity', () => {
     expect(direct.problems).toEqual([])
     const wrapped = parseManagedSecurity({
       version: 1,
-      config: { approvalPolicy: 'on-request', guardian: { templates: { destructive: 'T' } } },
+      config: { approvalPolicy: 'on-request' },
       requirements: { deniedApprovalPolicies: ['never'] },
     })
     expect(wrapped.config.approvalPolicy).toBe('on-request')
-    expect(wrapped.config.guardian?.templates?.['destructive']).toBe('T')
     expect(wrapped.requirements.deniedApprovalPolicies).toEqual(['never'])
   })
 

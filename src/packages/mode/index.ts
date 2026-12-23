@@ -144,7 +144,23 @@ export const modePlugin: Plugin.Object = {
           sessionId: input.sessionId,
           sessionPath: input.sessionPath,
         })
-        const mode = session === null ? 'explore' : modeOf(session)
+        // 归属会话解析不到时按最严的探索档判，但只读 pass 不能短路整条链（那会跳过审批/判官）：
+        // 写与执行当场拒，只读交给后面的审批守卫按「会话已结束」拒绝。
+        if (session === null) {
+          const strict = modeSpec('explore').gate({
+            toolName: input.toolName,
+            risk: input.risk,
+            target: input.target,
+            targets: input.targets,
+            command: input.command,
+            cwd: input.cwd,
+            rules: activeRules(),
+          })
+          return strict.action === 'deny'
+            ? { action: 'deny', reason: `这次调用被模式拦下：${strict.reason}` }
+            : { action: 'defer' }
+        }
+        const mode = modeOf(session)
         const gate = modeSpec(mode).gate({
           toolName: input.toolName,
           risk: input.risk,
@@ -158,7 +174,14 @@ export const modePlugin: Plugin.Object = {
           // 这句话原样回给模型：它得知道自己是被哪一档拦下、为什么。
           return { action: 'deny', reason: `这次调用被模式拦下：${gate.reason}` }
         }
-        return gate.action === 'pass' ? { action: 'pass' } : { action: 'defer' }
+        if (gate.action === 'pass') {
+          // 自动审查下每一次受支持调用都要过判官：模式放行不能短路掉审查/审批。
+          if ((ctx.get('approval')?.reviewerFor?.(session) ?? 'user') === 'auto-review') {
+            return { action: 'defer' }
+          }
+          return { action: 'pass' }
+        }
+        return { action: 'defer' }
       },
     }
     ctx.effect(() => ctx.guards.register(modeGuard), 'mode: guards.register')

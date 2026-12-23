@@ -362,7 +362,7 @@ const WORKSPACE_KINDS = ['terminal', 'explorer', 'vscode'] as const
  * 写成字面量数组而不是 import 那个类型：桥的校验住不了类型那侧（实参从网络来），
  * 枚举必须落成运行时的值。宿主那侧`satisfies ApprovalPolicy[]` 会让漏一档编不过。
  */
-const POLICIES = ['readonly', 'auto-edit', 'full-access'] as const satisfies readonly ApprovalPolicy[]
+const POLICIES = ['readonly', 'auto-edit', 'guarded', 'full-access'] as const satisfies readonly ApprovalPolicy[]
 /** 审阅者两档（同样与 `contract.ts` 的 `ApprovalReviewer` 一字不差）。 */
 const REVIEWERS = ['user', 'auto-review'] as const satisfies readonly ApprovalReviewer[]
 /** 内嵌浏览器的导航动作（与主进程 `navigateDockBrowser` 认的那几个一字不差）。 */

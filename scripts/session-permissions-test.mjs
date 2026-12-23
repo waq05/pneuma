@@ -112,7 +112,11 @@ console.log('[4] 接线形态：按会话取值，不写回偏好/全局配置')
   // apply 那条路一次 setPrefs 都没有；只有 setDefault（清空 / 设默认两处）写偏好。
   const applyBody = presets.slice(presets.indexOf('const apply ='), presets.indexOf('const service: PermissionPresetService'))
   check('预设 apply 不再写偏好', !applyBody.includes('setPrefs('))
-  check('只有 setDefault 写偏好（两处）', (presets.match(/setPrefs\(/g) ?? []).length === 2)
+  // 偏好迁移（旧 workspace / 历史 auto-review 全局默认）也在 apply 里写偏好；
+  // setDefault 本身仍只写那两处（清空 / 设默认）。
+  const setDefaultBody = presets.slice(presets.indexOf('setDefault(next)'), presets.indexOf('ctx.provide'))
+  check('只有 setDefault 写偏好（两处）', (setDefaultBody.match(/setPrefs\(/g) ?? []).length === 2)
+  check('旧 workspace 会话与偏好迁移到自主模式', presets.includes('migrateLegacyWorkspace') && presets.includes("defaultPermissionPreset === 'workspace'") && presets.includes("policy: 'guarded'"))
   check('预设 setDefault 三根一起落默认', presets.includes('defaultPermissionPreset: next') && presets.includes('defaultPolicy: preset.policy') && presets.includes('defaultReviewer: preset.reviewer'))
   const settings = strip(read('src/packages/settings/index.ts'))
   check('设置页权限两行只改当前会话（保存里没有 savePrefs）', !/key === 'policy'[\s\S]{0,400}savePrefs/.test(settings))

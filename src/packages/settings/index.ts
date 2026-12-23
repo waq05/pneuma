@@ -88,6 +88,7 @@ const temperatureOptions = () => [
 const policyOptions = () => [
   { value: 'readonly', label: t('option.policy.readonly') },
   { value: 'auto-edit', label: t('option.policy.auto-edit') },
+  { value: 'guarded', label: t('option.policy.guarded') },
   { value: 'full-access', label: t('option.policy.full-access') },
 ]
 

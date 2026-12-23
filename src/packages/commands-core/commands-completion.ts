@@ -45,7 +45,7 @@ export const BUILT_IN_COMMANDS: CommandSpec[] = [
     label: '模型',
     description: '选择本会话使用的模型（无参数打开选择器）',
   },
-  { name: 'policy', args: '[readonly|auto-edit|full-access]', label: '权限模式', description: '查看或切换权限模式（自动放行集那一轴）' },
+  { name: 'policy', args: '[readonly|auto-edit|guarded|full-access]', label: '权限模式', description: '查看或切换权限模式（自动放行集那一轴）' },
   { name: 'reviewer', args: '[user|auto-review]', label: '审阅者', description: '查看或切换审批审阅者（要问的事先给谁看）' },
   { name: 'permission', args: '[预设名]', label: '权限预设', description: '查看或切换打包权限预设（沙箱 + 权限模式 + 审阅者三合一）' },
   { name: 'effort', args: '[default|off|low|high|max]', label: '思考强度', description: '查看或切换思考强度' },

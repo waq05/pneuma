@@ -12,6 +12,7 @@
   "risk.estimated": "Risk unconfirmed",
   "policy.readonly": "Read only",
   "policy.autoEdit": "Workspace auto",
+  "policy.guarded": "Autonomous",
   "policy.fullAccess": "Full access",
   "policy.unknown": "Unknown level",
   "mode.build": "Build",

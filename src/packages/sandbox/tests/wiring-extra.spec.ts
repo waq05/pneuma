@@ -346,7 +346,7 @@ function boot(options: { config?: Record<string, unknown>; approval?: boolean } 
   const fake = fakeCtx(session, options)
   const dispose = (sandboxPlugin.apply as unknown as (ctx: unknown, passed: unknown) => () => void)(
     fake.ctx,
-    options.config ?? {},
+    { mode: 'workspace-write', ...(options.config ?? {}) },
   )
   cleanups.push(dispose)
   const service = fake.provided['sandbox'] as ServiceLike
@@ -890,7 +890,7 @@ describe('守卫判定补遗', () => {
 
 describe('/sandbox 报告与对外服务', () => {
   test('报告：最近 3 次拒绝只留后三条、会话放宽根单列、配置问题带 ⚠', () => {
-    const booted = boot({ config: { mode: 'yolo' } })
+    const booted = boot({ config: { mode: 'workspace-write', networkAccess: 'yes' } })
     for (const tool of ['tool-a', 'tool-b', 'tool-c', 'tool-d']) {
       booted.guard.decide(guardInput(booted, { toolName: tool, target: join(HOME, 'outside', `${tool}.txt`) }))
     }

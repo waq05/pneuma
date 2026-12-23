@@ -161,6 +161,8 @@ beforeAll(async () => {
   cwd = current.meta.cwd
   sessionId = current.meta.id
   sessionPath = current.filePath
+  // 这一组测的是沙箱边界与升权；出厂默认档已改为 danger-full-access，这里显式钉回 workspace-write。
+  surface.sandbox.setMode('workspace-write')
 })
 
 afterAll(async () => {

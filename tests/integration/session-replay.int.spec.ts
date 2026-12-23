@@ -39,7 +39,7 @@ const FIXTURE = [
   { type: 'meta', id: '3f2b1c4d-0000-4000-8000-000000000001', cwd: '', createdAt: 1 },
   { type: 'state', id: 'mode', payload: 'plan' },
   { type: 'state', id: 'preset', payload: 'build' },
-  { type: 'state', id: 'permissions', payload: { sandbox: 'workspace-write', policy: 'auto-edit', reviewer: 'user' } },
+  { type: 'state', id: 'permissions', payload: { sandbox: 'danger-full-access', policy: 'guarded', reviewer: 'user' } },
   {
     type: 'state',
     id: 'todos',
@@ -125,8 +125,8 @@ test('preset 按日志恢复', () => {
 
 test('permissions 三项都在', () => {
   expect(session().current().state('permissions')).toEqual({
-    sandbox: 'workspace-write',
-    policy: 'auto-edit',
+    sandbox: 'danger-full-access',
+    policy: 'guarded',
     reviewer: 'user',
   })
 })
@@ -164,7 +164,7 @@ test('整包形状：状态键与日志序列一起钉住', async () => {
   expect(state).toEqual({
     mode: 'plan',
     preset: 'build',
-    permissions: { sandbox: 'workspace-write', policy: 'auto-edit', reviewer: 'user' },
+    permissions: { sandbox: 'danger-full-access', policy: 'guarded', reviewer: 'user' },
     todos: [
       { id: 't1', text: '先看现场', status: 'completed' },
       { id: 't2', text: '再动手', status: 'pending' },

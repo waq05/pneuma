@@ -450,6 +450,7 @@ export const hooksPlugin: Plugin.Object = {
         // 因为这条规矩是用户自己加的，比模式档位更具体。
         // 卡按**发起这次调用的会话**归属：队友或后台会话命中钩子时，不能落到用户正看着的
         // 那条会话上（档位与授权记账都会错位，切走的会话还看不见这张卡，2026-11-09 复审问题 3）。
+        let rejectReason: string | undefined
         const decision = await ctx.approval.decide(
           {
             toolName: input.toolName,
@@ -458,13 +459,24 @@ export const hooksPlugin: Plugin.Object = {
             cwd: input.cwd,
             sessionId: input.sessionId,
             sessionPath: input.sessionPath,
+            risk: input.risk,
+            ...(input.teammateSessionId === undefined ? {} : { executorSessionId: input.teammateSessionId }),
+            ...(input.teammateSessionPath === undefined ? {} : { executorSessionPath: input.teammateSessionPath }),
+            ...(input.ptcInner === true ? { toolMode: 'ptc-inner' as const } : {}),
           },
           input.signal,
-          { forceAskReason: best.message },
+          {
+            forceAskReason: best.message,
+            ...(input.teammateSessionId !== undefined ? { reviewDenialIsFinal: true } : {}),
+            onRejectReason: (reason) => { rejectReason = reason },
+          },
         )
         if (decision === 'reject') {
           auditHook(best, input, 'reject')
-          return { action: 'deny', reason: hookReasonForModel(best, '钩子要求确认，用户否掉了这次操作') }
+          return {
+            action: 'deny',
+            reason: rejectReason ?? hookReasonForModel(best, '钩子要求确认，用户否掉了这次操作'),
+          }
         }
         auditHook(best, input, 'allow-once')
         // 人已经看过这一次了，别再让审批环节问第二遍。

@@ -542,7 +542,7 @@ export const commandsPlugin: Plugin.Object = {
         runtime.setReviewer(picked.id)
         ui.notice(
           `审批审阅者已切到「${picked.label}」${
-            picked.id === 'auto-review' ? '：要问的事先给模型判官，判不出来仍会问你' : ''
+            picked.id === 'auto-review' ? '：每个调用先给模型判官，判官拒绝再问你，审查失败直接拒绝' : ''
           }`,
         )
       },

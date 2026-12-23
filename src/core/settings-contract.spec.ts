@@ -298,7 +298,7 @@ describe('③ 写读对称与磁盘格式', () => {
       updateCheck: 'off',
       configFile: 'D:\\cfg\\config.yaml',
       defaultPolicy: 'full-access',
-      defaultReviewer: 'auto-review',
+      defaultReviewer: 'user',
       defaultPermissionPreset: 'trusted',
       defaultEffort: 'high',
       defaultPreset: 'plan',

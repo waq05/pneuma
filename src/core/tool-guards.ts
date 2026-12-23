@@ -43,6 +43,8 @@ export interface ToolGuardInput {
   sessionId: string
   /** 发起调用的会话 jsonl 路径：侧栏跨会话状态点按它定位。 */
   sessionPath: string
+  /** 这次调用是否来自 PTC inner（run_code 脚本内的工具调用）。 */
+  ptcInner?: boolean
   /**
    * 原始执行者的会话 id：只有队友调用才有，由 `subagent` 的解析器填。
    *
@@ -50,6 +52,8 @@ export interface ToolGuardInput {
    * 必须记回执行者本人的观察者要同时拿到这一项（2026-11-09 复审真问题 3）。
    */
   teammateSessionId?: string
+  /** 队友执行者会话路径（自动审查按它取历史；与 teammateSessionId 配套）。 */
+  teammateSessionPath?: string
 }
 
 /** 注册进链条的一位守卫。 */
@@ -212,8 +216,10 @@ export class ToolGuardRegistry implements ToolGuardChain {
 export interface ApprovalGuardOptions {
   /** 这位守卫的归属键（内置审批用 `approval`，队友自带审批器时起别的名字）。 */
   id: string
-  /** 问一次「这次可以动手吗」；true = 放行，false = 拒。 */
-  approve: (input: ToolGuardInput) => Promise<boolean>
+  /** 问一次「这次可以动手吗」；true = 放行，false = 拒；对象形式可带具体拒绝理由。 */
+  approve: (input: ToolGuardInput) => Promise<boolean | { allow: boolean; reason?: string }>
+  /** 只读工具要不要也问（auto-review 需要审查读工具；默认不问）。 */
+  needsApproval?: (input: ToolGuardInput) => boolean
   /** 被拒时回给模型的那句话（会原样写进会话日志）。 */
   deniedReason: string
 }
@@ -231,11 +237,12 @@ export function toolApprovalGuard(options: ApprovalGuardOptions): ToolGuard {
     id: options.id,
     order: 30,
     async decide(input) {
-      if (input.risk === 'read') return { action: 'defer' }
-      const allowed = await options.approve(input)
-      return allowed
-        ? { action: 'pass' }
-        : { action: 'deny', reason: options.deniedReason }
+      if (input.risk === 'read' && !(options.needsApproval?.(input) ?? false)) return { action: 'defer' }
+      const result = await options.approve(input)
+      const allowed = typeof result === 'boolean' ? result : result.allow
+      if (allowed) return { action: 'pass' }
+      const reason = typeof result === 'boolean' ? options.deniedReason : (result.reason ?? options.deniedReason)
+      return { action: 'deny', reason }
     },
   }
 }
