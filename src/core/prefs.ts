@@ -23,7 +23,7 @@ import {
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '../contract.js'
-import type { ApprovalPolicy, ApprovalReviewer, ArchivedFilter, EffortLevel, MarketSource, PanelWidthsView, SessionGroupKey, SessionSortKey, UiCollapseTiming, UiDensity, UiFoldedReplies, UiPrefsView, UiProcessFold } from '../contract.js'
+import type { ApprovalPolicy, ApprovalReviewer, ArchivedFilter, ComposerDraftView, EffortLevel, MarketSource, PanelWidthsView, SessionGroupKey, SessionSortKey, UiCollapseTiming, UiDensity, UiFoldedReplies, UiPrefsView, UiProcessFold } from '../contract.js'
 import { isHttpUrl } from './remote/notify.js'
 import { dscPath } from './path-policy.js'
 
@@ -340,6 +340,48 @@ function readPanelWidths(value: unknown): PanelWidthsView {
   return widths
 }
 
+/**
+ * 清洗输入区草稿的宿主镜像：只收可恢复的字符串 / 数组形状，坏值丢掉；
+ * 总量按字符预算封顶，避免手改坏档把 settings.json 读爆。
+ *
+ * 导出给 `runtime.setUiPrefs` 用：写入前按同一口径清洗，脏形状不落盘。
+ */
+export function sanitizeComposerDrafts(value: unknown): Record<string, ComposerDraftView> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const entries: Array<{ key: string; draft: ComposerDraftView; size: number }> = []
+  let total = 0
+  const MAX_KEYS = 50
+  const MAX_KEY = 1024
+  const MAX_VALUE = 200_000
+  const MAX_TOTAL = 512 * 1024
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (key === '' || key.length > MAX_KEY) continue
+    // 原型相关键直接拒绝：避免把 `__proto__` 之类的脏键带进偏好对象。
+    if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const record = raw as Record<string, unknown>
+    const text = typeof record['value'] === 'string' ? record['value'].slice(0, MAX_VALUE) : ''
+    // 先截数量再清洗，坏档里几十万条数组不会先被全量遍历/复制。
+    const historyRaw = Array.isArray(record['history']) ? record['history'].slice(-50) : []
+    const history = historyRaw.filter((item): item is string => typeof item === 'string').map((item) => item.slice(0, MAX_VALUE))
+    const attachmentsRaw = Array.isArray(record['attachments']) ? record['attachments'].slice(0, 50) : []
+    const attachments = attachmentsRaw.filter(
+      (item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item),
+    )
+    const draft: ComposerDraftView = { value: text, history, attachments }
+    const size = JSON.stringify(draft).length + key.length
+    // 超预算跳过这一条（而不是 break）：保留后面较新的草稿。
+    if (total + size > MAX_TOTAL) continue
+    total += size
+    entries.push({ key, draft, size })
+    while (entries.length > MAX_KEYS) {
+      const dropped = entries.shift()
+      if (dropped !== undefined) total -= dropped.size
+    }
+  }
+  return Object.fromEntries(entries.map((entry) => [entry.key, entry.draft]))
+}
+
 /** 读偏好（文件缺失或损坏按默认处理，绝不因为偏好坏掉起不来）。 */
 export function readPrefs(): DscPrefs {
   const prefs: DscPrefs = {
@@ -524,6 +566,8 @@ export function readPrefs(): DscPrefs {
       // 面板几何：桌面壳拖出来的宽度与侧栏收起。写方是世界限内的值（见 ui-shell 的
       // panels.ts），这里再挡一次脏值——手改档、旧版本残留、别的界面写坏了都从这条路进来。
       prefs.ui.panelWidths = readPanelWidths(ui.panelWidths)
+      const drafts = sanitizeComposerDrafts(ui.composerDrafts)
+      if (drafts !== undefined && Object.keys(drafts).length > 0) prefs.ui.composerDrafts = drafts
     }
     // 权限档与审阅者：读两个键，兼容旧档名。旧 `ai-review` 落成
     // 「自主模式 + 本人审阅」（AI 复核不能作为全局默认）；显式写了 reviewer 时只认 user。

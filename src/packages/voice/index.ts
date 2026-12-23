@@ -57,7 +57,16 @@ import {
 } from './config.js'
 import { VoiceEngineError, transcribeAudio, voiceFailure } from './engine.js'
 import { createVoiceSection } from './settings.js'
-import { VolcengineRealtimeSession, type VolcengineAuth } from './volcengine.js'
+import type { VolcengineAuth, VolcengineRealtimeSession } from './volcengine.js'
+
+/** 实时语音模块懒加载期间先到的 start：音频块、尾包都先记在这里，等 import 完再回放。 */
+interface PendingRealtimeStart {
+  auth: VolcengineAuth
+  requestId: string
+  startedAt: number
+  chunks: Buffer[]
+  finished: boolean
+}
 
 export const voicePlugin: Plugin.Object = {
   name: 'voice',
@@ -68,6 +77,15 @@ export const voicePlugin: Plugin.Object = {
     const running = new Map<string, AbortController>()
     /** 正在跑的实时识别会话：requestId → 会话。结束后从表里摘掉，迟到的音频块直接丢弃。 */
     const streams = new Map<string, VolcengineRealtimeSession>()
+    /** 懒加载 import 尚未完成的实时会话（requestId → 待回放的缓冲）。 */
+    const pendingStarts = new Map<string, PendingRealtimeStart>()
+    let volcengineModule: Promise<typeof import('./volcengine.js')> | null = null
+    const loadVolcengine = (): Promise<typeof import('./volcengine.js')> =>
+      (volcengineModule ??= import('./volcengine.js').catch((error: unknown) => {
+        // 首次加载失败不能把 rejected Promise 永久缓存，否则后续实时语音都起不来。
+        volcengineModule = null
+        throw error
+      }))
 
     /**
      * DeepSeek 通道的端点。
@@ -297,17 +315,37 @@ export const voicePlugin: Plugin.Object = {
         if (previous !== undefined) previous.abort()
         const startedAt = Date.now()
         const requestId = input.requestId
-        const session = new VolcengineRealtimeSession({
+        // 火山实时链路按需加载：`volcengine.js` 顶层会拉起 `ws`（CJS），多数会话不用实时语音。
+        // import 完成前先把这次 start 记成 pending：并发到达的音频 / finish / cancel 会按
+        // requestId 缓冲或取消，等模块就绪再统一回放，不能静默丢掉。
+        const pending: PendingRealtimeStart = { auth, requestId, startedAt, chunks: [], finished: false }
+        pendingStarts.set(requestId, pending)
+        let VolcengineRealtimeSession: typeof import('./volcengine.js').VolcengineRealtimeSession
+        try {
+          ;({ VolcengineRealtimeSession } = await loadVolcengine())
+        } catch (error) {
+          if (pendingStarts.get(requestId) === pending) pendingStarts.delete(requestId)
+          throw error
+        }
+        // import 期间被 cancel 或被同一 requestId 的新 start 顶掉：不再建会话。
+        if (pendingStarts.get(requestId) !== pending) return
+        pendingStarts.delete(requestId)
+        let session: VolcengineRealtimeSession | null = null
+        const isCurrent = (): boolean => session !== null && streams.get(requestId) === session
+        session = new VolcengineRealtimeSession({
           auth,
           requestId,
           onStarted: () => {
+            if (!isCurrent()) return
             ctx.logger.info(`voice stream started request=${requestId}`)
             emitVoiceEvent({ requestId, type: 'started' })
           },
           onPartial: (text) => {
+            if (!isCurrent()) return
             emitVoiceEvent({ requestId, type: 'partial', text })
           },
           onFinal: (text) => {
+            if (!isCurrent()) return
             streams.delete(requestId)
             // 日志只记长度与耗时，不记识别文本（用户说的是私事）。
             ctx.logger.info(
@@ -316,6 +354,7 @@ export const voicePlugin: Plugin.Object = {
             emitVoiceEvent({ requestId, type: 'final', text })
           },
           onError: (code, message) => {
+            if (!isCurrent()) return
             streams.delete(requestId)
             ctx.logger.warn(
               `voice stream failed request=${requestId} code=${code} ms=${String(Date.now() - startedAt)}`,
@@ -325,22 +364,37 @@ export const voicePlugin: Plugin.Object = {
         })
         streams.set(requestId, session)
         session.start()
+        for (const chunk of pending.chunks) session.sendAudio(chunk)
+        if (pending.finished) session.finish()
       },
 
       async sendRealtime(input: VoiceAudioInput): Promise<void> {
+        const chunk = Buffer.from(input.chunk, 'base64')
+        if (chunk.length === 0) return
+        const pending = pendingStarts.get(input.requestId)
+        if (pending !== undefined) {
+          // 懒加载期间最多缓冲约 60 秒（100ms 一块）的音频，避免异常长挂起吃内存。
+          if (pending.chunks.length < 600) pending.chunks.push(chunk)
+          return
+        }
         const session = streams.get(input.requestId)
         // 已结束 / 过期的票据：迟到或取消后的音频块直接丢弃（与 ZCode 的 attemptId 口径一致）。
         if (session === undefined) return
-        const chunk = Buffer.from(input.chunk, 'base64')
-        if (chunk.length === 0) return
         session.sendAudio(chunk)
       },
 
       async finishRealtime(requestId: string): Promise<void> {
+        const pending = pendingStarts.get(requestId)
+        if (pending !== undefined) {
+          pending.finished = true
+          return
+        }
         streams.get(requestId)?.finish()
       },
 
       cancel(requestId: string): boolean {
+        // import 期间取消也要生效：删掉 pending，start 完成后会发现自己已被取消。
+        if (pendingStarts.delete(requestId)) return true
         const stream = streams.get(requestId)
         if (stream !== undefined) {
           stream.abort()
@@ -423,6 +477,7 @@ export const voicePlugin: Plugin.Object = {
       () => () => {
         for (const session of streams.values()) session.abort()
         streams.clear()
+        pendingStarts.clear()
         for (const controller of running.values()) controller.abort()
         running.clear()
       },

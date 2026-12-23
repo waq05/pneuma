@@ -11,7 +11,7 @@
  * @module dsc/core/plugin-registry
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { PluginInfoView } from '../contract.js'
@@ -304,19 +304,55 @@ function readPluginsDoc(): Record<string, unknown> | null {
 function writePluginsDoc(doc: Record<string, unknown>): void {
   mkdirSync(dscPath(), { recursive: true })
   writeFileSync(PLUGINS_JSON, `${JSON.stringify(doc, null, 2)}\n`, 'utf8')
+  // 自己写完立刻失效：下一次读会重新解析（并拿到刚写的这份）。
+  entriesCache = null
+}
+
+/**
+ * 条目树的进程内缓存：按文件 mtime + size 失效。
+ *
+ * 装配一次会问上百遍开关（每行一次 `isPluginEnabled`，每次模块校验还查 `dsh-compat`），
+ * 原来每次都重新读盘、重新 JSON.parse 同一份 `plugins.json`——实测占启动 CPU 的一截。
+ * 缓存解析结果，但每次复制返回，调用方就地改（`putEntry`）不会污染缓存；写盘后也主动失效。
+ */
+let entriesCache: { mtimeMs: number; ctimeMs: number; size: number; entries: PluginEntry[] } | null = null
+
+function clonePluginEntries(entries: readonly PluginEntry[]): PluginEntry[] {
+  // config 可能嵌套对象/数组：深拷贝，避免调用方就地改嵌套值污染缓存。
+  return entries.map((entry) => ({ ...entry, config: structuredClone(entry.config) }))
 }
 
 /** 读取条目树（文件缺失/损坏按空处理；兼容旧版 disabled 数组格式）。 */
 export function readPluginEntries(): PluginEntry[] {
+  let mtimeMs: number
+  let ctimeMs: number
+  let size: number
   try {
-    if (!existsSync(PLUGINS_JSON)) return []
+    const stats = statSync(PLUGINS_JSON)
+    mtimeMs = stats.mtimeMs
+    ctimeMs = stats.ctimeMs
+    size = stats.size
+  } catch {
+    entriesCache = null
+    return []
+  }
+  if (
+    entriesCache !== null &&
+    entriesCache.mtimeMs === mtimeMs &&
+    entriesCache.ctimeMs === ctimeMs &&
+    entriesCache.size === size
+  ) {
+    return clonePluginEntries(entriesCache.entries)
+  }
+  try {
     const doc = JSON.parse(readFileSync(PLUGINS_JSON, 'utf8')) as {
       version?: unknown
       entries?: unknown
       disabled?: unknown
     }
+    let entries: PluginEntry[] = []
     if (Array.isArray(doc.entries)) {
-      return doc.entries
+      entries = doc.entries
         .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
         .map((entry) => ({
           // 不认识的键（例如别的版本写的 enabled）原样留着
@@ -326,14 +362,15 @@ export function readPluginEntries(): PluginEntry[] {
           config: isPlainObject(entry.config) ? entry.config : {},
         }))
         .filter((entry) => entry.file !== '')
-    }
-    // 旧版：{ disabled: string[] } → 全部条目 disabled=false，仅按列表标记
-    if (Array.isArray(doc.disabled)) {
+    } else if (Array.isArray(doc.disabled)) {
+      // 旧版：{ disabled: string[] } → 全部条目 disabled=false，仅按列表标记
       const disabled = new Set(doc.disabled.filter((entry): entry is string => typeof entry === 'string'))
-      return [...disabled].sort().map((file) => ({ file, disabled: true, config: {} }))
+      entries = [...disabled].sort().map((file) => ({ file, disabled: true, config: {} }))
     }
-    return []
+    entriesCache = { mtimeMs, ctimeMs, size, entries }
+    return clonePluginEntries(entries)
   } catch {
+    entriesCache = null
     return []
   }
 }

@@ -1789,6 +1789,9 @@ function describeAdditionalPermissions(permissions: AdditionalPermissionProfile)
         // 以前取全局最老，答卡可能答到别的会话头上去。
         const current = currentForHere()
         if (current === undefined) return
+        // 硬地板只允许拒绝：界面隐藏了放行按钮，但键盘/远程调用仍可能递 allow-* 过来，
+        // 在宿主这一层再兜一道，不能靠前端守门。
+        if (current.view.hardline === true && answer !== 'reject') return
         // 来源挂在挂起对象上，`done` 里落审计时取用；手机浏览器点的那一下因此查得到（source='web'）。
         current.source = source
         const finish = current.done

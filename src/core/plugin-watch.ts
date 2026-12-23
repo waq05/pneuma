@@ -115,6 +115,15 @@ export interface PluginWatchOptions {
    * 参数是「可以挂的名字」：轮询器只交出连续两轮指纹没变的那些，半个文件留在下一轮。
    */
   adopt?(only: ReadonlySet<string>): Promise<PluginAdoptResult>
+  /**
+   * 把首次基线扫描分片推到后台：装配路径不被全包 stat 阻塞（启动时省掉一轮全包
+   * stat），且每 4ms 让出事件循环，不会在启动后按住一整段。基线仍会记录；
+   * `baselineSince`（默认取 create 时刻）之后 mtime 变过的文件会被当成「启动期间刚改」，
+   * 补一次重挂，不丢变更。
+   */
+  deferBaseline?: boolean
+  /** 延迟基线的「从这个时刻起改过就算变更」（毫秒时间戳）；缺省为创建时刻。 */
+  baselineSince?: number
   logger?: PluginWatchLogger
 }
 
@@ -160,7 +169,77 @@ const stderrLogger: PluginWatchLogger = {
  * 所以直接顺着桩里的再导出说明符找。
  * @param file - 入口文件绝对路径
  */
+/**
+ * `watchDirsOf` 的解析缓存：桩文件（再导出说明符）不变时，包目录与真实代码目录不会变。
+ * 轮询每秒跑一次，缓存后只多一次 stat，省掉每轮读桩文件与向上找 package.json。
+ */
+const watchDirsCache = new Map<
+  string,
+  {
+    mtimeMs: number
+    size: number
+    pkgPath: string
+    pkgMtimeMs: number
+    pkgCtimeMs: number
+    pkgSize: number
+    dirs: string[]
+  }
+>()
+const WATCH_DIRS_CACHE_LIMIT = 1024
+
 export function watchDirsOf(file: string): string[] {
+  let stats
+  try {
+    stats = statSync(file)
+  } catch {
+    watchDirsCache.delete(file)
+    return watchDirsOfUncached(file)
+  }
+  // 包目录判定要读向上找到的 package.json（`isOwnPackageDir` / `pluginPackageDirOf`）；
+  // 入口在包子目录或清单后补时，入口文件本身的 mtime/size 不变，缓存键必须把真正命中
+  // 的那份 package.json 路径与 stat 带上，否则空目录/旧目录结果会粘住。
+  const pkgDir = pluginPackageDirOf(file)
+  const pkgPath = pkgDir === null ? '' : join(pkgDir, 'package.json')
+  let pkgMtimeMs = 0
+  let pkgCtimeMs = 0
+  let pkgSize = 0
+  if (pkgPath !== '') {
+    try {
+      const pkg = statSync(pkgPath)
+      pkgMtimeMs = pkg.mtimeMs
+      pkgCtimeMs = pkg.ctimeMs
+      pkgSize = pkg.size
+    } catch {
+      // 刚删/刚建清单：按 0 记，下一轮 pkgPath 或指纹变化会让缓存失效。
+    }
+  }
+  const cached = watchDirsCache.get(file)
+  if (
+    cached !== undefined &&
+    cached.mtimeMs === stats.mtimeMs &&
+    cached.size === stats.size &&
+    cached.pkgPath === pkgPath &&
+    cached.pkgMtimeMs === pkgMtimeMs &&
+    cached.pkgCtimeMs === pkgCtimeMs &&
+    cached.pkgSize === pkgSize
+  ) {
+    return [...cached.dirs]
+  }
+  const dirs = watchDirsOfUncached(file)
+  if (watchDirsCache.size >= WATCH_DIRS_CACHE_LIMIT) watchDirsCache.clear()
+  watchDirsCache.set(file, {
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    pkgPath,
+    pkgMtimeMs,
+    pkgCtimeMs,
+    pkgSize,
+    dirs,
+  })
+  return [...dirs]
+}
+
+function watchDirsOfUncached(file: string): string[] {
   const dirs = new Set<string>()
   const target = reexportTargetOf(file)
   if (target !== null) {
@@ -220,29 +299,70 @@ function reexportTargetOf(file: string): string | null {
 }
 
 /**
+ * 目录清单缓存：目录 mtime/size 没变就不重新 `readdirSync`。
+ *
+ * 实测轮询一轮 137ms，其中 351 次 `readdirSync` 占 83ms——每次把每个包目录整棵树
+ * 重新读一遍，而文件增删（改名）时目录 mtime 本来就会变；目录没动时只需 stat 一次目录。
+ * 文件内容变化仍由逐文件 `stampOf` 检出（目录 mtime 不变，但文件列表复用不影响）。
+ */
+const dirListingCache = new Map<
+  string,
+  { at: number; mtimeMs: number; size: number; files: string[]; dirs: string[] }
+>()
+const DIR_LISTING_CACHE_LIMIT = 4096
+/**
+ * 目录清单缓存的寿命：超过它就强制重新 `readdirSync`。
+ * 粗粒度时间戳文件系统（FAT/exFAT/SMB）上，同一时间戳刻度内新增文件可能不改变目录
+ * mtime/size；给一个短 TTL 让下一轮轮询一定能看见新文件。
+ */
+const DIR_LISTING_TTL_MS = 500
+
+/**
  * 递归列出目录下的 .js / .json（跳过 node_modules 与 .git，深度封顶 6 层）。
  *
  * 跳 node_modules 是必须的：包目录里可能有自己的依赖，它们的变更不代表这个包变了。
  */
 function listSourceFiles(dir: string, depth = 0): string[] {
   if (depth > 6) return []
-  let entries
+  let stats
   try {
-    entries = readdirSync(dir, { withFileTypes: true })
+    stats = statSync(dir)
   } catch {
+    dirListingCache.delete(dir)
     return []
   }
-  const files: string[] = []
-  for (const entry of entries) {
-    if (entry.name === 'node_modules' || entry.name === '.git') continue
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      files.push(...listSourceFiles(path, depth + 1))
-      continue
+  let listing = dirListingCache.get(dir)
+  if (
+    listing === undefined ||
+    Date.now() - listing.at >= DIR_LISTING_TTL_MS ||
+    listing.mtimeMs !== stats.mtimeMs ||
+    listing.size !== stats.size
+  ) {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      dirListingCache.delete(dir)
+      return []
     }
-    if (entry.isFile() && (entry.name.endsWith('.js') || entry.name.endsWith('.json'))) files.push(path)
+    const files: string[] = []
+    const dirs: string[] = []
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        dirs.push(path)
+        continue
+      }
+      if (entry.isFile() && (entry.name.endsWith('.js') || entry.name.endsWith('.json'))) files.push(path)
+    }
+    listing = { at: Date.now(), mtimeMs: stats.mtimeMs, size: stats.size, files, dirs }
+    if (dirListingCache.size >= DIR_LISTING_CACHE_LIMIT) dirListingCache.clear()
+    dirListingCache.set(dir, listing)
   }
-  return files
+  const out = [...listing.files]
+  for (const sub of listing.dirs) out.push(...listSourceFiles(sub, depth + 1))
+  return out
 }
 
 /** 一个文件的指纹；读不到给 null（构建中间态按「这轮没这文件」处理）。 */
@@ -294,6 +414,20 @@ function sameStamps(left: Map<string, FileStamp>, right: Map<string, FileStamp>)
     if (other === undefined || other.mtimeMs !== stamp.mtimeMs || other.size !== stamp.size) return false
   }
   return true
+}
+
+/** 这个指纹是不是「启动期间刚改」：未来时间戳（时钟回拨/解压保留）不算。 */
+function isFreshStamp(stamp: FileStamp | null, since: number): boolean {
+  if (stamp === null) return false
+  return stamp.mtimeMs >= since && stamp.mtimeMs <= Date.now() + 2000
+}
+
+/** 这张指纹表里有没有在 `since` 之后（含同一毫秒）动过的文件。 */
+function anyStampAtOrAfter(stamps: Map<string, FileStamp | null>, since: number): boolean {
+  for (const stamp of stamps.values()) {
+    if (isFreshStamp(stamp, since)) return true
+  }
+  return false
 }
 
 /** 一张库包依赖图：哪一行 import 了哪个库包、库包要盯哪些目录。 */
@@ -502,14 +636,25 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
   const pending = new Set<string>()
   /** 攒着等去抖结束的库包（库包名 → 受影响的行）。 */
   const pendingByLibrary = new Map<string, Set<string>>()
-  /** 库包 → 行 的依赖图：启动时建一次，行集合或行代码变了才重建。 */
+  /** 库包 → 行 的依赖图：按需建，库包真的变了才扫一遍 import（启动基线不扫）。 */
   let graph: LibraryGraph | null = null
   let graphSignature = ''
   let graphDirty = true
+  /** 库包目录清单（应用安装目录里 `pneuma.library` 的包）；启动时读一次就够。 */
+  let librariesCache: Map<string, string[]> | null = null
+  const knownLibraries = (): Map<string, string[]> => (librariesCache ??= libraryEntriesOf(appDir))
   let timer: NodeJS.Timeout | null = null
   let stopped = false
   let flushing = false
   let running = true
+  /** 延迟基线：首次扫描完成前，mtime ≥ 这个时刻的文件按「启动期间刚改」补一次重挂。 */
+  let freshSince: number | null = options.deferBaseline === true ? (options.baselineSince ?? Date.now()) : null
+  /** 分片基线还没跑完时，轮询先等它（否则会把「还没立基线」误判成全是新行）。 */
+  let baselineReady = false
+  let baselineTask: Promise<void> | null = null
+  /** 分片之间让出事件循环用的句柄与唤醒口（stop 时清掉并唤醒，避免任务悬着）。 */
+  let baselineWake: NodeJS.Immediate | null = null
+  let baselineWakeResolve: (() => void) | null = null
 
   /** 按需建图：行集合变了、或上一次重挂改过行代码，就重扫一遍 import。 */
   const ensureGraph = (list: readonly PluginWatchTarget[]): LibraryGraph => {
@@ -531,7 +676,8 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
     const stamps = profileStampsOf(profileDir)
     const previous = profileBaseline
     profileBaseline = stamps
-    return previous !== null && !sameProfileStamps(previous, stamps)
+    if (previous === null) return freshSince !== null && anyStampAtOrAfter(stamps, freshSince)
+    return !sameProfileStamps(previous, stamps)
   }
 
   /**
@@ -556,7 +702,17 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
     const previous = installBaseline
     installBaseline = current
     // 第一次只立基线：启动路径刚把目录里的文件都挂过了，别当成「刚出现」再挂一遍。
-    if (previous === null) return false
+    // 但延迟基线期间（mount 之后、基线完成之前）新拷进来的文件必须补挂：它们还没被
+    // 启动路径扫到，不能记成「启动前就在」而漏掉；先记指纹，下一轮稳定后 adopt。
+    if (previous === null) {
+      if (freshSince !== null) {
+        for (const name of current) {
+          const stamp = stampOf(join(installDir, name))
+          if (stamp !== null && isFreshStamp(stamp, freshSince)) settle.set(name, stamp)
+        }
+      }
+      return false
+    }
     let sweep = pendingSweep
     // 少了文件：立刻扫一遍（卸行没有副作用；晚一轮只是让那一行多活一秒）。
     for (const name of previous) {
@@ -606,7 +762,6 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
     install: boolean
   } => {
     const list = targets()
-    const currentGraph = ensureGraph(list)
     const changedRows: string[] = []
     const next = new Map<string, TargetState>()
     for (const target of list) {
@@ -619,19 +774,23 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
         if (stamp !== null) stamps.set(file, stamp)
       }
       const previous = baseline.get(target.identity)
-      // 第一次见到的行只建立基线，不算变更（否则每挂一个新行都要白重挂一次）。
+      // 第一次见到的行只建立基线，不算变更（否则每挂一个新行都要白重挂一次）；
+      // 只有延迟基线期间已经动过的文件，才按「启动期间刚改」补一次。
       if (previous !== undefined && previous.file === target.file && !sameStamps(previous.stamps, stamps)) {
+        changedRows.push(target.identity)
+      } else if (previous === undefined && freshSince !== null && anyStampAtOrAfter(stamps, freshSince)) {
         changedRows.push(target.identity)
       }
       next.set(target.identity, { file: target.file, stamps })
     }
     baseline = next
 
-    // 库包：只盯「至少有一行引用它」的那些。没有引用方的库包改了也不该重挂，
-    // 所以它们连目录都不进图，不会产生事件。
-    const changedLibraries: Array<{ name: string; rows: string[] }> = []
+    // 库包：先只看目录清单与指纹（不扫行源码、不建依赖图）。真变了才建图找引用方——
+    // 启动基线省掉整轮 buildLibraryGraph 的源码读取（约 180ms），没变化时永远不花这笔钱。
+    // 没有引用方的库包改了仍不重挂、不写日志（建图后 referrers 为空）。
+    const changedLibraryNames: string[] = []
     const nextLibrary = new Map<string, Map<string, FileStamp>>()
-    for (const [name, dirs] of currentGraph.dirs) {
+    for (const [name, dirs] of knownLibraries()) {
       const stamps = new Map<string, FileStamp>()
       for (const dir of dirs) {
         for (const file of listSourceFiles(dir)) {
@@ -640,16 +799,26 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
         }
       }
       const previousStamps = libraryBaseline.get(name)
-      // 第一次见到的库包也只立基线：否则刚启动就会因为「库包已经在这」白重挂一轮。
+      // 第一次见到的库包也只立基线：否则刚启动就会因为「库包已经在这」白重挂一轮；
+      // 延迟基线期间已经动过的库包同样补一次（建图后只对有条目引用的库发行）。
       if (previousStamps !== undefined && !sameStamps(previousStamps, stamps)) {
+        changedLibraryNames.push(name)
+      } else if (previousStamps === undefined && freshSince !== null && anyStampAtOrAfter(stamps, freshSince)) {
+        changedLibraryNames.push(name)
+      }
+      nextLibrary.set(name, stamps)
+    }
+    libraryBaseline = nextLibrary
+    const changedLibraries: Array<{ name: string; rows: string[] }> = []
+    if (changedLibraryNames.length > 0) {
+      const currentGraph = ensureGraph(list)
+      for (const name of changedLibraryNames) {
         const referrers = currentGraph.referrers.get(name)
         if (referrers !== undefined && referrers.size > 0) {
           changedLibraries.push({ name, rows: [...referrers] })
         }
       }
-      nextLibrary.set(name, stamps)
     }
-    libraryBaseline = nextLibrary
     return {
       rows: changedRows,
       libraries: changedLibraries,
@@ -824,25 +993,8 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
     if (outcome.install) pendingSweep = true
   }
 
-  /** 扫一轮；有变化就进待办并重排去抖定时器。 */
-  const poll = (): void => {
-    if (stopped || flushing) return
-    let outcome: {
-      rows: string[]
-      libraries: Array<{ name: string; rows: string[] }>
-      profile: boolean
-      install: boolean
-    }
-    try {
-      outcome = scan()
-    } catch (error) {
-      // 一轮读盘出错（权限、构建删目录）不该打死轮询：记一行，下一轮继续。
-      logger.warn(`[plugin-watch] 轮询出错：${error instanceof Error ? error.message : String(error)}`)
-      return
-    }
-    if (outcome.rows.length === 0 && outcome.libraries.length === 0 && !outcome.profile && !outcome.install) return
-    applyChanges(outcome)
-    // 同一文件连续变化合并成一次：每有新变更就重置去抖窗口。
+  /** 有变更就排一次去抖重挂。 */
+  const scheduleFlush = (): void => {
     if (timer !== null) clearTimeout(timer)
     timer = setTimeout(() => {
       timer = null
@@ -853,17 +1005,186 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
     timer.unref?.()
   }
 
+  /** 扫一轮；有变化就进待办并重排去抖定时器。 */
+  const poll = (): void => {
+    if (stopped || flushing || !baselineReady) return
+    let outcome: {
+      rows: string[]
+      libraries: Array<{ name: string; rows: string[] }>
+      profile: boolean
+      install: boolean
+    }
+    try {
+      outcome = scan()
+      freshSince = null
+    } catch (error) {
+      // 一轮读盘出错（权限、构建删目录）不该打死轮询：记一行，下一轮继续。
+      logger.warn(`[plugin-watch] 轮询出错：${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    if (outcome.rows.length === 0 && outcome.libraries.length === 0 && !outcome.profile && !outcome.install) return
+    applyChanges(outcome)
+    // 同一文件连续变化合并成一次：每有新变更就重置去抖窗口。
+    scheduleFlush()
+  }
+
+  /** 分片之间让出事件循环：setImmediate 在 check 阶段跑，下一轮 poll 先处理 I/O。 */
+  const yieldToLoop = (): Promise<void> =>
+    new Promise((resolve) => {
+      baselineWakeResolve = resolve
+      baselineWake = setImmediate(() => {
+        baselineWake = null
+        baselineWakeResolve = null
+        resolve()
+      })
+      // 不 unref：空闲事件循环里 unref 的 immediate 可能一直不触发，基线就悬着不完成。
+    })
+
   // 先立基线：启动前就改过的文件不算「刚刚变了」，否则一开轮询就白重挂一轮。
-  try {
-    scan()
-  } catch {
-    // 首次扫描失败留给轮询里再报（通常是临时目录还没建好）。
+  const establishBaseline = (): void => {
+    if (stopped) return
+    let outcome: {
+      rows: string[]
+      libraries: Array<{ name: string; rows: string[] }>
+      profile: boolean
+      install: boolean
+    } | null = null
+    try {
+      outcome = scan()
+    } catch {
+      // 首次扫描失败留给轮询里再报（通常是临时目录还没建好）。
+    }
+    freshSince = null
+    baselineReady = true
+    // 延迟基线期间真的动过的文件：scan 已经按 freshSince 判成变更，这里要真的排去抖重挂。
+    if (
+      outcome !== null &&
+      (outcome.rows.length > 0 || outcome.libraries.length > 0 || outcome.profile || outcome.install)
+    ) {
+      applyChanges(outcome)
+      scheduleFlush()
+    }
+  }
+
+  /**
+   * 延迟基线：和 `scan()` 同一口径，但每片最多占 4ms 就 `setImmediate` 让出事件循环。
+   * 第一轮要读整棵包目录（readdir 缓存冷），同步跑会按住 100ms+；分片后启动返回即走，
+   * 期间 I/O（例如首轮模型请求的 SSE 响应）不会被一整段扫描压住。
+   */
+  const establishBaselineChunked = async (): Promise<void> => {
+    const list = targets()
+    const changedRows: string[] = []
+    let chunkStart = Date.now()
+    /** 逐文件打指纹；每 32 个文件检查一次片时，到 4ms 就让出事件循环。 */
+    const stampFiles = async (files: Iterable<string>): Promise<Map<string, FileStamp> | null> => {
+      const stamps = new Map<string, FileStamp>()
+      let count = 0
+      for (const file of files) {
+        const stamp = stampOf(file)
+        if (stamp !== null) stamps.set(file, stamp)
+        count += 1
+        if ((count & 31) === 0 && Date.now() - chunkStart >= 4) {
+          await yieldToLoop()
+          chunkStart = Date.now()
+          if (stopped) return null
+        }
+      }
+      return stamps
+    }
+    for (const target of list) {
+      if (stopped) return
+      await yieldToLoop()
+      if (stopped) return
+      chunkStart = Date.now()
+      const dirs = dirsOf(target.file)
+      const files = new Set<string>([target.file])
+      for (const dir of dirs) for (const file of listSourceFiles(dir)) files.add(file)
+      const stamps = await stampFiles(files)
+      if (stamps === null) return
+      if (freshSince !== null && anyStampAtOrAfter(stamps, freshSince)) changedRows.push(target.identity)
+      baseline.set(target.identity, { file: target.file, stamps })
+      if (Date.now() - chunkStart >= 4) {
+        await yieldToLoop()
+        chunkStart = Date.now()
+      }
+    }
+    const changedLibraryNames: string[] = []
+    for (const [name, dirs] of knownLibraries()) {
+      if (stopped) return
+      await yieldToLoop()
+      if (stopped) return
+      chunkStart = Date.now()
+      const files = new Set<string>()
+      for (const dir of dirs) for (const file of listSourceFiles(dir)) files.add(file)
+      const stamps = await stampFiles(files)
+      if (stamps === null) return
+      if (freshSince !== null && anyStampAtOrAfter(stamps, freshSince)) changedLibraryNames.push(name)
+      libraryBaseline.set(name, stamps)
+      if (Date.now() - chunkStart >= 4) {
+        await yieldToLoop()
+        chunkStart = Date.now()
+      }
+    }
+    if (stopped) return
+    const changedLibraries: Array<{ name: string; rows: string[] }> = []
+    if (changedLibraryNames.length > 0) {
+      const currentGraph = ensureGraph(list)
+      if (stopped) return
+      for (const name of changedLibraryNames) {
+        const referrers = currentGraph.referrers.get(name)
+        if (referrers !== undefined && referrers.size > 0) {
+          changedLibraries.push({ name, rows: [...referrers] })
+        }
+      }
+    }
+    if (stopped) return
+    let profile = false
+    let install = false
+    try {
+      profile = scanProfile()
+      install = scanInstallDir()
+    } catch {
+      // 首次扫描失败留给轮询里再报（通常是临时目录还没建好）。
+    }
+    freshSince = null
+    baselineReady = true
+    if (changedRows.length > 0 || changedLibraries.length > 0 || profile || install) {
+      applyChanges({ rows: changedRows, libraries: changedLibraries, profile, install })
+      scheduleFlush()
+    }
+  }
+  if (options.deferBaseline === true) {
+    // 真正推到下一个宏任务再开始：establishBaselineChunked 是 async 函数，直接调用会
+    // 同步执行到第一个 await，首个包目录的递归 readdir 仍会占住 createKernel 的返回路径。
+    baselineTask = new Promise<void>((resolveTask) => {
+      setImmediate(() => {
+        if (stopped) {
+          baselineTask = null
+          resolveTask()
+          return
+        }
+        establishBaselineChunked()
+          .catch((error: unknown) => {
+            logger.warn(`[plugin-watch] 首次扫描出错：${error instanceof Error ? error.message : String(error)}`)
+            freshSince = null
+            baselineReady = true
+          })
+          .finally(() => {
+            baselineTask = null
+            resolveTask()
+          })
+      })
+    })
+  } else {
+    establishBaseline()
   }
   const ticker = setInterval(poll, pollIntervalMs)
   ticker.unref?.()
 
   return {
     async pollNow() {
+      if (stopped) return
+      if (baselineTask !== null) await baselineTask
       if (stopped) return
       let outcome: {
         rows: string[]
@@ -873,6 +1194,7 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
       }
       try {
         outcome = scan()
+        freshSince = null
       } catch (error) {
         logger.warn(`[plugin-watch] 轮询出错：${error instanceof Error ? error.message : String(error)}`)
         return
@@ -893,6 +1215,11 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
       running = false
       if (timer !== null) clearTimeout(timer)
       timer = null
+      if (baselineWake !== null) clearImmediate(baselineWake)
+      baselineWake = null
+      // 分片任务可能正停在 await 上：唤醒它，让它看到 stopped 后退出。
+      baselineWakeResolve?.()
+      baselineWakeResolve = null
       clearInterval(ticker)
       pending.clear()
       pendingByLibrary.clear()
@@ -907,6 +1234,7 @@ export function createPluginWatch(options: PluginWatchOptions = {}): PluginWatch
       graph = null
       graphSignature = ''
       graphDirty = true
+      librariesCache = null
     },
     get running() {
       return running
@@ -971,7 +1299,7 @@ function loggerOf(root: Context): PluginWatchLogger {
  */
 export function startPluginWatch(
   root: Context,
-  options: { appDir?: string; profileDir?: string } = {},
+  options: { appDir?: string; profileDir?: string; deferBaseline?: boolean; baselineSince?: number } = {},
 ): PluginWatchHandle {
   if (shared !== null) {
     // 第二次调用只补 profile 这一路：已有轮询器的定时器与基线都不动。
@@ -988,6 +1316,8 @@ export function startPluginWatch(
     installDir: DSC_PLUGINS_DIR,
     ...(options.appDir === undefined ? {} : { appDir: options.appDir }),
     ...(options.profileDir === undefined ? {} : { profileDir: options.profileDir }),
+    ...(options.deferBaseline === undefined ? {} : { deferBaseline: options.deferBaseline }),
+    ...(options.baselineSince === undefined ? {} : { baselineSince: options.baselineSince }),
   })
   shared = handle
   logger.info('[plugin-watch] 功能包 / 库包 / profile 清单热更已开（轮询 1000ms，去抖 200ms；DSC_HOT=0 可关）')

@@ -1756,6 +1756,14 @@ function hasConversation(lines: string[]): boolean {
  */
 const sessionRowCache = new Map<string, { mtimeMs: number; size: number; item: SessionListItem | null }>()
 
+/**
+ * 行缓存上限：514 条会话不该因为「刚好多出两条」就把整张缓存清空——旧写法超过 512
+ * 就 `clear()`，清掉之后每一条都要重新读盘，于是会话库越大、热刷新越接近冷刷新。
+ * 这里改为按插入顺序逐条淘汰最旧的（Map 保序），上限留足同时打开多个大工作区的余量；
+ * 单条只是列表投影，几百 KB 级，不会撑爆内存。
+ */
+const SESSION_ROW_CACHE_LIMIT = 4096
+
 /** 读一个会话文件的前几行 + mtime；首行不是 meta（损坏/空文件）时尽量抢救（T31）。 */
 function readSessionFile(filePath: string, sidecar?: SessionMetaRecord): SessionListItem | null {
   let stat: Stats
@@ -1766,14 +1774,26 @@ function readSessionFile(filePath: string, sidecar?: SessionMetaRecord): Session
   }
   const key = `${filePath}\u0000${sidecar?.title ?? ''}\u0000${sidecar?.autoTitle ?? ''}\u0000${String(sidecar?.pinnedAt ?? '')}`
   const cached = sessionRowCache.get(key)
-  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.item
+  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    // 命中即刷新插入顺序（LRU）：长期热点行不该比刚用过一次的冷行先被淘汰。
+    sessionRowCache.delete(key)
+    sessionRowCache.set(key, cached)
+    return cached.item
+  }
   const item = readSessionFileUncached(filePath, stat.mtimeMs, stat.size, sidecar)
   // 读不出来（正被别的进程占着、写了一半、首段损坏）不记缓存：null 一旦被
   // 「mtime + 大小」粘住，文件恢复可读之后同一份文件还是返回 null，列表里那一行
   // 就再也不回来——要等这个文件下次被写、mtime 变了才解套。
   if (item === null) return null
-  // 上限只是防御：正常是一个工作目录几十到几百条会话。
-  if (sessionRowCache.size > 512) sessionRowCache.clear()
+  // 上限只是防御：淘汰最旧的一条而不是整表清空（见 SESSION_ROW_CACHE_LIMIT 的说明）。
+  if (sessionRowCache.size >= SESSION_ROW_CACHE_LIMIT) {
+    sessionRowCache.delete(key)
+    while (sessionRowCache.size >= SESSION_ROW_CACHE_LIMIT) {
+      const oldest = sessionRowCache.keys().next().value
+      if (oldest === undefined) break
+      sessionRowCache.delete(oldest)
+    }
+  }
   sessionRowCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, item })
   return item
 }

@@ -535,16 +535,30 @@ function toProvider(name: string, raw: FileProvider): ProviderConfig | null {
   }
 }
 
+/** 启动路径共用的一次 config.yaml 读取结果（原始文档 + 路径）。 */
+interface LoadedConfigDoc {
+  file: string
+  doc: FileConfig | null
+}
+
 /**
- * 读配置。缺配置时先尝试从 dsh 迁移；provider 全空时返回空表
- * （boot 会把"没有可用端点"报给 UI，而不是崩溃）。
+ * 读一次 config.yaml 的原始文档：迁移/凭据注入的副作用都在这里统一发生。
+ *
+ * 启动路径拿它同时产出 `DscCoreConfig` 与 `plugins` 段（host/launch 只 parse 一次），
+ * 别再让 `readConfig()`、`readUiConfig()`、`languageOfConfigFile()` 各读各的。
  */
-export function readConfig(): DscCoreConfig {
+function loadConfigDoc(): LoadedConfigDoc {
   const file = activeConfigFile()
   // 从 dsh 迁移只往**出厂那份**里写：换过配置文件的人自己选了一份，不该被迁移结果盖掉。
   if (file === DSC_CONFIG_YAML && !existsSync(DSC_CONFIG_YAML)) migrateFromDsh()
   loadCredentials()
+  if (!existsSync(file)) return { file, doc: null }
+  const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as FileConfig
+  return { file, doc }
+}
 
+/** 把已经读出来的原始文档组装成运行时配置（含 config.json 兼容覆盖）。 */
+function coreConfigOf(doc: FileConfig | null): DscCoreConfig {
   const providers: Record<string, ProviderConfig> = {}
   let defaultProvider = ''
   let defaultModel = ''
@@ -553,8 +567,7 @@ export function readConfig(): DscCoreConfig {
   let language: string = DEFAULT_LANGUAGE
   let voice: DscCoreConfig['voice']
 
-  if (existsSync(file)) {
-    const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as FileConfig
+  if (doc !== null) {
     if (typeof doc.default?.provider === 'string') defaultProvider = doc.default.provider
     if (typeof doc.default?.model === 'string') defaultModel = doc.default.model
     if (typeof doc.temperature === 'number') temperature = doc.temperature
@@ -596,6 +609,33 @@ export function readConfig(): DscCoreConfig {
   }
 
   return { providers, defaultProvider, defaultModel, temperature, language, ...(voice === undefined ? {} : { voice }) }
+}
+
+/** config.yaml 的 `plugins` 段（外部插件路径清单）；坏形状按空表处理。 */
+function pluginsOf(doc: FileConfig | null): string[] {
+  if (doc === null) return []
+  const raw = (doc as { plugins?: unknown }).plugins
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : []
+}
+
+/**
+ * 读配置。缺配置时先尝试从 dsh 迁移；provider 全空时返回空表
+ * （boot 会把"没有可用端点"报给 UI，而不是崩溃）。
+ */
+export function readConfig(): DscCoreConfig {
+  return coreConfigOf(loadConfigDoc().doc)
+}
+
+/**
+ * 启动路径专用：一次读盘同时给出运行时配置与外部插件清单。
+ *
+ * `host/launch` 原来先调 `readConfig()` 再调 `readUiConfig()`，随后 `mountApplicationRows`
+ * 又调 `languageOfConfigFile()`——同一份 `config.yaml` 在一次启动里被解析三遍。这里
+ * 解析一次，`language` 随 KernelOptions 传进装配器，不再走第三次读盘。
+ */
+export function readLaunchConfig(): { config: DscCoreConfig; plugins: string[] } {
+  const loaded = loadConfigDoc()
+  return { config: coreConfigOf(loaded.doc), plugins: pluginsOf(loaded.doc) }
 }
 
 /**

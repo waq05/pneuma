@@ -14,11 +14,11 @@
  *
  * @module dsc/host/launch
  */
-import { readConfig } from '../core/config.js'
+import { readLaunchConfig } from '../core/config.js'
 import { migrateFromDsh } from '../core/migrate.js'
 import type { ApplicationSurface } from '../core/plugin-loader.js'
 import { createKernel, loadExternalPlugins } from './kernel.js'
-import { emitStartupNotes, readUiConfig } from './startup.js'
+import { emitStartupNotes } from './startup.js'
 
 /**
  * 入口能传的界面形态：`ApplicationSurface` 去掉 `'none'`。
@@ -43,16 +43,16 @@ export async function launch(surface: LaunchSurface, failureLabel: string): Prom
   try {
     // 首次运行：把 dsh 的模型配置迁移到 dsc 自己的文件（幂等，只读 dsh）
     const migration = migrateFromDsh()
-    const config = readConfig()
-    const ui = readUiConfig()
+    // 一次读盘同时拿配置与 plugins 段；language 随内核选项传下去，启动期不再读第三遍。
+    const { config, plugins } = readLaunchConfig()
 
     const resumeEnv = process.env.DSC_RESUME_SESSION
     const resumeSessionPath =
       resumeEnv === undefined || resumeEnv === '' ? null : resumeEnv === '1' ? 'auto' : resumeEnv
 
     // 界面形态交给内核：哪一行挂不挂由 surface 决定，入口不再自己 import 插件。
-    const root = await createKernel({ config, resumeSessionPath, surface })
-    await loadExternalPlugins(root, ui.plugins)
+    const root = await createKernel({ config, resumeSessionPath, surface, language: config.language })
+    await loadExternalPlugins(root, plugins)
     emitStartupNotes(root, migration, config)
   } catch (error) {
     console.error(failureLabel, error)

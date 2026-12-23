@@ -16,7 +16,7 @@
  *
  * @module dsc/core/usage-log
  */
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -394,20 +394,9 @@ function readBreakPoint(value: unknown): CacheBreakPoint | null {
   }
 }
 
-/**
- * 按会话 id 折叠这份日志（纯函数：喂文本，出视图）——壳进程与测试都用它，口径只此一份。
- *
- * 两种行各算各的：
- * - 请求行（有 i/o）进请求数、输入/输出 token 与缓存明细；墙钟三项按「首字延迟与解码期
- *   成对」的规则累计——只有拿到第一口（`ft`）的请求才能再进 `d` 与那批 token，
- *   0.6.67 之前的老行两个都没有，于是既不进分子也不进分母（宁缺不假）；
- * - 工具行（`k: 'tool'`）只进工具耗时与次数，不碰任何 token 口径。
- *
- * 这个会话一行都没有时返回 null（界面据此整段省略，不显示一个全 0 的账）。
- */
-export function foldSessionUsage(text: string, sessionId: string): SessionUsageView | null {
-  if (sessionId === '') return null
-  const view: SessionUsageView = {
+/** 用量视图的零值起点；纯函数与分块扫描共用同一份形状。 */
+function createUsageView(): SessionUsageView {
+  return {
     requests: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -423,8 +412,145 @@ export function foldSessionUsage(text: string, sessionId: string): SessionUsageV
     toolMs: 0,
     toolCalls: 0,
   }
+}
+
+/**
+ * 把一条已确认属于本会话的请求/工具行折进会话用量视图。
+ *
+ * 两种行各算各的：
+ * - 请求行（有 i/o）进请求数、输入/输出 token 与缓存明细；墙钟三项按「首字延迟与解码期
+ *   成对」的规则累计——只有拿到第一口（`ft`）的请求才能再进 `d` 与那批 token，
+ *   0.6.67 之前的老行两个都没有，于是既不进分子也不进分母（宁缺不假）；
+ * - 工具行（`k: 'tool'`）只进工具耗时与次数，不碰任何 token 口径。
+ */
+function foldUsageLine(view: SessionUsageView, row: RawUsageRow): void {
+  // 工具行：只有耗时，没有 token
+  if (row.k === 'tool') {
+    const ms = readNumber(row.ms)
+    if (ms === null) return
+    view.toolMs += ms
+    view.toolCalls += 1
+    return
+  }
+  // 辅助调用（judge / title / compact / subagent / dream / ocr / side-ask）不是对话轮次：
+  // 不折进会话用量卡（实时路径也不会把它们 emit 进 transcript），与费用回填口径一致。
+  if (row.k !== undefined) return
+  const input = readNumber(row.i)
+  const output = readNumber(row.o)
+  if (input === null || output === null) return
+  view.requests += 1
+  view.inputTokens += input
+  view.outputTokens += output
+  // 缓存两栏成对上报才算数（写入端一次写两个键）：缺一个的行不进分母，不然命中率会被算低
+  const cacheHit = readNumber(row.ch)
+  const cacheMiss = readNumber(row.cm)
+  if (cacheHit !== null && cacheMiss !== null) {
+    view.cacheHitTokens += cacheHit
+    view.cacheMissTokens += cacheMiss
+  }
+  const llm = readNumber(row.lm)
+  if (llm !== null) view.llmMs += llm
+  const ttft = readNumber(row.ft)
+  if (ttft !== null) {
+    view.ttftMs += ttft
+    view.ttftSteps += 1
+    // 解码期是「第一口输出 → 定稿」，没有第一口就没有解码期；有解码期才带上输出 token
+    const decode = readNumber(row.d)
+    if (decode !== null) {
+      view.decodeMs += decode
+      view.decodeTokens += output
+    }
+  }
+  // 「最后一次」按时间戳取，不靠文件顺序：追加写不保证同一毫秒里的先后
+  const at = readNumber(row.t) ?? 0
+  if (at >= view.lastAt) {
+    view.lastAt = at
+    view.lastInputTokens = input
+  }
+}
+
+/** 把一条主对话请求行折进按模型分的峰谷费用桶；返回是否真计入了一条请求。 */
+function foldCostLine(byModel: Map<string, CostBuckets>, row: RawUsageRow): boolean {
+  if (row.k === 'tool') return false // 工具行没有 token
+  // 所有辅助调用行（判官 / 标题 / 摘要 / 队友 / 做梦 / OCR / 旁问）跳过：它们不走
+  // 会话 loop、没有 transcript.emit，实时费用桶里从来没有这一笔；回填若算进来，
+  // 切回来的费用就比切走前大。两边都不折，保持一致。
+  if (row.k !== undefined) return false
+  const input = readNumber(row.i)
+  const output = readNumber(row.o)
+  if (input === null || output === null) return false
+  const model = typeof row.model === 'string' ? row.model : ''
+  let bucket = byModel.get(model)
+  if (bucket === undefined) {
+    bucket = emptyCostBuckets()
+    byModel.set(model, bucket)
+  }
+  const cacheHit = readNumber(row.ch)
+  const cacheMiss = readNumber(row.cm)
+  addUsageToBuckets(
+    bucket,
+    {
+      inputTokens: input,
+      outputTokens: output,
+      ...(cacheHit === null ? {} : { cacheHitTokens: cacheHit }),
+      ...(cacheMiss === null ? {} : { cacheMissTokens: cacheMiss }),
+    },
+    isPeakHour(new Date(readNumber(row.t) ?? 0)),
+  )
+  return true
+}
+
+/** 一条扫描/折叠共用的状态：会话视图、费用桶与已计入的请求行数。 */
+interface UsageFoldState {
+  view: SessionUsageView
+  buckets: Map<string, CostBuckets>
+  requestRows: number
+}
+
+/** 会话 id 在 JSONL 里的字面量（含引号与转义）：预筛必须按序列化后的形式匹配。 */
+function sessionIdNeedle(sessionId: string): string {
+  return JSON.stringify(sessionId)
+}
+
+/** 解析一行并按 sessionId 过滤；命中本会话就同时折进视图与费用桶。 */
+function foldParsedLine(line: string, sessionId: string, needle: string, state: UsageFoldState): void {
+  if (line === '' || !line.includes(needle)) return
+  let row: RawUsageRow
+  try {
+    row = JSON.parse(line) as RawUsageRow
+  } catch {
+    return // 半截行（写盘中断）跳过
+  }
+  if (row.sid !== sessionId) return
+  foldUsageLine(state.view, row)
+  if (foldCostLine(state.buckets, row)) state.requestRows += 1
+}
+
+/** 视图/桶对外返回前都拷一份：读取是纯函数，调用方改自己的那份不影响缓存。 */
+function cloneUsageView(view: SessionUsageView): SessionUsageView {
+  return { ...view }
+}
+
+function cloneCostBuckets(source: ReadonlyMap<string, CostBuckets>): Map<string, CostBuckets> {
+  const next = new Map<string, CostBuckets>()
+  for (const [model, buckets] of source) {
+    next.set(model, { peak: { ...buckets.peak }, idle: { ...buckets.idle } })
+  }
+  return next
+}
+
+/**
+ * 按会话 id 折叠这份日志（纯函数：喂文本，出视图）——壳进程与测试都用它，口径只此一份。
+ *
+ * 预筛：不含 sessionId 的行直接跳过，不做 JSON.parse；进入 JSON 后再按 `row.sid` 精确过滤。
+ * 这个会话一行都没有时返回 null（界面据此整段省略，不显示一个全 0 的账）。
+ */
+export function foldSessionUsage(text: string, sessionId: string): SessionUsageView | null {
+  if (sessionId === '') return null
+  const view = createUsageView()
+  const needle = sessionIdNeedle(sessionId)
   for (const line of text.split(/\r?\n/)) {
-    if (line === '') continue
+    if (line === '' || !line.includes(needle)) continue
     let row: RawUsageRow
     try {
       row = JSON.parse(line) as RawUsageRow
@@ -432,67 +558,159 @@ export function foldSessionUsage(text: string, sessionId: string): SessionUsageV
       continue // 半截行（写盘中断）跳过
     }
     if (row.sid !== sessionId) continue
-    // 工具行：只有耗时，没有 token
-    if (row.k === 'tool') {
-      const ms = readNumber(row.ms)
-      if (ms === null) continue
-      view.toolMs += ms
-      view.toolCalls += 1
-      continue
-    }
-    // 辅助调用（judge / title / compact / subagent / dream / ocr / side-ask）不是对话轮次：
-    // 不折进会话用量卡（实时路径也不会把它们 emit 进 transcript），与费用回填口径一致。
-    if (row.k !== undefined) continue
-    const input = readNumber(row.i)
-    const output = readNumber(row.o)
-    if (input === null || output === null) continue
-    view.requests += 1
-    view.inputTokens += input
-    view.outputTokens += output
-    // 缓存两栏成对上报才算数（写入端一次写两个键）：缺一个的行不进分母，不然命中率会被算低
-    const cacheHit = readNumber(row.ch)
-    const cacheMiss = readNumber(row.cm)
-    if (cacheHit !== null && cacheMiss !== null) {
-      view.cacheHitTokens += cacheHit
-      view.cacheMissTokens += cacheMiss
-    }
-    const llm = readNumber(row.lm)
-    if (llm !== null) view.llmMs += llm
-    const ttft = readNumber(row.ft)
-    if (ttft !== null) {
-      view.ttftMs += ttft
-      view.ttftSteps += 1
-      // 解码期是「第一口输出 → 定稿」，没有第一口就没有解码期；有解码期才带上输出 token
-      const decode = readNumber(row.d)
-      if (decode !== null) {
-        view.decodeMs += decode
-        view.decodeTokens += output
-      }
-    }
-    // 「最后一次」按时间戳取，不靠文件顺序：追加写不保证同一毫秒里的先后
-    const at = readNumber(row.t) ?? 0
-    if (at >= view.lastAt) {
-      view.lastAt = at
-      view.lastInputTokens = input
-    }
+    foldUsageLine(view, row)
   }
   return view.requests === 0 && view.toolCalls === 0 ? null : view
+}
+
+/** 前缀采样的一个点：绝对偏移 + 该处的原始字节。 */
+interface UsagePrefixSample {
+  offset: number
+  bytes: Buffer
+}
+
+/** 一份会话用量扫描的缓存：完整行累积 + 当前文件快照的对外结果（含无换行尾行）。 */
+interface SessionUsageCacheEntry {
+  file: string
+  dev: number
+  ino: number
+  /** 已消费到的字节偏移：总在最后一个完整换行之后。 */
+  offset: number
+  /** 已消费前缀的采样指纹（头/尾 + 中间多点）：前缀被改写时能发现，而不是只认首尾。 */
+  samples: UsagePrefixSample[]
+  /** 上次渲染时的文件大小 / mtime / ctime：大小不变时据此判定同长度改写。 */
+  snapshotSize: number
+  mtimeMs: number
+  ctimeMs: number
+  state: UsageFoldState
+  renderedUsage: SessionUsageView
+  renderedBuckets: Map<string, CostBuckets>
+  renderedRequestRows: number
+}
+
+/** 缓存上限：切会话是来回切，留最近这些会话就够；避免长跑进程里按会话数无限长。 */
+const SESSION_USAGE_CACHE_LIMIT = 64
+/** 校验「还是同一份前文」时每个采样点比对的字节数。 */
+const USAGE_SAMPLE_BYTES = 64
+/** 前缀采样点：开头、1/8 … 7/8 与末尾；多点采样能检出首尾之间的同长度改写。 */
+const USAGE_SAMPLE_FRACTIONS = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const
+/** 每个会话一份扫描状态；键是 sessionId。 */
+const sessionUsageCache = new Map<string, SessionUsageCacheEntry>()
+
+/** 新建一份空扫描状态。 */
+function emptySessionUsageEntry(file: string, stat: { dev: number; ino: number }): SessionUsageCacheEntry {
+  const state: UsageFoldState = { view: createUsageView(), buckets: new Map(), requestRows: 0 }
+  return {
+    file,
+    dev: stat.dev,
+    ino: stat.ino,
+    offset: 0,
+    samples: [],
+    snapshotSize: 0,
+    mtimeMs: 0,
+    ctimeMs: 0,
+    state,
+    renderedUsage: state.view,
+    renderedBuckets: state.buckets,
+    renderedRequestRows: 0,
+  }
+}
+
+/** 核对已消费前缀的采样指纹：全部对得上才允许沿用缓存。 */
+function verifyPrefixSamples(entry: SessionUsageCacheEntry, fd: number): boolean {
+  if (entry.offset <= 0) return true
+  if (entry.samples.length === 0) return false
+  try {
+    for (const sample of entry.samples) {
+      const bytes = Buffer.allocUnsafe(sample.bytes.length)
+      const read = readSync(fd, bytes, 0, bytes.length, sample.offset)
+      if (read !== sample.bytes.length || !bytes.equals(sample.bytes)) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 缓存里记下的前缀是否仍是同一份文件的前缀（文件/设备/长度/采样字节都对得上才允许增量扫）。 */
+function hasSameConsumedPrefix(
+  entry: SessionUsageCacheEntry,
+  file: string,
+  fd: number,
+  stat: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number },
+): boolean {
+  if (entry.file !== file || entry.dev !== stat.dev || entry.ino !== stat.ino) return false
+  if (stat.size < entry.snapshotSize) return false
+  if (stat.size === entry.snapshotSize) {
+    // 大小没变：mtime/ctime 也没动才允许复用上次渲染结果；同长度改写（哪怕改在
+    // 采样点之外）通常会推进 mtime/ctime。粗时间戳文件系统上时间可能不推进，再用
+    // 多点采样指纹兜底。
+    if (entry.mtimeMs !== stat.mtimeMs || entry.ctimeMs !== stat.ctimeMs) return false
+    return verifyPrefixSamples(entry, fd)
+  }
+  // 文件变长了：只允许在前缀之后追加。多点采样指纹（含首尾）都要对得上。
+  if (stat.size < entry.offset) return false
+  if (entry.offset === 0) return true
+  return verifyPrefixSamples(entry, fd)
+}
+
+/** 扫描到新 offset 后更新前缀采样指纹；读不到就清空，下次宁可全量重扫。 */
+function refreshUsageTail(entry: SessionUsageCacheEntry, fd: number): void {
+  if (entry.offset <= 0) {
+    entry.samples = []
+    return
+  }
+  const length = Math.min(USAGE_SAMPLE_BYTES, entry.offset)
+  const offsets = new Set<number>()
+  for (const fraction of USAGE_SAMPLE_FRACTIONS) {
+    offsets.add(Math.max(0, Math.min(entry.offset - length, Math.floor(entry.offset * fraction))))
+  }
+  offsets.add(Math.max(0, entry.offset - length))
+  const samples: UsagePrefixSample[] = []
+  try {
+    for (const offset of [...offsets].sort((left, right) => left - right)) {
+      const bytes = Buffer.allocUnsafe(length)
+      const read = readSync(fd, bytes, 0, length, offset)
+      if (read !== length) {
+        entry.samples = []
+        return
+      }
+      samples.push({ offset, bytes: Buffer.from(bytes) })
+    }
+  } catch {
+    entry.samples = []
+    return
+  }
+  entry.samples = samples
+}
+
+/** 记进缓存并按最近使用排序；超过上限丢掉最旧会话。 */
+function rememberSessionUsage(sessionId: string, entry: SessionUsageCacheEntry): void {
+  sessionUsageCache.delete(sessionId)
+  sessionUsageCache.set(sessionId, entry)
+  while (sessionUsageCache.size > SESSION_USAGE_CACHE_LIMIT) {
+    const oldest = sessionUsageCache.keys().next().value
+    if (oldest === undefined) break
+    sessionUsageCache.delete(oldest)
+  }
 }
 
 /**
  * 读 + 折叠当前会话的用量（壳进程的 `dsc:session-usage` IPC 与测试用）。
  * 文件不存在、读不了、这个会话一行都没有：一律 null——界面据此整段省略。
+ *
+ * 与 {@link readSessionCostBuckets} 共用同一遍分块扫描：切会话/恢复时两个入口先后调，
+ * 第一次扫完之后第二次只读同一会话刚追加的字节；不再整份 `readFileSync` 把几十 MB
+ * 日志读进内存、也不为别的会话逐行 JSON.parse。
  */
 export function readSessionUsage(sessionId: string): SessionUsageView | null {
   if (sessionId === '') return null
-  let text: string
-  try {
-    text = readFileSync(usageLogFile(), 'utf8')
-  } catch {
-    // 还没生成 / 正被别的进程占着：这一拍给不出统计
-    return null
-  }
-  return foldSessionUsage(text, sessionId)
+  // 费用桶与用量视图共用扫描状态；文件不存在/读不了时这里会清理缓存并返回 null。
+  readSessionCostBuckets(sessionId)
+  const entry = sessionUsageCache.get(sessionId)
+  if (entry === undefined) return null
+  if (entry.renderedUsage.requests === 0 && entry.renderedUsage.toolCalls === 0) return null
+  return cloneUsageView(entry.renderedUsage)
 }
 
 /** 按块扫用量日志的块大小：会话切换是同步路径，整份读进来会随文件长到几十 MB。 */
@@ -512,7 +730,11 @@ const COST_SCAN_CHUNK = 1 << 20
  *
  * 为什么自己按块读：usage.jsonl 是跨会话的流水，几十 MB 时全量 `readFileSync` 会把整份
  * 文件驻留内存。这里按 1 MiB 块扫，只留一行的残尾（用 StringDecoder 处理跨块的多字节
- * 字符），并且先用 `"sid"` 原文预筛——不含这条会话 id 的行连 JSON 都不解析。
+ * 字符），并且先用会话 id 预筛——不含它的行连 JSON 都不解析。
+ *
+ * 增量：同一会话在进程内记下「已扫到哪个字节、前文尾指纹、累计视图与费用桶」。文件只追加
+ * 时下一次只扫新尾部；文件被截断、替换或前缀尾字节变了就从头重扫。完整行进缓存，没有
+ * 换行符的尾行只折进本次返回值（不前进 offset，下次重扫不会重复计数）。
  *
  * 口径与内存路径对齐：按每笔的 `t` 判峰谷（与实时按事件到达时刻判是同一时刻，写盘就在
  * 同一毫秒附近），不按 provider 过滤——usage 事件里没有端点名，内存桶本来就不看端点，
@@ -531,69 +753,102 @@ export function readSessionCostBuckets(sessionId: string): Map<string, CostBucke
   try {
     fd = openSync(file, 'r')
   } catch {
-    // 还没生成 / 正被别的进程占着：没有账可还原
-    return null
+    sessionUsageCache.delete(sessionId)
+    return null // 还没生成 / 正被别的进程占着：没有账可还原
   }
-  const needle = `"${sessionId}"`
-  const byModel = new Map<string, CostBuckets>()
-  let rows = 0
-  const fold = (line: string): void => {
-    // 预筛：绝大部分行属于别的会话，先便宜地排掉，省下 JSON.parse
-    if (line === '' || !line.includes(needle)) return
-    let row: RawUsageRow
-    try {
-      row = JSON.parse(line) as RawUsageRow
-    } catch {
-      return // 半截行（写盘中断）
-    }
-    if (row.sid !== sessionId) return
-    if (row.k === 'tool') return // 工具行没有 token
-    // 所有辅助调用行（判官 / 标题 / 摘要 / 队友 / 做梦 / OCR / 旁问）跳过：它们不走
-    // 会话 loop、没有 transcript.emit，实时费用桶里从来没有这一笔；回填若算进来，
-    // 切回来的费用就比切走前大。两边都不折，保持一致。
-    if (row.k !== undefined) return
-    const input = readNumber(row.i)
-    const output = readNumber(row.o)
-    if (input === null || output === null) return
-    const model = typeof row.model === 'string' ? row.model : ''
-    let bucket = byModel.get(model)
-    if (bucket === undefined) {
-      bucket = emptyCostBuckets()
-      byModel.set(model, bucket)
-    }
-    const cacheHit = readNumber(row.ch)
-    const cacheMiss = readNumber(row.cm)
-    addUsageToBuckets(
-      bucket,
-      {
-        inputTokens: input,
-        outputTokens: output,
-        ...(cacheHit === null ? {} : { cacheHitTokens: cacheHit }),
-        ...(cacheMiss === null ? {} : { cacheMissTokens: cacheMiss }),
-      },
-      isPeakHour(new Date(readNumber(row.t) ?? 0)),
-    )
-    rows += 1
-  }
-  const decoder = new StringDecoder('utf8')
-  const buffer = Buffer.allocUnsafe(COST_SCAN_CHUNK)
-  let carry = ''
   try {
-    for (;;) {
-      let read = 0
-      try {
-        read = readSync(fd, buffer, 0, buffer.length, null)
-      } catch {
-        break // 读失败：已经折过的行照样算数，别把半份账抹掉
-      }
-      if (read <= 0) break
-      const text = carry + decoder.write(buffer.subarray(0, read))
-      const lines = text.split('\n')
-      carry = lines.pop() ?? ''
-      for (const line of lines) fold(line)
+    // 用 fstat 而不是先 stat 路径再 open：校验与读取必须针对同一个 fd，避免两者之间
+    // 文件被替换/轮转时拿旧 stat 去比新文件。
+    let stat: ReturnType<typeof fstatSync>
+    try {
+      stat = fstatSync(fd)
+    } catch {
+      sessionUsageCache.delete(sessionId)
+      return null
     }
-    // 写盘中断可能留下没有换行符的尾巴：与 readSessionUsage 一样，能解析就算数
-    fold(carry + decoder.end())
+    const needle = sessionIdNeedle(sessionId)
+    let entry = sessionUsageCache.get(sessionId)
+    const samePrefix = entry !== undefined && hasSameConsumedPrefix(entry, file, fd, stat)
+    if (entry !== undefined && !samePrefix) entry = undefined
+    if (entry === undefined) entry = emptySessionUsageEntry(file, stat)
+    const fullyCached =
+      samePrefix &&
+      stat.size === entry.snapshotSize &&
+      entry.mtimeMs === stat.mtimeMs &&
+      entry.ctimeMs === stat.ctimeMs
+    if (!fullyCached && stat.size > entry.offset) {
+      const decoder = new StringDecoder('utf8')
+      const buffer = Buffer.allocUnsafe(COST_SCAN_CHUNK)
+      let carry = ''
+      let position = entry.offset
+      let completeOffset = entry.offset
+      let scanFailed = false
+      let reachedEof = false
+      for (;;) {
+        let read = 0
+        try {
+          read = readSync(fd, buffer, 0, buffer.length, position)
+        } catch {
+          // 读失败：已经折过的完整行照样算数，但不能把当前文件标成「完整缓存」。
+          scanFailed = true
+          break
+        }
+        if (read < 0) {
+          scanFailed = true
+          break
+        }
+        if (read === 0) {
+          reachedEof = true
+          break
+        }
+        const chunk = buffer.subarray(0, read)
+        const lastNewline = chunk.lastIndexOf(0x0a)
+        const text = carry + decoder.write(chunk)
+        if (lastNewline < 0) {
+          carry = text
+          position += read
+          continue
+        }
+        const lines = text.split('\n')
+        const nextCarry = lines.pop() ?? ''
+        for (const line of lines) foldParsedLine(line, sessionId, needle, entry.state)
+        carry = nextCarry
+        // 换行是单字节 0x0A，原始字节下标就是精确的消费边界；多字节字符不会被拆在它前面
+        completeOffset = position + lastNewline + 1
+        position += read
+      }
+      const tailLine = carry + decoder.end()
+      entry.offset = completeOffset
+      refreshUsageTail(entry, fd)
+      const renderedState: UsageFoldState = {
+        view: cloneUsageView(entry.state.view),
+        buckets: cloneCostBuckets(entry.state.buckets),
+        requestRows: entry.state.requestRows,
+      }
+      // 写盘中断留下的无换行尾行：只折进本次结果，不并入缓存状态（offset 没越过它）。
+      // 读失败/没读到 EOF 时 carry 可能不完整，不能折进展示结果。
+      if (!scanFailed && reachedEof) foldParsedLine(tailLine, sessionId, needle, renderedState)
+      entry.renderedUsage = renderedState.view
+      entry.renderedBuckets = renderedState.buckets
+      entry.renderedRequestRows = renderedState.requestRows
+      if (scanFailed || !reachedEof) {
+        // 没扫到文件尾：不把当前 stat 记为完整快照，否则下次会被误判成 fullyCached。
+        // offset 已推进到最后一个完整行；下次从 offset 继续重试。
+        entry.snapshotSize = Math.min(entry.snapshotSize, entry.offset)
+        entry.mtimeMs = stat.mtimeMs
+        entry.ctimeMs = stat.ctimeMs
+        rememberSessionUsage(sessionId, entry)
+        return entry.renderedRequestRows === 0 ? null : cloneCostBuckets(entry.renderedBuckets)
+      }
+    }
+    // 完整扫描（或完全命中缓存 / 文件为空）时才记下当前快照元信息。
+    if (!fullyCached) {
+      entry.snapshotSize = stat.size
+      entry.mtimeMs = stat.mtimeMs
+      entry.ctimeMs = stat.ctimeMs
+    }
+    rememberSessionUsage(sessionId, entry)
+    return entry.renderedRequestRows === 0 ? null : cloneCostBuckets(entry.renderedBuckets)
   } finally {
     try {
       closeSync(fd)
@@ -601,5 +856,4 @@ export function readSessionCostBuckets(sessionId: string): Map<string, CostBucke
       // 关不掉不影响已经读到的账
     }
   }
-  return rows === 0 ? null : byModel
 }

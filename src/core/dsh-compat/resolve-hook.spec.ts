@@ -6,15 +6,17 @@
  *
  * @module dsc/core/dsh-compat/resolve-hook.spec
  */
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import {
   bumpGeneration,
   currentGeneration,
   ensureResolveHook,
   registerGenerationRoot,
+  runtimeSpecifierUrl,
   setResolveHookAppRoot,
 } from './resolve-hook.js'
 
@@ -39,5 +41,23 @@ describe('ensureResolveHook 的前置与幂等', () => {
     expect(() => registerGenerationRoot(join(app, 'lib', 'packages', 'x'))).not.toThrow()
     expect(() => ensureResolveHook([join(app, 'plugins')], app)).not.toThrow()
     expect(() => ensureResolveHook([join(app, 'other')], app)).not.toThrow()
+  })
+})
+
+describe('runtimeSpecifierUrl 路径边界', () => {
+  test('正常子路径映射到 lib 真实文件；.. / 反斜杠 / 绝对路径拒绝', () => {
+    const app = mkdtempSync(join(tmpdir(), 'dsc-resolve-hook-url-'))
+    const libDir = join(app, 'lib')
+    const runtimeDir = join(libDir, 'node_modules', '@pneuma', 'runtime')
+    mkdirSync(join(libDir, 'core'), { recursive: true })
+    writeFileSync(join(libDir, 'core', 'x.js'), 'export {}\n')
+    const mapped = runtimeSpecifierUrl('@pneuma/runtime/core/x.js', runtimeDir)
+    expect(mapped).not.toBeNull()
+    expect(fileURLToPath(mapped ?? '')).toBe(join(libDir, 'core', 'x.js'))
+    expect(runtimeSpecifierUrl('@pneuma/runtime/core/../../secret.js', runtimeDir)).toBeNull()
+    expect(runtimeSpecifierUrl('@pneuma/runtime/core/..\\..\\secret.js', runtimeDir)).toBeNull()
+    expect(runtimeSpecifierUrl('@pneuma/runtime/../../secret.js', runtimeDir)).toBeNull()
+    expect(runtimeSpecifierUrl('@pneuma/runtime//etc/passwd', runtimeDir)).toBeNull()
+    expect(runtimeSpecifierUrl('@pneuma/runtime/C:/Windows/x.js', runtimeDir)).toBeNull()
   })
 })

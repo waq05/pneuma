@@ -317,6 +317,19 @@ export interface UiPrefsView {
    * 仍是**本机**的窗口几何，不是跨机器偏好；值由壳的世界限夹，读档这里只挡脏值。
    */
   panelWidths: PanelWidthsView
+  /**
+   * 输入区草稿的宿主镜像（可选）：桌面壳每次启动换端口，localStorage 按源隔离，
+   * 跨宿主重启要恢复草稿只能把可恢复的那一份也落在 settings.json。旧宿主不返回该键，
+   * 消费方按空表处理。
+   */
+  composerDrafts?: Record<string, ComposerDraftView>
+}
+
+/** 输入区草稿的宿主镜像形状（只含可恢复部分：正文 / 历史 / 已完成附件）。 */
+export interface ComposerDraftView {
+  value: string
+  history: string[]
+  attachments: Array<Record<string, unknown>>
 }
 
 /** 面板几何（px；缺键 = 这一项没拖过，用样式表默认）。 */

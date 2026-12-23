@@ -50,9 +50,8 @@ export function emitStartupNotes(
   if (Object.keys(config.providers).length === 0) {
     root.transcript.system(
       'Pneuma：没有可用的模型端点。\n' +
-        '请编辑 ~/.dsc/config.yaml 配置 providers（api: openai-completions 风格），\n' +
-        'key 放到 apiKeyEnv 指向的环境变量或 ~/.dsc/credentials.yaml。\n' +
-        '若本机有 dsh 配置，可运行 `numa config migrate --force` 迁移。',
+        '在桌面端打开「设置 → 模型」添加端点并点「测试连接」；终端里可输入 /settings 模型。\n' +
+        '也可运行 /doctor 查看环境体检，或编辑 ~/.dsc/config.yaml 配置 providers（api: openai-completions 风格）。',
       // 没有端点等于什么都干不了：标成错误，界面弹一次提示，不铺在首屏。
       'error',
     )

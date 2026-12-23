@@ -20,6 +20,7 @@ import {
   trustThirdPartyUiPlugin,
 } from '@pneuma/runtime/core/ui-bundles.js'
 import { buildUsageStats } from '@pneuma/runtime/core/usage-log.js'
+import { sanitizeComposerDrafts } from '@pneuma/runtime/core/prefs.js'
 import { isTeammateSessionFile } from '@pneuma/runtime/core/session.js'
 import { sideAskOnce } from '@pneuma/runtime/core/side-ask.js'
 import { shellCommandRejection, shellCommands } from '@pneuma/commands-core/commands-completion.js'
@@ -928,6 +929,12 @@ export const runtimePlugin: Plugin.Object = {
         // 同一次会话里旧消费方（手机远程、没升级的插件）读 `getUiPrefs().fontSize`
         // 会读到旧数，表现就是「设置里显示 16px、远程那边还是 14px」。
         const next: Partial<UiPrefsView> = { ...patch }
+        // 草稿镜像写盘前先按读档同一口径清洗：远程/插件传来的脏形状不落盘。
+        if (next.composerDrafts !== undefined) {
+          const sanitized = sanitizeComposerDrafts(next.composerDrafts)
+          if (sanitized === undefined) delete next.composerDrafts
+          else next.composerDrafts = sanitized
+        }
         if (next.textSizePx !== undefined) {
           // 先归一再派生：插件可能发 30 或 16.6，落盘的 px 与派生的倍率必须同源，
           // 否则会出现「设置页显示 30px、正文按 22px 画」这种要等下次读档才对齐的偏差。
@@ -947,6 +954,10 @@ export const runtimePlugin: Plugin.Object = {
           return Promise.resolve({ ok: true })
         }
         if (patch.panelWidths !== undefined && Object.keys(patch).length === 1) {
+          return Promise.resolve({ ok: true })
+        }
+        // 输入区草稿镜像同理：随打随存的静默写入，不能每敲一句弹一次「已保存」。
+        if (patch.composerDrafts !== undefined && Object.keys(patch).length === 1) {
           return Promise.resolve({ ok: true })
         }
         const notice =

@@ -9,13 +9,18 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest'
-import { DEFAULT_CONTEXT_TUNING } from './context-meter.js'
-import { DEFAULT_REASONING_REPLAY } from './reasoning-replay.js'
 
+const previousEnv = {
+  DSC_HOME: process.env.DSC_HOME,
+  HOME: process.env.HOME,
+  USERPROFILE: process.env.USERPROFILE,
+}
 const home = mkdtempSync(join(tmpdir(), 'dsc-context-config-'))
 const dscHome = join(home, '.dsc')
 mkdirSync(dscHome, { recursive: true })
 process.env.DSC_HOME = dscHome
+process.env.HOME = home
+process.env.USERPROFILE = home
 const configPath = join(dscHome, 'config.yaml')
 let stamp = 1_700_000_000
 
@@ -36,13 +41,25 @@ afterEach(() => {
   else process.env.DSC_REASONING_REPLAY = ORIGINAL.replay
 })
 afterAll(() => {
-  delete process.env.DSC_CONTEXT_GATE
-  delete process.env.DSC_REASONING_REPLAY
+  for (const key of ['DSC_CONTEXT_GATE', 'DSC_REASONING_REPLAY'] as const) {
+    if (ORIGINAL[key === 'DSC_CONTEXT_GATE' ? 'gate' : 'replay'] === undefined) delete process.env[key]
+    else process.env[key] = ORIGINAL[key === 'DSC_CONTEXT_GATE' ? 'gate' : 'replay']
+  }
+  for (const key of ['DSC_HOME', 'HOME', 'USERPROFILE'] as const) {
+    const value = previousEnv[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
   rmSync(home, { recursive: true, force: true })
 })
 
 let config: typeof import('./config.js')
+/** 默认值也在换完 DSC_HOME 之后再取：`reasoning-replay` 静态链会先加载 config/path-policy。 */
+let DEFAULT_CONTEXT_TUNING: (typeof import('./context-meter.js'))['DEFAULT_CONTEXT_TUNING']
+let DEFAULT_REASONING_REPLAY: (typeof import('./reasoning-replay.js'))['DEFAULT_REASONING_REPLAY']
 beforeAll(async () => {
+  ;({ DEFAULT_CONTEXT_TUNING } = await import('./context-meter.js'))
+  ;({ DEFAULT_REASONING_REPLAY } = await import('./reasoning-replay.js'))
   config = await import('./config.js')
 })
 

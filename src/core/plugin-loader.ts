@@ -679,6 +679,7 @@ export async function remountExternalPlugin(identity: string): Promise<RemountRe
 export async function remountExternalPlugins(
   identities: readonly string[],
 ): Promise<RemountResult[]> {
+  resetResolutionCaches()
   const root = rootRef
   const unique: string[] = []
   for (const identity of identities) if (!unique.includes(identity)) unique.push(identity)
@@ -1190,6 +1191,7 @@ export async function mountBundlePlugins(
     warnings,
     root,
     language: languageOfConfigFile(activeConfigFile()),
+    resolved: new Map(),
   }
   for (const row of applied.rows) {
     const failure = await mountRow(row, ctx)
@@ -1259,6 +1261,7 @@ export async function reconcileProfileBundles(
   profileDir: string,
   options: BundleMountOptions = {},
 ): Promise<ProfileReconcileResult> {
+  resetResolutionCaches()
   initPluginRuntime(root)
   const profileExists = existsSync(join(profileDir, 'package.json'))
 
@@ -1373,6 +1376,11 @@ export interface ApplicationRowsOptions {
    * 自检要造「要求下一代契约的包」又不想铺 profile，所以留了这个入口。
    */
   exemptions?: readonly (string | Exemption)[]
+  /**
+   * 界面语言（`config.yaml` 的 `language`）；宿主启动路径已经解析过配置时直接传进来，
+   * 省掉装配器再读一遍 `config.yaml`。省略才走 `languageOfConfigFile(activeConfigFile())`。
+   */
+  language?: string
 }
 
 /**
@@ -1448,7 +1456,8 @@ export async function mountApplicationRows(
     exemptions: (options.exemptions ?? profileExemptionsOf(overrideDir)).map(exemptionNormalized),
     warnings,
     root,
-    language: languageOfConfigFile(activeConfigFile()),
+    language: options.language ?? languageOfConfigFile(activeConfigFile()),
+    resolved: new Map(),
   }
   const failures: PluginMountFailure[] = []
   for (const row of applied.rows) {
@@ -1482,11 +1491,15 @@ export async function mountApplicationRows(
  */
 async function startPluginHotUpdate(root: Context, appDir: string, profileDir?: string): Promise<void> {
   if (process.env['DSC_HOT'] === '0') return
+  const baselineSince = Date.now()
   try {
     const watch = await import('./plugin-watch.js')
     watch.startPluginWatch(root, {
       appDir,
       ...(profileDir === undefined ? {} : { profileDir }),
+      // 首次基线扫描推到下一个宏任务：启动路径（createKernel）不被全包 stat 阻塞。
+      deferBaseline: true,
+      baselineSince,
     })
   } catch (error) {
     warnApplicationRow(root, `功能包热更没起来：${err(error)}（不影响启动）`)
@@ -1529,6 +1542,19 @@ interface RowMountContext {
    * 一批行只读一次配置：一次启动要挂几十行，逐行读盘没有意义。
    */
   language: string
+  /**
+   * 这一批里行目标 → 解析结果的缓存：预取与正式挂载共用一次解析，不重复走
+   * `resolveBundleTarget`（每个包要查多份 package.json / 解析入口）。
+   */
+  resolved: Map<string, RowTarget | null>
+}
+
+/** 同一批里同一个 name 只解析一次（缓存在 RowMountContext 上，跨行复用解析结果）。 */
+function resolveForContext(ctx: RowMountContext, target: string): RowTarget | null {
+  if (ctx.resolved.has(target)) return ctx.resolved.get(target) ?? null
+  const resolved = resolveBundleTarget(ctx.profileDir, target, ctx.layerOwner, ctx.appDir, ctx.overrideDir)
+  ctx.resolved.set(target, resolved)
+  return resolved
 }
 
 /**
@@ -1546,7 +1572,7 @@ async function mountRow(row: PluginRow, ctx: RowMountContext): Promise<PluginMou
     ctx.warnings.push(`${ctx.where}里有一行没有 name（不知道加载什么），已跳过`)
     return null
   }
-  const resolved = resolveBundleTarget(ctx.profileDir, target, ctx.layerOwner, ctx.appDir, ctx.overrideDir)
+  const resolved = resolveForContext(ctx, target)
   if (resolved === null) {
     // 缺包不是「静默跳过」：目录里要留一条带 problem 的记录，插件中心看得见，
     // 内核也会把它当失败条目报出来（契约 §5）。
@@ -1729,13 +1755,37 @@ interface Anchor {
 }
 
 /** 物理目录（解开 pnpm 的软链）；解不开就用原路径。 */
-function physicalDir(dir: string): string {
-  try {
-    return realpathSync(dir)
-  } catch {
-    return resolve(dir)
-  }
+/** `realpathSync` 的进程内结果缓存：同一包目录在启动装配里会被反复解析。 */
+const physicalDirs = new Map<string, string>()
+const PHYSICAL_DIRS_LIMIT = 512
+
+/** 热装/重挂前清掉与磁盘布局有关的解析缓存（实体目录、app 包目录、package.json 解析）。 */
+function resetResolutionCaches(): void {
+  physicalDirs.clear()
+  appPackageDirs.clear()
+  jsonObjectCache.clear()
 }
+
+function physicalDir(dir: string): string {
+  const cached = physicalDirs.get(dir)
+  if (cached !== undefined) return cached
+  let resolved: string
+  try {
+    resolved = realpathSync(dir)
+  } catch {
+    resolved = resolve(dir)
+  }
+  if (physicalDirs.size >= PHYSICAL_DIRS_LIMIT) {
+    const oldest = physicalDirs.keys().next().value
+    if (oldest !== undefined) physicalDirs.delete(oldest)
+  }
+  physicalDirs.set(dir, resolved)
+  return resolved
+}
+
+/** 应用安装目录里按包名找目录的结果缓存（应用包清单启动后不变；profile 覆盖另算）。 */
+const appPackageDirs = new Map<string, string | null>()
+const APP_PACKAGE_DIRS_LIMIT = 512
 
 /**
  * 把行里的 `name` 解析成文件路径。
@@ -1793,14 +1843,15 @@ function resolvePackageRow(
   const overrideRoot = overrideDir ?? profileDir
   const profilePkgDir = join(overrideRoot, 'node_modules', ...parts)
   const appPkgDir = appPackageDir(appDir, parts)
-  const profileManifest = existsSync(profilePkgDir) ? readJsonObject(join(profilePkgDir, 'package.json')) : null
+  const profilePkgExists = existsSync(profilePkgDir)
+  const profileManifest = profilePkgExists ? readJsonObject(join(profilePkgDir, 'package.json')) : null
   const appManifest = appPkgDir === null ? null : readJsonObject(join(appPkgDir, 'package.json'))
   // 两份都在时先看应用那份：pinned 的那一份才该决定口径。
   const policy = resolutionOf(appManifest ?? profileManifest)
   const profileAnchor: Anchor = {
     label: 'profile',
     requireFrom: join(overrideRoot, 'package.json'),
-    pkgDir: existsSync(profilePkgDir) ? profilePkgDir : null,
+    pkgDir: profilePkgExists ? profilePkgDir : null,
     lookup: join(overrideRoot, 'node_modules'),
   }
   const appAnchor: Anchor = {
@@ -1831,15 +1882,51 @@ function resolvePackageRow(
 
 /** 应用侧的包目录：优先 `<应用根>/lib/node_modules/<包名>`，再退回仓库根的 node_modules。 */
 function appPackageDir(appDir: string, parts: readonly string[]): string | null {
+  const key = `${appDir}\u0000${parts.join('/')}`
+  if (appPackageDirs.has(key)) return appPackageDirs.get(key) ?? null
+  let found: string | null = null
   for (const root of [join(appDir, 'lib', 'node_modules'), join(appDir, 'node_modules')]) {
     const candidate = join(root, ...parts)
-    if (existsSync(candidate)) return candidate
+    if (existsSync(candidate)) {
+      found = candidate
+      break
+    }
   }
-  return null
+  if (found !== null) {
+    // 只缓存命中：热装新包后下一次查找能看见；缺失是低频错误路径，不缓存负结果。
+    if (appPackageDirs.size >= APP_PACKAGE_DIRS_LIMIT) {
+      const oldest = appPackageDirs.keys().next().value
+      if (oldest !== undefined) appPackageDirs.delete(oldest)
+    }
+    appPackageDirs.set(key, found)
+  }
+  return found
 }
 
 /** 从锚点解析一个行目标；Node 解析不出来再退回原来的「猜入口」逻辑。 */
 function entryFromAnchor(anchor: Anchor, target: string): string | null {
+  // 应用自带的 @pneuma/* 包都是构建产物：包目录已知、清单已缓存，直接走本地入口解析，
+  // 省掉每行一次 require.resolve 的 Node 解析开销；只在无子路径（target 就是包名）时走。
+  if (anchor.label === '应用安装目录' && anchor.pkgDir !== null && target.startsWith('@pneuma/')) {
+    const slash = target.indexOf('/', '@pneuma/'.length)
+    if (slash < 0) {
+      // 只在 exports 能静态确定时走快速路径：`{types, default}` 或字符串；带 import/node/
+      // require 等条件对象仍交给 Node 的 require.resolve，避免条件选择与 Node 分叉。
+      const manifest = readJsonObject(join(anchor.pkgDir, 'package.json'))
+      const simple =
+        manifest !== null &&
+        (manifest.exports === undefined ||
+          (typeof manifest.exports === 'string' ||
+            (manifest.exports !== null &&
+              typeof manifest.exports === 'object' &&
+              !Array.isArray(manifest.exports) &&
+              simpleExportsRoot(manifest.exports) !== null)))
+      if (simple) {
+        const direct = entryFileOf(anchor.pkgDir)
+        if (direct !== null) return direct
+      }
+    }
+  }
   try {
     let require = requires.get(anchor.requireFrom)
     if (require === undefined) {
@@ -1989,7 +2076,6 @@ function rowInjectOf(row: PluginRow): readonly string[] | undefined {
  * @returns 入口文件的绝对路径；路径不存在或目录里找不到入口给 null
  */
 function entryFileOf(candidate: string): string | null {
-  if (!existsSync(candidate)) return null
   let stats
   try {
     stats = statSync(candidate)
@@ -2003,7 +2089,57 @@ function entryFileOf(candidate: string): string | null {
   for (const relative of [fromExports, typeof manifest?.main === 'string' ? manifest.main : null, 'index.js']) {
     if (relative === null || relative === '') continue
     const file = join(candidate, relative)
-    if (existsSync(file)) return file
+    const resolved = resolveEntryFile(file)
+    if (resolved !== null) return resolved
+  }
+  return null
+}
+
+/**
+ * 把 `main`/`exports` 指到的路径落成具体入口文件。
+ *
+ * 目录（`./lib`）按 Node 习惯补 `index.js`；省略扩展名（`./lib/entry`）按 `.js/.mjs/.cjs`
+ * 顺序试；都没有返回 null（让调用方继续回落），避免把目录 URL 交给 ESM import 报
+ * `ERR_UNSUPPORTED_DIR_IMPORT`。
+ */
+function resolveEntryFile(file: string): string | null {
+  try {
+    const stats = statSync(file)
+    if (stats.isFile()) return file
+    if (stats.isDirectory()) {
+      const nested = join(file, 'index.js')
+      try {
+        if (statSync(nested).isFile()) return nested
+      } catch {
+        // 目录里没有 index.js：继续按无扩展名路径试。
+      }
+    }
+  } catch {
+    // 路径不存在（可能省略了扩展名）：继续试常见扩展名。
+  }
+  for (const ext of ['.js', '.mjs', '.cjs']) {
+    const withExt = `${file}${ext}`
+    try {
+      if (statSync(withExt).isFile()) return withExt
+    } catch {
+      // 继续试下一个扩展名。
+    }
+  }
+  return null
+}
+
+/** 只认 `{ types?, default: string }` 这种可静态确定的条件导出根；其余返回 null。 */
+function simpleExportsRoot(exports: unknown): string | null {
+  if (typeof exports === 'string') return exports
+  if (exports === null || typeof exports !== 'object' || Array.isArray(exports)) return null
+  const record = exports as Record<string, unknown>
+  const root = '.' in record ? record['.'] : record
+  if (typeof root === 'string') return root
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) return null
+  const conditions = root as Record<string, unknown>
+  const keys = Object.keys(conditions)
+  if (keys.every((key) => key === 'types' || key === 'default') && typeof conditions['default'] === 'string') {
+    return conditions['default']
   }
   return null
 }
@@ -2026,15 +2162,66 @@ function exportsEntry(exports: unknown): string | null {
   return null
 }
 
-/** 松读一个 JSON 文件：不存在/坏掉给 null（入口解析按「没有」处理）。 */
+/**
+ * 松读一个 JSON 文件：不存在/坏掉给 null（入口解析按「没有」处理）。
+ *
+ * 启动装配会对同一份 package.json 反复问：`resolvePackageRow` 看 resolution、
+ * `entryFileOf` 看 exports、`manifestOfFile` 再读一遍清单、`pluginDisplayOf` 取
+ * 展示字段。按 mtime + size 缓存解析结果，热重挂时文件真变了（mtime/size 变）也会失效；
+ * 不是把整份 JSON 重读重解析一遍。
+ */
+const jsonObjectCache = new Map<
+  string,
+  { mtimeMs: number; ctimeMs: number; size: number; value: Record<string, unknown> }
+>()
+const JSON_OBJECT_CACHE_LIMIT = 512
+
+/** 递归冻结：缓存对象被多个调用方共享，谁都不许就地改。 */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child)
+  }
+  return value
+}
+
 function readJsonObject(file: string): Record<string, unknown> | null {
-  if (!existsSync(file)) return null
+  let mtimeMs: number
+  let ctimeMs: number
+  let size: number
   try {
-    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+    const stats = statSync(file)
+    mtimeMs = stats.mtimeMs
+    ctimeMs = stats.ctimeMs
+    size = stats.size
   } catch {
     return null
   }
+  const cached = jsonObjectCache.get(file)
+  if (
+    cached !== undefined &&
+    cached.mtimeMs === mtimeMs &&
+    cached.ctimeMs === ctimeMs &&
+    cached.size === size
+  ) {
+    return cached.value
+  }
+  let value: Record<string, unknown> | null = null
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    value = parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    // 半写/坏清单不缓存：修好之后同一 mtime 精度片内也能读到新内容。
+    return null
+  }
+  if (value === null) return null
+  deepFreeze(value)
+  if (!jsonObjectCache.has(file) && jsonObjectCache.size >= JSON_OBJECT_CACHE_LIMIT) {
+    const oldest = jsonObjectCache.keys().next().value
+    if (oldest !== undefined) jsonObjectCache.delete(oldest)
+  }
+  jsonObjectCache.set(file, { mtimeMs, ctimeMs, size, value })
+  return value
 }
 
 /** 解析条目树里的文件名 → 绝对路径（仅 ~/.dsc/plugins/ 下的外部插件）。 */
