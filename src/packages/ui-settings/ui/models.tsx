@@ -377,6 +377,8 @@ export function ModelsGroup({ onChanged }: { onChanged?: () => void } = {}): Rea
       .invoke<ModelConfigView>('getModelConfig')
       .then((value) => {
         setConfig(value)
+        // 首屏等别处也在看这份配置：写完后（以及每次重取）广播一次，让「先连接一个模型」引导及时消失。
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dsc.model-config-changed'))
       })
       .catch((error: unknown) => {
         toastErr(t('settings.models.loadFailed', { message: text(error) }))

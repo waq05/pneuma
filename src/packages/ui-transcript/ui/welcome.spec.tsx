@@ -106,4 +106,19 @@ describe('首屏其余接线', () => {
     fireEvent.click(button)
     expect(opened).toEqual(['s-1'])
   })
+
+  test('首启引导：未配模型时画引导块，点按钮回调打开模型设置', () => {
+    const opened: number[] = []
+    const { container } = render(
+      <WelcomeState
+        {...baseProps}
+        greeting="morning"
+        setup={{ kind: 'no-provider', onOpen: () => opened.push(1) }}
+      />,
+    )
+    expect(container.querySelector('.welcome-setup-title')?.textContent).toBe(zh['transcript.welcome.setup.noProvider.title'])
+    expect(container.querySelector('.welcome-setup-hint')?.textContent).toBe(zh['transcript.welcome.setup.noProvider.hint'])
+    fireEvent.click(container.querySelector('.welcome-setup-action') as HTMLElement)
+    expect(opened).toEqual([1])
+  })
 })

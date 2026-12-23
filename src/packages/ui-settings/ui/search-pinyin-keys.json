@@ -131,6 +131,10 @@
     "biaozhunmoshi",
     "bzms"
   ],
+  "补上 API Key 就能开始": [
+    "bushang api key jiunengkaishi",
+    "bs api key jnks"
+  ],
   "采集系统音频（Windows）": [
     "caijixitongyinpin（windows）",
     "cjxtyp（windows）"
@@ -487,6 +491,10 @@
     "gaidongyulan",
     "gdyl"
   ],
+  "给模型端点加一个模型": [
+    "geimoxingduandianjiayigemoxing",
+    "gmxddjygmx"
+  ],
   "更新源": [
     "gengxinyuan",
     "gxy"
@@ -526,10 +534,6 @@
   "工作区": [
     "gongzuoqu",
     "gzq"
-  ],
-  "工作区可写": [
-    "gongzuoqukexie",
-    "gzqkx"
   ],
   "工作区文件": [
     "gongzuoquwenjian",
@@ -682,6 +686,10 @@
   "会话引用": [
     "huihuayinyong",
     "hhyy"
+  ],
+  "会话状态": [
+    "huihuazhuangtai",
+    "hhzt"
   ],
   "绘图": [
     "huitu",
@@ -1699,6 +1707,10 @@
     "xiazaimulu",
     "xzml"
   ],
+  "先连接一个模型": [
+    "xianlianjieyigemoxing",
+    "xljygmx"
+  ],
   "显示 Token 用量": [
     "xianshi token yongliang",
     "xs token yl"
@@ -2131,6 +2143,10 @@
     "zidongyasuochufayuzhi（zhanmoxingshangxiawenchuangkoudebaifenbi）",
     "zdyscfyz（zmxsxwckdbfb）"
   ],
+  "自主模式": [
+    "zizhumoshi",
+    "zzms"
+  ],
   "总节省比例达到多少才清理（%）": [
     "zongjieshengbilidadaoduoshaocaiqingli（%）",
     "zjsbldddscql（%）"
@@ -2238,6 +2254,10 @@
   "read 默认读取行数": [
     "read morenduquxingshu",
     "read mrdqxs"
+  ],
+  "read 输出上限（字符）": [
+    "read shuchushangxian（zifu）",
+    "read scsx（zf）"
   ],
   "read-state 文件数": [
     "read-state wenjianshu",

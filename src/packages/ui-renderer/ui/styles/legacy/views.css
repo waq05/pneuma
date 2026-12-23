@@ -1961,6 +1961,44 @@
   padding: 1px 6px;
 }
 
+/* 首启引导：没有可用模型端点 / 密钥时，首屏先画「去哪儿连模型」这一张，别让人对着四张发不出去的卡片。 */
+.welcome-setup {
+  align-items: center;
+  background: var(--dsc-bg-card);
+  border: 1px solid var(--dsc-stroke-3);
+  border-radius: var(--dsc-r-card);
+  display: flex;
+  gap: var(--dsc-sp-4);
+  margin-top: var(--dsc-sp-3);
+  max-width: 560px;
+  padding: var(--dsc-sp-3) var(--dsc-sp-4);
+  text-align: left;
+}
+
+.welcome-setup-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.welcome-setup-title {
+  color: var(--dsc-text-primary);
+  font-size: var(--dsc-fs-ui-lg);
+  font-weight: 600;
+}
+
+.welcome-setup-hint {
+  color: var(--dsc-text-tertiary);
+  font-size: var(--dsc-fs-caption);
+  line-height: var(--dsc-lh-caption);
+}
+
+.welcome-setup-action {
+  flex: none;
+}
+
 .welcome-note {
   margin-top: 4px;
   color: var(--dsc-text-quaternary);

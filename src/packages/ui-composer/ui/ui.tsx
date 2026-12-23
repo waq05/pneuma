@@ -76,6 +76,7 @@ import { useCommandMenu } from './command-menu'
 import { blockedNow, commandQuery } from './commands'
 import { commandGlyph } from './command-face'
 import { carryDraft, draftScopeOf, type ComposerDraft } from './draft'
+import { flushComposerDrafts, loadComposerDrafts, mergeHostComposerDrafts, scheduleComposerDraftsSave, setComposerDraftsHostSaver } from './draft-persist'
 import {
   composeSubmit,
   displayNameOf,
@@ -128,15 +129,17 @@ const WORKTREE_CREATE_TIMEOUT_MS = 15 * 60_000
 let insertDraft: ((text: string) => void) | null = null
 
 /**
- * 进程内的草稿存档：切换会话时换入换出（规则见 `./draft`），组件卸载时也留得住。
+ * 进程内的草稿存档 + localStorage 持久化（规则见 `./draft`、`./draft-persist`），组件
+ * 卸载时也留得住；刷新 / 重启界面壳后从 localStorage 恢复正文、历史与已上传附件。
  *
  * 为什么放模块级而不是组件的 `useRef`：输入区会随页面切换被卸载重挂（点侧栏的「技能」
  * 「插件」再回来就是一次），而正文、历史、待发附件都只活在组件 state 里——一卸载就没了。
  * 用户报障「新会话里打了一半的话，去别的页面看一眼回来就空了」就是这条路。
  *
- * 只活在进程里：刷新页面（重新加载 webview）不恢复，用户 2026-10-29 明确说先不做跨重启。
+ * 持久化只保存可恢复的部分（正文 / 历史 / 已完成上传的附件），不保存上传中的 blob 地址；
+ * 存不进（隐私模式 / 配额满）时静默降级回进程内存档。
  */
-const DRAFT_STORE = new Map<string, ComposerDraft>()
+const DRAFT_STORE = loadComposerDrafts()
 
 export default defineUiPlugin({
   name: t('plugin.name'),
@@ -420,6 +423,13 @@ function ComposerBox(): ReactNode {
   const [historyAt, setHistoryAt] = useState<number | null>(null)
   /** 每会话一份草稿（正文 + 本机历史），切会话时整份换入换出；归属规则见 draft.ts。 */
   const drafts = useRef(DRAFT_STORE)
+  /**
+   * 宿主镜像是否已经完成首次合并（getUiPrefs 回来，或读失败/旧宿主降级）。
+   * 水合完成前不能把空正文写进 DRAFT_STORE / 宿主镜像，否则会把 settings.json 里的
+   * 当前会话草稿当成「本地已存在」而跳过，甚至用空表把它覆盖掉。
+   */
+  const [hydrated, setHydrated] = useState(false)
+  const hydratedRef = useRef(false)
   const draftSessionId = useHostSelector(readSessionId)
   const draftCwd = useHostSelector(readDraftCwd)
   const draftUnsaved = useHostSelector(readSessionUnsaved)
@@ -451,6 +461,7 @@ function ComposerBox(): ReactNode {
           : list.map((item) => (item.id === id ? { ...item, ...patch } : item))
       drafts.current.set(key, { ...draft, attachments: next })
     }
+    scheduleComposerDraftsSave(drafts.current)
   }
 
   /** 当前 state 与所有草稿存档一起改（上传进度、元数据回填都走它）。 */
@@ -476,6 +487,7 @@ function ComposerBox(): ReactNode {
     const key = draftScopeRef.current.key
     const saved = drafts.current.get(key)
     if (saved !== undefined) drafts.current.set(key, { ...saved, attachments: [] })
+    scheduleComposerDraftsSave(drafts.current)
   }
 
   const working = turnState !== 'idle'
@@ -532,6 +544,60 @@ function ComposerBox(): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 关页/失焦/卸载时把防抖里的草稿立即写掉，避免最后 300ms 的输入丢在内存里。
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const flush = (): void => flushComposerDrafts()
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('blur', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('blur', flush)
+      flush()
+    }
+  }, [])
+
+  // 宿主镜像：桌面壳每次启动换随机端口，localStorage 按源隔离；启动时把 settings.json
+  // 里那份合并回来（只补本地没有的 key），写入时同步镜像一份给宿主。
+  useEffect(() => {
+    let lastSent = ''
+    setComposerDraftsHostSaver((drafts) => {
+      // 水合完成前不写宿主：空表/空占位会把 settings.json 里的草稿清掉。
+      if (!hydratedRef.current) return
+      const payload = JSON.stringify(drafts)
+      if (payload === lastSent) return
+      lastSent = payload
+      void channel.invoke('setUiPrefs', [{ composerDrafts: drafts }]).catch(() => undefined)
+    })
+    let disposed = false
+    void channel
+      .invoke<{ composerDrafts?: Record<string, unknown> }>('getUiPrefs')
+      .then((prefs) => {
+        if (disposed) return
+        const added = mergeHostComposerDrafts(DRAFT_STORE, prefs?.composerDrafts)
+        hydratedRef.current = true
+        setHydrated(true)
+        if (added === 0) return
+        const key = draftScopeRef.current.key
+        const saved = key === '' ? undefined : DRAFT_STORE.get(key)
+        if (saved === undefined) return
+        // 只有用户还没开始打字/加附件时才把宿主镜像填进来，避免覆盖正在输入的内容。
+        setText((current) => (current === '' ? saved.value : current))
+        if (history.current.length === 0) history.current = [...saved.history]
+        setAttachments((current) => (current.length === 0 ? [...(saved.attachments ?? [])] : current))
+      })
+      .catch(() => {
+        if (disposed) return
+        // 旧宿主/通道失败也视为水合完成：本地存档照常工作，不能永远不落盘。
+        hydratedRef.current = true
+        setHydrated(true)
+      })
+    return () => {
+      disposed = true
+      setComposerDraftsHostSaver(null)
+    }
+  }, [channel])
+
   /**
    * 随打随存：每次正文或附件变化都往进程存档写一份。
    *
@@ -540,10 +606,14 @@ function ComposerBox(): ReactNode {
    * 旧正文会先被写进新会话那一格。
    */
   useEffect(() => {
+    if (!hydrated) return
     const key = draftScopeRef.current.key
     if (key === '') return
+    // 先删再插：Map 保序，正在编辑的草稿排到表尾，超 50 份时淘汰的是最久没动的那条。
+    DRAFT_STORE.delete(key)
     DRAFT_STORE.set(key, { value: text, history: history.current, attachments })
-  }, [text, attachments])
+    scheduleComposerDraftsSave(DRAFT_STORE)
+  }, [text, attachments, hydrated])
 
   /**
    * 换会话时换草稿（对照旧界面 `Composer.tsx` 的 `draftsRef`）。
@@ -565,6 +635,7 @@ function ComposerBox(): ReactNode {
       attachments,
     })
     draftScopeRef.current = draftScope
+    if (hydratedRef.current) scheduleComposerDraftsSave(drafts.current)
     setText(next.value)
     history.current = [...next.history]
     setAttachments([...(next.attachments ?? [])])

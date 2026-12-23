@@ -118,6 +118,16 @@ export interface WelcomeResume {
   updatedAt: number
 }
 
+/**
+ * 首启引导：还没有可用模型端点（或密钥没配好）时，首屏先给出「去哪儿连模型」的唯一出口。
+ */
+export interface WelcomeSetup {
+  kind: 'no-provider' | 'no-key' | 'no-model'
+  onOpen: () => void
+  /** 当前壳不能写模型配置（浏览器 / 手机远程壳）：不画按钮，文案提示去电脑端设置。 */
+  readOnly?: boolean
+}
+
 export interface WelcomeStateProps {
   cards: readonly WelcomeCard[]
   /** 首屏那句招呼语落在哪个时段（见 `./greeting`）。 */
@@ -132,6 +142,8 @@ export interface WelcomeStateProps {
   cwd: string
   /** composer 的「往输入框写字」服务在不在；不在就把卡片置灰。 */
   composerReady: boolean
+  /** 模型配置未就绪时的首启引导；null/省略 = 已就绪或旧宿主读不到配置。 */
+  setup?: WelcomeSetup | null
   onResume: (id: string) => void
 }
 
@@ -141,7 +153,23 @@ export interface WelcomeStateProps {
  * 为什么不放 logo（2026-10-27 用户：中间这个图标有点突兀）：空态的第一眼该落在
  * 「有什么可以帮忙的？」这句话上；品牌声部留给侧栏与收起的窄栏。
  */
-export function WelcomeState({ cards, greeting, resume, leading, sessionKey, cwd, composerReady, onResume }: WelcomeStateProps): ReactNode {
+export function WelcomeState({ cards, greeting, resume, leading, sessionKey, cwd, composerReady, setup = null, onResume }: WelcomeStateProps): ReactNode {
+  const setupTitle =
+    setup === null
+      ? ''
+      : setup.kind === 'no-provider'
+        ? t('transcript.welcome.setup.noProvider.title')
+        : setup.kind === 'no-model'
+          ? t('transcript.welcome.setup.noModel.title')
+          : t('transcript.welcome.setup.noKey.title')
+  const setupHint =
+    setup === null
+      ? ''
+      : setup.kind === 'no-provider'
+        ? t('transcript.welcome.setup.noProvider.hint')
+        : setup.kind === 'no-model'
+          ? t('transcript.welcome.setup.noModel.hint')
+          : t('transcript.welcome.setup.noKey.hint')
   return (
     <div className="welcome">
       {/* 品牌入场（codex empty_state_animation 的桌面轻量版）：绝对定位在欢迎语背后，
@@ -153,6 +181,27 @@ export function WelcomeState({ cards, greeting, resume, leading, sessionKey, cwd
       <p>
         {t('transcript.welcome.lead')} <code>/</code> {t('transcript.welcome.leadTail')}
       </p>
+      {setup === null ? null : (
+        <div className="welcome-setup" role="region" aria-label={setupTitle}>
+          <div className="welcome-setup-text">
+            <div className="welcome-setup-title">{setupTitle}</div>
+            <div className="welcome-setup-hint">
+              {setup.readOnly === true ? t('transcript.welcome.setup.remoteHint') : setupHint}
+            </div>
+          </div>
+          {setup.readOnly === true ? null : (
+            <button
+              type="button"
+              className="dsc-btn welcome-setup-action"
+              data-variant="primary"
+              data-size="sm"
+              onClick={setup.onOpen}
+            >
+              {t('transcript.welcome.setup.action')}
+            </button>
+          )}
+        </div>
+      )}
       <div className="welcome-cards">
         {cards.map((card) => (
           <button

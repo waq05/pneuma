@@ -35,6 +35,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  ACTIONS_SERVICE,
   DockTransition,
   MarkdownView,
   KNOWN_TOOLS,
@@ -42,8 +43,10 @@ import {
   defineUiPlugin,
   useHostChannel,
   useHostSelector,
+  useService,
   IconChevronDown,
   IconChevronRight,
+  type ActionsHandle,
   type ApprovalAnswer,
   type ApprovalPolicy,
   type ApprovalRequestView,
@@ -58,6 +61,7 @@ import {
   type PolicySurface,
   type SessionSummary,
   type TierOption,
+  type UiAction,
 } from '@dsc/ui'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 // 构建时 JSON 直接内联进 `client.js`，运行期不需要宿主下发文件。
@@ -87,6 +91,100 @@ function PromptCards(): ReactNode {
   const question = useHostSelector(readQuestion, sameContent)
   // 脏数据 / 空题在 askItems 里被过滤成 0 题：此时不能挂空 wrapper（旧测试与视觉都要求整块不占位）。
   const hasQuestion = question !== null && askItems(question).length > 0
+  // 审批 / 计划 / 提问挂起时登记到命令面板：用户按 Ctrl+K 就能看到「等待处理」一组，
+  // 回车直接滚到并聚焦对应卡片——三张卡散在输入框上方，长会话里不必自己找。
+  const actions = useService<ActionsHandle>(ACTIONS_SERVICE)
+  const pendingActions = useMemo<UiAction[]>(() => {
+    const list: UiAction[] = []
+    const focusCard = (kind: 'approval' | 'plan' | 'ask'): void => {
+      const node = document.querySelector<HTMLElement>(`[data-pending-card="${kind}"]`)
+      if (node === null) return
+      node.scrollIntoView({ block: 'center' })
+      // 按卡片类型选默认焦点：提问卡落到输入框/选项（折叠时先展开再聚焦），审批卡
+      // 绝不默认落到「允许」按钮（优先拒绝/差异按钮，没有就聚焦容器），计划卡落到操作区。
+      if (kind === 'ask') {
+        const panel = node.querySelector<HTMLElement>('.ask-panel')
+        if (panel !== null && panel.hasAttribute('hidden')) {
+          const fold = node.querySelector<HTMLButtonElement>('.ask-fold:not([disabled])')
+          if (fold !== null) {
+            fold.click()
+            setTimeout(() => {
+              const opened = node.querySelector<HTMLElement>('.ask-panel:not([hidden])')
+              const next =
+                opened?.querySelector<HTMLElement>(
+                  '.ask-input:not([disabled]), input:not([disabled]), textarea:not([disabled]), .ask-option:not([disabled])',
+                ) ?? fold
+              next.focus({ preventScroll: true })
+            }, 0)
+            return
+          }
+        }
+        const target =
+          panel?.querySelector<HTMLElement>(
+            '.ask-input:not([disabled]), input:not([disabled]), textarea:not([disabled]), .ask-option:not([disabled])',
+          ) ?? node
+        ;(target ?? node).focus({ preventScroll: true })
+        return
+      }
+      if (kind === 'approval') {
+        const target =
+          node.querySelector<HTMLElement>('.approval-actions button.danger:not([disabled])') ??
+          node.querySelector<HTMLElement>('.approval-diff-toggle:not([disabled])') ??
+          node
+        if (target === node && node.tabIndex < 0) node.tabIndex = -1
+        target.focus({ preventScroll: true })
+        return
+      }
+      const target =
+        node.querySelector<HTMLElement>('.plan-foot button:not([disabled])') ??
+        node.querySelector<HTMLElement>('button:not([disabled]), textarea, input, [tabindex="0"]') ??
+        node
+      if (target === node && node.tabIndex < 0) node.tabIndex = -1
+      target.focus({ preventScroll: true })
+    }
+    if (approval !== null) {
+      list.push({
+        id: 'prompt.pending.approval',
+        label: t('palette.pending.approval'),
+        hint: t('palette.pending.approvalHint', { tool: approval.meaning ?? approval.toolName }),
+        group: t('palette.pending.group'),
+        keywords: ['approval', '审批', 'pending', '等待', '确认'], // i18n-keep 搜索关键词
+        run: () => {
+          focusCard('approval')
+        },
+      })
+    }
+    if (plan !== null) {
+      list.push({
+        id: 'prompt.pending.plan',
+        label: t('palette.pending.plan'),
+        hint: t('palette.pending.planHint', { title: plan.title }),
+        group: t('palette.pending.group'),
+        keywords: ['plan', '计划', 'pending', '等待', '审阅'], // i18n-keep 搜索关键词
+        run: () => {
+          focusCard('plan')
+        },
+      })
+    }
+    if (hasQuestion && question !== null) {
+      const first = askItems(question)[0]
+      list.push({
+        id: 'prompt.pending.ask',
+        label: t('palette.pending.ask'),
+        hint: t('palette.pending.askHint', { question: first?.question ?? '' }),
+        group: t('palette.pending.group'),
+        keywords: ['ask', 'question', '提问', '回答', 'pending', '等待'], // i18n-keep 搜索关键词
+        run: () => {
+          focusCard('ask')
+        },
+      })
+    }
+    return list
+  }, [approval, plan, question, hasQuestion])
+  useEffect(() => {
+    if (actions === undefined || pendingActions.length === 0) return undefined
+    return actions.register('prompt', pendingActions)
+  }, [actions, pendingActions])
   // 不在三张都空时提前 return null：每张卡各自包在 DockTransition 里，
   // show 翻 false 后还要留着最后一帧播 180ms 退场；提前卸载会把退场动画掐掉。
   return (
@@ -247,8 +345,19 @@ function isTypingTarget(): boolean {
   const node = document.activeElement
   if (node === null) return false
   const tag = node.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return true
-  return node instanceof HTMLElement && node.isContentEditable
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (!(node instanceof HTMLElement)) return false
+  if (node.isContentEditable) return true
+  return node.getAttribute('role') === 'textbox' || node.getAttribute('aria-multiline') === 'true'
+}
+
+/** 有没有模态浮层打开（设置 / 命令面板 / 输入区 popover 等）：有的话审批快捷键不该越层抢键。 */
+function hasOpenOverlay(): boolean {
+  return (
+    document.querySelector(
+      '[role="dialog"], [aria-modal="true"], .settings-mask, .palette-mask, .pop-mask, [role="menu"], [role="listbox"]',
+    ) !== null
+  )
 }
 
 /** 一次界面通道调用的失败原因（宿主给的是人话，直接显示）。 */
@@ -467,16 +576,29 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
    */
   const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => undefined)
   onKeyRef.current = (event: KeyboardEvent): void => {
-    if (isTypingTarget()) return
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+    if (isTypingTarget() || hasOpenOverlay()) return
+    // 输入法组合中（选字、拼音候选）的按键不是快捷键：老引擎用 keyCode 229 报组合中。
+    if (event.isComposing || event.keyCode === 229) return
     const key = event.key.toLowerCase()
+    if (request.hardline) {
+      // 硬地板只接受拒绝（n/4/Esc）；放行键在这里全部忽略，不能靠快捷键绕过。
+      if (key === 'n' || key === 'escape' || key === '4') {
+        event.preventDefault()
+        answer('reject')
+      }
+      return
+    }
+    // 数字键是输入法开着时的备选：字母会被候选框吃掉，1/2/3/4 按按钮顺序对应
+    // 「这次允许 / 本会话允许 / 永久允许 / 拒绝」，与按钮上的 kbd 提示一致。
     const choice: ApprovalAnswer | null =
-      key === 'y' && scopes.includes('once')
+      (key === 'y' || key === '1') && scopes.includes('once')
         ? 'allow-once'
-        : key === 's' && scopes.includes('session')
+        : (key === 's' || key === '2') && scopes.includes('session')
           ? 'allow-session'
-          : key === 'a' && scopes.includes('always')
+          : (key === 'a' || key === '3') && scopes.includes('always')
             ? 'allow-always'
-            : key === 'n' || key === 'escape'
+            : key === 'n' || key === 'escape' || key === '4'
               ? 'reject'
               : null
     if (choice === null) return
@@ -501,6 +623,7 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
     answer: ApprovalAnswer
     label: string
     key: string
+    digit: string
     title: string
   }> = [
     {
@@ -508,6 +631,7 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
       answer: 'allow-once',
       label: t('allow.once'),
       key: 'y',
+      digit: '1',
       title: t('allow.once.tip'),
     },
     {
@@ -515,6 +639,7 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
       answer: 'allow-session',
       label: t('allow.session'),
       key: 's',
+      digit: '2',
       title: t('allow.session.tip'),
     },
     {
@@ -522,6 +647,7 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
       answer: 'allow-always',
       label: t('allow.always'),
       key: 'a',
+      digit: '3',
       title:
         request.suggestedRule === null
           ? t('allow.always.noRule')
@@ -530,7 +656,14 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
   ]
 
   return (
-    <div className={`approval risk-${risk.tone}`} title={modeLine}>
+    <div
+      className={`approval risk-${risk.tone}`}
+      title={modeLine}
+      data-pending-card="approval"
+      role="region"
+      aria-label={t('card.approval')}
+      tabIndex={-1}
+    >
       <div className="approval-head">
         <span className="tool-name">{toolLabel}</span>
         {/* 低风险不画徽章：每张卡都挂一枚「低风险」，看到第二张就成了背景噪音。
@@ -618,7 +751,13 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
       )}
       {isGenericReason(request.reason) ? null : <div className="approval-reason">{request.reason}</div>}
       {request.hardline ? (
-        <div className="approval-hardline">{t('hardline')}</div>
+        <div className="approval-hardline" aria-keyshortcuts="n 4 Escape">
+          {t('hardline')}
+          <span className="approval-hardline-keys">
+            {' '}
+            <kbd>n</kbd>/<kbd>4</kbd>/<kbd>Esc</kbd>
+          </span>
+        </div>
       ) : (
         <div className="approval-actions">
           {keys
@@ -629,26 +768,30 @@ const ApprovalCard = memo(function ApprovalCard({ request }: { request: Approval
                 type="button"
                 className="btn"
                 title={entry.title}
+                aria-keyshortcuts={`${entry.key} ${entry.digit}`}
                 disabled={busy}
                 onClick={() => {
                   answer(entry.answer)
                 }}
               >
                 {entry.label}
-                <kbd>{entry.key}</kbd>
+                <kbd>
+                  {entry.key}/{entry.digit}
+                </kbd>
               </button>
             ))}
           <button
             type="button"
             className="btn danger"
             title={t('reject.tip')}
+            aria-keyshortcuts="n 4 Escape"
             disabled={busy}
             onClick={() => {
               answer('reject')
             }}
           >
             {t('reject')}
-            <kbd>n</kbd>
+            <kbd>n/4</kbd>
           </button>
         </div>
       )}
@@ -728,7 +871,13 @@ const PlanReview = memo(function PlanReview({ plan }: { plan: PlanView }): React
   }
 
   return (
-    <div className={`plan-card${pending ? ' pending' : ' settled'}`}>
+    <div
+      className={`plan-card${pending ? ' pending' : ' settled'}`}
+      data-pending-card="plan"
+      role="region"
+      aria-label={t('card.plan')}
+      tabIndex={-1}
+    >
       <div className="plan-head">
         <span className="plan-title">{plan.title}</span>
         <span className="plan-verdict">
@@ -1033,7 +1182,15 @@ function AskComposer({ items }: { items: AskItem[] }): ReactNode {
   const bodyId = 'ask-body-' + String(index)
 
   return (
-    <div className="ask-card" data-ask-count={items.length} data-open={open ? 'true' : 'false'}>
+    <div
+      className="ask-card"
+      data-ask-count={items.length}
+      data-open={open ? 'true' : 'false'}
+      data-pending-card="ask"
+      role="region"
+      aria-label={t('card.ask')}
+      tabIndex={-1}
+    >
       {/* 卡头常驻：左边题目标签（收起时换成两行封顶的题干），右边一颗折叠钮。收起后卡
           就剩这一行，用户仍看得见「有题待答」，输入框上方不再被整卡顶住。 */}
       <div className="ask-head">

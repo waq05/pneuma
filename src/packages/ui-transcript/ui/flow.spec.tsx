@@ -50,8 +50,11 @@ function flowComponent(): (props: { renderSlot: SlotRenderApi<TranscriptChildSlo
 
 const TranscriptFlow = flowComponent()
 
-/** 假宿主通道：快照在测试里换、invoke 只答 getUiPrefs（其余方法名落空）。 */
-function makeChannel(initial: HostSnapshot | null): HostChannel & { set(snapshot: HostSnapshot | null): void } {
+/** 假宿主通道：快照在测试里换、invoke 只答 getUiPrefs / getModelConfig（其余方法名落空）。 */
+function makeChannel(
+  initial: HostSnapshot | null,
+  options: { modelConfig?: unknown } = {},
+): HostChannel & { set(snapshot: HostSnapshot | null): void } {
   let snapshot = initial
   const listeners = new Set<() => void>()
   return {
@@ -69,8 +72,11 @@ function makeChannel(initial: HostSnapshot | null): HostChannel & { set(snapshot
       }
     },
     // .tsx 里不能写 `<T>` 泛型箭头（会被当 JSX）；宽签名 + 整体断言。
-    invoke: ((method: string) =>
-      method === 'getUiPrefs' ? Promise.resolve({}) : Promise.reject(new Error(`测试不触发 ${method}`))) as unknown as HostChannel['invoke'],
+    invoke: ((method: string) => {
+      if (method === 'getUiPrefs') return Promise.resolve({})
+      if (method === 'getModelConfig' && options.modelConfig !== undefined) return Promise.resolve(options.modelConfig)
+      return Promise.reject(new Error(`测试不触发 ${method}`))
+    }) as unknown as HostChannel['invoke'],
     reconnect: () => undefined,
     close: () => undefined,
     set(next: HostSnapshot | null) {
@@ -247,5 +253,80 @@ describe('首屏招呼语按时段渲染、到整点自动换档（ui-welcome-gr
       { kind: 'user', id: 2, text: '问一句', ts: 1 } as TranscriptEntry,
     ])
     expect(h1Of(withUser.container)).toBeUndefined()
+  })
+})
+
+describe('首启引导：模型未就绪时首屏给出唯一出口', () => {
+  test('无端点点「打开模型设置」派发 shell.settings.open → models', async () => {
+    const previousNative = (globalThis as { dscNative?: unknown }).dscNative
+    ;(globalThis as { dscNative?: unknown }).dscNative = {
+      version: 1,
+      call: () => Promise.resolve(null),
+      on: () => () => undefined,
+    }
+    const channel = makeChannel(snapshotOf([]), { modelConfig: { providers: [] } })
+    const opened: unknown[] = []
+    const onOpen = (event: Event): void => {
+      opened.push((event as CustomEvent<{ section?: string }>).detail)
+    }
+    window.addEventListener('shell.settings.open', onOpen)
+    try {
+      const { container } = render(
+        <RuntimeProvider channel={channel}>
+          <TranscriptFlow renderSlot={renderSlot} />
+        </RuntimeProvider>,
+      )
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(container.querySelector('.welcome-setup-title')?.textContent).toBe(zh['transcript.welcome.setup.noProvider.title'])
+      const button = container.querySelector('.welcome-setup-action') as HTMLElement | null
+      if (button === null) throw new Error('首启引导没有画打开模型设置的按钮')
+      fireEvent.click(button)
+      expect(opened).toEqual([{ section: 'models' }])
+    } finally {
+      window.removeEventListener('shell.settings.open', onOpen)
+      if (previousNative === undefined) delete (globalThis as { dscNative?: unknown }).dscNative
+      else (globalThis as { dscNative?: unknown }).dscNative = previousNative
+    }
+  })
+
+  test('浏览器/远程壳没有原生桥：引导提示去电脑端配置，不画只读设置按钮', async () => {
+    const previousNative = (globalThis as { dscNative?: unknown }).dscNative
+    delete (globalThis as { dscNative?: unknown }).dscNative
+    const channel = makeChannel(snapshotOf([]), { modelConfig: { providers: [] } })
+    try {
+      const { container } = render(
+        <RuntimeProvider channel={channel}>
+          <TranscriptFlow renderSlot={renderSlot} />
+        </RuntimeProvider>,
+      )
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(container.querySelector('.welcome-setup-hint')?.textContent).toBe(zh['transcript.welcome.setup.remoteHint'])
+      expect(container.querySelector('.welcome-setup-action')).toBeNull()
+    } finally {
+      if (previousNative === undefined) delete (globalThis as { dscNative?: unknown }).dscNative
+      else (globalThis as { dscNative?: unknown }).dscNative = previousNative
+    }
+  })
+
+  test('已配好密钥与模型：不画首启引导', async () => {
+    const channel = makeChannel(snapshotOf([]), {
+      modelConfig: { providers: [{ name: 'p', keyConfigured: true, models: [{ id: 'm' }] }] },
+    })
+    const { container } = render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.welcome-setup')).toBeNull()
   })
 })

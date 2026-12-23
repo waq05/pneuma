@@ -50,7 +50,7 @@ import { SeatFrame, SeatBody } from './render'
 import { createSeatStore } from './seat-store'
 import { TurnStatusLine } from './rows/foot'
 import { BuiltinToolView } from './rows/tool-row'
-import { WELCOME_CARDS, WELCOME_ICON_BY_ID, WelcomeState } from './welcome'
+import { WELCOME_CARDS, WELCOME_ICON_BY_ID, WelcomeState, type WelcomeSetup } from './welcome'
 import { greetingSlot, nextGreetingBoundaryDelayMs } from './greeting'
 import { SUBAGENT_FLOW_SLOT, SubagentFlow, type TranscriptFlowService } from './subagent-flow'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
@@ -191,6 +191,87 @@ function TranscriptFlow({
   // 挂着的「等人的卡」（审批 → 计划 → 提问）：通知用，界面本身由 ui-prompt 画。
   const waitingCard = useHostSelector(readWaitingCard, sameWaitingCard)
   const channel = useHostChannel()
+  /** 打开设置 → 模型页（首屏「先连接一个模型」按钮与空配置引导共用同一出口）。 */
+  const openModelSettings = useCallback((): void => {
+    if (typeof window === 'undefined') return
+    window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'models' } }))
+  }, [])
+  /**
+   * 首启引导：读一次模型配置判断是不是「还没配端点 / 密钥」。
+   * 旧宿主或读失败时不显示引导（保持老首屏，不拿异常吓人）；设置页写完会广播事件重判。
+   */
+  const [modelSetup, setModelSetup] = useState<WelcomeSetup | null>(null)
+  useEffect(() => {
+    let disposed = false
+    const refresh = (): void => {
+      void channel
+        .invoke<unknown>('getModelConfig')
+        .then((value) => {
+          if (disposed) return
+          // 旧宿主 / 异常形状：读不出 providers 数组或字段类型不对时按「未知」处理，
+          // 不拿一个空表去吓用户「还没配模型」。
+          if (value === null || typeof value !== 'object') {
+            setModelSetup(null)
+            return
+          }
+          const providers = (value as { providers?: unknown }).providers
+          if (!Array.isArray(providers)) {
+            setModelSetup(null)
+            return
+          }
+          const rows = providers as Array<{ keyConfigured?: unknown; models?: unknown }>
+          const known = rows.every(
+            (provider) =>
+              provider !== null &&
+              typeof provider === 'object' &&
+              typeof provider.keyConfigured === 'boolean' &&
+              Array.isArray(provider.models),
+          )
+          if (!known) {
+            setModelSetup(null)
+            return
+          }
+          if (rows.length === 0) {
+            setModelSetup({ kind: 'no-provider', onOpen: openModelSettings, readOnly: !getHostNative().available })
+            return
+          }
+          const ready = rows.some(
+            (provider) =>
+              provider.keyConfigured === true &&
+              Array.isArray(provider.models) &&
+              provider.models.length > 0,
+          )
+          if (ready) {
+            setModelSetup(null)
+            return
+          }
+          const hasKey = rows.some((provider) => provider.keyConfigured === true)
+          setModelSetup({
+            kind: hasKey ? 'no-model' : 'no-key',
+            onOpen: openModelSettings,
+            readOnly: !getHostNative().available,
+          })
+        })
+        .catch(() => {
+          if (!disposed) setModelSetup(null)
+        })
+    }
+    refresh()
+    if (typeof window === 'undefined') {
+      return () => {
+        disposed = true
+      }
+    }
+    const onChanged = (): void => refresh()
+    window.addEventListener('dsc.model-config-changed', onChanged)
+    // 外部改 config.yaml / 另一窗口保存后回到本页：重新判一次（事件不跨窗口）。
+    window.addEventListener('focus', onChanged)
+    return () => {
+      disposed = true
+      window.removeEventListener('dsc.model-config-changed', onChanged)
+      window.removeEventListener('focus', onChanged)
+    }
+  }, [channel, openModelSettings])
   /**
    * 行 key 的会话那一半：优先用会话文件路径，没有就用会话 uuid，都没有就空串
    * （空串只出现在「宿主还没接上」那一瞬间，此时也还没有条目）。
@@ -775,6 +856,7 @@ function TranscriptFlow({
         sessionKey={sessionKey}
         cwd={cwd}
         composerReady={composerDraft !== undefined}
+        setup={modelSetup}
         onResume={(id) => {
           void (async () => {
             await channel.invoke('openSession', [id])
