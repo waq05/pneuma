@@ -546,7 +546,7 @@ describe('审批卡键盘路由（scopes 决定哪些档位生效）', () => {
       }),
     })
     expectFrame(app, '拒绝（命中硬地板，不可放行）')
-    expectNoFrame(app, '[y] 允许一次')
+    expectNoFrame(app, '[y/1] 允许一次')
 
     await app.press('n')
     expect(app.calls.approval).toEqual(['reject'])

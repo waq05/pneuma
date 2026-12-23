@@ -1,6 +1,7 @@
 /**
- * 审批卡：工具授权弹卡。四档应答——y 允许一次 / a 本会话允许 / p 永久允许 / n（或
- * Esc）拒绝；按键只渲染 request.scopes 允许的档位，命中硬地板（hardline）只留拒绝。
+ * 审批卡：工具授权弹卡。四档应答——y（或 1）允许一次 / a（或 2）本会话允许 /
+ * p（或 3）永久允许 / n（或 4、Esc）拒绝；数字键是输入法开着时的备选。按键只渲染
+ * request.scopes 允许的档位，命中硬地板（hardline）只留拒绝。
  * 页脚按钮可鼠标点击（列区间按显示宽度与渲染同源计算，命中即等价按键）。
  *
  * 卡上补全宿主随请求带来的富信息：meaning（这次要干什么）、reason（为何要问）、
@@ -58,17 +59,17 @@ const BUTTON_TEXT: Record<
   ApprovalAction,
   { hint: string; label: string; color: string | undefined; dim: boolean }
 > = {
-  'allow-once': { hint: '[y]', label: '允许一次', color: STATUS_COLOR.done, dim: false },
-  'allow-session': { hint: '[a]', label: '本会话允许', color: STATUS_COLOR.done, dim: false },
-  'allow-always': { hint: '[p]', label: '永久允许', color: BORDER.active, dim: false },
-  reject: { hint: '[n]', label: '拒绝', color: STATUS_COLOR.failed, dim: true },
+  'allow-once': { hint: '[y/1]', label: '允许一次', color: STATUS_COLOR.done, dim: false },
+  'allow-session': { hint: '[a/2]', label: '本会话允许', color: STATUS_COLOR.done, dim: false },
+  'allow-always': { hint: '[p/3]', label: '永久允许', color: BORDER.active, dim: false },
+  reject: { hint: '[n/4]', label: '拒绝', color: STATUS_COLOR.failed, dim: true },
   'toggle-diff': { hint: '[v]', label: '展开/收起差异', color: undefined, dim: true },
 }
 
 /**
  * 按 request 的 hardline / scopes / diff 算出页脚按钮（纯函数，供测试与渲染共用）。
- * 语义与快捷键一一对应：y=allow-once、a=allow-session、p=allow-always、n=reject、
- * v=toggle-diff；硬地板只留拒绝。
+ * 语义与快捷键一一对应：y/1=allow-once、a/2=allow-session、p/3=allow-always、
+ * n/4=reject、v=toggle-diff；硬地板只留拒绝。
  */
 export function approvalFooterButtons(
   request: Pick<ApprovalRequestView, 'hardline' | 'scopes' | 'diff'>,
@@ -395,7 +396,7 @@ export function ApprovalCard({
       {request.hardline ? (
         <Text>
           <Text {...TEXT.label} color={STATUS_COLOR.failed}>
-            [n]
+            [n/4]
           </Text>
           <Text {...TEXT.secondary}> 拒绝（命中硬地板，不可放行）</Text>
         </Text>

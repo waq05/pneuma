@@ -8,6 +8,7 @@
  * @module dsc-tui/app/session-preview
  */
 import type { TranscriptEntry } from '@pneuma/runtime/contract.js'
+import { displayTextOf } from './error-humanize.js'
 
 /** 每页预览行数。 */
 export const SESSION_PREVIEW_PAGE_SIZE = 40
@@ -51,7 +52,7 @@ export function previewLinesOfEntries(entries: readonly TranscriptEntry[]): stri
         push(`📋 计划 ${entry.plan.title} · ${entry.plan.decision}`)
         break
       case 'system':
-        push(`ⓘ ${entry.text}`)
+        push(`ⓘ ${displayTextOf(entry)}`)
         break
       case 'turn-end':
         push(entry.reason === 'error' ? '✗ 回合失败' : '⏹ 已停止')

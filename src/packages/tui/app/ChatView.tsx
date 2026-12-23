@@ -31,6 +31,7 @@ import { ACCENT, DIFF_COLOR, GAP, INDENT, PAD, PALETTE, STATUS_COLOR, TEXT, mixH
 import { oneLine } from '@pneuma/runtime/core/strings.js'
 import { compactTokens } from '@pneuma/runtime/core/text-format.js'
 import { worldStateLineOf } from './world-state-line.js'
+import { displayTextOf } from './error-humanize.js'
 
 /** 流式思考的盲文 spinner 帧（dsh 同款字符，80-120ms 一拍）。 */
 const BRAILLE = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
@@ -660,7 +661,9 @@ export const Entry = memo(function Entry({
       return (
         <Box flexDirection="column" gap={GAP.none}>
           {entry.compaction !== undefined ? <CompactionRule count={entry.compaction.count} /> : null}
-          <Text {...TEXT.secondary}>ⓘ {entry.text}</Text>
+          <Text {...TEXT.secondary}>
+            ⓘ {displayTextOf(entry)}
+          </Text>
         </Box>
       )
     case 'turn-end':

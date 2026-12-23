@@ -11,6 +11,7 @@
  * @module dsc-tui/app/entry-visual-lines
  */
 import type { ToolCallView, TranscriptEntry } from '@pneuma/runtime/contract.js'
+import { displayTextOf } from './error-humanize.js'
 import { layoutMarkdown } from './markdown-layout.js'
 import { wrapSpans, type StyledSpan } from './line-model.js'
 import { displayWidth } from './display-width.js'
@@ -281,7 +282,7 @@ export function entryVisualLines(entry: TranscriptEntry, options: EntryVisualOpt
     }
     case 'system':
       if (entry.compaction !== undefined) texts.push(`⎯ 已压缩历史 · 第 ${entry.compaction.count} 次 ⎯`)
-      texts.push(...wrapPrefixed('ⓘ ', entry.text, width))
+      texts.push(...wrapPrefixed('ⓘ ', displayTextOf(entry), width))
       break
     case 'turn-end':
       texts = [entry.reason === 'error' ? '✗ 过程失败' : '⏹ 已停止']

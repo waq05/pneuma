@@ -27,6 +27,7 @@ import { layoutMarkdown, type MarkdownLine } from './markdown-layout.js'
 import { osc8Close, osc8Open } from './links.js'
 import { PALETTE, STATUS_COLOR } from './theme.js'
 import { worldStateLineOf } from './world-state-line.js'
+import { displayTextOf } from './error-humanize.js'
 
 /** 单条渲染选项。 */
 export interface RenderEntryOptions {
@@ -558,7 +559,7 @@ function renderSystem(
         ? PALETTE.accent
         : PALETTE.inactive
   const prefix = [span('ⓘ ', { color: prefixColor, bold: entry.level === 'error' })]
-  const source = sanitizeText(entry.text)
+  const source = sanitizeText(displayTextOf(entry))
   if (source === '') {
     out.push(...renderPrefixedSpans(prefix, [], ctx.width, ctx))
     return out

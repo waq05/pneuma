@@ -30,6 +30,7 @@ import { DSC_VERSION } from '@pneuma/runtime/core/version.js'
 import { shortCwd } from '@pneuma/runtime/core/text-format.js'
 import { displayWidth } from './display-width.js'
 import { shimmerColor, StarfieldSpaces, StarTagline } from './motion.js'
+import { modelSetupHint, type ModelSetupKind } from './model-setup.js'
 import { PAD, PALETTE, STATUS_COLOR, TEXT } from './theme.js'
 import { useTick } from './ticker.js'
 
@@ -152,6 +153,7 @@ export function Home({
   surfaces,
   cwd,
   tips,
+  setup = null,
   reserveRows = 0,
   animations = true,
   starfield = true,
@@ -162,6 +164,8 @@ export function Home({
   surfaces: RuntimeSurfaces
   cwd?: string
   tips?: string
+  /** 首启模型引导（无端点 / 缺 Key）；null = 已配好或旧宿主不支持，不占版面。 */
+  setup?: ModelSetupKind | null
   reserveRows?: number
   /** 界面动效总开关（缺省开启；关掉后大字/标语静态）。 */
   animations?: boolean
@@ -198,6 +202,7 @@ export function Home({
   let showLogo = contentColumns >= 40
   let showTagline = true
   let showTips = tips !== undefined && tips !== ''
+  let showSetup = setup !== null
   let heroGap = 2
   /** 输入框本体（单行）固定 3 行：上边框 + 内容 + 下边框；面板/多行草稿由 `reserveRows` 补。 */
   const composerRows = 3 + Math.max(0, reserveRows)
@@ -207,6 +212,7 @@ export function Home({
     heroGap +
     composerRows +
     (showParams ? 1 : 0) +
+    (showSetup ? 2 : 0) +
     (showTips ? 2 : 0)
   while (blockRows() > available) {
     if (showTips) {
@@ -221,6 +227,10 @@ export function Home({
       showTagline = false
       continue
     }
+    if (showSetup) {
+      showSetup = false
+      continue
+    }
     if (heroGap > 1) {
       heroGap = 1
       continue
@@ -232,6 +242,8 @@ export function Home({
   const tipText = tips === undefined ? '' : clip(tips, contentColumns - 2)
   /** Tips 行的左缩进：按内容宽居中（`● ` 前缀 2 列一起算）。 */
   const tipIndent = Math.max(0, Math.floor((contentColumns - 2 - displayWidth(tipText)) / 2))
+  /** 首启引导一行（超出截断，不折行顶出卡片）：按卡片内部可用宽度算，窄终端不截掉 /doctor。 */
+  const setupText = showSetup && setup !== null ? clip(modelSetupHint(setup), Math.max(0, cardWidth - 4)) : ''
   // 左下角铭牌：路径短就用全路径（dsh 同款 `C:\Windows\System32`），太长才只留末两段。
   const cornerCwd = cwd === undefined || cwd === '' ? '' : displayWidth(cwd) <= Math.floor(contentColumns / 2) ? cwd : shortCwd(cwd)
 
@@ -272,6 +284,14 @@ export function Home({
                     </Text>
                   </Text>
                 ))}
+              </Box>
+            ) : null}
+            {showSetup ? (
+              <Box flexDirection="row" paddingLeft={2} marginTop={1} height={1}>
+                <Text wrap="truncate">
+                  <Text color={STATUS_COLOR.waiting}>●</Text>
+                  <Text {...TEXT.secondary}> {setupText}</Text>
+                </Text>
               </Box>
             ) : null}
           </Box>

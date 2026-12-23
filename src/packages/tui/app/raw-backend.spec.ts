@@ -594,7 +594,7 @@ describe('跨 chunk 转义序列与生命周期清理', () => {
 })
 
 describe('审批 / 提问 / 计划基础交互', () => {
-  test('审批提示 [y] 允许一次 等，y/a/p/n 与 Esc 调 answerApproval', async () => {
+  test('审批提示 [y/1] 允许一次 等，y/a/p/n 与 1/2/3/4、Esc 调 answerApproval', async () => {
     const approval: ApprovalRequestView = {
       id: 'approval-1',
       toolName: 'bash',
@@ -612,10 +612,10 @@ describe('审批 / 提问 / 计划基础交互', () => {
     const runtime = new FakeRuntime(makeSnapshot({ surfaces: { pendingApproval: approval } }))
     const { stdin, backend, output } = setup({ runtime })
     expect(output()).toContain('需要审批：bash')
-    expect(output()).toContain('[y] 允许一次')
-    expect(output()).toContain('[a] 本会话允许')
-    expect(output()).toContain('[p] 永久允许')
-    expect(output()).toContain('[n] 拒绝')
+    expect(output()).toContain('[y/1] 允许一次')
+    expect(output()).toContain('[a/2] 本会话允许')
+    expect(output()).toContain('[p/3] 永久允许')
+    expect(output()).toContain('[n/4] 拒绝')
 
     await send(stdin, 'y')
     expect(runtime.approvals).toEqual(['allow-once'])
@@ -627,6 +627,12 @@ describe('审批 / 提问 / 计划基础交互', () => {
     expect(runtime.approvals).toEqual(['allow-once', 'allow-session', 'allow-always', 'reject'])
     backend.handleKey({ input: '', escape: true })
     expect(runtime.approvals[4]).toBe('reject')
+    // 数字键是输入法开着时的备选：1/2/3/4 对应四档（与按钮上的 [y/1] 提示一致）。
+    await send(stdin, '1')
+    await send(stdin, '2')
+    await send(stdin, '3')
+    await send(stdin, '4')
+    expect(runtime.approvals.slice(5)).toEqual(['allow-once', 'allow-session', 'allow-always', 'reject'])
   })
 
   test('提问按序号或自由文本作答、Esc 跳过；多题推进题号', async () => {

@@ -312,10 +312,10 @@ describe('审批卡：页脚语义、滚动窗口、语法高亮与决策展示'
     expect(plain).toContain('权限 工作区自动 · 审阅 AI 复核 · 模式 plan')
     expect(plain).toContain('模型请求放宽沙箱（danger-full-access）：越过工作区沙箱写文件')
     expect(plain).toContain(longJustification)
-    expect(plain).toContain('[y] 允许一次')
-    expect(plain).toContain('[a] 本会话允许')
-    expect(plain).toContain('[p] 永久允许')
-    expect(plain).toContain('[n] 拒绝')
+    expect(plain).toContain('[y/1] 允许一次')
+    expect(plain).toContain('[a/2] 本会话允许')
+    expect(plain).toContain('[p/3] 永久允许')
+    expect(plain).toContain('[n/4] 拒绝')
 
     const tokenColor = approval
       .approvalContentLines(req, 392)
@@ -353,8 +353,8 @@ describe('审批卡：页脚语义、滚动窗口、语法高亮与决策展示'
       200,
     )
     expect(hardFrame.plain).toContain('（极高风险）')
-    expect(hardFrame.plain).toContain('拒绝（命中硬地板，不可放行）')
-    expect(hardFrame.plain).not.toContain('[y] 允许一次')
+    expect(hardFrame.plain).toContain('[n/4] 拒绝（命中硬地板，不可放行）')
+    expect(hardFrame.plain).not.toContain('[y/1] 允许一次')
   })
 
   test('渲染：兜底风险显示待确认，电脑操作显示中文名且摘要与含义相同不重复', async () => {

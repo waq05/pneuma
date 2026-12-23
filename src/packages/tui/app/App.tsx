@@ -40,6 +40,7 @@ import type {
   ArchivedSessionView,
   DscRuntime,
   ManagedWorktreeView,
+  ModelConfigView,
   MotionPrefsView,
   SessionSummary,
   SettingsField,
@@ -114,6 +115,8 @@ import { stepMatch, type SearchMatch } from './transcript-search.js'
 import { createSearchPager } from './transcript-search-pager.js'
 import { TaskStrips } from './TaskStrips.js'
 import { Home } from './Home.js'
+import { modelSetupOf, type ModelSetupKind } from './model-setup.js'
+import { displayTextOf } from './error-humanize.js'
 import { KEYS } from './keymap.js'
 import { extractImages, readImageAsDataUrl } from './attach.js'
 import { ACCENT, BORDER, GAP, PAD, PALETTE, STATUS_COLOR, TEXT, activeTheme, applyTheme, setThemeColorLevel } from './theme.js'
@@ -815,6 +818,20 @@ export function App({
   const [skillsQuery, setSkillsQuery] = useState('')
   /** ---- 0.6.61：设置页（/settings）---- 焦点/草稿/回执/滚动全在这组状态里。 */
   const [settingsOpen, setSettingsOpen] = useState(false)
+  /** 首启模型引导：无端点 / 缺 Key 时首页给一句可行动的提示；配置好后自动消失。 */
+  const [modelSetup, setModelSetup] = useState<ModelSetupKind | null>(null)
+  useEffect(() => {
+    const read = (runtime as { getModelConfig?: () => ModelConfigView }).getModelConfig
+    if (typeof read !== 'function') {
+      setModelSetup(null)
+      return
+    }
+    try {
+      setModelSetup(modelSetupOf(read.call(runtime)))
+    } catch {
+      setModelSetup(null)
+    }
+  }, [runtime, snapshot.status.model, snapshot.status.provider, settingsOpen, home])
   const [settingsSections, setSettingsSections] = useState<SettingsSectionView[]>([])
   const [settingsValues, setSettingsValues] = useState<Record<string, SettingsValues>>({})
   /** 焦点在 focusables（可聚焦行号表）里的位置。 */
@@ -2738,6 +2755,11 @@ export function App({
   // ---- 卡片鼠标动作（与按键一一等价；键盘路由仍是唯一真源，这里只是映射）----
   const handleApprovalAction = (action: ApprovalAction): void => {
     if (approval === null) return
+    // 硬地板在鼠标入口同样只允许拒绝（宿主还有一道兜底，这里保持防御深度一致）。
+    if (approval.hardline === true) {
+      if (action === 'reject') runtime.answerApproval('reject')
+      return
+    }
     if (action === 'allow-once') runtime.answerApproval('allow-once')
     else if (action === 'allow-session') {
       if (approval.scopes.includes('session')) runtime.answerApproval('allow-session')
@@ -3357,8 +3379,24 @@ export function App({
         setApprovalScroll((current) => Math.min(approvalMaxScroll, current + APPROVAL_CONTENT_WINDOW))
         return
       }
-      const approvalAction = routeKey(keymap, 'approval', input, key)
-      if (approvalAction === 'approval.approve') runtime.answerApproval('allow-once')
+      // 带 Ctrl/Alt（Ink 的 meta 位）的组合键不当作审批数字快捷键，避免误放行。
+      const digitInput = key.ctrl || key.meta ? null : input
+      const approvalAction =
+        digitInput === '1'
+          ? 'approval.approve'
+          : digitInput === '2'
+            ? 'approval.allowSession'
+            : digitInput === '3'
+              ? 'approval.allowAlways'
+              : digitInput === '4'
+                ? 'approval.reject'
+                : routeKey(keymap, 'approval', input, key)
+      if (approval.hardline === true) {
+        if (approvalAction === 'approval.reject') runtime.answerApproval('reject')
+        // 展开/收起差异是只读操作，硬地板下也保留（否则超长 diff 永远看不到完整内容）。
+        else if (approvalAction === 'approval.toggleDiff' && approval.diff !== undefined)
+          setApprovalExpanded((current) => !current)
+      } else if (approvalAction === 'approval.approve') runtime.answerApproval('allow-once')
       else if (approvalAction === 'approval.allowSession') {
         if (approval.scopes.includes('session')) runtime.answerApproval('allow-session')
       } else if (approvalAction === 'approval.allowAlways') {
@@ -4760,7 +4798,8 @@ export function App({
       const entry = snapshot.entries[index]
       if (entry === undefined) continue
       let text = ''
-      if (entry.kind === 'text' || entry.kind === 'thinking' || entry.kind === 'system') text = entry.text
+      if (entry.kind === 'text' || entry.kind === 'thinking') text = entry.text
+      else if (entry.kind === 'system') text = displayTextOf(entry)
       else if (entry.kind === 'tool') text = `${entry.call.name} · ${entry.call.status}`
       if (text.trim() === '') continue
       const tail = text.trim().split('\n').slice(-2)
@@ -5114,6 +5153,7 @@ export function App({
           surfaces={snapshot.surfaces}
           cwd={snapshot.status.cwd}
           tips={HOME_TIPS}
+          setup={modelSetup}
           animations={animationsActive}
           starfield={starfieldActive}
           // 输入框之外的高度都要算进版面：补全面板 8 行、多行草稿每行 1、附件芯片 1 行。

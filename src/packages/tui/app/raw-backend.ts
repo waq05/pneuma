@@ -1006,18 +1006,18 @@ export class RawBackend implements RawBackendHandle {
     const char = (key.input ?? '').trim().toLowerCase()
     if (char.length !== 1) return true
     if (approval.hardline === true) {
-      if (char === 'n') this.runtime.answerApproval('reject')
+      if (char === 'n' || char === '4') this.runtime.answerApproval('reject')
       return true
     }
     const scopes = Array.isArray(approval.scopes)
       ? approval.scopes
       : (['once', 'session', 'always'] as const)
-    if (char === 'y') this.runtime.answerApproval('allow-once')
-    else if (char === 'a') {
+    if (char === 'y' || char === '1') this.runtime.answerApproval('allow-once')
+    else if (char === 'a' || char === '2') {
       if (scopes.includes('session')) this.runtime.answerApproval('allow-session')
-    } else if (char === 'p') {
+    } else if (char === 'p' || char === '3') {
       if (scopes.includes('always')) this.runtime.answerApproval('allow-always')
-    } else if (char === 'n') this.runtime.answerApproval('reject')
+    } else if (char === 'n' || char === '4') this.runtime.answerApproval('reject')
     return true
   }
 
@@ -1459,11 +1459,11 @@ export class RawBackend implements RawBackendHandle {
         : (['once', 'session', 'always'] as const)
       const labels: string[] = []
       if (approval.hardline !== true) {
-        labels.push('[y] 允许一次')
-        if (scopes.includes('session')) labels.push('[a] 本会话允许')
-        if (scopes.includes('always')) labels.push('[p] 永久允许')
+        labels.push('[y/1] 允许一次')
+        if (scopes.includes('session')) labels.push('[a/2] 本会话允许')
+        if (scopes.includes('always')) labels.push('[p/3] 永久允许')
       }
-      labels.push('[n] 拒绝')
+      labels.push('[n/4] 拒绝')
       rows.push({ text: fitRow(`  ${labels.join('  ')}`, width), color: warning, bold: true })
     } else if (question !== null) {
       const list = this.questionList(question)

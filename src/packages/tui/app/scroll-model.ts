@@ -16,6 +16,7 @@
  * @module dsc-tui/app/scroll-model
  */
 import type { TranscriptEntry } from '@pneuma/runtime/contract.js'
+import { displayTextOf } from './error-humanize.js'
 import { displayWidth } from './display-width.js'
 import { wrapSpans } from './line-model.js'
 import { layoutMarkdown } from './markdown-layout.js'
@@ -160,7 +161,7 @@ export function estimateLines(
     case 'plan':
       return 2
     case 'system':
-      return (entry.compaction === undefined ? 0 : 1) + Math.max(1, folded(entry.text, usable, INDENT_DETAIL))
+      return (entry.compaction === undefined ? 0 : 1) + Math.max(1, folded(displayTextOf(entry), usable, INDENT_DETAIL))
     // world-state 卡：一行 `◈ 会话状态 …`（与 entryVisualLines / ChatView 同一折行口径）
     case 'world-state':
       return Math.max(1, wrapSpans([{ text: worldStateLineOf(entry) }], usable).length)
