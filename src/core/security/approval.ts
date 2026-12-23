@@ -5,6 +5,7 @@
  * 兼容口径（P1 明确写死，后续接线只认这一份）：
  *   - 旧 `readonly`       → `untrusted`（未受信项目口径：命令默认要批，显式规则可放）
  *   - 旧 `auto-edit`      → `on-request`（默认审批策略）
+ *   - 旧 `guarded`        → `on-request`（自主模式：危险命令由审批层确定性匹配后单次确认）
  *   - 旧 `full-access`    → `never`（配 `user` 审阅者时）
  *   - 旧 `full-access` + `auto-review` → `on-request` + `auto-review`：
  *     旧实现里「完全访问 + AI 复核」是**每一次调用**都先给判官看；canonical 侧保留

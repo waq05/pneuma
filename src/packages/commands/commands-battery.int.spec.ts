@@ -98,6 +98,7 @@ const POLICY_SURFACE = {
   options: [
     { id: 'readonly', label: '仅查看', hint: '只看不改' },
     { id: 'auto-edit', label: '自动编辑', hint: '文件自动放行' },
+    { id: 'guarded', label: '自主模式', hint: '普通调用直接执行，危险命令确认' },
     { id: 'full-access', label: '完全访问', hint: '全部自动放行' },
   ],
   reviewer: 'user',
@@ -113,7 +114,7 @@ const PRESET_SURFACE = {
   defaultName: 'workspace',
   options: [
     { name: 'read-only', label: '只读', description: '写盘与执行一律拒', sandbox: 'read-only', policy: 'readonly', reviewer: 'user', builtin: true },
-    { name: 'workspace', label: '工作区可写', description: '区内自动放行', sandbox: 'workspace-write', policy: 'auto-edit', reviewer: 'user', builtin: true },
+    { name: 'workspace', label: '自主模式', description: '普通读写与命令直接执行；明确危险的命令弹一次确认（默认档）', sandbox: 'danger-full-access', policy: 'guarded', reviewer: 'user', builtin: true },
     { name: 'full-access', label: '完全访问', description: '什么都不问', sandbox: 'danger-full-access', policy: 'full-access', reviewer: 'user', builtin: true },
     { name: 'auto-review', label: 'AI 复核', description: '每个调用先过判官', sandbox: 'danger-full-access', policy: 'full-access', reviewer: 'auto-review', builtin: true },
   ],
@@ -159,7 +160,7 @@ describe('① spec 表：命令都可补全，且三根权限旋钮各有入口'
 
   test('policy / reviewer / permission 三个 spec 各管一根旋钮（permission 不是 policy 的别名）', () => {
     const argsOf = (name: string): string | undefined => commands.specs().find((spec) => spec.name === name)?.args
-    expect(argsOf('policy')).toBe('[readonly|auto-edit|full-access]')
+    expect(argsOf('policy')).toBe('[readonly|auto-edit|guarded|full-access]')
     expect(argsOf('reviewer')).toBe('[user|auto-review]')
     expect(argsOf('permission')).toBe('[预设名]')
   })

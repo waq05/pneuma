@@ -378,6 +378,8 @@ type SessionRecord =
    * 由转录层按 `ts` 插回消息之间（见 adapter/transcript 的 replayHistory）。
    */
   | { type: 'notice'; notice: TurnNotice; ts?: number; after?: number }
+  /** PTC inner 调用的旁路记录：只供自动审查历史重建，不进协议 messages。 */
+  | { type: 'ptc-call'; callId: string; name: string; arguments: string; parentCallId?: string; afterMessage: number; ts?: number }
   /**
    * 下面四种是早先「一种功能一条记录」的写法，已经不再写入，
    * 只为读得回老会话日志而留着（{@link Session.load} 的兼容分支）。
@@ -386,6 +388,16 @@ type SessionRecord =
   | { type: 'todo'; items: TodoItemView[] }
   | { type: 'plan'; plan: PlanView }
   | { type: 'goal'; goal: GoalSnapshot }
+
+/** PTC inner 调用的旁路记录（`ptc-call` 日志记录的内存形状）。 */
+export interface PtcCallRecord {
+  callId: string
+  name: string
+  arguments: string
+  parentCallId?: string
+  afterMessage: number
+  ts?: number
+}
 
 /**
  * 会话日志里的「状态」条目表：id → 那个功能点存的负载。
@@ -648,6 +660,8 @@ export class Session {
   readonly meta: SessionMeta
   /** 协议消息（不含 system prompt；system 由 loop 在请求组装时加头）。 */
   readonly messages: ChatMessage[] = []
+  /** PTC inner 调用旁路（自动审查历史用；不进入协议请求体）。 */
+  readonly ptcCalls: PtcCallRecord[] = []
   private readonly file: string
   /** 写入流。新会话在第一条日志真正落盘之前是 null，所以没发过消息的会话不留文件。 */
   private stream: ReturnType<typeof createWriteStream> | null = null
@@ -799,6 +813,7 @@ export class Session {
     const state = new Map<string, unknown>()
     const notes: SessionNote[] = []
     const notices: SessionNotice[] = []
+    const ptcCalls: PtcCallRecord[] = []
     /** 转录落位记录：`state` 里的 system-prompt / context-injected 逐条还原（文件顺序即真顺序）。 */
     const marks: SessionTranscriptMark[] = []
     for (const line of lines) {
@@ -927,6 +942,7 @@ export class Session {
           // 老日志没有 keep 字段，按 0 走：结果是「摘要 + 摘要之后的记录」。这是刻意的向后兼容，
           // 比把摘要之前的原文整段读回来（压缩等于没压）好得多。
           const keep = record.keep ?? 0
+          const dropped = Math.max(0, messages.length - keep)
           const tail = keep > 0 ? messages.slice(-keep) : []
           messages.length = 0
           messages.push({
@@ -935,6 +951,15 @@ export class Session {
             ...(record.ts === undefined ? {} : { ts: record.ts }),
           })
           messages.push(...tail)
+          // PTC 旁路记录跟着消息截断重映射：落在被摘要掉的段里的丢弃，尾部里的前移
+          // 并加上摘要这一条消息的偏移。
+          const remappedPtc: PtcCallRecord[] = []
+          for (const call of ptcCalls) {
+            if (call.afterMessage < dropped) continue
+            remappedPtc.push({ ...call, afterMessage: call.afterMessage - dropped + 1 })
+          }
+          ptcCalls.length = 0
+          ptcCalls.push(...remappedPtc)
           break
         }
         case 'state': {
@@ -952,9 +977,25 @@ export class Session {
           // 把正常内容截没。
           const keep = Number.isFinite(record.keep) && record.keep >= 0 ? Math.floor(record.keep) : 0
           const cut = cutIndexBeforeUser(messages, keep)
-          if (cut >= 0) messages.length = cut
+          if (cut >= 0) {
+            messages.length = cut
+            // 被截掉的消息之后的 PTC 调用不再属于当前历史，必须一起丢掉（否则会变成幽灵历史）。
+            const keptPtc = ptcCalls.filter((call) => call.afterMessage <= cut)
+            ptcCalls.length = 0
+            ptcCalls.push(...keptPtc)
+          }
           break
         }
+        case 'ptc-call':
+          ptcCalls.push({
+            callId: record.callId,
+            name: record.name,
+            arguments: record.arguments,
+            ...(record.parentCallId === undefined ? {} : { parentCallId: record.parentCallId }),
+            afterMessage: record.afterMessage,
+            ...(record.ts === undefined ? {} : { ts: record.ts }),
+          })
+          break
         case 'note':
           notes.push({ id: record.id, text: record.text, ts: record.ts })
           break
@@ -997,6 +1038,7 @@ export class Session {
     for (const [callId, error] of toolErrors) session.toolErrors.set(callId, error)
     for (const [callId, change] of fileChanges) session.fileChanges.set(callId, change)
     for (const [callId, presentation] of presentations) session.presentations.set(callId, presentation)
+    session.ptcCalls.push(...ptcCalls)
     // T32：修复只在「我们是写租约持有人」时做——修复要落盘，只读重放（队友记录 peek）不动它。
     if (lease !== null) {
       session.repairInterruptedTurns()
@@ -1112,6 +1154,9 @@ export class Session {
       if (message.role === 'tool' && message.tool_call_id !== undefined && !kept.has(message.tool_call_id)) forget(message.tool_call_id)
       for (const call of message.tool_calls ?? []) if (!kept.has(call.id)) forget(call.id)
     }
+    // PTC 旁路记录同样截断：被丢掉的消息之后的调用不再属于当前历史。
+    const keptPtc = this.ptcCalls.filter((call) => call.afterMessage <= cut)
+    this.ptcCalls.splice(0, this.ptcCalls.length, ...keptPtc)
     this.write({ type: 'rewind', keep, ts: Date.now() })
     return true
   }
@@ -1274,11 +1319,21 @@ export class Session {
     // （不然压缩会把历史消息的时间全刷成「现在」）。
     const ts = Date.now()
     for (const message of kept) if (message.ts === undefined) message.ts = ts
+    const oldLength = this.messages.length
+    const keep = Math.max(kept.length - 1, 0)
+    const dropped = Math.max(0, oldLength - keep)
     this.messages.length = 0
     this.messages.push(...kept)
+    // PTC 旁路记录跟着消息截断重映射：被摘要掉的段丢弃，尾部里的前移并加上摘要消息偏移。
+    const remappedPtc: PtcCallRecord[] = []
+    for (const call of this.ptcCalls) {
+      if (call.afterMessage < dropped) continue
+      remappedPtc.push({ ...call, afterMessage: call.afterMessage - dropped + 1 })
+    }
+    this.ptcCalls.splice(0, this.ptcCalls.length, ...remappedPtc)
     // 尾部不重新写盘：那得把 tool 记录的 name 字段反推回来，得不偿失。
     // kept[0] 是摘要本身，所以减一才是尾部条数。
-    this.write({ type: 'summary', text: summaryText, keep: Math.max(kept.length - 1, 0), ts })
+    this.write({ type: 'summary', text: summaryText, keep, ts })
   }
 
   /**
@@ -1290,6 +1345,17 @@ export class Session {
     // 负载从磁盘 JSON 里来，读的时候不重新校验（各功能点自己负责读懂自己存的东西，
     // 例如 GoalStore.restore 会挑坏值），这里只做条目名的查表。
     return this.stateById.get(id as string) as SessionStateMap[K] | undefined
+  }
+
+  /** 追加一条 PTC inner 调用旁路记录（自动审查历史用；不进入协议消息）。 */
+  appendPtcCall(input: { callId: string; name: string; arguments: string; parentCallId?: string }): void {
+    const record: PtcCallRecord = {
+      ...input,
+      afterMessage: this.messages.length,
+      ts: Date.now(),
+    }
+    this.ptcCalls.push(record)
+    this.write({ type: 'ptc-call', ...record })
   }
 
   /**

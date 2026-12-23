@@ -178,7 +178,7 @@ export const myPlugin: Plugin.Object = {
 | `ocr` OCR 识图 | 关（实验） | `ocr` | 一个 `ocr_image` 工具把本地图片里的文字读成纯文本：视觉模型 / Windows 本地 WinRT / 阿里云读光三引擎，默认引擎不可用时按配置的回落顺序自动换下一个，每次回落发一条通知说明原因。限制：阿里云引擎**未实测**（签名用官方验证向量钉住，服务端是否接受待有账号的人跑一次）、Windows 引擎要系统装了 OCR 语言包；默认关，密钥只写不读 |
 | `media-view` 媒体显示 | 开 | `media-view` | 两个工具。`display_media`：把本地文件或 http(s) 直链的图片 / 视频放进会话区媒体卡（图点开灯箱、视频就地播放、浏览器放不了的容器退成下载卡）；字节落附件仓库（内容寻址去重、图片 ≤20MiB、视频 ≤200MiB），卡片只带同源 `/api/attachments/<sha>` 引用，类型按文件头魔数判、不信扩展名。`view_video`：用 ffmpeg 在 10%–90% 区间抽 1–12 张静帧交给视觉模型（**模型真的能看到画面了**），抽出来的帧同时画成一张「关键帧」卡；依赖本机 ffmpeg，设置里可填路径、留空就找 PATH。图片格式 PNG / JPEG / WebP / GIF / BMP / SVG / ICO / AVIF，其中只有前四种能喂视觉端点：BMP 现场转成 PNG，SVG / ICO / AVIF 只显示不喂模型。大文件全程流式（本地视频入库、http(s) 下载、附件落盘都不整段进内存）。不连外部服务、不要密钥，所以默认开。限制：同一批只能是图片或只能是视频；帧与帧之间的运动看不到；没有 ffmpeg 时 `view_video` 直接报一句可操作的错。同批还改了三处现有界面：标准档 `read` 读到图片时出图卡（并额外带一份媒体卡数据，供不开放 dock 的手机端显示），dock 预览页签点开 mp4/webm/ogg 能直接播、mov/avi 给下载入口，手机端媒体卡在 390px 宽度下网格两列、视频不超屏、点图开全屏 |
 
-默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 16 个：`subagent`（含任务板）、`computer-use`、`live-computer`（实时看屏）、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`、`media-gen`、`ocr`、`superagent`、`superagent-webhook`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。`office` 不在这条规矩里：它不拉外部进程，默认关的理由是随包带三个 npm 库（解包约五十 MB）且会往磁盘落文件。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 workspace-write 不挡正常的工作区读写。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
+默认开关按一条规矩定：会拉起外部进程、连外部服务器、动用户的桌面或改写每轮请求工具面的那几档默认关，共 16 个：`subagent`（含任务板）、`computer-use`、`live-computer`（实时看屏）、`mcp`、`tool-search`、`schedule`、`lsp`、`browser`、`dock-browser`、`self-improve`、`dsh-compat`、`ops`、`media-gen`、`ocr`、`superagent`、`superagent-webhook`；提升安全与本地便利、且不配就完全无副作用的那几档默认开。`office` 不在这条规矩里：它不拉外部进程，默认关的理由是随包带三个 npm 库（解包约五十 MB）且会往磁盘落文件。文件与命令围栏是唯一的例外档：它默认开——不配就没有外部进程与外部服务器，开着的收益（越界写入当场拒）大于打扰，且默认档 danger-full-access 不挡正常读写，危险命令由自主模式确认。外部命令钩子（codex 事件名）0.9.0 起不再单独成档：它是 `hooks` 包设置里的「外部命令（codex 事件名）」组，配了才有外部命令可跑。
 
 行清单在 `src/packages/<id>/cordis.patch.yml`，包元数据（标题、描述、默认关、设置分区、行序）在同一个目录的 `package.json` 的 `pneuma` 段。新增一个功能包的三步写在 [plugin-development.md §3.4](plugin-development.md)。
 
@@ -905,8 +905,8 @@ Bypass 2FA 的 granular token，有效期 90 天，**2027-02-01 到期**，到�
 
 | 名称 | 取值 | 位置 |
 | --- | --- | --- |
-| 权限模式 `ApprovalPolicy` | `readonly`（只读，写和执行一律拒）/ `auto-edit`（工作区内写放行，执行命令仍要审批）/ `full-access`（全部自动放行，灾难地板仍然拒）。旧的 `ai-review` 已由偏好迁移展开成「`full-access` + 审阅者 `auto-review`」（见下）。**按会话存**，不是进程级：A 会话切只读不影响 B 会话 | `src/contract/mode.ts:45`，判读在 `src/packages/approval/index.ts`（沙箱边界第 4 层 → 权限模式 / 审阅者第 5 层），档位文案在 `approval.ts` |
-| 审阅者 `ApprovalReviewer` | `user`（本人点卡，默认）/ `auto-review`（先给模型判官，判不出来再落人工卡）——**与权限模式正交**的一根轴，决定「要问的事先给谁看」；复核排在自动放行**之前** | `src/contract/mode.ts:58`，复核在 `src/packages/approval/index.ts` 第 5 层内 |
+| 权限模式 `ApprovalPolicy` | `readonly`（只读，写和执行一律拒）/ `auto-edit`（工作区内写放行，执行命令仍要审批）/ `guarded`（自主模式：普通调用按 YOLO 放行，明确危险命令单次确认）/ `full-access`（全部自动放行，灾难地板仍然拒）。旧的 `ai-review` 偏好降级为 `guarded` + `user`（AI 复核只能按会话启用）。**按会话存**，不是进程级：A 会话切只读不影响 B 会话 | `src/contract/mode.ts:45`，判读在 `src/packages/approval/index.ts`（沙箱边界第 4 层 → 权限模式 / 审阅者第 5 层），档位文案在 `approval.ts` |
+| 审阅者 `ApprovalReviewer` | `user`（本人点卡，默认）/ `auto-review`（每个受支持调用先给模型判官；放行即执行，拒绝落人工卡，审查失败直接拒绝）——**与权限模式正交**的一根轴，决定「要问的事先给谁看」；不能设为全局默认 | `src/contract/mode.ts:58`，复核在 `src/packages/approval/index.ts` 自动审查块 |
 | 沙箱后端不可用姿态 `SandboxOnUnavailable` | `degrade`（默认，降级为策略围栏继续）/ `fail-closed`（写与执行一律拒，读照常）；只对 `docker` / `windows-token` 生效 | `src/packages/sandbox/policy.ts:61` |
 | 思考强度 `EffortLevel` | `default` / `off` / `low` / `high` / `max` | `src/contract/mode.ts:14` |
 | 思考档位 `ThinkingLevel` | `off` / `low` / `high` / `max`（每个模型可只声明其中几档，`default` 不算模型能力） | `src/contract/mode.ts:17` |
@@ -961,12 +961,12 @@ Bypass 2FA 的 granular token，有效期 90 天，**2027-02-01 到期**，到�
 | 最近工作目录记忆条数 | 12 | `desktop/electron/main/index.ts:146` |
 | 技能市场清单缓存 | 新鲜期 1 小时，三层：界面进程内（键=源名+关键词，24 条上限）→ 宿主内存（键=源名+源地址，32 条上限）→ `~/.dsc/cache/`。过期先显示旧结果再后台刷新；联网失败回退旧清单（不受 1 小时限制），三层全空才报错 | `src/packages/config-core/market.ts:10`、`src/packages/skills/index.ts`（`entriesCache`） |
 | 截图识别标记 | 工具结果文字里含「屏幕物理分辨率」才认定是自己截的图，不误伤别的插件带的图 | `src/packages/computer-use/index.ts:72` |
-| 沙箱默认档 | workspace-write：可写根 = 会话 cwd + 沙箱私有临时目录，附加根默认空、网络默认关。这个值只是**新会话默认**（plugins.json 的 `sandbox.mode`）；每个会话自己的档位存在会话 `permissions` 状态里 | `src/packages/sandbox/policy.ts:87-89`、`src/packages/permission-core/permission-scope.ts` |
+| 沙箱默认档 | danger-full-access（出厂不设沙箱围栏，由自主模式的确定性危险命令匹配兜底）；需要围栏时切回 workspace-write：可写根 = 会话 cwd + 沙箱私有临时目录，附加根默认空、网络默认关。这个值只是**新会话默认**（plugins.json 的 `sandbox.mode`）；每个会话自己的档位存在会话 `permissions` 状态里 | `src/packages/sandbox/policy.ts:103-105`、`src/packages/permission-core/permission-scope.ts` |
 | 沙箱后端不可用姿态 | `degrade`（默认，降级为策略围栏继续，=旧行为）/ `fail-closed`（写与执行类一律拒、读照常，拒因规则名 `backend-unavailable`）；只对 `docker` / `windows-token` 生效，`policy` 后端的 `partial` 是预期状态、不触发 | `src/packages/sandbox/policy.ts:61` |
 | 沙箱升权 | `sandbox_permissions` + `sandbox_scope`（`once` 默认 / `session`）+ `justification` **成对校验**（只给 scope 或半截 → 按拒处理）；`workspace-write` = 留在沙箱内、把这次目标并进可写根后**重判**，`danger-full-access` = 这一次跳过沙箱判定；「本会话允许」只对「留在沙箱内」这一类给会话档（命令类与出沙箱档只给这一次） | `src/core/tools/sandbox-args.ts`、`src/packages/sandbox/index.ts`（`grantSession` / `sessionGrants`） |
 | 沙箱越界的两条路 | **能问的**（`outside-writable-roots` / `mode-read-only`）沙箱只 defer，审批是最后一道，用户点「这一次允许」就执行（对齐 dsh 的 read-only + ask）；**不能问的**（NT 命名空间 / ADS / 短名 / 解析失败 / 受保护名 / 只读子路径 / 网络开关 / 后端 fail-closed）保持硬拒。审批缺场时沙箱自己硬拒，不会变成无人把关 | `src/packages/sandbox/index.ts`（`ASKABLE_RULES`）、`src/packages/approval/index.ts`（第 4 层 `sandbox.check`） |
-| 审批裁决顺序 | 硬地板 → 说明书类文件 → 已给授权 → **沙箱边界** → 权限模式 / 审阅者 → 人工卡。沙箱越界跳过所有自动放行（含完全访问），只给「这一次」；AI 复核排在自动放行之前，所以「完全访问 + AI 复核」每次调用都过判官 | `src/packages/approval/index.ts:1003-1160` |
-| 出厂权限预设 | `read-only` / `workspace`（默认）/ `full-access` / `auto-review`（沙箱 + 权限模式 + 审阅者三合一，取值对齐 dsh：只读 = read-only + auto-edit + user，工作区 = workspace-write + auto-edit + user，完全访问 = danger-full-access + full-access + user，AI 复核 = danger-full-access + full-access + auto-review）；三根旋钮拼不出预设时读作 `custom`（推导状态，能停留、不能选） | `src/packages/permission-core/permission-presets.ts`、`src/packages/permission-presets/index.ts` |
+| 审批裁决顺序 | 硬地板 → 说明书类文件 → **沙箱边界** / 自主模式危险命令命中 → 细粒度门控 → AI 复核（dsh 对齐，失败直接拒）→ 已给授权 / 规则 / 白名单 → 权限模式 → 人工卡。沙箱越界与危险命令命中跳过所有自动放行（含完全访问），只给「这一次」；AI 复核排在自动放行之前，所以「完全访问 + AI 复核」每次调用都过判官 | `src/packages/approval/index.ts` |
+| 出厂权限预设 | `read-only` / `workspace`（默认，标签「自主模式」）/ `full-access` / `auto-review`（沙箱 + 权限模式 + 审阅者三合一：只读 = read-only + auto-edit + user，自主模式 = danger-full-access + guarded + user，完全访问 = danger-full-access + full-access + user，AI 复核 = danger-full-access + full-access + auto-review）；三根旋钮拼不出预设时读作 `custom`（推导状态，能停留、不能选）；旧三元组 `(workspace-write, auto-edit, user)` 自动迁移为自主模式；AI 复核禁止设为全局默认预设 | `src/packages/permission-core/permission-presets.ts`、`src/packages/permission-presets/index.ts` |
 | 权限三项的存储 | **按会话**存在 jsonl 的 `state` 条目 `permissions`：`{ sandbox, policy, reviewer }`，三项都可为 `null`（没钉过）。读取时缺哪项补哪项默认值并写回（钉住），此后改默认值不影响它；切换 / 恢复 / 分叉会话各带各的。子代理审批按派它的父会话归属 | `src/packages/permission-core/permission-scope.ts`、`src/core/session.ts`（`SessionStateMap.permissions`） |
 | 新会话默认权限 | 偏好 `defaultPermissionPreset`（空串 = 按单旋钮默认）优先；否则 `defaultPolicy` / `defaultReviewer` + 沙箱默认档。设置里「设为新会话默认」只写这几项，**绝不动当前会话** | `src/packages/permission-presets/index.ts`（`setDefault`）、`src/packages/settings/index.ts` |
 | 旧工具结果清理时机 | `round`（默认）：同一轮内只算一次清理计划，之后每步复用，请求前缀不因新工具结果而改；`request`：每次请求重算（旧行为，省上下文但前缀常失效）。配置键 `microcompact.refresh`，设置 → 旧工具结果清理 | `src/packages/microcompact/microcompact.ts`（`planMicrocompact` / `applyMicrocompactPlan` / `roundKeyOf`）、`src/packages/microcompact/index.ts` |
@@ -974,8 +974,8 @@ Bypass 2FA 的 granular token，有效期 90 天，**2027-02-01 到期**，到�
 | 转录的会话归属 | `transcript.emit / system / plan` 的最后一个参数是归属会话 id：带了又不是当前查看的会话，整条丢掉（连快照失效都不做）；不传 = 全局提示（启动横幅、插件加载失败这类照写）。PTC 脚本内部的 `tool/call` / `tool/result`、压缩通知、文件更改预览、钩子留言、队友汇报回执都带各自的会话 id | `src/services/types.ts`（`TranscriptService`）、`src/packages/transcript/index.ts`（`owned`）、`src/packages/ptc/index.ts` |
 | 钩子脚本的健康状态 | 批准状态多一档 `missing`：命令里写了脚本路径、文件却不在，就停跑并写明缺哪个文件。以前 `scriptFileOf` 只认存在的文件，文件没了等于跳过漂移检查、被当成「已批准」，跑到 `node` 那一步才以「退出码 1」失败；现在还会把 stderr 首行写进拦截理由（`Cannot find module` 这类） | `src/packages/session-core/hooks.ts`（`scriptTokenOf` / `trustOf` / `judgeScriptRun`）、`src/packages/hooks/index.ts` |
 | 队友轮次预算 | 默认**不限**（插件设置「轮次上限」= 0，配置键 `subagent.maxTurns`）；填了就与角色文件的 `max-turns` 取更小的那个，角色写 0 也当不限。设限时最后一轮收走工具表、先补一句「直接给结论」，并把汇报推迟到这一轮跑完，避免半截汇报抢跑 | `src/packages/subagent/index.ts`（`effectiveMaxTurns` / `finalRoundPending` / `settle`）、`src/packages/subagent/agent-roles.ts` |
-| AI 复核的输入 | 判官看到的是**保留历史**：`ENVIRONMENT`（只有 cwd）→ 项目规则（`constraint`，AGENTS.md / CLAUDE.md，读不到就没有）→ 每条会话消息一条记录 → 每个工具首次出现前的定义（`tool-schema`，描述 + 参数 schema）→ 任务状态（`fact`，带「不是用户原话」前缀）→ 待审调用。来源角色五档（`user-instruction` / `direct-parent-instruction` / `constraint` / `checkpoint` / `fact`）：只有前两档能授权；子代理会话里的用户消息一律降成 `direct-parent-instruction`（父代理能调整子任务，不能覆盖用户限制）。assistant 正文与工具结果不进历史，只留历史工具调用的名称与参数；历史最多 60 条（裁剪时钉住最近 3 条授权来源）、总字数 48k 封顶。输出是闭集（`low/medium/high` × `allow/deny`），协议错弹卡不回落，自相矛盾按保守方向落地；超时/断网默认回权限档并弹一条提示，配置 `approval.failClosed` 打开后改为弹卡 | `src/packages/approval/index.ts`（`buildReviewHistory` / `projectRulesOf` / `REVIEW_POLICY` / `parseReviewOutput` / `aiReview`） |
-| 判官请求的缓存 | 逐条消息排列，工具定义在首次出现时算一次并**按会话记住**（`schemaMemory`，WeakMap），之后每次评审都用同一份文本——这样后一次评审的消息是前一次的超集，前缀缓存不会被插件热更新打断；端点声明支持显式前缀缓存时透传 `cacheControl` | `src/packages/approval/index.ts`（`schemaMemory` / `buildReviewHistory` / `aiReview`） |
+| AI 复核的输入 | 判官看到的是**完整保留历史**（不裁剪、不截断）：`ENVIRONMENT`（只有 cwd）→ 项目规则（`constraint`，AGENTS.md / CLAUDE.md，读不到就没有）→ 每条会话消息一条记录（含 context，按 fact 降权）→ 每个工具首次出现前的定义（`tool-schema`，描述 + 参数 schema）→ PTC inner 调用（`Session.ptcCalls` 旁路）→ 待审调用。来源角色五档（`user-instruction` / `direct-parent-instruction` / `constraint` / `checkpoint` / `fact`）：只有前两档能授权；子代理会话优先按 `Session.meta.origin=subagent` 识别，`<team-message>` / `<message>` / `<skill_content>` 一律 fact。输出是 dsh 固定 `REVIEW_POLICY` + 严格闭集六形状 JSON；协议错/网络错/中止一律直接拒绝（不询问用户、不回落权限档、不重试）；判官放行即最终授权，但硬地板/说明书/沙箱越界/只读档仍优先 | `src/core/security/auto-review.ts`、`src/packages/approval/index.ts`（`buildReviewHistory` / `autoReview`） |
+| 判官请求的缓存 | 逐条消息排列，工具定义在首次出现时算一次并**按会话记住**（`schemaMemory`，WeakMap），之后每次评审都用同一份文本——这样后一次评审的消息是前一次的超集，前缀缓存不会被插件热更新打断；判官请求不传 `tools`/`maxTokens`/`thinking`/`cacheControl`，`temperature: 0`、`retryAttempts: 1` | `src/packages/approval/index.ts`（`schemaMemory` / `buildReviewHistory` / `autoReview`） |
 | 外层 run_code 的审查 | **不单独过判官**（对齐 dsh）：脚本在 vm 里拿不到 process / require / 文件系统，唯一出口是 sdk，它调起的每一次工具都在 PTC 里逐个过守卫与审批；在这里再判一次只能看到整段脚本源码，判不出实际效果。「仅查看」仍拒它 | `src/packages/approval/index.ts`（`RUN_CODE_NAME` 分支）、`src/packages/ptc/index.ts:249-260` |
 | 命令输出截断 | bash 超预算时留**头 60% + 尾 40%**，中间写明清掉多少字符、怎么看全（缩范围重跑或调大「命令输出封顶」）。只留头会把编译错误、测试断言这些「最后才打印」的原因丢掉 | `src/packages/tools-default/bash.ts`（`truncateBashOutput`） |
 | 模型与思考档位 | 按会话存在 `model` 状态条目（`{ provider, model, effort }`）。请求路由走 `ctx.llm.routeForSession(session)`，后台 agent / 压缩 / 起标题 / 审批判官 / 子代理各用自己那条；用量日志的 `provider/model` 也按发起会话记。新建会话没记过时沿用「上一次选的那一组」，恢复老会话没有记录时按配置默认 | `src/packages/llm/index.ts`、`src/packages/agent/index.ts`、`src/packages/compact/index.ts` |
@@ -1107,18 +1107,7 @@ Bypass 2FA 的 granular token，有效期 90 天，**2027-02-01 到期**，到�
 
 ### 审批判定顺序（`src/packages/approval/index.ts:126-152`）
 
-只有 `risk !== 'read'` 的工具进审批（`src/packages/session-core/loop.ts:198`）。判读顺序：
-
-1. `readonly` → 直接拒；
-2. `full-access` → 直接放行；
-3. `auto-edit` → 三个条件同时成立才自动放行：工具名是 `write` 或 `edit`、参数里取得到路径
-   （按 `file_path`→`path`→`target`→`file` 顺序找）、路径落在会话工作目录内；否则弹人工卡；
-4. 未知模式 → 弹人工卡。
-
-**另有一层（第 5.5 层，与上面的档位正交）——审阅者**：`auto-review` 时，**每一次走到弹卡
-这一步的事都先给模型判官看一眼**（`maxTokens: 200`、思考关掉，只要 ALLOW 或 DENY）：判放行就
-直接过、判高风险或判不出来才落人工卡；`user`（默认）则直接弹卡。复核跑在自动放行**之前**，
-所以「`full-access` + `auto-review`」与旧的 `ai-review` 档**逐字等价**——谁也不自动放行，全过模型。
+审批顺序：硬地板 → 说明书类文件 → 沙箱边界 → 自主模式危险命令命中 → 细粒度门控 → 自动审查（`auto-review`）→ 已给授权 / 规则 / 白名单 → 权限模式 → 人工卡。`readonly` 拒绝写与执行；`auto-edit` 只放行工作区内写与只读命令；`guarded` 普通调用按 YOLO 放行、危险命令单次确认；`full-access` 全部自动放行（灾难地板仍拒）。`auto-review` 对每次进入审批的受支持调用先审一次（含读工具、PTC inner；外层 `run_code`、硬地板、自主模式危险命中除外）：判官放行即最终授权（但说明书/沙箱越界/钩子强制/只读档仍优先），拒绝落一次性人工卡（子代理最终拒绝），协议错/失败直接拒绝。
 
 **审批有超时**：挂起的审批等 `approval.approvalTimeoutMs`（缺省 300 秒，夹在 10 秒~1 小时，
 每次弹卡现读），到点按拒绝结算（`src/packages/approval/index.ts:172`）；本轮被中断也按拒绝结算。

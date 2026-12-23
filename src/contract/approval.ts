@@ -120,6 +120,14 @@ export interface ApprovalRequest {
   sessionId?: string
   /** 发起调用的会话 jsonl 路径（侧栏跨会话状态点按它定位）。 */
   sessionPath?: string
+  /** 这次调用的工具风险等级（只读工具只在 auto-review 下进入审批）。 */
+  risk?: 'read' | 'write' | 'exec'
+  /** 实际执行者的会话 id（队友调用时是队友会话，不是派活父会话）；自动审查历史/模型按它取。 */
+  executorSessionId?: string
+  /** 实际执行者的会话路径（可选，按 id 解析不到时的兜底）。 */
+  executorSessionPath?: string
+  /** 待审调用来自 PTC inner 还是原生调用（默认 native）。 */
+  toolMode?: 'native' | 'ptc-inner'
 }
 
 /**
@@ -142,6 +150,10 @@ export interface ApprovalOptions {
    * 与说明书类文件那两层照旧优先——它们本来就是连卡都不弹直接拒。
    */
   forceAskReason?: string
+  /** 进程内子代理/队友调用：审查拒绝是最终结果，不转用户审批卡（dsh child `never` 语义）。 */
+  reviewDenialIsFinal?: boolean
+  /** 拒绝时把给模型看的具体理由交回守卫（auto-review 失败/拒绝需要精确文案）。 */
+  onRejectReason?: (reason: string) => void
 }
 
 export interface ApprovalHandler {

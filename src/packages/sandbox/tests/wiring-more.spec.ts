@@ -250,7 +250,7 @@ function boot(options: { config?: Record<string, unknown>; approval?: boolean } 
   const fake = fakeCtx(session, options)
   const dispose = (sandboxPlugin.apply as unknown as (ctx: unknown, passed: unknown) => () => void)(
     fake.ctx,
-    options.config ?? {},
+    { mode: 'workspace-write', ...(options.config ?? {}) },
   )
   cleanups.push(dispose)
   const service = fake.provided['sandbox'] as Booted['service']

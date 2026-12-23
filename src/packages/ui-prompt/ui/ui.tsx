@@ -269,12 +269,13 @@ const RISK: Readonly<Record<ApprovalRequestView['risk'], { label: string; tone: 
 /**
  * 档位兜底名：旧界面写死的那一份（宿主档位表查不到时用它）。
  *
- * 只有三档——「AI 复核」上一版是第四档，现在拆成了正交的一根轴（审阅者 `reviewer`），
- * 不在这张表里；这张表只管「自动放行集」那三档，缺了会编译期报错。
+ * 四档——「AI 复核」上一版是第四档，现在拆成了正交的一根轴（审阅者 `reviewer`），
+ * 不在这张表里；这张表只管「自动放行集」那四档，缺了会编译期报错。
  */
 const POLICY_TEXT: Readonly<Record<ApprovalPolicy, string>> = {
   readonly: t('policy.readonly'),
   'auto-edit': t('policy.autoEdit'),
+  guarded: t('policy.guarded'),
   'full-access': t('policy.fullAccess'),
 }
 const MODE_TEXT: Readonly<Record<CollaborationMode, string>> = {

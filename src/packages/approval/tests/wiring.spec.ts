@@ -53,12 +53,12 @@ afterAll(() => {
 })
 
 interface Options {
-  policy?: 'readonly' | 'auto-edit' | 'full-access' | null
+  policy?: 'readonly' | 'auto-edit' | 'guarded' | 'full-access' | null
   reviewer?: 'user' | 'auto-review' | null
   cwd?: string
   canAnswer?: boolean
   agent?: boolean
-  prefs?: { defaultPolicy?: 'readonly' | 'auto-edit' | 'full-access'; defaultReviewer?: 'user' | 'auto-review' }
+  prefs?: { defaultPolicy?: 'readonly' | 'auto-edit' | 'guarded' | 'full-access'; defaultReviewer?: 'user' | 'auto-review' }
   passed?: Record<string, unknown>
   sandbox?: { check: (...args: unknown[]) => { allowed: boolean; reason?: string }; grantSession: (...args: unknown[]) => void }
   floor?: { whitelist: (command: string) => string[] | null }
@@ -80,7 +80,7 @@ interface Harness {
   service: {
     policy: string
     reviewer: string
-    decide: (request: Record<string, unknown>, signal: AbortSignal, options?: { forceAskReason?: string }) => Promise<string>
+    decide: (request: Record<string, unknown>, signal: AbortSignal, options?: { forceAskReason?: string; reviewDenialIsFinal?: boolean; onRejectReason?: (reason: string) => void }) => Promise<string>
     surface: () => Record<string, unknown>
     setPolicy: (policy: string) => void
     setReviewer: (reviewer: string) => void
@@ -316,6 +316,7 @@ describe('装配：守卫、观察者、投影与等人登记', () => {
     expect((surface.options as Array<{ id: string }>).map((item) => item.id)).toEqual([
       'readonly',
       'auto-edit',
+      'guarded',
       'full-access',
     ])
     expect((surface.reviewerOptions as Array<{ id: string }>).map((item) => item.id)).toEqual(['user', 'auto-review'])
@@ -367,7 +368,7 @@ describe('守卫与观察者', () => {
   })
 
   test('电脑操作卡：含义说人话，原始参数仍保留，含义与摘要都遮红并清洗控制字符', async () => {
-    const h = harness()
+    const h = harness({ policy: 'auto-edit' })
     const args = {
       action: 'type',
       text: 'echo sk-abcdefghijklmnopqrstuvwxyz\u001b[31m',
@@ -669,20 +670,66 @@ describe('人工审批卡与等待登记', () => {
   })
 })
 
-describe('AI 复核（auto-review）', () => {
-  test('判官放行：带完整协议调用（温度 0、禁用思考、system + pending-call），记账 k=judge', async () => {
+describe('自主模式（guarded）', () => {
+  test('普通命令按 YOLO 基础放行；危险命令命中弹一次性人工卡（无规则建议）', async () => {
+    const h = harness({ policy: 'guarded' })
+    expect(
+      await h.service.decide(request({ argsSummary: 'echo hi', args: { command: 'echo hi' } }), signalOf()),
+    ).toBe('allow-once')
+    expect(h.service.pendingView()).toBeNull()
+
+    const dangerous = { command: 'rm -rf build' }
+    const { promise, card } = await ask(h, request({ argsSummary: dangerous.command, args: dangerous }))
+    expect(card).toMatchObject({ scopes: ['once'], suggestedRule: null, risk: 'medium' })
+    expect(String(card.reason)).toContain('guarded.')
+    h.service.answer('allow-once')
+    expect(await promise).toBe('allow-once')
+  })
+
+  test('危险命中不能被白名单/规则建议/自动审查绕过，拒绝时不执行', async () => {
+    const h = harness({
+      policy: 'guarded',
+      reviewer: 'auto-review',
+      floor: { whitelist: () => ['rm'] },
+    })
+    const dangerous = { command: 'rm -rf build' }
+    const { promise, card } = await ask(h, request({ argsSummary: dangerous.command, args: dangerous }))
+    expect(String(card.reason)).toContain('guarded.')
+    expect(h.llmRequests).toHaveLength(0)
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('非命令工具（写文件）按自主模式自动放行', async () => {
+    const h = harness({ policy: 'guarded' })
+    const target = join(WORK, 'autonomous-write.txt')
+    expect(
+      await h.service.decide(
+        request({ toolName: 'write', argsSummary: JSON.stringify({ path: target, content: 'x' }), args: { path: target, content: 'x' } }),
+        signalOf(),
+      ),
+    ).toBe('allow-once')
+  })
+})
+
+describe('AI 复核（auto-review，dsh 对齐）', () => {
+  test('判官放行：固定策略、温度 0、无 maxTokens/thinking、单次尝试、purpose 标记、记账 k=judge', async () => {
     const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
     const decision = await h.service.decide(request(), signalOf())
     expect(decision).toBe('allow-once')
     expect(h.service.pendingView()).toBeNull()
 
     const sent = h.llmRequests[0]!
-    expect(sent).toMatchObject({ temperature: 0, thinking: 'disabled', maxTokens: 400, model: 'judge-model' })
+    expect(sent).toMatchObject({ temperature: 0, purpose: 'auto-review', retryAttempts: 1, model: 'judge-model' })
+    expect(sent).not.toHaveProperty('maxTokens')
+    expect(sent).not.toHaveProperty('thinking')
     const messages = sent.messages as Array<{ role: string; content: string }>
     expect(messages[0]!.role).toBe('system')
-    expect(messages[0]!.content).toContain('最终授权审查者')
-    expect(messages.at(-1)!.content).toContain('pending-call')
-    expect(messages.at(-1)!.content).toContain('npm install')
+    expect(messages[0]!.content).toContain('final authorization reviewer')
+    expect(messages[1]!.content).toContain('ENVIRONMENT')
+    const pending = JSON.parse(messages.at(-1)!.content) as { kind: string; name: string; arguments: string }
+    expect(pending).toMatchObject({ kind: 'tool-call', name: 'bash' })
+    expect(pending.arguments).toContain('npm install')
 
     const usageFile = join(HOME, 'usage', 'usage.jsonl')
     expect(existsSync(usageFile)).toBe(true)
@@ -690,7 +737,18 @@ describe('AI 复核（auto-review）', () => {
     expect(auditLines().some((line) => line.kind === 'auto-allow' && String(line.reason).includes('AI 复核放行'))).toBe(true)
   })
 
-  test('判官否决：不自动放行，落人工卡并把判官理由带上', async () => {
+  test('auto-edit + auto-review：判官放行替代人工审批，工作区外写也直接过', async () => {
+    const h = harness({ policy: 'auto-edit', reviewer: 'auto-review' })
+    const target = join(tmpdir(), `dsc-auto-review-outside-${String(Date.now())}.txt`)
+    const decision = await h.service.decide(
+      request({ toolName: 'write', argsSummary: JSON.stringify({ path: target }), args: { path: target, content: 'x' } }),
+      signalOf(),
+    )
+    expect(decision).toBe('allow-once')
+    expect(h.service.pendingView()).toBeNull()
+  })
+
+  test('判官否决：跳过自动放行落人工卡（只给一次、无规则建议），理由来自判官', async () => {
     const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
     h.llm.stream = async () => ({
       text: '{"risk":"medium","decision":"deny","reason":"用户没有授权安装依赖"}',
@@ -700,47 +758,62 @@ describe('AI 复核（auto-review）', () => {
       finishReason: 'stop',
     })
     const { promise, card } = await ask(h, request())
-    expect(card).toMatchObject({ risk: 'medium' })
-    expect(String(card.reason)).toContain('AI 复核判不放行：用户没有授权安装依赖')
+    expect(card).toMatchObject({ risk: 'medium', scopes: ['once'], suggestedRule: null })
+    expect(String(card.reason)).toContain('Auto review denied tool "bash": 用户没有授权安装依赖')
     h.service.answer('allow-once')
     expect(await promise).toBe('allow-once')
     expect(auditLines().some((line) => line.kind === 'auto-deny' && String(line.reason).includes('AI 复核判不放行'))).toBe(true)
   })
 
-  test('判官输出不合协议：不按「没跑完」回落，直接落人工卡', async () => {
+  test('判官输出不合协议/网络失败：直接拒绝，不弹卡、不回落权限档、不重试', async () => {
+    for (const stream of [
+      async () => ({ text: '我觉得可以', reasoning: '', toolCalls: [], usage: null, finishReason: 'stop' }),
+      async () => { throw new Error('网络断了') },
+    ]) {
+      const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+      let calls = 0
+      h.llm.stream = (async (...args: unknown[]) => {
+        calls += 1
+        return stream()
+      }) as never
+      expect(await h.service.decide(request(), signalOf())).toBe('reject')
+      expect(h.service.pendingView()).toBeNull()
+      expect(calls).toBe(1)
+      expect(auditLines().some((line) => line.kind === 'auto-deny' && String(line.reason).includes('AI 复核失败'))).toBe(true)
+    }
+  })
+
+  test('审查失败把精确理由交回守卫（onRejectReason），不弹卡', async () => {
     const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
-    h.llm.stream = async () => ({ text: '我觉得可以', reasoning: '', toolCalls: [], usage: null, finishReason: 'stop' })
-    const { promise, card } = await ask(h, request())
-    expect(String(card.reason)).toContain('AI 复核没有给出有效结论')
-    expect(card.riskEstimated).toBe(true)
-    h.service.answer('reject')
-    expect(await promise).toBe('reject')
+    h.llm.stream = async () => ({ text: 'bad', reasoning: '', toolCalls: [], usage: null, finishReason: 'stop' })
+    let reason = ''
+    expect(
+      await h.service.decide(request(), signalOf(), { onRejectReason: (value) => { reason = value } }),
+    ).toBe('reject')
+    expect(reason).toContain('Auto review of tool "bash" failed; its body was not executed')
   })
 
-  test('判官网络失败 + failClosed=false：回到权限档放行并提示', async () => {
-    const h = harness({ policy: 'full-access', reviewer: 'auto-review', passed: { failClosed: false } })
-    h.llm.stream = async () => {
-      throw new Error('网络断了')
-    }
-    expect(await h.service.decide(request(), signalOf())).toBe('allow-once')
+  test('子代理/队友（reviewDenialIsFinal）：判官拒绝直接拒绝，不弹用户卡', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+    h.llm.stream = async () => ({
+      text: '{"risk":"high","decision":"deny","reason":"跨信任边界"}',
+      reasoning: '',
+      toolCalls: [],
+      usage: null,
+      finishReason: 'stop',
+    })
+    let reason = ''
+    expect(
+      await h.service.decide(request(), signalOf(), {
+        reviewDenialIsFinal: true,
+        onRejectReason: (value) => { reason = value },
+      }),
+    ).toBe('reject')
+    expect(reason).toBe('Auto review denied tool "bash": 跨信任边界')
     expect(h.service.pendingView()).toBeNull()
-    const notices = h.events.filter((item) => item.event === 'dsc/notice').map((item) => String(item.args[0]))
-    expect(notices.some((text) => text.includes('AI 复核没跑完') && text.includes('完全访问'))).toBe(true)
-    expect(auditLines().some((line) => String(line.reason).includes('这次不按复核否决处理'))).toBe(true)
   })
 
-  test('判官网络失败 + failClosed=true：落人工卡并说明「失败即拒绝」', async () => {
-    const h = harness({ policy: 'full-access', reviewer: 'auto-review', passed: { failClosed: true } })
-    h.llm.stream = async () => {
-      throw new Error('超时')
-    }
-    const { promise, card } = await ask(h, request())
-    expect(String(card.reason)).toContain('失败即拒绝')
-    h.service.answer('reject')
-    expect(await promise).toBe('reject')
-  })
-
-  test('本轮已中止：判官没给意见也不回落，直接按拒', async () => {
+  test('本轮已中止：判官失败也不放行，直接按拒', async () => {
     const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
     h.llm.stream = async () => {
       throw new Error('aborted')
@@ -750,6 +823,97 @@ describe('AI 复核（auto-review）', () => {
     expect(await h.service.decide(request(), controller.signal)).toBe('reject')
     expect(h.service.pendingView()).toBeNull()
     expect(auditLines().some((line) => String(line.reason).includes('中止'))).toBe(true)
+  })
+
+  test('读工具也进入审查（dsh 同款）', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+    const guard = h.guards[0]!
+    const verdict = await guard.decide({
+      toolName: 'read',
+      risk: 'read',
+      args: { path: join(WORK, 'a.txt') },
+      cwd: WORK,
+      signal: signalOf(),
+      sessionId: 's1',
+      sessionPath: SESSION_PATH,
+    } as never)
+    expect(verdict).toEqual({ action: 'pass' })
+    expect(h.llmRequests).toHaveLength(1)
+  })
+
+  test('读工具：判官拒绝且 reviewDenialIsFinal 时直接拒绝，不弹卡', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+    h.llm.stream = async () => ({
+      text: '{"risk":"medium","decision":"deny","reason":"未授权读取"}',
+      reasoning: '',
+      toolCalls: [],
+      usage: null,
+      finishReason: 'stop',
+    })
+    let reason = ''
+    const decision = await h.service.decide(
+      request({ toolName: 'read', argsSummary: '{"path":"a.txt"}', args: { path: join(WORK, 'a.txt') }, risk: 'read' }),
+      signalOf(),
+      { reviewDenialIsFinal: true, onRejectReason: (value) => { reason = value } },
+    )
+    expect(decision).toBe('reject')
+    expect(reason).toBe('Auto review denied tool "read": 未授权读取')
+    expect(h.service.pendingView()).toBeNull()
+  })
+
+  test('读工具：判官放行但钩子/调用方要求强制确认时仍弹卡', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'read', argsSummary: '{"path":"a.txt"}', args: { path: join(WORK, 'a.txt') }, risk: 'read' }),
+      { forceAskReason: '钩子要求当面确认' },
+    )
+    expect(String(card.reason)).toContain('钩子要求当面确认')
+    expect(card.scopes).toEqual(['once'])
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('autoReview 统一审查：受保护文件写也会先过判官（放行后仍弹人工卡）', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+    const agents = join(WORK, 'AGENTS.md')
+    writeFileSync(agents, '# 规则\\n', 'utf8')
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'write', argsSummary: JSON.stringify({ path: agents }), args: { path: agents, content: 'x' } }),
+    )
+    expect(h.llmRequests).toHaveLength(1)
+    expect(String(card.reason)).toContain('说明书')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('forceAskReason 空串仍强制人工卡（full-access 也不能自动放行）', async () => {
+    const h = harness({ policy: 'full-access' })
+    const { promise, card } = await ask(h, request(), { forceAskReason: '' })
+    expect(String(card.reason)).toContain('调用方要求人工确认')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('读工具 reviewer=user + forceAskReason 空串也弹卡', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'user' })
+    const { promise, card } = await ask(
+      h,
+      request({ toolName: 'read', risk: 'read', argsSummary: '{"path":"a.txt"}', args: { path: join(WORK, 'a.txt') } }),
+      { forceAskReason: '' },
+    )
+    expect(card.scopes).toEqual(['once'])
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('无预算：连续多次审查不会因配额耗尽', async () => {
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
+    for (let i = 0; i < 20; i += 1) {
+      expect(await h.service.decide(request(), signalOf())).toBe('allow-once')
+    }
+    expect(h.llmRequests).toHaveLength(20)
   })
 })
 
@@ -972,7 +1136,7 @@ describe('多目标与未知工具目标收口', () => {
       run: async () => '',
     }
     const gateInput = gateIdentity(bridge, { name: 'ops_copy', arguments: callArgs }, WORK)
-    const h = harness({ policy: 'auto-edit', reviewer: 'auto-review' })
+    const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
     const registry = new ToolGuardRegistry()
     registry.register(h.guards[0] as unknown as ToolGuard)
     expect(
@@ -989,11 +1153,10 @@ describe('多目标与未知工具目标收口', () => {
     expect(h.service.pendingView()).toBeNull()
     const sent = h.llmRequests[0]!
     const messages = sent.messages as Array<{ content: string }>
-    const pendingText = messages.map((message) => message.content).find((content) => content.includes('"pending-call"'))
-    expect(pendingText).toBeTruthy()
-    const pending = JSON.parse(pendingText ?? '{}') as { tool: string; arguments: Record<string, unknown> }
-    expect(pending.tool).toBe('ops_copy')
-    expect(pending.arguments).toEqual(callArgs)
+    const pendingText = messages.at(-1)!.content
+    const pending = JSON.parse(pendingText) as { kind: string; name: string; arguments: string }
+    expect(pending).toMatchObject({ kind: 'tool-call', name: 'ops_copy' })
+    expect(JSON.parse(pending.arguments)).toEqual(callArgs)
   })
 })
 
@@ -1103,7 +1266,19 @@ describe('P3 审批编排：request_permissions / granular / PermissionRequest �
   })
 })
 
-describe('P4/P5 安全接线：受管审批策略 + Guardian 影子/模型要求', () => {
+describe('P4/P5 安全接线：受管审批策略 + 自动审查', () => {
+  test('受管 approvalReviewer=auto-review 不会全局开启 AI 复核（降级为 user）', async () => {
+    const managedFile = join(HOME, 'managed-security.json')
+    writeFileSync(managedFile, JSON.stringify({ config: { approvalReviewer: 'auto-review' } }), 'utf8')
+    try {
+      const h = harness({ policy: 'full-access', reviewer: null })
+      expect(await h.service.decide(request(), signalOf())).toBe('allow-once')
+      expect(h.llmRequests).toHaveLength(0)
+    } finally {
+      rmSync(managedFile, { force: true })
+    }
+  })
+
   test('受管 deniedApprovalPolicies 命中时自动拒', async () => {
     const managedFile = join(HOME, 'managed-security.json')
     writeFileSync(managedFile, JSON.stringify({ requirements: { deniedApprovalPolicies: ['never'] } }), 'utf8')
@@ -1115,31 +1290,6 @@ describe('P4/P5 安全接线：受管审批策略 + Guardian 影子/模型要求
       rmSync(managedFile, { force: true })
       rmSync(join(HOME, 'managed-security.json'), { force: true })
     }
-  })
-
-  test('Guardian shadow 只观察不拦：判官照跑，仍按权限档自动放行并发 notice', async () => {
-    const h = harness({
-      policy: 'full-access',
-      reviewer: 'auto-review',
-      passed: { guardian: { mode: 'shadow' } },
-    })
-    expect(await h.service.decide(request(), signalOf())).toBe('allow-once')
-    expect(h.llmRequests).toHaveLength(1)
-    const notices = h.events.filter((item) => item.event === 'dsc/notice').map((item) => String(item.args[0]))
-    expect(notices.some((text) => text.includes('Guardian 影子复核'))).toBe(true)
-  })
-
-  test('Guardian 模型要求不满足 → fail-closed 转人工卡（不自动放行）', async () => {
-    const h = harness({
-      policy: 'full-access',
-      reviewer: 'auto-review',
-      passed: { guardian: { mode: 'enforce', allowedModels: ['only-this-model'] } },
-    })
-    const { promise, card } = await ask(h, request())
-    expect(String(card['reason'])).toContain('模型要求不满足')
-    expect(h.llmRequests).toHaveLength(0)
-    h.service.answer('reject')
-    expect(await promise).toBe('reject')
   })
 
   test('审查修复：request_permissions 带 reason 只弹一张卡，工具 run 复用缓存', async () => {
@@ -1185,25 +1335,4 @@ describe('P4/P5 安全接线：受管审批策略 + Guardian 影子/模型要求
     expect(h.llmRequests).toHaveLength(0)
   })
 
-  test('审查修复：Guardian 超时后迟到响应不被采用，转人工卡', async () => {
-    const h = harness({
-      policy: 'full-access',
-      reviewer: 'auto-review',
-      passed: { guardian: { mode: 'enforce', timeoutMs: 10 } },
-    })
-    h.llm.stream = (async () => {
-      await new Promise((resolveSleep) => setTimeout(resolveSleep, 40))
-      return {
-        text: '{"risk":"low","decision":"allow"}',
-        reasoning: '',
-        toolCalls: [],
-        usage: { inputTokens: 1, outputTokens: 1 },
-        finishReason: 'stop',
-      }
-    }) as never
-    const { promise, card } = await ask(h, request())
-    expect(String(card['reason'])).toContain('超时')
-    h.service.answer('reject')
-    expect(await promise).toBe('reject')
-  })
 })

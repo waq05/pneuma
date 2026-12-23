@@ -229,61 +229,6 @@ export function parseProfilesValue(
   return out
 }
 
-/** 严格校验 guardian 配置块（受管/用户 security.json 共用）；非法字段记 problems 并丢弃。 */
-export function parseGuardianConfigValue(
-  raw: unknown,
-  problems: string[],
-): NonNullable<SecurityConfig['guardian']> | undefined {
-  if (raw === undefined) return undefined
-  if (!isRecord(raw)) {
-    problems.push('config.guardian 必须是对象')
-    return undefined
-  }
-  const out: NonNullable<SecurityConfig['guardian']> = {}
-  if (raw['mode'] !== undefined) {
-    if (raw['mode'] === 'enforce' || raw['mode'] === 'shadow' || raw['mode'] === 'off') out.mode = raw['mode']
-    else problems.push('guardian.mode 只能是 enforce / shadow / off')
-  }
-  for (const key of ['timeoutMs', 'maxTokens', 'maxTokensBudget', 'maxReviewsPerTurn', 'maxInputChars'] as const) {
-    const value = raw[key]
-    if (value === undefined) continue
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-      problems.push(`guardian.${key} 必须是非负数字`)
-      continue
-    }
-    out[key] = value
-  }
-  if (raw['independentContext'] !== undefined) {
-    if (typeof raw['independentContext'] === 'boolean') out.independentContext = raw['independentContext']
-    else problems.push('guardian.independentContext 必须是布尔值')
-  }
-  if (raw['model'] !== undefined) {
-    if (typeof raw['model'] === 'string' && raw['model'].trim() !== '') out.model = raw['model'].trim()
-    else problems.push('guardian.model 必须是非空字符串')
-  }
-  if (raw['allowedModels'] !== undefined) {
-    const value = raw['allowedModels']
-    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.trim() === '')) {
-      problems.push('guardian.allowedModels 必须是非空字符串数组')
-    } else {
-      out.allowedModels = value.map((item) => item.trim())
-    }
-  }
-  if (raw['templates'] !== undefined) {
-    if (!isRecord(raw['templates'])) {
-      problems.push('guardian.templates 必须是对象')
-    } else {
-      const templates: Record<string, string> = {}
-      for (const [key, value] of Object.entries(raw['templates'])) {
-        if (typeof value === 'string' && value.trim() !== '') templates[key] = value
-        else problems.push(`guardian.templates.${key} 必须是非空字符串`)
-      }
-      out.templates = templates
-    }
-  }
-  return out
-}
-
 function parseSecurityConfig(raw: unknown, problems: string[]): SecurityConfig {
   if (raw === undefined) return {}
   if (!isRecord(raw)) {
@@ -311,16 +256,13 @@ function parseSecurityConfig(raw: unknown, problems: string[]): SecurityConfig {
   }
   if (raw['approvalReviewer'] !== undefined) {
     if (raw['approvalReviewer'] === 'user' || raw['approvalReviewer'] === 'auto-review') {
-      config.approvalReviewer = raw['approvalReviewer']
+      // AI 复核只能按会话启用；受管配置也不能把它设成全局默认审阅者。
+      config.approvalReviewer = 'user'
     } else problems.push('config.approvalReviewer 只能是 user / auto-review')
   }
   if (raw['granular'] !== undefined) {
     if (isRecord(raw['granular'])) config.granular = raw['granular'] as SecurityConfig['granular']
     else problems.push('config.granular 必须是对象')
-  }
-  if (raw['guardian'] !== undefined) {
-    const guardian = parseGuardianConfigValue(raw['guardian'], problems)
-    if (guardian !== undefined) config.guardian = guardian
   }
   return config
 }

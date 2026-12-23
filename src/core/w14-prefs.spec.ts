@@ -83,10 +83,15 @@ describe('prefs 读档归一', () => {
     expect(prefs.ui.sessionOrder['D:\\work\\b']).toBeUndefined()
   })
 
-  test('旧档 defaultPolicy: ai-review 落成完全访问 + AI 复核', () => {
+  test('旧档 defaultPolicy: ai-review 降级为自主模式 + 本人审阅（AI 复核不能全局默认）', () => {
     writeSettings({ defaultPolicy: 'ai-review' })
     const prefs = readPrefs()
-    expect(prefs.defaultPolicy).toBe('full-access')
-    expect(prefs.defaultReviewer).toBe('auto-review')
+    expect(prefs.defaultPolicy).toBe('guarded')
+    expect(prefs.defaultReviewer).toBe('user')
+  })
+
+  test('settings.json 里的全局 defaultReviewer=auto-review 读档时降回 user', () => {
+    writeSettings({ defaultReviewer: 'auto-review' })
+    expect(readPrefs().defaultReviewer).toBeNull()
   })
 })

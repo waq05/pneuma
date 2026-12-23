@@ -332,7 +332,7 @@ export interface DscRuntime {
    * 宿主这边仍按「存在 + 是文件 + 能解析出 providers」三道校验把关。
    */
   setConfigFile(path: string): Promise<SettingsMutation>
-  /** 切换权限模式（readonly / auto-edit / full-access）。 */
+  /** 切换权限模式（readonly / auto-edit / guarded / full-access）。 */
   setPolicy(policy: ApprovalPolicy): void
   /** 切换审阅者（user = 本人点卡 / auto-review = 先给模型判官看一眼）。 */
   setReviewer(reviewer: ApprovalReviewer): void

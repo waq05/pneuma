@@ -225,6 +225,8 @@ export interface LlmService {
   providerOf(session: Session): string
   /** 某个会话现在生效的模型名（用量记账用；避免把后台请求记到当前会话的模型上）。 */
   modelOf(session: Session): string
+  /** 某个会话现在生效的思考强度档位。 */
+  effortOf?(session: Session): EffortLevel
   /** 某个会话现在生效的上下文窗口（压缩阈值按它算）。 */
   contextWindowOf(session: Session): number
   /**
@@ -358,6 +360,11 @@ export interface ApprovalService extends ApprovalHandler {
   readonly policy: ApprovalPolicy
   /** 当前审阅者（决定「要问的事」先给谁看）。 */
   readonly reviewer: ApprovalReviewer
+  /**
+   * 指定会话当前生效的审阅者（队友/后台会话的守卫按它判断，不读当前视图）。
+   * 传会话对象时直接读；传 id/路径时按名册或日志解析，解析不到返回 undefined（绝不回落当前会话）。
+   */
+  reviewerFor?(session: Session | string, sessionPath?: string): ApprovalReviewer | undefined
   /** 权限投影（当前档 + 可切清单 + 当前审阅者 + 可切清单），界面画按钮的数据源。 */
   surface(): PolicySurface
   /** 切换权限模式（写 system 条目告知模型与用户）。 */
@@ -1304,6 +1311,16 @@ export interface TeamService {
   /** 队友清单，含已经收工的（来自 `~/.dsc/team/roster.json`）。 */
   list(): TeammateView[]
   /**
+   * 本进程里还活着的队友会话（按会话 id 或 jsonl 路径找）；找不到返回 null。
+   * 自动审查取队友的完整历史时优先用它，避免读盘拿到尚未 flush 的旧日志。
+   */
+  liveSession?(sessionId?: string, filePath?: string): Session | null
+  /**
+   * 队友会话的归属会话（权限/模式/沙箱都记在归属会话上）；不是队友会话返回 null。
+   * 供直接调用 approval.decide 的工具（如 skill_write）把会话身份归到父会话。
+   */
+  ownerOfSession?(sessionId?: string, filePath?: string): Session | null
+  /**
    * 一个会话的共享任务板（只读）。
    *
    * 为什么按会话要参数：状态面板画的是「用户正在看的那条会话」的板，而队友认领时
@@ -1835,8 +1852,8 @@ export interface ApprovalFloorService {
 /**
  * 沙箱档位（形制照 codex 的 `sandbox_mode`）：
  *   read-only            只读：任何写盘与越界命令都拒；
- *   workspace-write      工作区可写：工作区 + 沙箱私有临时目录可写，越界拒（默认档）；
- *   danger-full-access   不设围栏（等同关掉沙箱）。
+ *   workspace-write      工作区可写：工作区 + 沙箱私有临时目录可写，越界拒；
+ *   danger-full-access   不设围栏（等同关掉沙箱；出厂默认档）。
  *
  * 真源在 `contract.ts`（界面与宿主共用一份词汇），这里只转出去给宿主侧引用。
  */

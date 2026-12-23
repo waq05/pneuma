@@ -133,6 +133,10 @@ export interface StreamRequest {
   tools?: ToolSchema[]
   maxTokens?: number
   temperature?: number
+  /** 请求用途标记（如 auto-review）；只作归因/观测元数据，不进模型消息。 */
+  purpose?: string
+  /** 覆盖全局重试次数；auto-review 传 1（单次尝试，不重试）。 */
+  retryAttempts?: number
   /** 思考开关（DeepSeek/GLM 系 `thinking` 参数）；undefined = 不注入，走端点默认。 */
   thinking?: 'enabled' | 'disabled'
   /** OpenAI 系 `reasoning_effort` 的线上值；undefined = 不注入。与 thinking 二选一，由模型声明决定。 */
@@ -616,7 +620,10 @@ export function applyToolCallDelta(
 
 /** 发起一次流式对话（openai-completions 适配器的实现；经 LlmService.stream 派发）。 */
 export async function streamChat(request: StreamRequest, handlers: StreamHandlers): Promise<StreamResult> {
-  const attempts = readRetryAttempts()
+  const attempts =
+    request.retryAttempts !== undefined && Number.isFinite(request.retryAttempts) && request.retryAttempts > 0
+      ? Math.min(Math.max(Math.round(request.retryAttempts), 1), 20)
+      : readRetryAttempts()
   let attempt = 0
   for (;;) {
     attempt += 1

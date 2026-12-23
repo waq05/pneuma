@@ -2,7 +2,7 @@
  * sandbox 插件：给动手类工具套一层沙箱。**默认开**。
  *
  * 形制照 codex 的 `sandbox_mode` + 执行策略面，而不是 dsh 的 fail-closed：
- *   - 三档：read-only / workspace-write（默认）/ danger-full-access；
+ *   - 三档：read-only / workspace-write / danger-full-access（出厂默认）；
  *   - 策略面：可写根白名单（工作区 + 沙箱私有临时目录 + 附加根）、
  *     可写根内的只读子路径、受保护元数据名（`.git`、`.ssh`、`.env*`、凭据文件、
  *     `~/.dsc` 自己的控制文件）、网络开关（默认关）；
@@ -243,6 +243,7 @@ export const sandboxPlugin: Plugin.Object = {
      */
     const defaultMode = (): SandboxMode => {
       const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      let configured: SandboxMode = readConfig().config.mode
       if (loaded.exists || loaded.managed.present) {
         if (loaded.problems.length > 0 || (loaded.managed.present && loaded.managed.problems.length > 0)) {
           return 'read-only'
@@ -250,15 +251,23 @@ export const sandboxPlugin: Plugin.Object = {
         const effective = loaded.effective
         if (effective.trustLevel === 'untrusted') return 'read-only'
         const id = effective.defaultPermissions
-        if (id === ':read-only') return 'read-only'
-        if (id === ':workspace') return 'workspace-write'
-        if (id === ':danger-full-access') return 'danger-full-access'
-        if (id !== undefined) {
+        if (id === ':read-only') configured = 'read-only'
+        else if (id === ':workspace') configured = 'workspace-write'
+        else if (id === ':danger-full-access') configured = 'danger-full-access'
+        else if (id !== undefined) {
           const profile = resolveNamedPermissionProfile(effective, id, { cwd: currentCwd() })
-          return profile === null ? 'read-only' : (legacySandboxFromPermissionProfile(profile) ?? 'read-only')
+          configured = profile === null ? 'read-only' : (legacySandboxFromPermissionProfile(profile) ?? 'read-only')
         }
       }
-      return readConfig().config.mode
+      const managed = loaded.managed
+      if (managed.present) {
+        // 受管要求下不能把新会话默认成不合规档位（尤其 danger-full-access）：选第一个合规候选，兜底只读。
+        for (const candidate of [configured, 'workspace-write' as const, 'read-only' as const]) {
+          if (checkManagedCompliance(managed, { sandboxMode: candidate }).length === 0) return candidate
+        }
+        return 'read-only'
+      }
+      return configured
     }
     /** 这次判定属于哪个会话：id → 路径 → 按路径只读加载；解析不到返回 null。 */
     const sessionOf = (sessionId?: string, sessionPath?: string): Session | null =>
@@ -648,7 +657,9 @@ export const sandboxPlugin: Plugin.Object = {
       const mode = options?.peek === true ? peekModeOf(session) : modeOf(session)
       const { config, policy, problems } = snapshot(scope?.cwd, undefined, mode, scope?.sessionId)
       if (mode === 'danger-full-access') {
-        return '【沙箱】档位 danger-full-access：沙箱不设围栏，写盘与命令只受权限模式与审批卡约束。'
+        const line = '【沙箱】档位 danger-full-access：沙箱不设围栏，写盘与命令只受权限模式与审批卡约束。'
+        return problems.length > 0 ? `${line}
+⚠ 沙箱配置有问题（已按默认值兜底）：${problems.join('；')}` : line
       }
       const lines: string[] = []
       lines.push(`【沙箱】档位 ${mode}｜强制执行 ${enforcementNote(mode)}`)

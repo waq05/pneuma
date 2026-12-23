@@ -12,6 +12,7 @@
   "risk.estimated": "风险待确认",
   "policy.readonly": "仅查看",
   "policy.autoEdit": "工作区自动",
+  "policy.guarded": "自主模式",
   "policy.fullAccess": "完全访问",
   "policy.unknown": "未知档位",
   "mode.build": "执行",

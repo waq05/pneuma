@@ -29,6 +29,12 @@ function tempHome(): string {
 }
 
 describe('security.json 读写与合并', () => {
+  test('全局 approvalReviewer=auto-review 被降级为 user（AI 复核只能按会话启用）', () => {
+    const parsed = parseSecurityConfig({ approvalReviewer: 'auto-review' })
+    expect(parsed.problems).toEqual([])
+    expect(parsed.config.approvalReviewer).toBe('user')
+  })
+
   test('parseSecurityConfig 校验字段、坏值进 problems', () => {
     expect(parseSecurityConfig({ trustLevel: 'untrusted', approvalPolicy: 'on-request' }).config).toEqual({
       trustLevel: 'untrusted',
@@ -44,14 +50,13 @@ describe('security.json 读写与合并', () => {
       trustLevel: 'trusted',
       approvalPolicy: 'on-request',
       defaultPermissions: ':workspace',
-      guardian: { mode: 'shadow', templates: { destructive: 'P' } },
     })
     expect(file).toBe(securityConfigFile(home))
     expect(JSON.parse(readFileSync(file, 'utf8')).approvalPolicy).toBe('on-request')
     writeFileSync(
       join(home, 'managed-security.json'),
       JSON.stringify({
-        config: { approvalPolicy: 'granular', guardian: { templates: { destructive: 'M', default: 'D' } } },
+        config: { approvalPolicy: 'granular' },
         requirements: { requireNetworkRestricted: true },
       }),
       'utf8',
@@ -60,7 +65,6 @@ describe('security.json 读写与合并', () => {
     expect(loaded.exists).toBe(true)
     expect(loaded.problems).toEqual([])
     expect(loaded.effective.approvalPolicy).toBe('granular')
-    expect(loaded.effective.guardian?.templates).toEqual({ destructive: 'M', default: 'D' })
     expect(loaded.managed.present).toBe(true)
     const merged = mergeSecurityConfig({ profiles: { a: {} } }, { profiles: { b: {} } })
     expect(Object.keys(merged.profiles ?? {}).sort()).toEqual(['a', 'b'])

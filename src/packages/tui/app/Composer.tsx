@@ -279,7 +279,7 @@ function AttachmentChip({
 
 /** 斜杠参数的静态候选（策略/审阅者/思考强度；`/model` 已由 commands-core 提供）。 */
 const SLASH_ARG_OPTIONS: Record<string, { title: string; options: readonly string[] }> = {
-  policy: { title: '权限模式', options: ['readonly', 'auto-edit', 'full-access'] },
+  policy: { title: '权限模式', options: ['readonly', 'auto-edit', 'guarded', 'full-access'] },
   reviewer: { title: '审阅者', options: ['user', 'auto-review'] },
   effort: { title: '思考强度', options: ['default', 'off', 'low', 'high', 'max'] },
 }

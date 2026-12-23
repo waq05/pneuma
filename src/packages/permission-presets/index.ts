@@ -26,7 +26,7 @@ import {
   matchPermissionPreset,
   type PermissionPreset,
 } from '@pneuma/permission-core/permission-presets.js'
-import { permissionOf, samePermissionKnobs, type PermissionKnobs } from '@pneuma/permission-core/permission-scope.js'
+import { permissionOf, samePermissionKnobs, storedPermissions, writePermissions, type PermissionKnobs } from '@pneuma/permission-core/permission-scope.js'
 import { canonicalApprovalFromLegacy } from '@pneuma/runtime/core/security/approval.js'
 import { builtinProfileIdForSandbox } from '@pneuma/runtime/core/security/managed.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
@@ -35,6 +35,7 @@ import { DSC_HOME } from '@pneuma/runtime/core/path-policy.js'
 import { checkManagedCompliance, loadManagedSecurity } from '@pneuma/runtime/core/security/managed.js'
 import { loadSecurityConfig } from '@pneuma/runtime/core/security/config.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
+import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 
 /**
  * 设置面文案的取词器：语言来自 `config.yaml` 的 `language:`，字典是本包的
@@ -56,7 +57,7 @@ function text(key: string, fallback: string): string {
 }
 
 /** 沙箱服务缺席时（插件被停用）读作哪一档：与沙箱插件自己的出厂默认一致。 */
-const SANDBOX_FALLBACK = 'workspace-write' as const
+const SANDBOX_FALLBACK = 'danger-full-access' as const
 
 /** 预设 → 界面投影（只带界面要画的字段）。 */
 function toView(preset: PermissionPreset, managedRestricted = false): PermissionPresetView {
@@ -87,32 +88,6 @@ export const permissionPresetsPlugin: Plugin.Object = {
   inject: ['approval', 'settings', 'surfaces', 'mode', 'session', 'transcript'],
   provide: 'permissionPresets',
   apply(ctx) {
-    /** 默认权限模式 / 审阅者（偏好没写就按出厂值）。 */
-    const defaultPolicy = () => ctx.settings.prefs().defaultPolicy ?? 'auto-edit'
-    const defaultReviewer = () => ctx.settings.prefs().defaultReviewer ?? 'user'
-    /** 沙箱默认档：沙箱服务在就是它当前那一档，不在就按出厂兜底。 */
-    const defaultSandbox = () => ctx.get('sandbox')?.mode ?? SANDBOX_FALLBACK
-
-    /** 三项全用「会话优先、缺项补默认」解析（缺项会顺手钉进会话）。 */
-    const knobsOf = (session: Session): PermissionKnobs => ({
-      sandbox: permissionOf(session, 'sandbox', defaultSandbox()),
-      policy: permissionOf(session, 'policy', defaultPolicy()),
-      reviewer: permissionOf(session, 'reviewer', defaultReviewer()),
-    })
-
-    /** 某个会话现在匹配到的预设名；拼不出预设就是 custom。 */
-    const nameOf = (session: Session): string => {
-      const knobs = knobsOf(session)
-      return matchPermissionPreset(knobs.sandbox, knobs.policy, knobs.reviewer)
-    }
-
-    /** 新会话默认的预设名；偏好里没写就按默认三项推一个出来。 */
-    const defaultName = (): string => {
-      const saved = ctx.settings.prefs().defaultPermissionPreset
-      if (saved !== '') return findPermissionPreset(saved) === null ? DEFAULT_PERMISSION_PRESET : saved
-      return matchPermissionPreset(defaultSandbox(), defaultPolicy(), defaultReviewer())
-    }
-
     /** 预设是否违反受管安全要求（P4；空数组 = 合规）。 */
     const managedViolationsOf = (preset: PermissionPreset): string[] => {
       const violations: string[] = []
@@ -134,6 +109,92 @@ export const permissionPresetsPlugin: Plugin.Object = {
         )
       }
       return violations
+    }
+    const workspacePreset = findPermissionPreset('workspace') ?? BUILTIN_PERMISSION_PRESETS[1]!
+    const readOnlyPreset = findPermissionPreset('read-only') ?? BUILTIN_PERMISSION_PRESETS[0]!
+    /** 写「新会话默认沙箱档」：沙箱插件未挂载时直接落 plugins.json，避免静默 no-op。 */
+    const setDefaultSandboxMode = (mode: PermissionPreset['sandbox']): void => {
+      const sandbox = ctx.get('sandbox')
+      if (sandbox !== undefined) {
+        try {
+          sandbox.setDefaultMode(mode)
+        } catch {
+          // 受管安全要求不允许时保持原默认档，不阻断启动
+        }
+        return
+      }
+      try {
+        writePluginConfig('sandbox', { mode })
+      } catch {
+        // 配置文件不可写时保持原默认档，不阻断启动
+      }
+    }
+    /** 默认权限模式 / 审阅者（偏好没写就按出厂值）。 */
+    const defaultPolicy = () => ctx.settings.prefs().defaultPolicy ?? 'guarded'
+    const defaultReviewer = () => ctx.settings.prefs().defaultReviewer ?? 'user'
+    /** 沙箱默认档：沙箱服务在就是它当前那一档，不在就按出厂兜底（受管/只读优先）。 */
+    const defaultSandbox = () =>
+      ctx.get('sandbox')?.mode ??
+      (managedViolationsOf(workspacePreset).length > 0 ? readOnlyPreset.sandbox : SANDBOX_FALLBACK)
+
+    /** 旧「工作区可写」会话升级为「自主模式」；缺失项按旧默认（workspace-write / auto-edit / user）识别。 */
+    const migrateLegacyWorkspace = (session: Session): void => {
+      const stored = storedPermissions(session)
+      if (stored.sandbox === null && stored.policy === null && stored.reviewer === null) return
+      const legacy =
+        (stored.sandbox === null || stored.sandbox === 'workspace-write') &&
+        (stored.policy === null || stored.policy === 'auto-edit') &&
+        (stored.reviewer === null || stored.reviewer === 'user')
+      if (!legacy) return
+      // 受管/信任约束下不把会话改写成可能违规的 danger-full-access，保持原档位。
+      if (managedViolationsOf(workspacePreset).length > 0) return
+      writePermissions(session, { sandbox: 'danger-full-access', policy: 'guarded', reviewer: 'user' })
+      ctx.emit('dsc/notice', '旧「工作区可写」已升级为「自主模式」：普通调用直接执行，危险命令弹一次确认', undefined, session.filePath)
+    }
+    const prefs = ctx.settings.prefs()
+    const workspaceAllowed = managedViolationsOf(workspacePreset).length === 0
+    if (prefs.defaultPermissionPreset === 'auto-review') {
+      // 自动审查对齐 dsh：只能按会话显式启用，不能作为全局默认预设。
+      const target = workspaceAllowed ? workspacePreset : readOnlyPreset
+      ctx.settings.setPrefs({
+        defaultPermissionPreset: target.name,
+        defaultPolicy: target.policy,
+        defaultReviewer: target.reviewer,
+      })
+      setDefaultSandboxMode(target.sandbox)
+    } else if (
+      prefs.defaultPermissionPreset === 'workspace' &&
+      (prefs.defaultPolicy === null || prefs.defaultPolicy === 'auto-edit') &&
+      (prefs.defaultReviewer === null || prefs.defaultReviewer === 'user')
+    ) {
+      if (workspaceAllowed) {
+        ctx.settings.setPrefs({ defaultPolicy: 'guarded', defaultReviewer: 'user' })
+        setDefaultSandboxMode('danger-full-access')
+      }
+    }
+    // 全局默认审阅者只能是 user；AI 复核只能按会话启用。
+    if (ctx.settings.prefs().defaultReviewer === 'auto-review') {
+      ctx.settings.setPrefs({ defaultReviewer: 'user' })
+    }
+
+    /** 三项全用「会话优先、缺项补默认」解析（缺项会顺手钉进会话）。 */
+    const knobsOf = (session: Session): PermissionKnobs => ({
+      sandbox: permissionOf(session, 'sandbox', defaultSandbox()),
+      policy: permissionOf(session, 'policy', defaultPolicy()),
+      reviewer: permissionOf(session, 'reviewer', defaultReviewer()),
+    })
+
+    /** 某个会话现在匹配到的预设名；拼不出预设就是 custom。 */
+    const nameOf = (session: Session): string => {
+      const knobs = knobsOf(session)
+      return matchPermissionPreset(knobs.sandbox, knobs.policy, knobs.reviewer)
+    }
+
+    /** 新会话默认的预设名；偏好里没写就按默认三项推一个出来。 */
+    const defaultName = (): string => {
+      const saved = ctx.settings.prefs().defaultPermissionPreset
+      if (saved !== '') return findPermissionPreset(saved) === null ? DEFAULT_PERMISSION_PRESET : saved
+      return matchPermissionPreset(defaultSandbox(), defaultPolicy(), defaultReviewer())
     }
 
     /**
@@ -223,6 +284,9 @@ export const permissionPresetsPlugin: Plugin.Object = {
         }
         const preset = findPermissionPreset(next)
         if (preset === null) throw new Error(`没有名为「${next}」的权限预设`)
+        if (preset.name === 'auto-review') {
+          throw new Error('AI 复核只能按会话启用，不能设为全局默认预设')
+        }
         const violations = managedViolationsOf(preset)
         if (violations.length > 0) {
           throw new Error(`受管安全要求不允许把默认预设设为「${preset.label}」：${violations.join('；')}`)
@@ -234,7 +298,7 @@ export const permissionPresetsPlugin: Plugin.Object = {
           defaultPolicy: preset.policy,
           defaultReviewer: preset.reviewer,
         })
-        ctx.get('sandbox')?.setDefaultMode(preset.sandbox)
+        setDefaultSandboxMode(preset.sandbox)
         return `新会话默认权限预设已设为「${preset.label}」（当前会话不受影响）`
       },
     }
@@ -246,10 +310,12 @@ export const permissionPresetsPlugin: Plugin.Object = {
     // 老会话第一次打开时用当时生效的值，新会话按偏好默认值；钉住之后改偏好不影响它。
     // 沙箱那一项不在这里钉——沙箱插件可能还没挂，由它自己第一次读取时钉。
     const current = ctx.session.current()
+    migrateLegacyWorkspace(current)
     permissionOf(current, 'policy', defaultPolicy())
     permissionOf(current, 'reviewer', defaultReviewer())
     // 换会话同样补钉一次：会话日志里已经有值的不会被覆盖。
     ctx.on('dsc/session-open', ({ session }) => {
+      migrateLegacyWorkspace(session)
       permissionOf(session, 'policy', defaultPolicy())
       permissionOf(session, 'reviewer', defaultReviewer())
     })

@@ -230,19 +230,7 @@ export interface SecurityConfig {
   approvalPolicy?: AskForApproval
   approvalReviewer?: ApprovalReviewer
   granular?: Partial<GranularApprovalConfig>
-  /** Guardian 自动复核配置（P5；受管配置也可下发模板与模型要求）。 */
-  guardian?: {
-    mode?: 'enforce' | 'shadow' | 'off'
-    timeoutMs?: number
-    maxTokens?: number
-    maxTokensBudget?: number
-    maxReviewsPerTurn?: number
-    maxInputChars?: number
-    independentContext?: boolean
-    model?: string
-    allowedModels?: string[]
-    templates?: Record<string, string>
-  }
+
 }
 
 /** 旧三旋钮的兼容快照（只用于迁移/界面兼容视图，不参与新判定）。 */

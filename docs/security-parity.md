@@ -6,7 +6,7 @@
 
 - **权限轴** `PermissionProfile`：`managed`（文件系统条目 `read/write/deny` + 网络 `restricted/enabled`）、`disabled`、`external`；内置 `:read-only` / `:workspace` / `:danger-full-access`。旧 `SandboxMode` 通过 `permissionProfileFromLegacySandbox` / `legacySandboxFromPermissionProfile` 双向投影。
 - **审批轴** `AskForApproval`（`untrusted/on-request/granular/never`）+ `ApprovalReviewer`（`user/auto-review`）+ `GranularApprovalConfig`；旧三旋钮投影见 `src/core/security/approval.ts`。
-- **配置**：`$DSC_HOME/security.json`（`trustLevel` / `defaultPermissions` / `profiles` / `approvalPolicy` / `approvalReviewer` / `granular` / `guardian`），读写与校验在 `src/core/security/config.ts`。旧三旋钮与旧 `policy.rules` 继续兼容读取。
+- **配置**：`$DSC_HOME/security.json`（`trustLevel` / `defaultPermissions` / `profiles` / `approvalPolicy` / `approvalReviewer` / `granular`），读写与校验在 `src/core/security/config.ts`。旧三旋钮与旧 `policy.rules` 继续兼容读取。
 
 ## 1. P0：移除 Low 完整性降级与 ACL 清理
 
@@ -26,7 +26,7 @@
 
 - `orchestrator.ts`：工具调用 → canonical `ApprovalAction`（exec / apply-patch / write-stdin / mcp-tool-call / network-access / request-permissions）、类别路由、`ApprovalCache`（按会话/turn 清理、TTL）、`request_permissions` 参数校验。
 - `grants.ts`：turn/session 增量权限仓库（同路径取更严，deny 不被洗白）。
-- approval 插件：`request_permissions` 工具注册（强制人工卡、获批后记授权并缓存给工具 run，不再二次弹卡；缓存键只含规范化 permissions+scope，不含自由文本 reason）；`dsc/turn-start` 换 turn 槽并清短期缓存、`dsc/turn-end` 清 turn 级授权/缓存/Guardian 预算、`dsc/exit` 全清；`granular` 类别门控在任何 AI 复核/自动审批之前求值（显式配置 `granular` 或 `approvalPolicy` 才启用），类别按真实触发原因路由（request-permissions / mcp-elicitations / skill-approval / sandbox-approval / rules）；`sandbox_permissions` 兼容 canonical 取值 `with-additional-permissions` / `require-escalated` / `use-default`。
+- approval 插件：`request_permissions` 工具注册（强制人工卡、获批后记授权并缓存给工具 run，不再二次弹卡；缓存键只含规范化 permissions+scope，不含自由文本 reason）；`dsc/turn-start` 换 turn 槽并清短期缓存、`dsc/turn-end` 清 turn 级授权/缓存、`dsc/exit` 全清；`granular` 类别门控在任何 AI 复核/自动审批之前求值（显式配置 `granular` 或 `approvalPolicy` 才启用），类别按真实触发原因路由（request-permissions / mcp-elicitations / skill-approval / sandbox-approval / rules）；`sandbox_permissions` 兼容 canonical 取值 `with-additional-permissions` / `require-escalated` / `use-default`。
 - sandbox 插件：`snapshot()` 合并 `approval.grantsFor(sessionId)`（网络 + 额外可写根/只读路径）；`PermissionRequest` 生命周期钩子接进 approval 决策（block→拒、ask→人工卡、note→卡片理由+审计），`LIFECYCLE_CAPABILITIES.PermissionRequest` 标为 wired 且支持工具名 matcher；钩子载荷用请求归属会话的 `session_id`/`permission_mode`；钩子执行失败/配置损坏按失败即人工确认处理。
 - 网络审批：sandbox 插件提供 `networkProxy` 服务，策略 miss 时走 `approval.decide('network_access', …)`（参数用 `requestPath`，不参与文件目标推断）；归因 `callId` 必须绑定真实发起会话（`ensure({sessionId})` / `proxyUrlForCall(url, callId, sessionId)` / `bindCallSession`），无归因映射不会回落当前查看会话；`allow-session` 按真实会话缓存 30 分钟，`allow-always` 追加 `network_rule`（显式 allow 优先于用户白名单，仍受受管约束）。
 
@@ -40,10 +40,22 @@
 - 受管要求 `managed-security.json`（`$DSC_HOME/managed-security.json` 或 `DSC_MANAGED_SECURITY_FILE`）：`src/core/security/managed.ts` 解析与合规检查；sandbox 守卫（含读操作）、切档/网络开关/白名单保存、approval 裁决/切策略/切审阅者（使用合并后的 effective canonical approval + 沙箱上下文）、permission-presets 均 fail-closed 执行；配置损坏按违规处理，网络代理/Windows 代理同样 fail-closed 拒绝出网。
 - 控制文件保护：`security.json` / `managed-security.json` / `lifecycle-hooks.json` / `rules/*.rules` 纳入 `path-policy` 与 sandbox 的受保护名单；`managed-security.json` 对模型是写硬拒，其余控制文件写必问；sandbox 策略在任何档位（含 danger-full-access）拒写 dsc 控制文件。
 
-## 5. P5：Guardian 自动复核
+## 5. 自主模式与自动审查（对标 ZCode guarded / dsh auto-review）
 
-- `src/core/security/guardian.ts`：配置归一化、确定性风险粗分类（只用于模板/影子）、模板选择、模型白名单（精确/通配）、每会话每回合次数与 token 预算（`GuardianBudget`）、外层取消 + 超时合成（`startGuardianTimeout`）。
-- approval 插件 `aiReview`：独立上下文开关（`independentContext`）、受管/插件模板合并（优先级 受管 > 用户 `security.json` > 插件配置）、模型要求（类型非法在加载期记 problems fail-closed）、预算耗尽/超时（包括超时后迟到的响应）/模型不满足均 fail-closed 到人工卡；`guardian.mode = shadow` 只观察不执行（发 notice + 审计，仍按权限档/人工卡走）；`off` 跳过复核，但受管配置存在约束时不允许用 `off` 绕过。配置键：`approval.guardian` 或顶层 `guardian*`，`security.json` 的 `guardian` 同样生效。
+### 5.1 自主模式（`ApprovalPolicy = 'guarded'`，默认预设「工作区可写」改名「自主模式」）
+
+- 预设：`sandbox: danger-full-access`、`policy: guarded`、`reviewer: user`（不保留工作区沙箱；普通调用按 YOLO 基础放行）。
+- 危险命令匹配：`src/core/guarded/` 移植 ZCode `guarded` 有限文法（`rm` / `git` / `rsync` / `find` / CMD 删除 / Robocopy）并补 PowerShell 有限解析；`guardedHit()` 合并 numa 既有 `builtinDangerHit` 为一个入口。
+- 命中后审批层强制人工卡：`scopes: ['once']`、`suggestedRule: null`，跳过会话授权、规则、白名单、权限自动放行与 AI 复核；拒绝/取消不执行，允许只执行一次。
+- 迁移：旧会话三元组 `(workspace-write, auto-edit, user)` 与旧 `defaultPermissionPreset=workspace` 偏好自动升级为 `(danger-full-access, guarded, user)`；沙箱默认档改为 `danger-full-access`。
+- 文件：`src/contract/mode.ts`、`src/packages/permission-core/permission-presets.ts`、`src/packages/approval/index.ts`、`src/core/guarded/*`。
+
+### 5.2 自动审查（dsh auto-review 对齐）
+
+- 纯核心 `src/core/security/auto-review.ts`：固定 `REVIEW_POLICY`（dsh 原文）、严格闭集协议（六种合法 JSON 形状；prose/重复字段/allow 带 reason/low+deny/high+allow 全部失败）、历史条目形状（user-message / tool-call / tool-schema，五档角色）。
+- 审批插件：每次受支持调用（含读工具、PTC inner；外层 `run_code` 与自主模式危险命中除外）先审一次；使用当前会话 provider/model，`temperature: 0`、无 `maxTokens`/无思考覆盖/无工具、`sessionId` + `purpose: 'auto-review'`、`retryAttempts: 1`；**无预算/无配额/无限流/无判决缓存/无截断/无压缩**；判官 allow 为最终授权（硬地板、说明书文件、沙箱越界、钩子强制确认与只读档仍优先），deny 落一次性人工卡（子代理最终拒绝），协议错/provider 错误直接拒绝且不询问用户。
+- 历史完整保留（不裁剪、不截断）；`ShownSchemas` 同款工具 schema 记忆；PTC inner 调用记入 `Session.ptcCalls` 旁路（被拒绝的调用不记，summary/rewind 随消息截断重映射）；项目规则首次快照为 constraint；`<team-message>` / `<message>` / `<skill_content>` 与 context 消息按 fact 降权；子代理优先按 `Session.meta.origin=subagent` 识别。
+- 移除 `guardian.ts` / `GuardianBudget` / shadow/off/templates/模型覆盖/超时包装/`failClosed`；旧 `guardian.*` 配置键忽略。AI 复核禁止设为全局默认预设（只能按会话启用）；集成卸载时当前会话迁移到完全访问。
 
 ## 6. P6：受管网络代理
 
@@ -65,7 +77,7 @@
 - 域名白/黑名单与 `.rules network_rule` 只在**代理层**（`network-mitm` / Windows token 账号分支的 `net-proxy`）执行；平台 bwrap/Seatbelt/MXC 打开网络时是直连网络（不经代理、不执行域名清单），需要域名级管控时请选择代理后端或保持 `networkAccess=false`。
 - MITM 代理只解 HTTP/1.1（ALPN 写 http/1.1）；上游证书校验默认开启，仅测试可显式关闭；网络代理的调用归因要求调用方把 callId 绑定到真实 sessionId，未绑定时网络审批会 fail-closed 拒绝。
 - 平台 OS 层受保护路径扫描基于可写根顶层目录（`.git/.ssh/.env*/凭据文件`）与 `$DSC_HOME` 控制文件/规则/CA；可写根深层嵌套的 `.env` 等需依靠策略围栏层拦截工具调用目标，不保证命令内部任意脚本都看不见/写不到。
-- Guardian 风险分类是确定性粗分类，不是安全边界；最终裁决仍由判官输出 + 审批层（硬地板/沙箱/人工卡）决定。
+- 自动审查是模型判断，不是确定性安全边界；硬地板、沙箱、保护文件与人工卡仍优先。
 - 凭据代理配置通过 `networkProxy.configure({ broker, httpRules, onRequest, ... })` 传入（尚无设置页表单）；网络代理环境也尚未自动注入所有命令子进程（当前需调用方 `ensure()` 后显式使用返回 env，Windows token 账号分支仍走 `net-proxy` 白名单代理）。
 - `security.json` 的自定义 `defaultPermissions` 档案会把可写条目映射为可写根、其余条目映射为只读/禁写子路径（legacy 策略层没有单独「禁读」条目）；`request_permissions` 的 special 路径只接受 `:workspace_roots` / `:project-roots`，其余显式拒绝而不是假成功。
 - ACL 清理 CLI 必须显式指定路径（不再默认递归当前目录），且只匹配 CI 形态的配套 Deny ACE；恢复前校验备份字段类型。

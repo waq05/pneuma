@@ -342,7 +342,7 @@ profile 的 `compatibility.json` 里登记「包名 × 包版本 × 运行时版
 见 `numa plugin allow-version`）。豁免记的是登记那一刻的运行时：契约版本涨一次（0.2.1 → 0.2.2 就是一次），
 旧记录不再放行，加载告警与 `numa plugin version-exemptions` 会把重按命令打出来，照抄跑一次即可。
 
-现有的十三个官方可开关插件：默认开的五个是 `web-search`（联网搜索）、`approval-floor`（危险命令硬拦截）、`spill`（长输出转存）、`session-search`（历史会话搜索）、`sandbox`（文件与命令围栏——不配就没有外部进程与外部服务器，且默认档 workspace-write 不挡正常的工作区读写；0.9.0 起连「改动前预览」一起管：写文件、改文件前把 diff 摆进对话流）；默认关的八个是 `subagent`（子智能体与任务板）、`computer-use`（操作电脑桌面）、`mcp`（MCP 外部工具）、`tool-search`（工具按需加载）、`schedule`（定时任务，到点会自己跑模型）、`lsp`（代码跳转与报错）、`browser`（受控浏览器，拉起独立 Chrome）、`dock-browser`（侧栏浏览器）。另有实验档四个，全部默认关：`self-improve`（经验沉淀，会写技能文件）、`dsh-compat`（dsh 插件兼容）、`ops`（文档与批量读取，要先装 dsh-ops）、`office`（Office 文档生成与编辑，纯 JS 库、带三个 npm 依赖所以默认关）。各自干什么、默认开关按什么规矩定，见 development.md §4 那张表。
+现有的十三个官方可开关插件：默认开的五个是 `web-search`（联网搜索）、`approval-floor`（危险命令硬拦截）、`spill`（长输出转存）、`session-search`（历史会话搜索）、`sandbox`（文件与命令围栏——不配就没有外部进程与外部服务器，且默认档 danger-full-access 不挡正常读写；0.9.0 起连「改动前预览」一起管：写文件、改文件前把 diff 摆进对话流）；默认关的八个是 `subagent`（子智能体与任务板）、`computer-use`（操作电脑桌面）、`mcp`（MCP 外部工具）、`tool-search`（工具按需加载）、`schedule`（定时任务，到点会自己跑模型）、`lsp`（代码跳转与报错）、`browser`（受控浏览器，拉起独立 Chrome）、`dock-browser`（侧栏浏览器）。另有实验档四个，全部默认关：`self-improve`（经验沉淀，会写技能文件）、`dsh-compat`（dsh 插件兼容）、`ops`（文档与批量读取，要先装 dsh-ops）、`office`（Office 文档生成与编辑，纯 JS 库、带三个 npm 依赖所以默认关）。各自干什么、默认开关按什么规矩定，见 development.md §4 那张表。
 
 新增一个功能包要做的三件事：
 

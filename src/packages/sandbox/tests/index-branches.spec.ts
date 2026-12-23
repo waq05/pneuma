@@ -282,7 +282,7 @@ function boot(options: {
   approval?: boolean
 } = {}): Booted {
   const cwd = mkdtempSync(join(HOME, 'work-'))
-  const config = typeof options.config === 'function' ? options.config(cwd) : (options.config ?? {})
+  const config = typeof options.config === 'function' ? { mode: 'workspace-write', ...options.config(cwd) } : { mode: 'workspace-write', ...(options.config ?? {}) }
   const session = fakeSession(cwd)
   const fake = fakeCtx(session, options.approval === true)
   const dispose = (sandboxPlugin.apply as unknown as (ctx: unknown, passed: unknown) => () => void)(fake.ctx, config)

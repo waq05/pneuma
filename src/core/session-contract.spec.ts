@@ -444,6 +444,55 @@ describe('③ 恢复语义', () => {
   })
 })
 
+describe('PTC 旁路记录跟随消息截断', () => {
+  test('summary：被摘要掉的段里的调用丢弃，尾部里的前移并加摘要偏移', async () => {
+    const file = fileFor('ptc-summary.jsonl')
+    const session = Session.create(WORKSPACE, file)
+    session.appendUser('问一')
+    session.appendPtcCall({ callId: 'p1', name: 'read', arguments: '{"path":"a.txt"}' })
+    session.appendUser('问二')
+    session.appendPtcCall({ callId: 'p2', name: 'read', arguments: '{"path":"b.txt"}' })
+    session.replaceWithSummary('摘要', [
+      { role: 'user', content: '摘要' },
+      { role: 'user', content: '问二' },
+    ])
+    expect(session.ptcCalls.map((call) => [call.callId, call.afterMessage])).toEqual([
+      ['p1', 1],
+      ['p2', 2],
+    ])
+    session.close()
+    await readRecords(file, 5)
+    const restored = Session.load(file, true)
+    try {
+      expect(restored.ptcCalls.map((call) => [call.callId, call.afterMessage])).toEqual([
+        ['p1', 1],
+        ['p2', 2],
+      ])
+    } finally {
+      restored.close()
+    }
+  })
+
+  test('rewind：被作废消息之后的调用丢弃，之前的保留', async () => {
+    const file = fileFor('ptc-rewind.jsonl')
+    const session = Session.create(WORKSPACE, file)
+    session.appendUser('问一')
+    session.appendPtcCall({ callId: 'p1', name: 'read', arguments: '{"path":"a.txt"}' })
+    session.appendUser('问二')
+    session.appendPtcCall({ callId: 'p2', name: 'read', arguments: '{"path":"b.txt"}' })
+    expect(session.rewindToUser(1)).toBe(true)
+    expect(session.ptcCalls.map((call) => call.callId)).toEqual(['p1'])
+    session.close()
+    await readRecords(file, 4)
+    const restored = Session.load(file, true)
+    try {
+      expect(restored.ptcCalls.map((call) => call.callId)).toEqual(['p1'])
+    } finally {
+      restored.close()
+    }
+  })
+})
+
 describe('④ 记录类型集合与兼容面', () => {
   test('当前写入方法能产出的记录类型集合（加一种/少一种都会红）', async () => {
     const file = fileFor('types.jsonl')

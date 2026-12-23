@@ -221,7 +221,7 @@ function message(role: string, content: unknown, extra: Record<string, unknown> 
   return { role, content, ...extra }
 }
 
-test('auto-review：通知/摘要/目标续跑都降成 fact，子代理指令降级，任务状态与工具定义进请求', async () => {
+test('auto-review：dsh 历史布局（角色/工具定义/待审调用/不裁剪）', async () => {
   const messages: Array<Record<string, unknown>> = [
     message('user', '把 build 清掉', {}),
     message('user', '程序通知', { origin: 'notice' }),
@@ -235,12 +235,8 @@ test('auto-review：通知/摘要/目标续跑都降成 fact，子代理指令�
     message('user', '（目标自动续跑：继续第 2 轮）'),
     message('tool', '命令输出'),
   ]
-
-  // 后面的历史把上面这批挤到 60 条之外，顺带验证「最近的授权来源被钉住」。
   for (let index = 0; index < 70; index += 1) messages.push(message('user', `第 ${String(index)} 条推进`))
-  // 压缩摘要放在最近这一截里：它的 checkpoint 角色不该被裁掉。
   messages.push(message('user', `${SUMMARY_BANNER}\n压缩摘要`))
-  // 当前这条 assistant 带着待审调用（以及一个没有工具定义的调用）：留在最近一截里。
   messages.push(
     message('assistant', null, {
       tool_calls: [
@@ -250,84 +246,66 @@ test('auto-review：通知/摘要/目标续跑都降成 fact，子代理指令�
       ],
     }),
   )
-
   const harness = mount({
     messages,
     childAgent: true,
     goal: { phase: 'active', objective: '清掉构建产物', rounds: 1, maxRounds: 5 },
-    todos: [
-      { status: 'in_progress', content: '收尾' },
-      { status: 'pending', content: '复查' },
-      { status: 'completed', content: '已做' },
-    ],
+    todos: [{ status: 'in_progress', content: '收尾' }],
     tools: [{ name: 'bash', description: '跑命令', parameters: { type: 'object' } }],
   })
   expect(await harness.decide(pendingRequest())).toBe('allow-once')
-
-  const request = harness.llmRequests[0]!
-  const payload = (request.messages as Array<{ content: string }>).map((item) => item.content).join('\n')
+  const payload = (harness.llmRequests[0]!.messages as Array<{ content: string }>).map((item) => item.content).join('\n')
   expect(payload).toContain('ENVIRONMENT')
-  expect(payload).toContain('pending-call')
-  // 任务状态以 fact 入队，并钉了「不是用户原话」。
-  expect(payload).toContain('不是用户原话')
-  // 子代理的普通用户消息降成 direct-parent-instruction。
-  expect(payload).toContain('父代理')
-  // 各类程序消息都在历史里，但角色是 fact / checkpoint。
+  expect(payload).toContain('final authorization reviewer')
+  expect(payload).toContain('"role": "direct-parent-instruction"')
   expect(payload).toContain('"role": "fact"')
   expect(payload).toContain('"role": "checkpoint"')
-  // 工具定义按名字出现（未在注册表里的 unknown_tool 只留调用记录，没有定义条目）。
-  expect(payload).toContain('跑命令')
   expect(payload).toContain('"kind": "tool-schema"')
+  expect(payload).toContain('跑命令')
+  // 不裁剪：70 条推进都在；也不再注入模型自写的 task-state。
+  expect(payload).toContain('第 69 条推进')
+  expect(payload).not.toContain('不是用户原话')
+  // 待审调用是最后一条 tool-call。
+  const last = JSON.parse((harness.llmRequests[0]!.messages as Array<{ content: string }>).at(-1)!.content) as {
+    kind: string
+    name: string
+    arguments: string
+  }
+  expect(last).toMatchObject({ kind: 'tool-call', name: 'bash' })
+  expect(last.arguments).toContain('rm -rf build')
 })
 
-test('auto-review：超长参数在 pending-call 里只给截断预览', async () => {
+test('auto-review：完整参数不截断（超窗交给 provider 失败）', async () => {
   const harness = mount({ messages: [message('user', '允许我写一份很大的文件')] })
   const huge = { content: 'x'.repeat(25_000), path: join(WORK, 'huge.txt') }
   expect(await harness.decide({ ...pendingRequest(huge), toolName: 'write' } as ApprovalRequest)).toBe('allow-once')
-  const payload = (harness.llmRequests[0]!.messages as Array<{ content: string }>)
-    .map((item) => item.content)
-    .join('\n')
-  expect(payload).toContain('"truncated": true')
-  expect(payload).toContain('"preview"')
+  const payload = (harness.llmRequests[0]!.messages as Array<{ content: string }>).map((item) => item.content).join('\n')
+  expect(payload).toContain('x'.repeat(25_000))
+  expect(payload).not.toContain('"truncated"')
 })
 
-test('auto-review：连续步骤的判官历史前缀稳定，只在跨批时换头', async () => {
+test('auto-review：连续步骤的历史只追加、不做裁剪（前缀缓存友好）', async () => {
   const messages: Array<Record<string, unknown>> = [message('user', '把构建产物清掉')]
   const harness = mount({
     messages,
     tools: [{ name: 'bash', description: '跑命令', parameters: { type: 'object' } }],
   })
-  const heads: string[] = []
   const histories: string[][] = []
-  // 步 0..59：未钉住窗口只有「1 条工具定义 + 0..59 次调用」共 1..60 条，不触发裁剪；
-  // 步 60 窗口到 61 条时触发一次裁剪（让出 20 条），之后到 74 步都在同一批里。
   for (let step = 0; step < 75; step += 1) {
     const callId = `call-${String(step)}`
     const command = `rm -rf build-${String(step)}`
     messages.push(
       message('assistant', null, {
-        tool_calls: [
-          { id: callId, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } },
-        ],
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } }],
       }),
     )
     const decision = await harness.decide({ ...pendingRequest(), args: { command } } as ApprovalRequest)
     expect(decision).toBe('allow-once')
-    const request = harness.llmRequests[step]
-    expect(request).toBeDefined()
-    // system + ENVIRONMENT 之后、pending-call 之前是历史条目；第一条永远是钉住的授权来源，
-    // 第二条是未钉住窗口头：步 0..59 是同一个工具定义，步 60 裁一次后换成同一批的新头。
-    const entries = (request!.messages as Array<{ content: string }>).slice(2, -1)
-    expect(entries[0]!.content).toContain('user-instruction')
-    heads.push(entries[1]!.content)
+    const entries = (harness.llmRequests[step]!.messages as Array<{ content: string }>).slice(2)
     histories.push(entries.map((item) => item.content))
     messages.push(message('tool', `输出 ${String(step)}`, { tool_call_id: callId }))
   }
-  expect(new Set(heads.slice(0, 60)).size).toBe(1)
-  expect(new Set(heads.slice(60)).size).toBe(1)
-  expect(heads[60]).not.toBe(heads[59])
-  // 步 61..74 都在同一批里：历史只往尾部追加，上一步保留历史是下一步的严格前缀。
-  for (let step = 61; step < 75; step += 1) {
+  for (let step = 1; step < 75; step += 1) {
     const prev = histories[step - 1]!
     const cur = histories[step]!
     expect(cur.slice(0, prev.length)).toEqual(prev)

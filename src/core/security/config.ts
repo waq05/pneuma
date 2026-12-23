@@ -22,7 +22,6 @@ import {
   builtinProfileIdForSandbox,
   checkManagedCompliance,
   loadManagedSecurity,
-  parseGuardianConfigValue,
   parseProfilesValue,
   type ManagedSecurityState,
 } from './managed.js'
@@ -84,16 +83,13 @@ export function parseSecurityConfig(raw: unknown): { config: SecurityConfig; pro
   }
   if (raw['approvalReviewer'] !== undefined) {
     if (raw['approvalReviewer'] === 'user' || raw['approvalReviewer'] === 'auto-review') {
-      config.approvalReviewer = raw['approvalReviewer']
+      // AI 复核只能按会话启用，不能通过全局 security.json 默认打开。
+      config.approvalReviewer = 'user'
     } else problems.push('approvalReviewer 只能是 user / auto-review')
   }
   if (raw['granular'] !== undefined) {
     if (isRecord(raw['granular'])) config.granular = raw['granular'] as Partial<GranularApprovalConfig>
     else problems.push('granular 必须是对象')
-  }
-  if (raw['guardian'] !== undefined) {
-    const guardian = parseGuardianConfigValue(raw['guardian'], problems)
-    if (guardian !== undefined) config.guardian = guardian
   }
   return { config, problems }
 }
@@ -108,17 +104,6 @@ export function mergeSecurityConfig(base: SecurityConfig, override: SecurityConf
       : {}),
     ...(base.granular !== undefined || override.granular !== undefined
       ? { granular: { ...(base.granular ?? {}), ...(override.granular ?? {}) } }
-      : {}),
-    ...(base.guardian !== undefined || override.guardian !== undefined
-      ? {
-          guardian: {
-            ...(base.guardian ?? {}),
-            ...(override.guardian ?? {}),
-            ...(base.guardian?.templates !== undefined || override.guardian?.templates !== undefined
-              ? { templates: { ...(base.guardian?.templates ?? {}), ...(override.guardian?.templates ?? {}) } }
-              : {}),
-          },
-        }
       : {}),
   }
 }

@@ -103,12 +103,12 @@ async function persistCurrent(name: string): Promise<string> {
 }
 
 describe('① 默认三项：读一次就钉进会话', () => {
-  test('权限模式 auto-edit、沙箱 workspace-write，且都记进会话状态', () => {
-    expect(services.approval.policy).toBe('auto-edit')
-    expect(services.sandbox.mode).toBe('workspace-write')
+  test('权限模式 guarded、沙箱 danger-full-access，且都记进会话状态', () => {
+    expect(services.approval.policy).toBe('guarded')
+    expect(services.sandbox.mode).toBe('danger-full-access')
     const state = services.session.current().state('permissions')
-    expect(state?.policy).toBe('auto-edit')
-    expect(state?.sandbox).toBe('workspace-write')
+    expect(state?.policy).toBe('guarded')
+    expect(state?.sandbox).toBe('danger-full-access')
     expect(state?.reviewer).toBe('user')
   })
 })
@@ -128,12 +128,12 @@ describe('② 预设「只读」：只把沙箱那一半关住', () => {
 })
 
 describe('③ 换会话：B 拿自己的默认值，不继承 A 的', () => {
-  test('A 只读之后新建 B：B 是默认的 auto-edit / workspace-write', async () => {
+  test('A 只读之后新建 B：B 是默认的 guarded / danger-full-access', async () => {
     services.permissionPresets.use('read-only')
     await services.session.open(undefined, workspace('ws-b'))
     expect(services.session.current().meta.cwd).toBe(join(home.home, 'ws-b'))
-    expect(services.approval.policy).toBe('auto-edit')
-    expect(services.sandbox.mode).toBe('workspace-write')
+    expect(services.approval.policy).toBe('guarded')
+    expect(services.sandbox.mode).toBe('danger-full-access')
   })
 
   test('B 切完全访问：权限模式与沙箱一起变', async () => {
@@ -150,7 +150,7 @@ describe('③ 换会话：B 拿自己的默认值，不继承 A 的', () => {
     await waitForText(aPath, '"sandbox":"read-only"')
 
     await services.session.open(undefined, workspace('ws-b'))
-    expect(services.sandbox.mode).toBe('workspace-write')
+    expect(services.sandbox.mode).toBe('danger-full-access')
 
     await services.session.open(aPath)
     expect(services.approval.policy).toBe('auto-edit')
