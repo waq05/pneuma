@@ -1,5 +1,8 @@
 # numa 语音输入与工作树模式详细设计
 
+<!-- docs-check:external: docs/chat/composer-voice-input.md -->
+<!-- docs-check:external: docs/git/worktree.md -->
+
 > 对标实现：ZCode（`D:\zcode-code\ZCode`）的 `docs/chat/composer-voice-input.md` 与 `docs/git/worktree.md`。
 > 本文分两半：前半写 ZCode 的设计思路与实现（带 `文件:行号`），后半写 numa（本仓，`D:\dsc`）的详细设计。
 > 状态（2026-12-05）：**第一批已落地**——工作树后端（插件 + 契约 + 数据 + 三个宿主方法）与两个
@@ -211,11 +214,9 @@ ZCode 用 `workspace_key = 项目主目录` 把 worktree 会话绑回原项目�
 | `src/core/ui-events.ts` | 改 | 加 `voice` 事件类型 |
 | `src/packages/webserver/index.ts` | 改 | 订阅 `dsc/voice-progress` → 推 `event: voice` |
 | `src/packages/ui-runtime/ui/host-channel.ts` | 改 | 加订阅入口（照 `ask` 那条） |
-| `src/packages/ui-composer/ui/voice-capture.ts` | **新增** | 采集 + WAV 打包 + 电平统计（独立模块，便于探针直接读） |
+| `src/packages/ui-composer/ui/voice.ts` | **新增** | 采集 + WAV 打包 + 电平统计 + `insertAtCaret`（独立模块，便于探针直接读） |
 | `src/packages/ui-composer/ui/voice-text.ts` | **新增** | 语音文字区间的纯逻辑（可单测，不碰 React） |
-| `src/packages/ui-composer/ui/voice-button.tsx` | **新增** | 麦克风钮 / 录音胶囊 / 波形 |
-| `src/packages/ui-composer/ui/voice.ts` | **新增** | hook：状态机、调用宿主、写回输入框 |
-| `src/packages/ui-composer/ui/ui.tsx` | 改 | 底栏挂按钮；`composerDraft` 扩三个方法；`send()` 加 settle 等待 |
+| `src/packages/ui-composer/ui/ui.tsx` | 改 | 麦克风钮 / 录音胶囊 / 波形；`voiceState` 状态机、调用宿主与写回输入框（hook 实现在组件内） |
 | `src/packages/ui-composer/locale/ui.zh.json` / `ui.en.json` | 改 | 文案（键集必须一致，`scripts/ui-locale-test.mjs` 会查） |
 | `desktop/electron/main/index.ts` | 改 | 主窗口注册权限处理器（只放麦克风） |
 
@@ -407,7 +408,7 @@ session.setPermissionRequestHandler((contents, permission, callback) => {
 覆盖：WAV 头正确（采样率/声道/位深/数据长度）、三类采集失败判定、9 类错误码映射、`voice-text.ts` 的前缀拒绝与光标平移、`UI_ARG_SPECS` 校验。
 
 **单测（新增）**：
-- `src/core/voice.spec.ts`：错误码映射表。
+- `src/packages/voice/tests/volcengine.spec.ts`：错误码映射表（`voice.spec.ts` 测配置归一 / `voiceReady` / 失败文案）。
 - `src/packages/ui-composer/ui/voice-text.spec.ts`：区间替换六种情形（空、首写、替换、用户前缀被改、用户后缀、删除）。
 
 **界面截图**：`desktop/shots/` 加一条，跑 4 态 × 深浅两主题。
@@ -474,8 +475,8 @@ worktree 只是会话的 cwd。
 | `src/core/host-methods.ts:25`、`src/core/ui-methods.ts:94`、`:314` | 改 | 白名单与实参规格 |
 | `src/packages/ui-sessions/ui/grouping.ts:193` | 改 | 分桶键从 `session.cwd` 换成「源仓库」 |
 | `src/packages/ui-composer/ui/ui.tsx` | 改 | 底栏加 worktree 复选框；发送走 `createWorktreeSession` |
-| `src/packages/ui-composer/ui/worktree-card.tsx` | **新增** | 创建进度的对话内卡片 |
-| `src/packages/ui-sessions/ui/worktree-dialog.tsx` | **新增** | 管理弹窗（列 / 删 / 打开） |
+| `src/packages/ui-composer/ui/ui.tsx` | 改 | 创建进度的对话内卡片 |
+| `src/packages/ui-sessions/ui/ui.tsx` | 改 | 管理弹窗（列 / 删 / 打开） |
 | `locale/ui.zh.json` / `ui.en.json` | 改 | 文案 |
 
 ### 5.4 目录布局与受管判定
@@ -689,7 +690,7 @@ interface WorktreeCreationView {
 覆盖：bucket 命名与解析、归属判定三条、`.worktreeinclude` 交集计算、软链父目录拒绝、创建/删除/列举、非仓库与无效起点报错、`SessionMeta.worktree` 序列化往返。
 
 **单测（新增）**：
-- `src/core/worktree.spec.ts`：纯逻辑（布局、解析、错误码）。
+- `src/packages/worktree/tests/worktree.spec.ts`：纯逻辑（布局、解析、错误码）。
 - `src/packages/worktree/tests/*.int.spec.ts`：真 git 调用，归 integration 层（照 `docs/testing-deviations.md:86` 的规矩：真进程 + 短超时容易假红，必须进 integration）。
 
 **人工验收（16 条）**：
@@ -726,7 +727,7 @@ interface WorktreeCreationView {
 | B5 | 只读降级（cwd 不存在） | session 插件 + ui-composer | 手工删目录后打开会话 |
 | V1 | `src/core/voice.ts` + 探针（零依赖，纯逻辑） | 1 新文件 + 1 探针 | `scripts/voice-test.mjs` |
 | V2 | voice 插件（引擎 + 设置分区）+ 两个宿主方法 | 1 新包 + 白名单 + 事件 | 假引擎单测 |
-| V3 | 采集（WAV）+ 桌面权限处理器 | `voice-capture.ts`、`desktop/electron/main/index.ts` | 桌面实机点一下能录 |
+| V3 | 采集（WAV）+ 桌面权限处理器 | `ui/voice.ts`、`desktop/electron/main/index.ts` | 桌面实机点一下能录 |
 | V4 | 语音文字协议 + 状态机 + 按钮 + 文案 | ui-composer | `check:ui` + 单测 + 人工 12 条 |
 
 B1-B3 与 V1-V2 互不依赖，可以并行；B4 与 V4 都动 `ui-composer/ui/ui.tsx`，要串行或提前切好位置（V4 加按钮在底栏右侧，B4 加复选框在分支钮右侧，物理位置不冲突，但同一个文件要协调）。
@@ -783,7 +784,7 @@ B1-B3 与 V1-V2 互不依赖，可以并行；B4 与 V4 都动 `ui-composer/ui/u
 | `src/core/session.ts` | `SessionMeta.worktree`（含 `normalizeSessionWorktree` 容错）、`SessionSeeds.worktree`、`forkSession` 的 cwd 覆盖 |
 | 白名单 | `host-methods.ts` / `ui-methods.ts`（含实参规格）/ `services/types.ts`；手机远控不放行 |
 | 探针 | `scripts/worktree-test.mjs`（44 条）、`scripts/worktree-e2e-test.mjs`（30 条，真宿主 + 真 git）、`scripts/voice-test.mjs`（46 条） |
-| 单测 | `src/packages/worktree/tests/worktree.spec.ts`（13 条）、`src/packages/voice/tests/voice.spec.ts`（10 条）、`src/packages/ui-composer/ui/voice-insert.spec.ts`（6 条） |
+| 单测 | `src/packages/worktree/tests/worktree.spec.ts`（25 条）、`src/packages/voice/tests/voice.spec.ts`（15 条）、`src/packages/ui-composer/ui/voice-insert.spec.ts`（6 条） |
 
 **第二批（2026-12-05，界面与语音）**
 

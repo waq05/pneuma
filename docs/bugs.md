@@ -57,7 +57,7 @@
 | BUG-0011 | 设置分区探针的断言停在两处 onChanged，代码已经是三处 | P3 | 已修（2026-11-17） | 不是产品行为，是探针口径漂移；`check:plugin` 必红 |
 | BUG-0012 | 等宽文本里的中文落到宋体，代码块与工具输出发灰发糊 | P2 | 已修（2026-11-17） | Windows 上所有走 `--dsc-font-mono` 的地方：代码块、行内代码、工具输出 |
 | BUG-0013 | 字号只能整体缩放、字体不可选，正文调不到舒服的大小 | P2 | 已修（2026-11-17） | 设置 → 外观：字体不可配；调到 135% 会连带放大侧栏与标题 |
-| BUG-0014 | 过程正文 12px + 54% 灰，对比度约 3.9:1 | P3 | 不修（设计取舍，留记录） | 会话流里的过程正文、工具行、卡片行的可读性 |
+| BUG-0014 | 过程正文 12px + 54% 灰，对比度约 3.9:1 | P3 | 已修（2026-12-23） | 会话流里的过程正文、工具行、卡片行的可读性 |
 | BUG-0015 | 搜索服务填好了 key，`web_search` 每次仍回 HTTP 401 | P1 | 已修（2026-11-17） | 联网搜索（Tavily / 博查 / Serper 三条路都中） |
 | BUG-0016 | 没填 key 时 `web_search` 从工具表里消失，模型改用 curl 撞沙箱 TLS | P2 | 已修（2026-11-17） | 联网搜索的默认状态；会话里任何「上网查一下」 |
 
@@ -502,7 +502,7 @@ TMP/TEMP 就指到一条既没能力 ACE、也没人建过的目录，子进程�
 
 ## BUG-0008：影子 git 的回合快照偶发记 0 条，回滚会漏文件
 
-- **状态**：待修（2026-11-17 发现，未动代码）
+- **状态**：待修（2026-11-17 发现，未动代码；2026-12-23 复核当前提交未复现，见下）
 - **严重度**：P2（不阻断日常；但账本为空时「回滚到回合前」看不到这回合改了哪些文件，回滚会漏）
 - **发现**：2026-11-17，跑 `pnpm run check:plugin` 时撞见。`src/packages/checkpoint` 与 `main` 一字未改，是既有问题，不是当天那批提交引入的
 - **影响**：想回滚到某个回合之前的人，偶尔会拿到一份空的改动清单，误以为这回合什么都没改
@@ -512,7 +512,7 @@ TMP/TEMP 就指到一条既没能力 ACE、也没人建过的目录，子进程�
 1. 同一个文件连跑三次：
 
    ```sh
-   node --test --test-isolation=none src/packages/checkpoint/tests/checkpoint.test.mjs
+   pnpm exec vitest run src/packages/checkpoint/tests/checkpoint.spec.ts
    ```
 
 2. 三次实测（2026-11-17 16:47）分别是 `pass=5 fail=2`、`pass=6 fail=1`、`pass=7 fail=0`，挂的用例每次不同。
@@ -543,8 +543,16 @@ TMP/TEMP 就指到一条既没能力 ACE、也没人建过的目录，子进程�
 
 **验收**
 
-- 连跑 10 次 `node --test --test-isolation=none src/packages/checkpoint/tests/checkpoint.test.mjs` 全绿。
+- 连跑 10 次 `pnpm exec vitest run src/packages/checkpoint/tests/checkpoint.spec.ts` 全绿。
 - 人为让 `add -A` 空转（例如先把文件标成 `assume-unchanged` 再改内容）时，新判据必须判红。
+
+### 复核（2026-12-23）
+
+当前提交（`1971ee19` 起的工作树，checkpoint 包未改动）下连续 3 次跑
+`pnpm exec vitest run src/packages/checkpoint/tests/checkpoint.spec.ts`
+均通过（每次 7 tests passed，Test Files 1 passed）。没有找到
+可复现现场，因此**不改产品代码、不迁就测试**；状态保持待修，等再出现时按上面的修复方向
+先给 `capture()` 加「树没变却声称成功」的判据。
 
 ---
 
@@ -762,8 +770,7 @@ node scripts/settings-embed-slot-test.mjs
 
 ## BUG-0014：过程正文 12px + 54% 灰，对比度约 3.9:1，低于小字号的 4.5:1
 
-- **状态**：不修（理由见下：这是 2026-11-07 的排版取舍，改配色属于主题层整批调整；
-  这次的字号滑杆已能把它按比例放大，先留记录）
+- **状态**：已修（2026-12-23：tertiary 色阶上调后三套主题按 token 混色计算均 ≥ 4.5:1，见下）
 - **严重度**：P3（可读性差，不影响功能）
 - **发现**：2026-11-17，0.9.1，`dev`
 - **影响**：会话流里「模型先说一句再调工具」那种过程正文（`.entry-note`），以及同档灰的
@@ -778,15 +785,26 @@ node scripts/settings-embed-slot-test.mjs
 
 **证据**
 
-- `src/packages/ui-renderer/ui/styles/legacy/views.css:1416-1420`（`.entry-note`：12px + tertiary）。
-- `tokens.css:536`（`--dsc-text-tertiary-a: 54%`）、`tokens.css:497-537`（claude 主题色阶）。
+- `src/packages/ui-renderer/ui/styles/legacy/views.css:2093`（`.entry-note`：12px + tertiary）。
+- `tokens.css:155`（`--dsc-text-tertiary` 定义）、`tokens.css:64/512/621`（三套主题的 `--dsc-text-tertiary-a`）。
 
-**初步定位**：`views.css:1416-1420` + `tokens.css:536`。
+**初步定位**：`views.css:2093` + `tokens.css:155/64/512/621`。
 
 **修复方向**：两条路——把 `.entry-note` 提到 secondary（74%，约 7.7:1），或把 tertiary 整体上调；
 后者会牵动所有用同一档灰的次要文字（时间、说明、角标），要跟主题层一起评估。
 
 **验收**：改完用取色脚本量 `.entry-note` 的前景/背景，对比度 ≥ 4.5:1；并复查深色与 claude 两套主题。
+
+### 复核（2026-12-23）
+
+主题层已把 `--dsc-text-tertiary-a` 调至深色 66% / 浅色 60% / claude 60%；按 `tokens.css` 的
+`--dsc-base` 与 `--dsc-neutral-page` 混色计算，`.entry-note` 当前对比度为深色 8.02:1、
+浅色 4.66:1、claude 4.72:1，三套主题均 ≥ 4.5:1。已把取色/对比度判据钉进探针
+`scripts/ui-ux-journey-test.mjs`（第 6 组），随 `pnpm run check:ui` 自动回归：
+
+```sh
+node scripts/ui-ux-journey-test.mjs
+```
 
 ---
 

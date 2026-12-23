@@ -143,7 +143,9 @@
   指向**环境侧漂移**（Windows 控制台子系统 / ConPTY host / 系统更新），但无法在本机
   进一步定位根因
 - 处置：spec 里该段已按「明确跳过并记缺口」拆成独立 `test.skip`（`f6042d7e`），isTTY /
-  echo 两条继续设防；不静默绿
+  echo 两条继续设防；不静默绿。2026-12-23 复核仍复现，`sandbox-win-token-test.mjs` 只把
+  「子进程确实跑起来并输出了 x、无 spawn error、仅跑满 20 秒」这一种已知 F13 形态记 NOTE；
+  启动失败、无输出或其他异常仍判 FAIL，恢复时会提示撤 skip
 - 需要人判断：换一台机器或重启后复跑 `win-token.int.spec.ts -t ConPTY`——若恢复绿色，
   是环境抖动，把 skip 撤掉；若仍红，沙箱 PTY 的 Ctrl+C 在当前 Windows 上真实失效，
   需要产品侧排查（用户在沙箱终端里按 Ctrl+C 停不掉命令）

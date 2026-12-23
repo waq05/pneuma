@@ -625,7 +625,7 @@ order 插队）；系统提示词不进消息流，由 agent 插件在每次请�
 - **列表只认说过话的文件**：`listSessions` 跳过既无 `user` 也无 `assistant` 记录的 jsonl。写探针 / 插件时想「按路径切回某条会话」，先给它 `appendUser` 一句，否则磁盘上没有它。
 - **首条消息出现后侧栏仍看得见**：会话行由目录（`packages/session/catalog.ts`）维护，不是扫盘的副产品——当前会话在 `open` / `refresh` / `dsc/turn-start` 三处都会 `hold` 一行，所以「文件刚创建、内容还没刷下去」那半拍也不会掉行。`dsc/changed` 的补刷守卫只做一件事：目录里还不是扫盘真行时，按「路径 + 文件大小」去重刷一次，把 title / updatedAt 换成磁盘上的真值。
 
-两条与之配套的读数口径：输入框草稿住在 `src/packages/ui-composer/ui/ui.tsx` 的模块级 `DRAFT_STORE`（进程内，刷新即清）；「上下文已用」的分母来自模型配置的 `contextWindow`，分子在重开会话 / 重启宿主时由 `readSessionUsage(sid).lastInputTokens` 回填（`Transcript.seedContextUsage`），没有用量行时整段不画。
+两条与之配套的读数口径：输入框草稿住在 `src/packages/ui-composer/ui/ui.tsx` 的模块级 `DRAFT_STORE`，正文 / 历史 / 已上传附件按会话落 `localStorage`（`draft-persist.ts`，键 `dsc.composer.drafts.v1`；写盘防抖 300ms，上传中的 blob 地址不落）并镜像到宿主 `settings.json` 的 `ui.composerDrafts`（桌面壳换端口后仍可恢复；镜像受 `setUiPrefs` 的 32KB 实参上限约束，导出预算 29KB，水合完成前不写宿主）；「上下文已用」的分母来自模型配置的 `contextWindow`，分子在重开会话 / 重启宿主时由 `readSessionUsage(sid).lastInputTokens` 回填（`Transcript.seedContextUsage`），没有用量行时整段不画。
 
 ## 8. 开发流程
 
@@ -664,15 +664,16 @@ pnpm run test:e2e                  # 真宿主 + 真 Electron（8 文件，161 �
 pnpm run test:cli                  # 真入口 bin/dsc.js 八条（先 build，约 5 秒）
 pnpm run test:live                 # 真模型冒烟 5 条（无 DSC_LIVE_API_KEY 时整层跳过，不算失败）
 pnpm run test:bench                # 性能基准 4 条，7 次中位数 vs tests/bench/baseline.json（runner 不符只记录）
+pnpm run test:bench:scale          # 规模化基准 3 条（千会话刷新 / 50MB 用量回读 / 启动分段），先 build；vs tests/bench/scale-baseline.json（runner 不符只记录）
 pnpm run test:coverage             # 覆盖率（阈值读 coverage-baseline.json，只降不升；文件缺：本地放行、CI 报错；文件坏：一律报错；跑完自动校验「四指标都有代码被执行」，否则红）
 pnpm run typecheck:spec            # 测试代码的类型检查（两份 tsconfig：node 侧 + 界面半）
 
 # ── 探针通道（Vitest 表达不了的那批；不是主入口）────────────────────────────
 # 三条汇总入口都按文件名自动发现，新探针不用回来登记：
-pnpm run check:ui                  # 49 条纯 Node 探针（含插件产物审计 / 源码文本闸，jsdom 与渲染层够不到）
+pnpm run check:ui                  # 59 条纯 Node 探针（含插件产物审计 / 源码文本闸，jsdom 与渲染层够不到）
 pnpm run check:ui:e2e              # 8 条要真 Chromium，约 170 秒（含 diff 卡、手机尺寸远程壳、第三方界面插件装包装信任）
 pnpm run check:dsh                 # dsh 兼容层 + 组合包 + 真包挂载 + 会话桥 + 流/事件旁路 + 合成验收，176 条（新探针按命名自动进门禁，条数会涨）
-pnpm run check:core                # 16 条 Node 侧探针（ESM 缓存戳 / 源码文本 / 文档闸 + 第 0 批新增 5 条门禁自测），见 testing-backlog §三
+pnpm run check:core                # 27 条 Node 侧探针（ESM 缓存戳 / 源码文本 / 文档闸 + 第 0 批新增 5 条门禁自测），见 testing-backlog §三
 pnpm run check:remote              # 远程控制全链（真起 headless 宿主 + 假模型端点，约 10 秒，102 条）：配对/票据/WS 帧/断线补帧/上传/推送/审批来源/设备吊销/双宿主主控位/开关关停。它不按文件名自动发现，新断言直接写在 scripts/remote-e2e.mjs 里
 pnpm run check:plugin              # 插件闸（约 20 秒）：模型检查（--strict）+ 包标准硬项 + 清单快照 + 组合门禁（77 包/63 实挂）+ 换包 e2e；原来的「89 个包用例 / 92 条加载器探针 / 15 条 list 探针」已迁进 Vitest，不再挂在这里
 node scripts/plugin-inventory-check.mjs --write   # 确认插件清单的变化是有意的，重写 docs/baseline/0.9.0/inventory.json
