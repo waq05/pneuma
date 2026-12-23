@@ -290,3 +290,46 @@ test('auto-review：超长参数在 pending-call 里只给截断预览', async (
   expect(payload).toContain('"truncated": true')
   expect(payload).toContain('"preview"')
 })
+
+test('auto-review：连续步骤的判官历史前缀稳定，只在跨批时换头', async () => {
+  const messages: Array<Record<string, unknown>> = [message('user', '把构建产物清掉')]
+  const harness = mount({
+    messages,
+    tools: [{ name: 'bash', description: '跑命令', parameters: { type: 'object' } }],
+  })
+  const heads: string[] = []
+  const histories: string[][] = []
+  // 步 0..59：未钉住窗口只有「1 条工具定义 + 0..59 次调用」共 1..60 条，不触发裁剪；
+  // 步 60 窗口到 61 条时触发一次裁剪（让出 20 条），之后到 74 步都在同一批里。
+  for (let step = 0; step < 75; step += 1) {
+    const callId = `call-${String(step)}`
+    const command = `rm -rf build-${String(step)}`
+    messages.push(
+      message('assistant', null, {
+        tool_calls: [
+          { id: callId, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } },
+        ],
+      }),
+    )
+    const decision = await harness.decide({ ...pendingRequest(), args: { command } } as ApprovalRequest)
+    expect(decision).toBe('allow-once')
+    const request = harness.llmRequests[step]
+    expect(request).toBeDefined()
+    // system + ENVIRONMENT 之后、pending-call 之前是历史条目；第一条永远是钉住的授权来源，
+    // 第二条是未钉住窗口头：步 0..59 是同一个工具定义，步 60 裁一次后换成同一批的新头。
+    const entries = (request!.messages as Array<{ content: string }>).slice(2, -1)
+    expect(entries[0]!.content).toContain('user-instruction')
+    heads.push(entries[1]!.content)
+    histories.push(entries.map((item) => item.content))
+    messages.push(message('tool', `输出 ${String(step)}`, { tool_call_id: callId }))
+  }
+  expect(new Set(heads.slice(0, 60)).size).toBe(1)
+  expect(new Set(heads.slice(60)).size).toBe(1)
+  expect(heads[60]).not.toBe(heads[59])
+  // 步 61..74 都在同一批里：历史只往尾部追加，上一步保留历史是下一步的严格前缀。
+  for (let step = 61; step < 75; step += 1) {
+    const prev = histories[step - 1]!
+    const cur = histories[step]!
+    expect(cur.slice(0, prev.length)).toEqual(prev)
+  }
+})
