@@ -63,6 +63,20 @@
       "owner": "上下文优化观测（回放报告）",
       "addedAt": "2026-12-22",
       "runBy": "manual"
+    },
+    {
+      "file": "sandbox-win-acl-cleanup.mjs",
+      "reason": "旧版 Windows 沙箱 ACL 残留清理工具（P0，文件头用法）：手动指定路径跑，支持 --dry-run / --backup / --restore；依赖 pnpm run build 产物与真实 ACL 权限，不进自动门",
+      "owner": "sandbox Windows ACL 清理（P0）",
+      "addedAt": "2026-12-22",
+      "runBy": "manual"
+    },
+    {
+      "file": "security-migrate.mjs",
+      "reason": "旧 policy.rules JSON → codex .rules 迁移工具（P7，文件头用法）：手动指定 --home / --dry-run 运行；依赖 pnpm run build 产物，不自动改用户规则",
+      "owner": "安全配置迁移（P7）",
+      "addedAt": "2026-12-22",
+      "runBy": "manual"
     }
   ]
 }

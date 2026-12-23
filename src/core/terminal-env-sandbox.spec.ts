@@ -2,7 +2,8 @@
  * 沙箱与终端选择的互斥（2026-12-02 报障：「bash 工具一直报起不来」）。
  *
  * 现场：Windows 上选了 Git Bash、沙箱档位 workspace-write，命令由受限令牌包起来跑，
- * 而 MSYS2 在低完整性下建不了 `\BaseNamedObjects` 里的对象，bash 以 0xC0000142 秒退。
+ * 而 MSYS2 在写受限令牌下建不了共享内存对象（CreateFileMapping 返回 Win32 错误 5）。
+ * 移除 Low 完整性降级后这一点依旧成立（根因是 WRITE_RESTRICTED，不是完整性）。
  * 修法在 `core/terminal-env.ts` 的 `executorShellChoice`：撞车时把执行器换成 PowerShell。
  *
  * 这一份只钉**选择逻辑**（不真起进程）：换不换、按哪个档位换、插件停用之后还换不换。
@@ -42,7 +43,7 @@ test('workspace-write 档：MSYS 系（gitbash / sh）换成 PowerShell，别的
   const expected = win ? 'powershell' : 'gitbash'
   expect(env.executorShellChoice('gitbash')).toBe(expected)
   expect(env.executorShellChoice('sh')).toBe(win ? 'powershell' : 'sh')
-  // PowerShell 家族本来就能在低完整性下起来（token.ts 的设计前提），一个字都不改。
+  // PowerShell 家族本来就能在写受限令牌下起来（token.ts 的设计前提），一个字都不改。
   expect(env.executorShellChoice('powershell')).toBe('powershell')
   expect(env.executorShellChoice('pwsh')).toBe('pwsh')
   expect(env.executorShellChoice('wsl')).toBe('wsl')

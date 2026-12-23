@@ -14,6 +14,11 @@
  * @module dsc/services
  */
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from '../contract/approval.js'
+import type {
+  AdditionalPermissionProfile,
+  PermissionGrantScope,
+  ReviewDecision,
+} from '../contract/security.js'
 import type { AuditRecord } from '../core/audit.js'
 import type { HookJudgement, HooksDoc, HookTrust } from '@pneuma/session-core/hooks.js'
 import type { HostBrowserLink } from '../core/host-browser-link.js'
@@ -369,9 +374,31 @@ export interface ApprovalService extends ApprovalHandler {
    *                 `'web'` = 手机浏览器（远程控制）。它只进审计记录。
    */
   answer(answer: ApprovalAnswer, source?: 'app' | 'web'): void
+  /** P3：某会话当前生效的增量权限（session + 当前 turn）。 */
+  grantsFor?(sessionId: string): AdditionalPermissionProfile
+  /** P3：记一次增量权限授权（人工审批通过后调用）。 */
+  grantPermissions?(sessionId: string, permissions: AdditionalPermissionProfile, scope: PermissionGrantScope): void
+  /** P3：`request_permissions` 工具入口——走完整审批（含 granular / 钩子 / 人工卡）后记授权。 */
+  requestPermissions?(input: {
+    sessionId: string
+    sessionPath?: string
+    cwd?: string
+    permissions: AdditionalPermissionProfile
+    scope: PermissionGrantScope
+    reason?: string
+    signal: AbortSignal
+  }): Promise<ReviewDecision>
 }
 
 // ── hooks（安全钩子）───────────────────────────────────────────────────────────
+
+export interface PermissionRequestHookResult {
+  /** allow = 钩子明确放行；deny = 拒绝；ask = 要求人工确认；none = 没钩子/无意见。 */
+  action: 'allow' | 'deny' | 'ask' | 'none'
+  message?: string
+  /** 给出结论的钩子来源（审计用）。 */
+  source?: string
+}
 
 /**
  * 安全钩子服务：规则与脚本的清单、脚本批准状态、命中历史。
@@ -392,6 +419,17 @@ export interface HookService {
   }): HookJudgement[]
   /** 最近若干条钩子命中记录（新的在前，从 `~/.dsc/audit.jsonl` 里挑）。 */
   recent(limit?: number): AuditRecord[]
+  /** P3：审批请求生命周期的外部钩子（codex 的 PermissionRequest 事件）。 */
+  runPermissionRequest?(input: {
+    toolName: string
+    toolInput?: Record<string, unknown>
+    cwd?: string
+    sessionId?: string
+    sessionPath?: string
+    /** 发起请求会话的审批策略（载荷里的 permission_mode，不能拿当前查看会话的）。 */
+    permissionMode?: string
+    signal?: AbortSignal
+  }): Promise<PermissionRequestHookResult>
 }
 
 // ── memory（长期记忆）──────────────────────────────────────────────────────────
@@ -1850,6 +1888,10 @@ export interface SandboxVerdict {
 export interface SandboxService {
   /** 当前档位。 */
   readonly mode: SandboxMode
+  /** 按会话 id 查询档位（审批合规模拟后台会话时使用；找不到会话按只读 fail-closed）。 */
+  modeForSession?(sessionId: string): SandboxMode
+  /** 按会话 id 查询该会话生效的网络访问开关。 */
+  networkAccessForSession?(sessionId: string): boolean
   /** 强制执行等级（见 {@link SandboxEnforcement}）。 */
   readonly enforcement: SandboxEnforcement
   /** 本次会话的可写根（绝对路径，已规范化）。 */

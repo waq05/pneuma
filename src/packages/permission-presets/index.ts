@@ -27,8 +27,13 @@ import {
   type PermissionPreset,
 } from '@pneuma/permission-core/permission-presets.js'
 import { permissionOf, samePermissionKnobs, type PermissionKnobs } from '@pneuma/permission-core/permission-scope.js'
+import { canonicalApprovalFromLegacy } from '@pneuma/runtime/core/security/approval.js'
+import { builtinProfileIdForSandbox } from '@pneuma/runtime/core/security/managed.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import { audit } from '@pneuma/runtime/core/audit.js'
+import { DSC_HOME } from '@pneuma/runtime/core/path-policy.js'
+import { checkManagedCompliance, loadManagedSecurity } from '@pneuma/runtime/core/security/managed.js'
+import { loadSecurityConfig } from '@pneuma/runtime/core/security/config.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
 
 /**
@@ -54,10 +59,15 @@ function text(key: string, fallback: string): string {
 const SANDBOX_FALLBACK = 'workspace-write' as const
 
 /** 预设 → 界面投影（只带界面要画的字段）。 */
-function toView(preset: PermissionPreset): PermissionPresetView {
+function toView(preset: PermissionPreset, managedRestricted = false): PermissionPresetView {
   // 出厂四档的标签由常量给、用户改不了，所以按语言换；自定义档（custom）原样。
   const label = preset.builtin ? text('preset.' + preset.name + '.label', preset.label) : preset.label
   const description = preset.builtin ? text('preset.' + preset.name + '.description', preset.description) : preset.description
+  const canonical = canonicalApprovalFromLegacy({
+    sandbox: preset.sandbox,
+    policy: preset.policy,
+    reviewer: preset.reviewer,
+  })
   return {
     name: preset.name,
     label,
@@ -66,6 +76,9 @@ function toView(preset: PermissionPreset): PermissionPresetView {
     policy: preset.policy,
     reviewer: preset.reviewer,
     builtin: preset.builtin,
+    approval: canonical.approval,
+    permissionProfileId: builtinProfileIdForSandbox(preset.sandbox),
+    managedRestricted,
   }
 }
 
@@ -100,6 +113,29 @@ export const permissionPresetsPlugin: Plugin.Object = {
       return matchPermissionPreset(defaultSandbox(), defaultPolicy(), defaultReviewer())
     }
 
+    /** 预设是否违反受管安全要求（P4；空数组 = 合规）。 */
+    const managedViolationsOf = (preset: PermissionPreset): string[] => {
+      const violations: string[] = []
+      const security = loadSecurityConfig({ dscHome: DSC_HOME })
+      if (security.exists && security.problems.length > 0) {
+        violations.push(`security.json 无效（fail-closed）：${security.problems.join('；')}`)
+      }
+      if (security.effective.trustLevel === 'untrusted' && preset.sandbox !== 'read-only') {
+        violations.push('trustLevel=untrusted 的项目强制只读')
+      }
+      const state = loadManagedSecurity({ dscHome: DSC_HOME })
+      if (state.present) {
+        violations.push(
+          ...checkManagedCompliance(state, {
+            sandboxMode: preset.sandbox,
+            policy: preset.policy,
+            reviewer: preset.reviewer,
+          }),
+        )
+      }
+      return violations
+    }
+
     /**
      * 应用一个预设：只写**实际不同**的那几根旋钮（一次选了等价预设不该产生任何写动作）。
      * 写口仍然只经过两个插件的 setter——预设放宽不了安全，是结构上成立的。
@@ -108,6 +144,10 @@ export const permissionPresetsPlugin: Plugin.Object = {
      * @returns 给用户看的一句话。
      */
     const apply = (preset: PermissionPreset, quiet = false): string => {
+      const violations = managedViolationsOf(preset)
+      if (violations.length > 0) {
+        throw new Error(`受管安全要求不允许应用预设「${preset.label}」：${violations.join('；')}`)
+      }
       const session = ctx.session.current()
       const sandbox = ctx.get('sandbox')
       const before = knobsOf(session)
@@ -162,7 +202,7 @@ export const permissionPresetsPlugin: Plugin.Object = {
         return {
           current: nameOf(ctx.session.current()),
           defaultName: defaultName(),
-          options: BUILTIN_PERMISSION_PRESETS.map(toView),
+          options: BUILTIN_PERMISSION_PRESETS.map((preset) => toView(preset, managedViolationsOf(preset).length > 0)),
         }
       },
       use(next) {
@@ -183,6 +223,10 @@ export const permissionPresetsPlugin: Plugin.Object = {
         }
         const preset = findPermissionPreset(next)
         if (preset === null) throw new Error(`没有名为「${next}」的权限预设`)
+        const violations = managedViolationsOf(preset)
+        if (violations.length > 0) {
+          throw new Error(`受管安全要求不允许把默认预设设为「${preset.label}」：${violations.join('；')}`)
+        }
         // 默认值要三根一起落，新会话才会拿到完整的一档（只改预设名的话，
         // 沙箱与偏好仍是旧值，界面读出来会是 custom）。
         ctx.settings.setPrefs({

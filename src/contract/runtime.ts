@@ -163,6 +163,12 @@ export interface PermissionPresetView {
   reviewer: ApprovalReviewer
   /** 出厂自带（删不掉，改不了）。 */
   builtin: boolean
+  /** P7：canonical 审批轴投影（旧界面忽略即可）。 */
+  approval?: 'untrusted' | 'on-request' | 'granular' | 'never'
+  /** P7：canonical 权限档案 id 投影（`:read-only` / `:workspace` / `:danger-full-access`）。 */
+  permissionProfileId?: string
+  /** P7：受管配置是否限制了该预设（仅诊断/界面提示用）。 */
+  managedRestricted?: boolean
 }
 
 /** 打包权限预设投影：当前生效的 + 新会话默认的 + 全部可选。 */

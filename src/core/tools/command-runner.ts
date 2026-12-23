@@ -24,6 +24,10 @@ export interface CommandRun {
   timeoutMs: number
   /** 这一轮的取消信号。 */
   signal: AbortSignal
+  /** 发起命令的会话 id（平台/容器执行器据此解析该会话的档位与可写根）。 */
+  sessionId?: string
+  /** 发起命令的会话 jsonl 路径（可选）。 */
+  sessionPath?: string
 }
 
 /**

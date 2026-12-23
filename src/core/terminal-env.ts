@@ -434,13 +434,15 @@ export function readShellChoice(): ShellChoice {
 const SANDBOX_DEFAULT_MODE = 'workspace-write'
 
 /**
- * 这台机器上，命令会不会被沙箱套进**低完整性**令牌里跑。
+ * 这台机器上，命令会不会被沙箱套进**受限令牌**里跑。
  *
  * 为什么判据要放在终端选择这一层（2026-12-02 报障：「bash 工具一直起不来」）：
- * Windows 上的 MSYS2 系 shell（Git Bash）在初始化时必须往 `\BaseNamedObjects` 里建
- * 自己的共享对象与信号管道；而沙箱把子进程令牌的完整性降到 Low 之后，这一步一律
- * ACCESS_DENIED，进程以 `0xC0000142` 死掉，报 `couldn't create signal pipe, Win32 error 5`。
- * 也就是说「沙箱开着」与「命令交给 Git Bash」是不能共存的组合，必须在**选执行器**这一层
+ * Windows 上的 MSYS2 系 shell（Git Bash）在初始化时必须往共享命名空间里建
+ * 自己的共享内存对象（`CreateFileMapping S-1-5-21-...`）与信号管道；受限令牌的
+ * `WRITE_RESTRICTED` 限制 SID 列表里只有登录 SID / Everyone / 能力 SID，
+ * 没有当前用户 SID，这一步一律 ACCESS_DENIED（Win32 错误 5），进程直接死掉。
+ * 2026-12 移除 Low 完整性降级后这一点依旧成立（问题来自写受限，不是完整性），
+ * 所以「沙箱开着」与「命令交给 Git Bash」仍然不能共存，必须在**选执行器**这一层
  * 就避开，而不是等 spawn 出来再解释一堆十六进制。
  *
  * 判据只看 `plugins.json`：插件停用 = 没人包命令；档位 `danger-full-access` = 不设围栏。
@@ -456,7 +458,7 @@ export function sandboxWrapsCommands(): boolean {
   return mode !== 'danger-full-access'
 }
 
-/** 这个选择是不是 MSYS2 家族（Windows 上在低完整性令牌里起不来）。 */
+/** 这个选择是不是 MSYS2 家族（Windows 上在受限令牌里建不了共享内存对象）。 */
 export function isMsysShell(choice: ShellChoice): boolean {
   return choice === 'gitbash' || choice === 'sh'
 }
@@ -464,9 +466,9 @@ export function isMsysShell(choice: ShellChoice): boolean {
 /**
  * 命令**实际**该交给谁跑：配置里选的那个，除非它和沙箱撞车。
  *
- * 撞车时换成 Windows PowerShell 5.1：它是这台机器上唯一保证存在、又能在 Low 完整性下
- * 起来的命令执行器。为什么不是 pwsh——`pwsh.exe` 不一定装，一旦没装就是「换了个执行器
- * 反而彻底跑不了」，而 5.1 在系统目录里恒在。
+ * 撞车时换成 Windows PowerShell 5.1：它是这台机器上唯一保证存在、又能在写受限
+ * 令牌下起来的命令执行器。为什么不是 pwsh——`pwsh.exe` 不一定装，一旦没装就是
+ * 「换了个执行器反而彻底跑不了」，而 5.1 在系统目录里恒在。
  *
  * @param choice - 配置里选的那个（缺省现读，方便调用方一次算完反复用）
  * @returns 真正要 spawn 的那个终端
@@ -481,7 +483,7 @@ export function executorShellChoice(choice: ShellChoice = readShellChoice()): Sh
  */
 export function executorShellNote(choice: ShellChoice = readShellChoice()): string | null {
   if (!isMsysShell(choice) || !sandboxWrapsCommands()) return null
-  return '沙箱开着，Git Bash 在低完整性令牌里起不来（MSYS2 建不了命名对象），命令改走 Windows PowerShell 5.1。'
+  return '沙箱开着，Git Bash 在受限令牌下建不了命名共享内存对象（Win32 错误 5），命令改走 Windows PowerShell 5.1。'
     + '要用回 Git Bash：把沙箱档位切到 danger-full-access。'
 }
 

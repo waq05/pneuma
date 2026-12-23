@@ -73,7 +73,7 @@ import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type { ToolGuard, ToolGuardInput, ToolObserver } from '@pneuma/runtime/core/tool-guards.js'
 import { argsSummary } from '@pneuma/runtime/core/tools.js'
 import type { SettingsField, SettingsOption, SettingsValues } from '@pneuma/runtime/contract.js'
-import type { HookService, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
+import type { HookService, PermissionRequestHookResult, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
 
 /**
@@ -303,22 +303,26 @@ export const hooksPlugin: Plugin.Object = {
     /** 同一句提示只说一次，不然每次工具调用都刷屏。 */
     const announced = new Set<string>()
 
-    const notifyExternal = (key: string, text: string): void => {
+    const notifyExternal = (key: string, text: string, sessionPath?: string): void => {
       if (announced.has(key)) return
       announced.add(key)
       // 带上会话归属：后台会话的钩子提示不能画到你正在看的会话里。
-      ctx.emit('dsc/notice', text, undefined, ctx.session.current().filePath)
+      ctx.emit('dsc/notice', text, undefined, sessionPath ?? ctx.session.current().filePath)
     }
 
     /** 载荷的公共字段，字段名照 codex。 */
-    const basePayload = (event: LifecycleEvent, cwd: string): LifecyclePayload => ({
-      session_id: ctx.session.current().meta.id,
+    const basePayload = (
+      event: LifecycleEvent,
+      cwd: string,
+      context?: { sessionId?: string; permissionMode?: string },
+    ): LifecyclePayload => ({
+      session_id: context?.sessionId ?? ctx.session.current().meta.id,
       // dsc 的 Session 上取不到自己的 jsonl 路径，这一项恒为 null（钩子脚本读它是 null，不是空串）
       transcript_path: null,
       cwd,
       hook_event_name: event,
       model: ctx.llm.model,
-      permission_mode: ctx.approval.policy,
+      permission_mode: (context?.permissionMode ?? ctx.approval.policy) as LifecyclePayload['permission_mode'],
     })
 
     /**
@@ -331,11 +335,16 @@ export const hooksPlugin: Plugin.Object = {
       extra: PayloadExtra,
       cwd: string,
       signal: AbortSignal,
+      context?: { sessionId?: string; permissionMode?: string },
     ): Promise<HookJudgement[]> => {
       const cfg = externalConfig()
       if (!cfg.enabled) return []
       const judgements: HookJudgement[] = []
-      for (const hook of readLifecycleDoc(cfg.configPath).hooks) {
+      const doc = readLifecycleDoc(cfg.configPath)
+      for (const problem of doc.problems) {
+        judgements.push({ action: 'pass', message: '', source: 'config', ms: 0, problem })
+      }
+      for (const hook of doc.hooks) {
         if (!hook.enabled || hook.event !== event) continue
         if (!subjectHits(event, hook.matcher, subject)) continue
         if (!commandAllowed(hook.command, cfg.commandAllowlist)) {
@@ -347,7 +356,7 @@ export const hooksPlugin: Plugin.Object = {
         const run = await runLifecycleCommand(
           hook.command,
           hook.timeoutMs > 0 ? hook.timeoutMs : cfg.timeoutMs,
-          { ...basePayload(event, cwd), ...extra },
+          { ...basePayload(event, cwd, context), ...extra },
           cwd,
           signal,
         )
@@ -545,6 +554,55 @@ export const hooksPlugin: Plugin.Object = {
         return readAudit(400)
           .filter((record) => record.kind === 'hook')
           .slice(0, limit)
+      },
+      async runPermissionRequest(input): Promise<PermissionRequestHookResult> {
+        const judgments = await runExternalHooks(
+          'PermissionRequest',
+          input.toolName,
+          { tool_name: input.toolName, tool_input: input.toolInput ?? {} },
+          input.cwd ?? cwdOf(),
+          input.signal ?? new AbortController().signal,
+          {
+            ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+            ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+          },
+        )
+        for (const judgement of judgments) {
+          if (judgement.problem !== '') {
+            notifyExternal(
+              `PermissionRequest:${judgement.source}:${judgement.problem}`,
+              `生命周期钩子（PermissionRequest）没跑好：${judgement.problem}`,
+              input.sessionPath,
+            )
+          }
+        }
+        // 安全钩子（含配置损坏、超时、起不来、白名单拦下）失败一律转人工确认，绝不静默自动放行。
+        const problem = judgments.find((judgement) => judgement.problem !== '')
+        if (problem !== undefined) {
+          return {
+            action: 'ask',
+            message: `PermissionRequest 钩子未完成，按失败即询问处理：${problem.problem}`,
+            source: problem.source,
+          }
+        }
+        const blocker = judgments.find((judgement) => judgement.action === 'block')
+        if (blocker !== undefined) {
+          return { action: 'deny', message: denyReasonFor('PermissionRequest', blocker), source: blocker.source }
+        }
+        const asker = judgments.find((judgement) => judgement.action === 'ask')
+        if (asker !== undefined) {
+          const body = asker.message === '' ? '钩子没有给出更具体的原因。' : asker.message
+          return {
+            action: 'ask',
+            message: `PermissionRequest 钩子要求人工确认：${wrapHookOutput('PermissionRequest', body)}`,
+            source: asker.source,
+          }
+        }
+        const noted = judgments.filter((judgement) => judgement.action === 'note' && judgement.message !== '')
+        if (noted.length > 0) {
+          return { action: 'none', message: noted.map((item) => item.message).join('\n'), source: noted[0]?.source }
+        }
+        return { action: 'none' }
       },
     }
 

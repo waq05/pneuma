@@ -231,6 +231,9 @@ const NO_TARGET_TOOL_NAMES: ReadonlySet<string> = new Set([
   'browser_look',
   'browser_dock',
   'browser_dock_look',
+  // 网络审批的动作载荷是 HTTP 请求，不是文件目标；path/requestPath 不参与写目标推断。
+  'network_access',
+  'network-access',
   'ask_user',
   'exit_plan_mode',
   'todo_write',

@@ -35,10 +35,10 @@ const requestOf = (toolName: string, args: Record<string, unknown>, cwd = root):
   cwd,
 })
 
-test('插件对象：名字、提供服务、五个注入、可 apply', () => {
+test('插件对象：名字、提供服务、六个注入、可 apply', () => {
   expect(approvalPlugin.name).toBe('approval')
   expect(approvalPlugin.provide).toBe('approval')
-  expect([...(approvalPlugin.inject as string[])]).toEqual(['llm', 'session', 'guards', 'surfaces', 'waiting'])
+  expect([...(approvalPlugin.inject as string[])]).toEqual(['llm', 'session', 'guards', 'surfaces', 'waiting', 'tools'])
   expect(typeof approvalPlugin.apply).toBe('function')
 })
 

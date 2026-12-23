@@ -25,7 +25,6 @@ import {
   FILE_ALL_ACCESS,
   GRANT_ACCESS,
   PROCESS_QUERY_INFORMATION,
-  SE_GROUP_INTEGRITY,
   SID_AND_ATTRIBUTES_SIZE,
   SID_MAX_BYTES,
   TOKEN_ACCESS,
@@ -33,8 +32,6 @@ import {
   TRUSTEE_IS_UNKNOWN,
   TokenDefaultDacl,
   TokenGroups,
-  TokenIntegrityLevel,
-  WinLowLabelSid,
   WinWorldSid,
 } from '../win/abi.js'
 import { Win32Error } from '../win/ffi.js'
@@ -148,12 +145,12 @@ function makeWin32() {
   })
   const localFree = vi.fn(() => 0)
 
-  const createWellKnownSid = vi.fn((kind: number, _domain: number, buffer: Buffer, cbSid: Buffer) => {
+  const createWellKnownSid = vi.fn((_kind: number, _domain: number, buffer: Buffer, cbSid: Buffer) => {
     if (knobs.failWellKnown) {
       lastError = 87
       return 0
     }
-    const encoded = kind === WinWorldSid ? encodeSid('S-1-1-0') : encodeSid('S-1-16-4096')
+    const encoded = encodeSid('S-1-1-0')
     encoded.copy(buffer, 0)
     cbSid.writeUInt32LE(encoded.length, 0)
     return 1
@@ -320,8 +317,6 @@ describe('wellKnownSidBuffer', () => {
     expect(cbSid.readUInt32LE(0)).toBe(12)
     expect(everyone).toHaveLength(12)
     expect(everyone.equals(encodeSid('S-1-1-0'))).toBe(true)
-
-    expect(wellKnownSidBuffer(world.bound, WinLowLabelSid).equals(encodeSid('S-1-16-4096'))).toBe(true)
   })
 
   test('CreateWellKnownSid 返回 0 → 抛 Win32Error', () => {
@@ -373,7 +368,7 @@ describe('packExplicitAccessSid', () => {
 })
 
 describe('buildRestrictedToken — workspace-write 默认分支', () => {
-  test('限制列表 = 登录 SID + Everyone + 两个能力 SID；完整性降 Low；默认 DACL 授第一个能力 SID', () => {
+  test('限制列表 = 登录 SID + Everyone + 两个能力 SID；不降完整性；默认 DACL 授第一个能力 SID', () => {
     const world = makeWin32()
     const { mocks, knobs, heap } = world
 
@@ -411,13 +406,9 @@ describe('buildRestrictedToken — workspace-write 默认分支', () => {
     expect(heap.get(pointers[2]!)!.equals(encodeSid('S-1-5-7'))).toBe(true)
     expect(heap.get(pointers[3]!)!.equals(encodeSid('S-1-5-8'))).toBe(true)
 
-    // 3) 完整性标签：{Sid 指针, SE_GROUP_INTEGRITY}，载荷长度 8 + SID 长度。
-    const integrity = mocks.setTokenInformation.mock.calls.find((call) => call[1] === TokenIntegrityLevel)!
-    expect(integrity[0]).toBe(knobs.restrictedHandle)
-    const label = integrity[2] as Buffer
-    expect(integrity[3]).toBe(8 + encodeSid('S-1-16-4096').length)
-    expect(label.readUInt32LE(8)).toBe(SE_GROUP_INTEGRITY)
-    expect(heap.get(Number(label.readBigUInt64LE(0)))!.equals(encodeSid('S-1-16-4096'))).toBe(true)
+    // 3) 不调用 SetTokenInformation(TokenIntegrityLevel)：令牌保持创建者完整性，
+    //    Git Bash 等 MSYS2 进程才能在 \BaseNamedObjects 建命名对象。
+    expect(mocks.setTokenInformation.mock.calls.map((call) => call[1])).toEqual([TokenDefaultDacl])
 
     // 4) 默认 DACL：GRANT_ACCESS + FILE_ALL_ACCESS，trustee 是第一个能力 SID（不是 Everyone）。
     const acl = mocks.setEntriesInAclW.mock.calls[0]!

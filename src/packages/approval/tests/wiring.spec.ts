@@ -72,6 +72,8 @@ interface Options {
   todos?: unknown[]
   /** true = 提供假的 worldState 服务并收集注册段，供段渲染测试直接调。 */
   worldState?: boolean
+  /** P3：可选 hooks 服务替身（PermissionRequest 钩子）。 */
+  hooks?: unknown
 }
 
 interface Harness {
@@ -85,6 +87,8 @@ interface Harness {
     pendingView: () => Record<string, unknown> | null
     pendingFor: (path: string) => boolean
     answer: (answer: string, source?: 'app' | 'web') => void
+    grantsFor?: (sessionId: string) => Record<string, unknown>
+    grantPermissions?: (sessionId: string, permissions: Record<string, unknown>, scope: 'turn' | 'session') => void
   }
   guards: Array<{ id: string; order: number; decide: (input: never) => Promise<unknown> }>
   observers: Array<{ id: string; order: number; observe: (tool: string, text: string) => string }>
@@ -99,6 +103,8 @@ interface Harness {
   llm: { stream: (...args: never[]) => Promise<unknown>; routeForSession: () => unknown; providerOf: () => string }
   /** fake worldState 收集到的段（options.worldState 为 true 时才有）。 */
   wsSections: Array<Record<string, unknown>>
+  /** P3：插件注册进 tools 服务的工具（request_permissions）。 */
+  registeredTools: Array<Record<string, unknown>>
 }
 
 /** 假 ctx：默认能弹卡、能解析会话；断言点在返回值里。 */
@@ -142,7 +148,15 @@ function harness(options: Options = {}): Harness {
   if (options.prefs !== undefined) optional.set('settings', { prefs: () => options.prefs })
   optional.set('interactive', { reachable: () => options.canAnswer ?? true })
   if (options.modeService !== false) optional.set('mode', { modeFor: () => options.mode ?? 'build' })
-  optional.set('tools', { list: () => options.tools ?? [] })
+  const registeredTools: Array<Record<string, unknown>> = []
+  optional.set('tools', {
+    list: () => options.tools ?? [],
+    register(entry: Record<string, unknown>) {
+      registeredTools.push(entry)
+      return () => undefined
+    },
+  })
+  if (options.hooks !== undefined) optional.set('hooks', options.hooks)
   if (options.sandbox !== undefined) optional.set('sandbox', options.sandbox)
   if (options.floor !== undefined) optional.set('approvalFloor', options.floor)
   if (options.subagent !== undefined) optional.set('subagent', options.subagent)
@@ -229,6 +243,7 @@ function harness(options: Options = {}): Harness {
     llmRequests,
     llm,
     wsSections,
+    registeredTools,
   }
 }
 
@@ -1016,5 +1031,179 @@ describe('world-state permissions 段：只新增授权时发增量、其余整�
     expect(grantRemoved).toContain('## 权限（替换）')
     expect(grantRemoved).toContain('（无）')
     expect(section.renderChange(null, base)).toContain('## 权限（撤销）')
+  })
+})
+
+describe('P3 审批编排：request_permissions / granular / PermissionRequest 钩子', () => {
+  test('request_permissions 工具注册且即使 full-access 也强制弹卡；批准后记 turn 授权、回合结束清掉', async () => {
+    const h = harness({ policy: 'full-access' })
+    expect(h.registeredTools.map((tool) => tool['name'])).toContain('request_permissions')
+    const promise = h.service.decide(
+      request({
+        toolName: 'request_permissions',
+        argsSummary: 'request_permissions',
+        args: { scope: 'turn', reason: '需要联网', permissions: { network: { enabled: true } } },
+      }),
+      signalOf(),
+    )
+    const card = await untilCard(h)
+    expect(String(card['reason'])).toContain('追加权限')
+    expect(card['scopes']).toEqual(expect.arrayContaining(['once', 'session']))
+    h.service.answer('allow-session')
+    expect(await promise).toBe('allow-once')
+    const service = h.service as unknown as {
+      grantsFor: (sessionId: string) => { network?: { enabled?: boolean } }
+    }
+    expect(service.grantsFor('s1').network).toEqual({ enabled: true })
+    h.handlers.get('dsc/turn-end')?.('completed' as never, { sessionId: 's1' } as never)
+    expect(service.grantsFor('s1').network).toBeUndefined()
+  })
+
+  test('granular 关闭 requestPermissions → 自动拒且不弹卡', async () => {
+    const h = harness({
+      policy: 'full-access',
+      passed: {
+        granular: {
+          sandboxApproval: true,
+          rules: true,
+          skillApproval: true,
+          requestPermissions: false,
+          mcpElicitations: true,
+        },
+      },
+    })
+    const decision = await h.service.decide(
+      request({
+        toolName: 'request_permissions',
+        args: { scope: 'session', permissions: { network: { enabled: true } } },
+      }),
+      signalOf(),
+    )
+    expect(decision).toBe('reject')
+    expect(h.service.pendingView()).toBeNull()
+    expect(auditLines().some((line) => String(line['reason']).includes('request-permissions'))).toBe(true)
+  })
+
+  test('PermissionRequest 钩子：block 直接拒；ask 强制转人工卡', async () => {
+    const denied = harness({
+      policy: 'full-access',
+      hooks: { runPermissionRequest: async () => ({ action: 'deny', message: '生命周期钩子说不行' }) },
+    })
+    expect(await denied.service.decide(request(), signalOf())).toBe('reject')
+    expect(auditLines().some((line) => String(line['reason']).includes('生命周期钩子说不行'))).toBe(true)
+
+    const asked = harness({
+      policy: 'full-access',
+      hooks: { runPermissionRequest: async () => ({ action: 'ask', message: '钩子要人确认' }) },
+    })
+    const { promise, card } = await ask(asked, request())
+    expect(String(card['reason'])).toContain('钩子要人确认')
+    asked.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+})
+
+describe('P4/P5 安全接线：受管审批策略 + Guardian 影子/模型要求', () => {
+  test('受管 deniedApprovalPolicies 命中时自动拒', async () => {
+    const managedFile = join(HOME, 'managed-security.json')
+    writeFileSync(managedFile, JSON.stringify({ requirements: { deniedApprovalPolicies: ['never'] } }), 'utf8')
+    try {
+      const h = harness({ policy: 'full-access', reviewer: 'user' })
+      expect(await h.service.decide(request(), signalOf())).toBe('reject')
+      expect(auditLines().some((line) => String(line['reason']).includes('受管安全要求'))).toBe(true)
+    } finally {
+      rmSync(managedFile, { force: true })
+      rmSync(join(HOME, 'managed-security.json'), { force: true })
+    }
+  })
+
+  test('Guardian shadow 只观察不拦：判官照跑，仍按权限档自动放行并发 notice', async () => {
+    const h = harness({
+      policy: 'full-access',
+      reviewer: 'auto-review',
+      passed: { guardian: { mode: 'shadow' } },
+    })
+    expect(await h.service.decide(request(), signalOf())).toBe('allow-once')
+    expect(h.llmRequests).toHaveLength(1)
+    const notices = h.events.filter((item) => item.event === 'dsc/notice').map((item) => String(item.args[0]))
+    expect(notices.some((text) => text.includes('Guardian 影子复核'))).toBe(true)
+  })
+
+  test('Guardian 模型要求不满足 → fail-closed 转人工卡（不自动放行）', async () => {
+    const h = harness({
+      policy: 'full-access',
+      reviewer: 'auto-review',
+      passed: { guardian: { mode: 'enforce', allowedModels: ['only-this-model'] } },
+    })
+    const { promise, card } = await ask(h, request())
+    expect(String(card['reason'])).toContain('模型要求不满足')
+    expect(h.llmRequests).toHaveLength(0)
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
+  })
+
+  test('审查修复：request_permissions 带 reason 只弹一张卡，工具 run 复用缓存', async () => {
+    const h = harness({ policy: 'full-access' })
+    const args = { scope: 'turn', reason: '需要联网', permissions: { network: { enabled: true } } }
+    const cardPromise = h.service.decide(
+      request({ toolName: 'request_permissions', argsSummary: '', args }),
+      signalOf(),
+    )
+    const card = await untilCard(h)
+    expect(String(card['reason'])).toContain('需要联网')
+    h.service.answer('allow-session')
+    expect(await cardPromise).toBe('allow-once')
+    const tool = h.registeredTools.find((entry) => entry['name'] === 'request_permissions') as
+      | { run: (args: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<string> }
+      | undefined
+    expect(tool).toBeDefined()
+    const text = await tool!.run(args, {
+      cwd: WORK,
+      sessionId: 's1',
+      sessionPath: SESSION_PATH,
+      signal: new AbortController().signal,
+    })
+    expect(text).toContain('已获得追加权限')
+    expect(h.service.pendingView()).toBeNull()
+  })
+
+  test('审查修复：granular 关闭 rules 时 auto-review 不调 LLM 直接拒', async () => {
+    const h = harness({
+      policy: 'full-access',
+      reviewer: 'auto-review',
+      passed: {
+        granular: {
+          sandboxApproval: true,
+          rules: false,
+          skillApproval: true,
+          requestPermissions: true,
+          mcpElicitations: true,
+        },
+      },
+    })
+    expect(await h.service.decide(request(), signalOf())).toBe('reject')
+    expect(h.llmRequests).toHaveLength(0)
+  })
+
+  test('审查修复：Guardian 超时后迟到响应不被采用，转人工卡', async () => {
+    const h = harness({
+      policy: 'full-access',
+      reviewer: 'auto-review',
+      passed: { guardian: { mode: 'enforce', timeoutMs: 10 } },
+    })
+    h.llm.stream = (async () => {
+      await new Promise((resolveSleep) => setTimeout(resolveSleep, 40))
+      return {
+        text: '{"risk":"low","decision":"allow"}',
+        reasoning: '',
+        toolCalls: [],
+        usage: { inputTokens: 1, outputTokens: 1 },
+        finishReason: 'stop',
+      }
+    }) as never
+    const { promise, card } = await ask(h, request())
+    expect(String(card['reason'])).toContain('超时')
+    h.service.answer('reject')
+    expect(await promise).toBe('reject')
   })
 })

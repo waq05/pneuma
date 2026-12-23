@@ -450,6 +450,8 @@ async function runShell(
   signal: AbortSignal,
   background?: ShellRunOptions,
   tty?: { cols?: number; rows?: number },
+  sessionId?: string,
+  sessionPath?: string,
 ): Promise<string> {
   const { env } = scrubChildEnv(process.env)
   // 执行器取「实际能跑的那个」：沙箱档位下 Git Bash 会换成 PowerShell（见
@@ -461,7 +463,14 @@ async function runShell(
     if (tty.cols !== undefined) base.cols = tty.cols
     if (tty.rows !== undefined) base.rows = tty.rows
   }
-  const run = { command, cwd, timeoutMs, signal }
+  const run = {
+    command,
+    cwd,
+    timeoutMs,
+    signal,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(sessionPath === undefined ? {} : { sessionPath }),
+  }
   const { plan, changed } = await planCommand(run, base)
   try {
     return await spawnShell(plan, timeoutMs, outputLimit, signal, background)
@@ -478,9 +487,9 @@ export function runShellBackground(
   command: string,
   cwd: string,
   outputLimit: number,
-  background: ShellRunOptions & { trackKey: string },
+  background: ShellRunOptions & { trackKey: string; sessionId?: string },
 ): void {
-  void runShell(command, cwd, 86_400_000, outputLimit, new AbortController().signal, background).catch(
+  void runShell(command, cwd, 86_400_000, outputLimit, new AbortController().signal, background, undefined, background.sessionId).catch(
     (error: unknown) => {
       background.onError?.(error instanceof Error ? error.message : String(error))
     },
@@ -621,7 +630,7 @@ export function createBashTool(
         resolvedOutput !== undefined && Number.isFinite(resolvedOutput) && resolvedOutput > 0
           ? Math.min(budgets.outputChars, Math.floor(resolvedOutput))
           : budgets.outputChars
-      const output = await runShell(args.command, ctx.cwd, timeoutMs, outputChars, ctx.signal, undefined, tty)
+      const output = await runShell(args.command, ctx.cwd, timeoutMs, outputChars, ctx.signal, undefined, tty, ctx.sessionId, ctx.sessionPath)
       // 下载类命令的输出是外部内容：包裹围栏再进对话（先遮红后包裹，遮红在 spawnShell 里已完成）。
       if (NETWORK_FETCH_RE.test(args.command)) return wrapUntrusted('bash', output)
       return output
@@ -754,6 +763,7 @@ export class JobTable {
     // 后台没有超时（那是后台的意义所在），也不接取消信号——打断回合不打断构建
     runShellBackground(command, cwd, JOB_OUTPUT_CAP, {
       trackKey: id,
+      ...(owner === undefined ? {} : { sessionId: owner }),
       onChunk: append,
       onExit: (code) => {
         if (job.status !== 'running') return

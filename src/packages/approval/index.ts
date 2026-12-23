@@ -42,7 +42,43 @@ import { toolApprovalGuard, type ToolObserver } from '@pneuma/runtime/core/tool-
 import type { ApprovalPolicy, ApprovalRequestView, ApprovalService } from '@pneuma/runtime/services/types.js'
 import type { ApprovalAnswer, ApprovalDecision, ApprovalDiffView, ApprovalEscalationView, ApprovalRequest, ApprovalReviewer, CollaborationMode, PolicySurface, TierOption } from '@pneuma/runtime/contract.js'
 import { activeRules, appendRule, classifyCommand, reloadActiveRules } from '@pneuma/runtime/core/command-policy.js'
-import { isInsideCwd, isProtectedInstruction, writeHardBlockReason } from '@pneuma/runtime/core/path-policy.js'
+import {
+  approvalAllowsCategory,
+  canonicalApprovalFromLegacy,
+  legacyApprovalFromCanonical,
+  normalizeGranularConfig,
+} from '@pneuma/runtime/core/security/approval.js'
+import { loadSecurityConfig } from '@pneuma/runtime/core/security/config.js'
+import {
+  ApprovalCache,
+  approvalCacheKey,
+  approvalCategoryOfAction,
+  canonicalApprovalActionOf,
+  validateRequestPermissionsArgs,
+} from '@pneuma/runtime/core/security/orchestrator.js'
+import { PermissionGrantStore } from '@pneuma/runtime/core/security/grants.js'
+import type {
+  AdditionalPermissionProfile,
+  ApprovalCategory,
+  AskForApproval,
+  FileSystemPermissions,
+  GranularApprovalConfig,
+  PermissionGrantScope,
+  ReviewDecision,
+  SecurityConfig,
+} from '@pneuma/runtime/contract.js'
+import {
+  GuardianBudget,
+  checkGuardianModel,
+  classifyGuardianRisk,
+  normalizeGuardianConfig,
+  selectGuardianTemplate,
+  startGuardianTimeout,
+  type GuardianConfig,
+} from '@pneuma/runtime/core/security/guardian.js'
+import type { ToolService } from '@pneuma/runtime/services/types.js'
+import { isInsideCwd, isProtectedInstruction, writeHardBlockReason, DSC_HOME } from '@pneuma/runtime/core/path-policy.js'
+import { checkManagedCompliance, loadManagedSecurity } from '@pneuma/runtime/core/security/managed.js'
 import { audit } from '@pneuma/runtime/core/audit.js'
 import { redact } from '@pneuma/runtime/core/secrets.js'
 import { callMeaning } from './call-meaning.js'
@@ -79,6 +115,79 @@ function readFailClosed(passed: unknown): boolean {
   const raw = resolvePluginConfig(CONFIG_KEY, passed)
   return raw.failClosed === true
 }
+
+/** P3：从插件配置读 granular 开关（缺省 undefined = 未启用细粒度模式）。 */
+function readGranularOverride(passed: unknown): Partial<GranularApprovalConfig> | undefined {
+  const raw = resolvePluginConfig(CONFIG_KEY, passed)
+  const value = raw.granular
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const out: Partial<GranularApprovalConfig> = {}
+  for (const key of ['sandboxApproval', 'rules', 'skillApproval', 'requestPermissions', 'mcpElicitations'] as const) {
+    if (typeof record[key] === 'boolean') out[key] = record[key]
+  }
+  return Object.keys(out).length === 0 ? undefined : out
+}
+
+/** P3：canonical 审批策略显式覆盖（`approvalPolicy`: untrusted / on-request / granular / never）。 */
+function readCanonicalApprovalOverride(passed: unknown): AskForApproval | undefined {
+  const raw = resolvePluginConfig(CONFIG_KEY, passed)
+  const value = raw.approvalPolicy ?? raw.canonicalApproval
+  if (value === 'untrusted' || value === 'on-request' || value === 'granular' || value === 'never') return value
+  return undefined
+}
+
+/**
+ * P5：从插件配置（`approval.guardian` 或顶层 `guardian*` 键）与受管配置读 Guardian 设置。
+ * 受管配置中出现的字段覆盖插件配置（企业下发优先）。
+ */
+function readGuardianConfig(
+  passed: unknown,
+  user?: NonNullable<SecurityConfig['guardian']>,
+  managed?: NonNullable<SecurityConfig['guardian']>,
+): GuardianConfig {
+  const raw = resolvePluginConfig(CONFIG_KEY, passed)
+  const nestedValue = raw['guardian']
+  const nested =
+    nestedValue !== null && typeof nestedValue === 'object' && !Array.isArray(nestedValue)
+      ? (nestedValue as Record<string, unknown>)
+      : {}
+  const topKeyOf = (key: string): string => `guardian${key.slice(0, 1).toUpperCase()}${key.slice(1)}`
+  const pick = (key: string): unknown => {
+    const fromManaged = managed?.[key as keyof NonNullable<SecurityConfig['guardian']>]
+    if (fromManaged !== undefined) return fromManaged
+    const fromUser = user?.[key as keyof NonNullable<SecurityConfig['guardian']>]
+    if (fromUser !== undefined) return fromUser
+    if (nested[key] !== undefined) return nested[key]
+    return raw[topKeyOf(key)]
+  }
+  const templates: Record<string, string> = {}
+  const addTemplates = (source: unknown): void => {
+    if (source === null || typeof source !== 'object' || Array.isArray(source)) return
+    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim() !== '') templates[key] = value
+    }
+  }
+  addTemplates(raw['guardianTemplates'])
+  addTemplates(nested['templates'])
+  addTemplates(user?.templates)
+  addTemplates(managed?.templates)
+  return normalizeGuardianConfig({
+    mode: pick('mode') as GuardianConfig['mode'],
+    timeoutMs: pick('timeoutMs') as number,
+    maxTokens: pick('maxTokens') as number,
+    maxTokensBudget: pick('maxTokensBudget') as number,
+    maxReviewsPerTurn: pick('maxReviewsPerTurn') as number,
+    maxInputChars: pick('maxInputChars') as number,
+    independentContext: pick('independentContext') as boolean,
+    model: pick('model') as string,
+    allowedModels: pick('allowedModels') as string[],
+    templates,
+  })
+}
+
+/** P3：`request_permissions` 工具 / 服务的参数校验（供卡片、工具与直接调用共用）。 */
+const REQUEST_PERMISSIONS_NAME = 'request_permissions'
 
 /** 权限模式三档的界面文案（界面画档位按钮时读这份，不再自己抄一份）。 */
 const POLICY_OPTIONS: ReadonlyArray<TierOption<ApprovalPolicy>> = [
@@ -715,20 +824,120 @@ export function parseReviewOutput(text: string): ReviewOutput {
 
 export const approvalPlugin: Plugin.Object = {
   name: 'approval',
-  inject: ['llm', 'session', 'guards', 'surfaces', 'waiting'],
+  inject: ['llm', 'session', 'guards', 'surfaces', 'waiting', 'tools'],
   provide: 'approval',
   apply(ctx, passed) {
     /**
      * 三项权限**按会话**读（2026-10-28）：这里不再是进程级变量。
      * 会话没钉过时用偏好里的默认值，并在第一次读时钉进会话（见 core/permission-scope）。
      */
-    const defaultPolicy = (): ApprovalPolicy => ctx.get('settings')?.prefs().defaultPolicy ?? 'auto-edit'
+    /** P7：security.json + 受管配置的默认审批轴（旧三旋钮兼容投影）。 */
+    const securityDefaults = (): {
+      policy?: ApprovalPolicy
+      reviewer?: ApprovalReviewer
+      approvalPolicy?: AskForApproval
+      granular?: Partial<GranularApprovalConfig>
+      guardian?: SecurityConfig['guardian']
+      problems: string[]
+    } => {
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      if (loaded.exists && loaded.problems.length > 0) {
+        return { policy: 'readonly', reviewer: 'user', problems: loaded.problems }
+      }
+      const effective = loaded.effective
+      const mapped =
+        effective.approvalPolicy === undefined
+          ? null
+          : legacyApprovalFromCanonical(
+              effective.approvalPolicy,
+              effective.approvalReviewer ?? 'user',
+              effective.granular,
+            )
+      return {
+        ...(mapped === null ? {} : { policy: mapped.policy }),
+        ...(effective.approvalReviewer !== undefined
+          ? { reviewer: effective.approvalReviewer }
+          : mapped !== null
+            ? { reviewer: mapped.reviewer }
+            : {}),
+        ...(effective.approvalPolicy === undefined ? {} : { approvalPolicy: effective.approvalPolicy }),
+        ...(effective.granular === undefined ? {} : { granular: effective.granular }),
+        ...(effective.guardian === undefined ? {} : { guardian: effective.guardian }),
+        problems: [],
+      }
+    }
+    const defaultPolicy = (): ApprovalPolicy =>
+      securityDefaults().policy ?? ctx.get('settings')?.prefs().defaultPolicy ?? 'auto-edit'
+    /** P4：受管安全要求 + security.json 损坏 fail-closed 检查（审批轴 + 沙箱上下文）。 */
+    const managedApprovalViolations = (
+      session: Session,
+      policy: ApprovalPolicy,
+      reviewer: ApprovalReviewer,
+    ): string[] => {
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      const violations: string[] = []
+      if (loaded.exists && loaded.problems.length > 0) {
+        violations.push(`security.json 无效（fail-closed）：${loaded.problems.join('；')}`)
+      }
+      const state = loaded.managed
+      if (!state.present) return violations
+      const canonical = canonicalGateOf(policy, reviewer)
+      const mapped = canonicalApprovalFromLegacy({ sandbox: 'workspace-write', policy, reviewer })
+      const approval: AskForApproval = canonical.enabled ? canonical.approval : mapped.approval
+      const sandboxService = ctx.get('sandbox') as
+        | {
+            readonly mode?: string
+            readonly networkAccess?: boolean
+            modeForSession?: (sessionId: string) => string
+            networkAccessForSession?: (sessionId: string) => boolean
+          }
+        | undefined
+      const storedMode = storedPermissions(session).sandbox
+      const sandboxMode =
+        storedMode ??
+        sandboxService?.modeForSession?.(session.meta.id) ??
+        sandboxService?.mode ??
+        'workspace-write'
+      const networkAccess =
+        sandboxService?.networkAccessForSession !== undefined
+          ? sandboxService.networkAccessForSession(session.meta.id)
+          : sandboxService === undefined
+            ? true
+            : sandboxService.networkAccess
+      violations.push(
+        ...checkManagedCompliance(state, {
+          policy,
+          reviewer,
+          approval,
+          sandboxMode: sandboxMode as 'read-only' | 'workspace-write' | 'danger-full-access',
+          ...(sandboxService === undefined ? { profile: { type: 'disabled' as const } } : {}),
+          networkAccess,
+        }),
+      )
+      return violations
+    }
+    /** P5：Guardian 预算（按会话/回合；上限每次从配置现读）。 */
+    const guardianBudget = new GuardianBudget({ maxReviewsPerTurn: Number.POSITIVE_INFINITY })
+    const guardianConfigOf = (): GuardianConfig => {
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      const managed =
+        loaded.managed.present && loaded.managed.problems.length === 0
+          ? loaded.managed.config.guardian
+          : undefined
+      const user = loaded.config.guardian
+      const config = readGuardianConfig(passed, user, managed)
+      // 受管配置存在未显式写 mode 的约束（模型白名单/模板等）时，不允许插件用 off 跳过复核。
+      if (managed !== undefined && managed.mode === undefined && config.mode === 'off') {
+        config.mode = 'enforce'
+      }
+      return config
+    }
     /**
      * 「要问的事先给谁看」——与权限模式正交的一根轴。
      * `user` = 弹卡等用户点（出厂默认）；`auto-review` = 先给模型判官，判不出来再落人工卡。
      */
-    const defaultReviewer = (): ApprovalReviewer => ctx.get('settings')?.prefs().defaultReviewer ?? 'user'
-    /**
+    const defaultReviewer = (): ApprovalReviewer =>
+      securityDefaults().reviewer ?? ctx.get('settings')?.prefs().defaultReviewer ?? 'user'    /**
      * 这次判定属于哪个会话：按请求自带的 id/path 找（常驻名册 → 按路径只读加载）。
      * 找不到返回 null——**不回落「用户正看着的会话」**：归属会话被收摊后，回落等于
      * 把用户眼前那条的权限档借给这次请求（P0-8 复发）。调用方按拒处理。
@@ -763,6 +972,55 @@ export const approvalPlugin: Plugin.Object = {
     let modeForCard: CollaborationMode = 'build'
     /** 本会话内的同类授权：sessionId → 授权键集合。 */
     const sessionGrants = new Map<string, Set<string>>()
+    /** P3：增量权限（request_permissions）的 turn/session 授权仓库。 */
+    const permissionGrants = new PermissionGrantStore()
+    /** P3：审批结果缓存（按会话键控；request_permissions 复用一个 turn 内的批准结果）。 */
+    const approvalCache = new ApprovalCache()
+
+    /** 从插件配置推导当前会话的 canonical 审批轴；只有显式配了 granular 或 canonical 策略才启用细粒度门控。 */
+    const canonicalGateOf = (
+      policy: ApprovalPolicy,
+      reviewer: ApprovalReviewer,
+    ):
+      | { enabled: false }
+      | { enabled: true; approval: AskForApproval; granular?: GranularApprovalConfig } => {
+      const security = loadSecurityConfig({ dscHome: DSC_HOME })
+      const managedConfig =
+        security.managed.present && security.managed.problems.length === 0
+          ? security.managed.config
+          : undefined
+      const userConfig = security.config
+      // 优先级：受管 > 用户 security.json > 插件配置；受管 granular 整份覆盖，不允许插件补开字段。
+      const override =
+        managedConfig?.approvalPolicy ?? userConfig.approvalPolicy ?? readCanonicalApprovalOverride(passed)
+      const granularOverride =
+        managedConfig?.granular !== undefined
+          ? managedConfig.granular
+          : userConfig.granular !== undefined
+            ? userConfig.granular
+            : readGranularOverride(passed)
+      if (override === undefined && granularOverride === undefined) return { enabled: false }
+      const approval = override ?? 'granular'
+      const _mapped = canonicalApprovalFromLegacy({ sandbox: 'workspace-write', policy, reviewer })
+      void _mapped
+      return {
+        enabled: true,
+        approval,
+        ...(granularOverride === undefined ? {} : { granular: normalizeGranularConfig(granularOverride) }),
+      }
+    }
+
+    /** `request_permissions` 参数对应的缓存键（守卫批准 → 工具 run 复用同一次结论）。
+     *  缓存键只含规范化后的 permissions + scope；自由文本 reason 不参与键。 */
+    const permissionRequestKeyOf = (sessionId: string, args: Record<string, unknown>): string => {
+      const action = canonicalApprovalActionOf({
+        toolName: REQUEST_PERMISSIONS_NAME,
+        argsSummary: '',
+        args: { permissions: args['permissions'], scope: args['scope'] },
+        sessionId,
+      })
+      return approvalCacheKey(sessionId, action, JSON.stringify({ p: args['permissions'], s: args['scope'] }))
+    }
 
     /** 一张挂着等人答的审批卡。0.6.48 起多卡并存（常驻多 agent：后台会话也会弹卡）。 */
     interface PendingCard {
@@ -801,6 +1059,19 @@ export const approvalPlugin: Plugin.Object = {
 function firstSentence(text: string): string {
   const cut = text.search(/[。\n]/)
   return cut < 0 ? text : text.slice(0, cut)
+}
+
+/** 把一份增量权限说成卡片/工具结果上的一行中文。 */
+function describeAdditionalPermissions(permissions: AdditionalPermissionProfile): string {
+  const parts: string[] = []
+  if (permissions.network?.enabled === true) parts.push('网络访问')
+  else if (permissions.network?.enabled === false) parts.push('保持断网')
+  for (const entry of permissions.fileSystem?.entries ?? []) {
+    const path = entry.path.kind === 'path' ? entry.path.path : entry.path.value
+    const sub = entry.path.subpath === undefined || entry.path.subpath === '' ? '' : `/${entry.path.subpath}`
+    parts.push(`${entry.access === 'write' ? '写' : entry.access === 'read' ? '读' : '禁止'} ${path}${sub}`)
+  }
+  return parts.length === 0 ? '无具体权限' : parts.join('、')
 }
 
 /** 这次判定属于哪个会话：请求带了发起方就按发起方（0.6.48 多 agent），否则看当前查看的。 */
@@ -1041,6 +1312,9 @@ function firstSentence(text: string): string {
      * 0 条 auto-deny，连是不是判官挂了都答不上来。
      */
     const aiReview = async (request: ApprovalRequest, signal: AbortSignal): Promise<ReviewVerdict> => {
+      const guardian = guardianConfigOf()
+      let streamTimedOut = false
+      let budgetSession = ''
       try {
         // 判官跑在「发起这次调用的会话」的模型上（后台会话不拿当前视图的模型）
         const reviewSession = sessionOf(request)
@@ -1048,6 +1322,45 @@ function firstSentence(text: string): string {
         // 显式拦一道，免得以后有人插新入口把 null 递进来。
         if (reviewSession === null) throw new Error('这次调用归属的会话已经结束，判不了')
         const route = ctx.llm.routeForSession(reviewSession)
+        const judgeModel = guardian.model ?? route.model
+        // P5：模型要求（受管配置可限定判官模型）不满足 → fail-closed 交人工卡。
+        const modelRefusal = checkGuardianModel(guardian, judgeModel)
+        if (modelRefusal !== null) {
+          autoLog('auto-deny', request, `Guardian 模型要求不满足：${modelRefusal}`)
+          return {
+            decision: null,
+            note: `Guardian 模型要求不满足：${modelRefusal}，这次交给你决定`,
+            failed: false,
+            risk: 'medium',
+            riskEstimated: true,
+          }
+        }
+        budgetSession = request.sessionId ?? reviewSession.meta.id
+        const reserved = guardianBudget.tryReserve(budgetSession, {
+          maxReviewsPerTurn: guardian.maxReviewsPerTurn,
+          maxTokensBudget: guardian.maxTokensBudget,
+        })
+        if (!reserved.ok) {
+          autoLog('auto-deny', request, `Guardian 预算不足：${reserved.reason}`)
+          return {
+            decision: null,
+            note: `Guardian 预算不足（${reserved.reason}），这次交给你决定`,
+            failed: false,
+            risk: 'medium',
+            riskEstimated: true,
+          }
+        }
+        // P5：确定性粗分类（只用于模板选择与影子观测，不直接放行）。
+        const reviewFacts = callFacts(request.args ?? {}, baseCwd(request), request.gateToolName ?? request.toolName)
+        const classification = classifyGuardianRisk({
+          toolName: request.gateToolName ?? request.toolName,
+          ...(reviewFacts.command === undefined ? {} : { command: reviewFacts.command }),
+          targets: reviewFacts.targets ?? (reviewFacts.target === undefined ? [] : [reviewFacts.target]),
+          cwd: baseCwd(request),
+          args: request.args ?? {},
+        })
+        const template = selectGuardianTemplate(guardian.templates, classification.category)
+        const systemPrompt = template ?? REVIEW_POLICY
         // 判官要判断这次调用是不是在推进任务，只给工具名与参数只能猜：把保留的历史
         // （用户指令、历史调用）按来源角色逐条带上，规则见 REVIEW_POLICY。任务状态
         // 单独放在末尾——它每步都可能变，放在最前会让整段前缀缓存失效。
@@ -1066,67 +1379,125 @@ function firstSentence(text: string): string {
           memo.set(name, text)
           return text
         }
-        const history = trimReviewBudget(
-          buildReviewHistory(reviewSession, request, {
-            cwd: baseCwd(request),
-            childAgent: isChildAgent(request),
-            schemaOf,
-          }),
-        )
+        let history = guardian.independentContext
+          ? []
+          : trimReviewBudget(
+              buildReviewHistory(reviewSession, request, {
+                cwd: baseCwd(request),
+                childAgent: isChildAgent(request),
+                schemaOf,
+              }),
+            )
+        if (!guardian.independentContext) {
+          // 受配置的输入字符预算再收一次（从最近往前装）。
+          let total = 0
+          const capped: typeof history = []
+          for (let index = history.length - 1; index >= 0; index -= 1) {
+            const entry = history[index]!
+            const size = (entry.text?.length ?? 0) + (entry.arguments?.length ?? 0) + 80
+            if (capped.length > 0 && total + size > guardian.maxInputChars) break
+            total += size
+            capped.push(entry)
+          }
+          history = capped.reverse()
+        }
         const taskState = taskStateEntry(reviewSession)
         const startedAt = Date.now()
         let firstDeltaAt: number | null = null
-        const result = await ctx.llm.stream(
-          route.api,
-          {
-            baseUrl: route.baseUrl,
-            apiKey: route.apiKey,
-            model: route.model,
-            // 这次审查是**发起调用的那条会话**的请求（审批卡按它归属，归因头跟着走）
-            ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-            maxTokens: 400,
-            // 温度 0：同一份历史每次都要出同一个结论，判官不能有随机性。
-            temperature: 0,
-            thinking: 'disabled',
-            // 端点声明了显式前缀缓存就带上：逐条消息的排法本来就是为了让它命中。
-            ...(route.cacheControl === true ? { cacheControl: true } : {}),
-            signal,
-            messages: [
-              { role: 'system', content: REVIEW_POLICY },
-              {
-                role: 'user',
-                content: redact(`ENVIRONMENT\n${JSON.stringify({ cwd: baseCwd(request) }, null, 2)}`),
-              },
-              ...history.map((entry) => ({
-                role: 'user' as const,
-                content: redact(JSON.stringify(entry, null, 2)),
-              })),
-              ...(taskState === null
-                ? []
-                : [{ role: 'user' as const, content: redact(JSON.stringify(taskState, null, 2)) }]),
-              {
-                role: 'user',
-                content: redact(
-                  JSON.stringify(
-                    {
-                      kind: 'pending-call',
-                      tool: request.gateToolName ?? request.toolName,
-                      arguments: pendingArguments(request),
-                    },
-                    null,
-                    2,
+        // P5：超时与取消（外层 signal + 配置超时合成一个 signal）。
+        const timeoutHandle = startGuardianTimeout(signal, guardian.timeoutMs)
+        let result: Awaited<ReturnType<typeof ctx.llm.stream>>
+        try {
+          result = await ctx.llm.stream(
+            route.api,
+            {
+              baseUrl: route.baseUrl,
+              apiKey: route.apiKey,
+              model: judgeModel,
+              // 这次审查是**发起调用的那条会话**的请求（审批卡按它归属，归因头跟着走）
+              ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+              maxTokens: guardian.maxTokens,
+              // 温度 0：同一份历史每次都要出同一个结论，判官不能有随机性。
+              temperature: 0,
+              thinking: 'disabled',
+              // 端点声明了显式前缀缓存就带上：逐条消息的排法本来就是为了让它命中。
+              ...(route.cacheControl === true ? { cacheControl: true } : {}),
+              signal: timeoutHandle.signal,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                {
+                  role: 'user',
+                  content: redact(
+                    `ENVIRONMENT\n${JSON.stringify(
+                      {
+                        cwd: baseCwd(request),
+                        guardian: {
+                          category: classification.category,
+                          risk: classification.risk,
+                          independentContext: guardian.independentContext,
+                          template: template === null ? 'builtin' : 'configured',
+                        },
+                      },
+                      null,
+                      2,
+                    )}`,
                   ),
-                ),
-              },
-            ],
-          },
-          {
-            onDelta: () => {
-              if (firstDeltaAt === null) firstDeltaAt = Date.now()
+                },
+                ...history.map((entry) => ({
+                  role: 'user' as const,
+                  content: redact(JSON.stringify(entry, null, 2)),
+                })),
+                ...(taskState === null
+                  ? []
+                  : [{ role: 'user' as const, content: redact(JSON.stringify(taskState, null, 2)) }]),
+                {
+                  role: 'user',
+                  content: redact(
+                    JSON.stringify(
+                      {
+                        kind: 'pending-call',
+                        tool: request.gateToolName ?? request.toolName,
+                        arguments: pendingArguments(request),
+                      },
+                      null,
+                      2,
+                    ),
+                  ),
+                },
+              ],
             },
-          },
-        )
+            {
+              onDelta: () => {
+                if (firstDeltaAt === null) firstDeltaAt = Date.now()
+              },
+            },
+          )
+        } finally {
+          streamTimedOut = timeoutHandle.timedOut()
+          timeoutHandle.dispose()
+        }
+        // 超时后即使底层 provider 忽略 abort 仍 resolve，也不能采用迟到的复核结果。
+        if (streamTimedOut) {
+          autoLog('auto-deny', request, `Guardian 复核超时（${guardian.timeoutMs}ms）`)
+          return {
+            decision: null,
+            note: `Guardian 复核超时（${guardian.timeoutMs}ms），这次交给你决定`,
+            failed: false,
+            risk: 'medium',
+            riskEstimated: true,
+          }
+        }
+        if (signal.aborted) throw new Error('这一轮已在复核期间中止')
         const finishedAt = Date.now()
+        // P5：复核 token 预算记账（有 usage 用真实值，没有按文本估算）。
+        try {
+          const tokens = result.usage
+            ? result.usage.inputTokens + result.usage.outputTokens
+            : Math.ceil((result.text.length + JSON.stringify(request.args ?? {}).length) / 4)
+          if (budgetSession !== '') guardianBudget.recordTokens(budgetSession, tokens)
+        } catch {
+          // 预算记账失败不影响裁决
+        }
         // 判官这次请求也是真花掉的钱：有 usage 就按同一本账记一笔。记账放在解析裁决
         // 之前（判官答非所问也照样计费），整段包在 try 里——少一条统计无所谓，
         // 绝不能让记账改变复核结论或异常分支。
@@ -1138,7 +1509,7 @@ function firstSentence(text: string): string {
               k: 'judge',
               // route 里没有端点名，端点取这条会话现在生效的那一个（与请求实发的一路）
               provider: ctx.llm.providerOf(reviewSession),
-              model: route.model,
+              model: judgeModel,
               i: result.usage.inputTokens,
               o: result.usage.outputTokens,
               ...(result.usage.cacheHitTokens === undefined ? {} : { ch: result.usage.cacheHitTokens }),
@@ -1169,10 +1540,21 @@ function firstSentence(text: string): string {
           autoLog('auto-deny', request, `${label}（${verdict.risk}）：${said}`)
           return { decision: null, note: `${label}：${said}`, failed: false, risk: verdict.risk }
         }
-        autoLog('auto-allow', request, `AI 复核放行（${verdict.risk}）`)
+        autoLog('auto-allow', request, `AI 复核放行（${verdict.risk}：${classification.category}）`)
         return { decision: 'allow-once', note: 'AI 复核放行', failed: false, risk: verdict.risk }
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error)
+        // P5：Guardian 超时 → fail-closed 到人工卡（不按判官没跑完回落权限档）。
+        if (streamTimedOut && !signal.aborted) {
+          autoLog('auto-deny', request, `Guardian 复核超时（${guardian.timeoutMs}ms）：${why}`)
+          return {
+            decision: null,
+            note: `Guardian 复核超时（${guardian.timeoutMs}ms），这次交给你决定`,
+            failed: false,
+            risk: 'medium',
+            riskEstimated: true,
+          }
+        }
         // 这一轮被用户打断：不是判官的问题，也别写成「回落到人工卡」——卡不会弹。
         if (signal.aborted) {
           autoLog('auto-deny', request, `AI 复核被这一轮的中止打断：${why}`)
@@ -1195,6 +1577,8 @@ function firstSentence(text: string): string {
       },
 
       setPolicy(next) {
+        const violations = managedApprovalViolations(ctx.session.current(), next, reviewerOf(ctx.session.current()))
+        if (violations.length > 0) throw new Error(`受管安全要求不允许切换权限模式：${violations.join('；')}`)
         writePermissions(ctx.session.current(), { policy: next })
         // 不往对话里写「权限模式切换为…」（2026-10-28 用户报障）：启动时 settings 与
         // permission-presets 会各自按偏好复算一遍，同一组值能被写两三行；而这些值在输入框
@@ -1215,6 +1599,8 @@ function firstSentence(text: string): string {
       },
 
       setReviewer(next) {
+        const violations = managedApprovalViolations(ctx.session.current(), policyOf(ctx.session.current()), next)
+        if (violations.length > 0) throw new Error(`受管安全要求不允许切换审阅者：${violations.join('；')}`)
         writePermissions(ctx.session.current(), { reviewer: next })
         // 与 setPolicy 同一条理由：这行曾是「新会话一进来就刷四五行」的一半噪声。
         audit({
@@ -1252,10 +1638,17 @@ function firstSentence(text: string): string {
         }
         const policy = permissionOf(session, 'policy', defaultPolicy())
         const reviewer = permissionOf(session, 'reviewer', defaultReviewer())
+        // P4：受管安全要求（策略/审阅者不合规或受管配置损坏时 fail-closed，非只读调用直接拒）。
+        const managedViolations = managedApprovalViolations(session, policy, reviewer)
+        if (managedViolations.length > 0) {
+          const why = `受管安全要求拒绝这次调用：${managedViolations.join('；')}`
+          autoLog('auto-deny', request, why)
+          return 'reject'
+        }
         // 卡面写「这次属于哪个模式」：按请求会话取，后台会话的卡不会标成当前视图的模式。
         const cardMode = ctx.get('mode')?.modeFor(session.meta.id) ?? modeForCard
         // 安全钩子可以要求「这一次必须问人」：非空时下面所有自动放行档一律跳过。
-        const forced = options?.forceAskReason?.trim() ?? ''
+        let forced = options?.forceAskReason?.trim() ?? ''
         // 展示名可能带前缀（队友审批卡）；认命令 / 目标参数要用真实工具名。
         const gateToolName = request.gateToolName ?? request.toolName
         const facts = callFacts(request.args ?? {}, cwd, gateToolName)
@@ -1269,6 +1662,34 @@ function firstSentence(text: string): string {
         const meaning = callMeaning({ toolName: gateToolName, command, target, args: request.args ?? {} })
         const summary = command ?? request.argsSummary
         const verdict = command === null ? null : classifyCommand(command, { rules: activeRules() })
+        // P3：canonical 审批动作（审计 / 类别路由 / 缓存共用一份投影）。
+        const canonicalAction = canonicalApprovalActionOf(request, {
+          ...(target === null ? {} : { target }),
+          targets,
+          ...(command === null ? {} : { command }),
+        })
+        // `request_permissions` 工具：不落地执行任何文件/命令操作，只申请增量权限。
+        // 必须强制走人工卡（除非 granular 明确禁止 → 自动拒），不能按权限档自动放行。
+        let requestPermissionsPayload: {
+          permissions: AdditionalPermissionProfile
+          scope: PermissionGrantScope
+          reason?: string
+        } | null = null
+        if (gateToolName === REQUEST_PERMISSIONS_NAME) {
+          const parsed = validateRequestPermissionsArgs(request.args ?? {})
+          if (!parsed.ok) {
+            autoLog('auto-deny', request, `request_permissions 参数不合法：${parsed.reason}`)
+            return 'reject'
+          }
+          requestPermissionsPayload = parsed.value
+          if (forced === '') {
+            const scopeText = parsed.value.scope === 'session' ? '本会话' : '本回合'
+            forced =
+              `模型请求追加权限（${scopeText}）：` +
+              `${parsed.value.reason ?? describeAdditionalPermissions(parsed.value.permissions)}` +
+              `（${describeAdditionalPermissions(parsed.value.permissions)}）`
+          }
+        }
         // 模型这次有没有在请求放宽沙箱（工具参数那条路）。有就摊到卡上，并据此收窄授权档位。
         const request0 = readSandboxRequest(request.args ?? {})
         const escalation: ApprovalEscalationView | null =
@@ -1286,6 +1707,62 @@ function firstSentence(text: string): string {
           escalation !== null && escalation.permission === 'workspace-write' && target !== null && PATH_WRITE_TOOLS.has(gateToolName)
             ? target
             : null
+
+        // P3：PermissionRequest 生命周期钩子。它只能加严（block → 直接拒；ask → 强制人工卡；
+        // note → 写进卡片理由），永远不能替换审批层的自动拒绝或硬地板。
+        let hookNote: string | null = null
+        const hookService = ctx.get('hooks') as
+          | {
+              runPermissionRequest?: (input: {
+                toolName: string
+                toolInput?: Record<string, unknown>
+                cwd?: string
+                sessionId?: string
+                sessionPath?: string
+                permissionMode?: string
+                signal?: AbortSignal
+              }) => Promise<{ action: 'allow' | 'deny' | 'ask' | 'none'; message?: string; source?: string }>
+            }
+          | undefined
+        if (hookService?.runPermissionRequest !== undefined) {
+          try {
+            const outcome = await hookService.runPermissionRequest({
+              toolName: gateToolName,
+              toolInput: request.args ?? {},
+              cwd,
+              sessionId: session.meta.id,
+              sessionPath: pathOf(request),
+              permissionMode: policy,
+              signal,
+            })
+            if (outcome.action === 'deny') {
+              autoLog('auto-deny', request, `PermissionRequest 钩子拒绝：${outcome.message ?? '未说明理由'}`)
+              return 'reject'
+            }
+            if (outcome.action === 'ask' && forced === '') {
+              forced = outcome.message ?? 'PermissionRequest 钩子要求人工确认'
+            }
+            if (typeof outcome.message === 'string' && outcome.message.trim() !== '') hookNote = outcome.message.trim()
+            if (hookNote !== null && outcome.action === 'none') {
+              audit({
+                ts: Date.now(),
+                kind: 'hook',
+                tool: gateToolName,
+                summary: redact(request.argsSummary),
+                reason: `note｜${hookNote}`,
+                rule: [outcome.source ?? 'PermissionRequest'],
+                policy,
+                mode: cardMode,
+                sessionId: session.meta.id,
+                cwd,
+              })
+            }
+          } catch (error) {
+            const why = error instanceof Error ? error.message : String(error)
+            autoLog('auto-deny', request, `PermissionRequest 钩子执行失败，按拒处理：${why}`)
+            return 'reject'
+          }
+        }
 
         // 第 1 层：硬地板。灾难性命令与关键系统路径，任何模式都拒，连卡都不弹。
         for (const candidate of targets) {
@@ -1328,6 +1805,26 @@ function firstSentence(text: string): string {
         }
         const fenced = fence !== undefined && !fence.allowed
 
+        // P3：granular 门控在任何自动审批/AI 复核之前求值，避免 auto-review 绕过类别限制。
+        const canonicalGate = canonicalGateOf(policy, reviewer)
+        const approvalCategory: ApprovalCategory =
+          requestPermissionsPayload !== null
+            ? 'request-permissions'
+            : gateToolName.startsWith('MCP elicitation')
+              ? 'mcp-elicitations'
+              : canonicalAction?.kind === 'mcp-tool-call' && canonicalAction.tool === 'elicitation'
+                ? 'mcp-elicitations'
+                : gateToolName === 'skill' || gateToolName.startsWith('skill_') || gateToolName.startsWith('skills_')
+                  ? 'skill-approval'
+                  : escalation !== null || fenced
+                    ? 'sandbox-approval'
+                    : command !== null
+                      ? 'rules'
+                      : approvalCategoryOfAction(canonicalAction)
+        const categoryAllowed =
+          !canonicalGate.enabled ||
+          approvalAllowsCategory(canonicalGate.approval, approvalCategory, canonicalGate.granular)
+
         // 第 4 层：已给授权。同会话同类动作不再问第二次；永久规则命中 exec 时也在此放行。
         // 0.6.48：按发起调用的会话记账（后台 agent 的授权不看当前查看的会话）。
         const suggested = verdict?.prefixRule ?? null
@@ -1364,6 +1861,7 @@ function firstSentence(text: string): string {
             return 'allow-once'
           }
         }
+
         /** 复核给出的「为什么没自动过」；null = 没跑复核，或复核放行了。要进卡片的理由。 */
         let reviewNote: string | null = null
         /** 判官这次给的风险档：否决时卡面按它上色，不再一律按「工作区外 = medium」猜。 */
@@ -1417,21 +1915,50 @@ function firstSentence(text: string): string {
           // 放行的那些。判 allow 直接过；判高风险或判不放行落回第 6 层人工卡。
           // 只读档在上面已经拒了，轮不到判官放宽。
           if (reviewer === 'auto-review') {
-            const reviewed = await aiReview(request, signal)
-            if (reviewed.decision !== null) return reviewed.decision
-            reviewNote = reviewed.note
-            reviewRisk = reviewed.risk ?? null
-            reviewRiskEstimated = reviewed.riskEstimated === true
-            // 判官**没给意见**（超时、网络断、返回的不是 JSON）不等于判官否决：
-            // 这时结论回到用户自己选的那一档，不能因为对方网络抖一下就让用户来点卡。
-            // 判官明确说不放行的（deny）不在此列，它照旧弹卡；这一轮被打断时也不放行。
-            const fallback = reviewed.failed && !signal.aborted ? policyAutoReason() : null
-            if (fallback !== null) {
-              autoLog('auto-allow', request, `AI 复核没跑完，按权限档放行：${fallback}`)
-              // 静默放行是这条链上最容易被忽略的一步：判官没给意见、权限档替它签了字。
-              // 发一条提示让人看见——它不是卡，不挡任何操作。
-              ctx.emit('dsc/notice', `AI 复核没跑完（${reviewed.note}），这次按「${fallback}」放行`)
-              return 'allow-once'
+            if (!categoryAllowed) {
+              autoLog('auto-deny', request, `当前细粒度审批策略不允许「${approvalCategory}」类别发起审批，已自动拒绝`)
+              return 'reject'
+            }
+            const guardian = guardianConfigOf()
+            if (guardian.mode === 'off') {
+              const allowed = policyAutoReason()
+              if (allowed !== null) {
+                autoLog('auto-allow', request, `Guardian 已关闭，按权限档放行：${allowed}`)
+                return 'allow-once'
+              }
+            } else {
+              const reviewed = await aiReview(request, signal)
+              if (guardian.mode === 'shadow') {
+                // P5：影子模式只观察不执行——判官结论进提示与审计，是否放行仍按权限档/人工卡。
+                ctx.emit(
+                  'dsc/notice',
+                  `Guardian 影子复核：${reviewed.decision === null ? '不放行' : '放行'} —— ${reviewed.note}`,
+                )
+                const allowed = policyAutoReason()
+                if (allowed !== null) {
+                  autoLog('auto-allow', request, `Guardian 影子模式按权限档放行：${allowed}`)
+                  return 'allow-once'
+                }
+                reviewNote = `[影子复核] ${reviewed.note}`
+                reviewRisk = reviewed.risk ?? null
+                reviewRiskEstimated = reviewed.riskEstimated === true
+              } else {
+                if (reviewed.decision !== null) return reviewed.decision
+                reviewNote = reviewed.note
+                reviewRisk = reviewed.risk ?? null
+                reviewRiskEstimated = reviewed.riskEstimated === true
+                // 判官**没给意见**（超时、网络断、返回的不是 JSON）不等于判官否决：
+                // 这时结论回到用户自己选的那一档，不能因为对方网络抖一下就让用户来点卡。
+                // 判官明确说不放行的（deny）不在此列，它照旧弹卡；这一轮被打断时也不放行。
+                const fallback = reviewed.failed && !signal.aborted ? policyAutoReason() : null
+                if (fallback !== null) {
+                  autoLog('auto-allow', request, `AI 复核没跑完，按权限档放行：${fallback}`)
+                  // 静默放行是这条链上最容易被忽略的一步：判官没给意见、权限档替它签了字。
+                  // 发一条提示让人看见——它不是卡，不挡任何操作。
+                  ctx.emit('dsc/notice', `AI 复核没跑完（${reviewed.note}），这次按「${fallback}」放行`)
+                  return 'allow-once'
+                }
+              }
             }
           } else {
             const allowed = policyAutoReason()
@@ -1443,6 +1970,10 @@ function firstSentence(text: string): string {
         }
 
         // 第 6 层：人工审批卡。钩子要求确认时卡片上的原因就用它，用户才知道这张卡为什么非弹不可。
+        if (!categoryAllowed) {
+          autoLog('auto-deny', request, `当前细粒度审批策略不允许「${approvalCategory}」类别发起审批，已自动拒绝`)
+          return 'reject'
+        }
         const baseReason =
           fenced
             ? `沙箱边界：${firstSentence(fence?.reason ?? '这次调用越界')}（允许这一次就破例执行，沙箱对这一次不再拦）`
@@ -1455,7 +1986,8 @@ function firstSentence(text: string): string {
                   : (verdict?.reason ?? (insideCwd ? '工作区内的改动需要确认' : '工作区外的改动需要确认'))
         // 卡上写「为什么现在才问你」：复核否决或没跑完时以它为准。命令层那句「需要授权」
         // 是兜底说法，用户对着它猜不出是判官不放行还是判官挂了（0.7.1 的实况）。
-        const reason = reviewNote ?? baseReason
+        const reason =
+          reviewNote ?? (hookNote !== null && reviewNote === null ? `${baseReason}（钩子：${hookNote}）` : baseReason)
         const risk: RiskLevel =
           fenced || protectedWhy !== null
             ? 'high'
@@ -1479,7 +2011,7 @@ function firstSentence(text: string): string {
         // 弹卡前把「将做的改动」算好随视图下发（write/edit 才有；一次读盘 + LCS，
         // 只有真要等人点卡的时刻才付这个成本）。
         const diff = await approvalDiffOf(request)
-        return askHuman(request, signal, {
+        const decision = await askHuman(request, signal, {
           reason,
           risk,
           riskEstimated: reviewRiskEstimated,
@@ -1496,6 +2028,18 @@ function firstSentence(text: string): string {
           escalation,
           sandboxSessionRoot,
         })
+        if (requestPermissionsPayload !== null && decision !== 'reject') {
+          // 批准后把增量权限记进 turn/session 槽，并缓存结论给紧接着的工具 run 复用（不二次弹卡）。
+          const grantSession = decision === 'allow-session' && requestPermissionsPayload.scope === 'session'
+          const grantScope: PermissionGrantScope = grantSession ? 'session' : 'turn'
+          const ownerSession = sidOf(request)
+          permissionGrants.add(ownerSession, requestPermissionsPayload.permissions, grantScope)
+          const reviewDecision: ReviewDecision = grantSession ? { type: 'approved-for-session' } : { type: 'approved' }
+          const cacheKey = permissionRequestKeyOf(ownerSession, request.args ?? {})
+          approvalCache.set(cacheKey, 'allow', { scope: grantScope })
+          return reviewDecision.type === 'approved-for-session' ? 'allow-session' : 'allow-once'
+        }
+        return decision
       },
 
       surface(): PolicySurface {
@@ -1567,9 +2111,143 @@ function firstSentence(text: string): string {
         }
         finish(answer === 'reject' ? 'reject' : 'allow-once')
       },
+
+      // ── P3：增量权限（request_permissions）与 turn/session 授权 ──
+      grantsFor(sessionId: string): AdditionalPermissionProfile {
+        return permissionGrants.mergedFor(sessionId)
+      },
+
+      grantPermissions(sessionId: string, permissions: AdditionalPermissionProfile, scope: PermissionGrantScope): void {
+        permissionGrants.add(sessionId, permissions, scope)
+        audit({
+          ts: Date.now(),
+          kind: 'approval',
+          phase: 'decided',
+          tool: REQUEST_PERMISSIONS_NAME,
+          summary: describeAdditionalPermissions(permissions),
+          decision: scope === 'session' ? 'allow-session' : 'allow-once',
+          scope: scope === 'session' ? 'session' : 'once',
+          reason: '追加权限已授权',
+          sessionId,
+        })
+      },
+
+      async requestPermissions(input): Promise<ReviewDecision> {
+        const args: Record<string, unknown> = {
+          permissions: input.permissions,
+          scope: input.scope,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        }
+        const validated = validateRequestPermissionsArgs(args)
+        if (!validated.ok) return { type: 'denied', rejection: validated.reason }
+        const cacheKey = permissionRequestKeyOf(input.sessionId, args)
+        const cached = approvalCache.get(cacheKey)
+        if (cached !== null && cached.decision === 'allow') {
+          approvalCache.delete(cacheKey)
+          return cached.scope === 'session' ? { type: 'approved-for-session' } : { type: 'approved' }
+        }
+        const scopeText = input.scope === 'session' ? '本会话' : '本回合'
+        const decision = await service.decide(
+          {
+            toolName: REQUEST_PERMISSIONS_NAME,
+            argsSummary: `request_permissions（${scopeText}）：${describeAdditionalPermissions(input.permissions)}`,
+            args,
+            ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+            sessionId: input.sessionId,
+            ...(input.sessionPath === undefined ? {} : { sessionPath: input.sessionPath }),
+          },
+          input.signal,
+          { forceAskReason: input.reason ?? `模型请求追加权限（${scopeText}）` },
+        )
+        if (decision === 'reject') return { type: 'denied', rejection: '用户拒绝' }
+        // 直接调用路径：decide 已写授权与短期缓存，这里消费掉缓存避免下一次调用误命中。
+        approvalCache.delete(cacheKey)
+        if (decision === 'allow-session') return { type: 'approved-for-session' }
+        return { type: 'approved' }
+      },
     }
 
     ctx.provide('approval', service)
+
+    // P3：`request_permissions` 工具（codex 同位能力）。挂到工具表上，风险按写类走守卫链；
+    // 真正的审批在 decide 的 request_permissions 分支里（强制人工卡 + 增量授权）。
+    const toolsService = ctx.get('tools') as Partial<ToolService> | undefined
+    if (toolsService !== undefined && typeof toolsService.register === 'function') {
+      const requestPermissionsTool: ToolEntry = {
+        name: REQUEST_PERMISSIONS_NAME,
+        description:
+          '申请追加文件系统或网络权限（仅当当前沙箱/权限确实挡住任务、且需要用户明确授权时使用）。' +
+          'scope=turn 只在本回合有效；scope=session 在本会话内有效。仍会弹审批卡，用户不点同意不会生效。',
+        parameters: {
+          type: 'object',
+          properties: {
+            permissions: {
+              type: 'object',
+              description: '要追加的权限；至少声明一项 fileSystem.entries 或 network.enabled',
+              properties: {
+                network: {
+                  type: 'object',
+                  properties: { enabled: { type: 'boolean', description: 'true = 请求网络访问' } },
+                },
+                fileSystem: {
+                  type: 'object',
+                  properties: {
+                    entries: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          path: {
+                            type: 'object',
+                            description: "路径：{kind:'path', path:'/abs'} 或 {kind:'special', value:':workspace_roots'}",
+                            properties: {
+                              kind: { type: 'string', enum: ['path', 'special'] },
+                              path: { type: 'string' },
+                              value: { type: 'string' },
+                              subpath: { type: 'string' },
+                            },
+                            required: ['kind'],
+                          },
+                          access: { type: 'string', enum: ['read', 'write', 'deny'] },
+                        },
+                        required: ['path', 'access'],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            scope: { type: 'string', enum: ['turn', 'session'], description: '授权持续范围' },
+            reason: { type: 'string', description: '为什么需要这些权限（给用户看的一句话）' },
+          },
+          required: ['permissions', 'scope'],
+        },
+        risk: 'write',
+        waitsForHuman: true,
+        async run(args, toolCtx) {
+          const validated = validateRequestPermissionsArgs(args)
+          if (!validated.ok) throw new Error(`request_permissions 参数不合法：${validated.reason}`)
+          const requestPermissions = service.requestPermissions
+          if (requestPermissions === undefined) throw new Error('approval 服务不支持 request_permissions')
+          const decision = await requestPermissions({
+            sessionId: toolCtx.sessionId,
+            sessionPath: toolCtx.sessionPath,
+            cwd: toolCtx.cwd,
+            permissions: validated.value.permissions,
+            scope: validated.value.scope,
+            ...(validated.value.reason === undefined ? {} : { reason: validated.value.reason }),
+            signal: toolCtx.signal,
+          })
+          if (decision.type === 'denied') {
+            const why = decision.rejection === undefined ? '' : `：${decision.rejection}`
+            throw new Error(`追加权限请求被拒绝${why}`)
+          }
+          const grantText = decision.type === 'approved-for-session' ? '本会话' : '本回合'
+          return `已获得追加权限（${grantText}）：${describeAdditionalPermissions(validated.value.permissions)}`
+        },
+      }
+      ctx.effect(() => toolsService.register!(requestPermissionsTool), 'approval: tools.register request_permissions')
+    }
 
     // world-state history 段：当前权限模式、审阅者、本会话已批准的同类操作（只展示内存态，
     // 不持久化——「本会话允许」跨重启展开属于安全语义变更，另行决策）。
@@ -1676,10 +2354,30 @@ function firstSentence(text: string): string {
       modeForCard = mode
     })
 
+    // P3：回合开始换 turn 槽并清掉上一轮的短期审批缓存（session 级授权保留）。
+    const clearSessionTurnCaches = (sid: string): void => {
+      permissionGrants.clearTurn(sid)
+      approvalCache.clearTurn(sid)
+    }
+    ctx.on('dsc/turn-start', (turn?: { sessionId?: string }) => {
+      const sid = turn?.sessionId
+      if (sid === undefined || sid === '') return
+      permissionGrants.beginTurn(sid, randomUUID())
+      clearSessionTurnCaches(sid)
+    })
+    ctx.on('dsc/turn-end', (_reason, turn?: { sessionId?: string }) => {
+      const sid = turn?.sessionId
+      if (sid === undefined || sid === '') return
+      clearSessionTurnCaches(sid)
+      guardianBudget.clearTurn(sid)
+    })
+
     // 0.6.48 起切换会话不再清授权与读取台账：它们本来就按会话 id 键控，天然互不串台；
     // 后台常驻 agent 正跑着的时候清它的账，反而会把跑到一半的授权状态抹掉。
 
     ctx.on('dsc/exit', () => {
+      permissionGrants.clearAll()
+      approvalCache.clear()
       for (const card of [...pendings.values()]) {
         clearTimeout(card.timer)
         card.done('reject', 'cancelled')

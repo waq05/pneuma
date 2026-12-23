@@ -21,6 +21,7 @@
  * @module dsc/core/sandbox/execpolicy
  */
 import { classifyCommand, splitSegments, type CommandSegment } from '../../core/command-policy.js'
+import { evaluateRules, type RulesDocument } from '../../core/security/rules.js'
 import {
   commandName,
   innerShellCommand,
@@ -180,6 +181,8 @@ export interface ExecOptions {
   checkWrite: (raw: string) => PathCheck
   /** 规则表（默认内置；自检里可换一份）。 */
   rules?: readonly ExecRule[]
+  /** P7：codex 兼容 `.rules` 文档（`$DSC_HOME/rules/*.rules` 解析结果）。 */
+  rulesDocument?: RulesDocument
   /** Windows 口径（默认取当前平台）。 */
   win32?: boolean
 }
@@ -249,6 +252,23 @@ export function evaluateCommand(command: string, options: ExecOptions): ExecVerd
       }
     }
 
+    // P7：codex `.rules` 求值（精确首词优先 / host_executable basename 回退；
+    // 最严决定胜出）。forbidden 立即拦，prompt/prompt-user 覆盖内置 allow。
+    const policyEval =
+      options.rulesDocument === undefined
+        ? null
+        : evaluateRules(segment.tokens, options.rulesDocument, { resolveHostExecutables: true })
+    if (policyEval?.decision === 'forbidden') {
+      const hit = policyEval.matchedRules.find((match) => match.decision === 'forbidden') ?? policyEval.matchedRules[0]
+      return {
+        decision: 'forbidden',
+        rule: 'execpolicy',
+        reason: `execpolicy 规则禁止这一段（${(hit?.matchedPrefix ?? segment.tokens).join(' ')}）${hit?.justification === undefined ? '' : `：${hit.justification}`}`,
+        writeTargets,
+        network,
+      }
+    }
+
     if (isNetworkSegment(segment, win32)) {
       network = true
       if (!options.networkAccess) {
@@ -276,7 +296,13 @@ export function evaluateCommand(command: string, options: ExecOptions): ExecVerd
       }
     }
 
-    const allowed = !segment.ruleUnfriendly && rules.some((rule) => rule.decision === 'allow' && matchExecRule(rule, segment))
+    const ruleDecision = policyEval?.decision ?? null
+    const allowed =
+      ruleDecision === 'allow'
+        ? !segment.ruleUnfriendly
+        : ruleDecision === null &&
+          !segment.ruleUnfriendly &&
+          rules.some((rule) => rule.decision === 'allow' && matchExecRule(rule, segment))
     if (!allowed) {
       decision = 'prompt'
       loose.push(segment.raw.trim())

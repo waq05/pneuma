@@ -9,7 +9,7 @@
  *
  * @module dsc/packages/sandbox/tests/plugin-wiring.spec
  */
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
@@ -23,6 +23,7 @@ let policyModule: typeof import('../policy.js')
 
 afterAll(() => {
   delete process.env['DSC_HOME']
+  rmSync(HOME, { recursive: true, force: true })
 })
 
 /** 一个够用的假会话：权限状态可读可写，meta 带 cwd/id。 */
@@ -44,7 +45,11 @@ function fakeSession(cwd: string) {
 }
 
 /** 假 ctx：记录插件挂了什么，按需返回 disposer。 */
-function fakeCtx(session: ReturnType<typeof fakeSession>, worldState?: { active?: (id: string) => boolean }) {
+function fakeCtx(
+  session: ReturnType<typeof fakeSession>,
+  worldState?: { active?: (id: string) => boolean },
+  approvalGrants?: Record<string, unknown>,
+) {
   const guards: Array<{ id: string; order: number; decide: (input: unknown) => unknown }> = []
   const commands: Array<{ name: string; run: (args: unknown) => unknown }> = []
   const facts: Array<{ id: string; fn: (s: unknown) => string }> = []
@@ -70,6 +75,9 @@ function fakeCtx(session: ReturnType<typeof fakeSession>, worldState?: { active?
           },
           isActive: (id: string) => worldState.active?.(id) ?? true,
         }
+      }
+      if (name === 'approval' && approvalGrants !== undefined) {
+        return { grantsFor: () => approvalGrants }
       }
       return undefined
     },
@@ -142,11 +150,16 @@ beforeAll(async () => {
   // 动态 import 要拉整条 sandbox 依赖链；全量并行时 5 秒钩子会抖红（单跑 ~1.2s）。
 }, 20_000)
 
-function boot(options: { mode?: string; networkAccess?: boolean; worldState?: { active?: (id: string) => boolean } } = {}) {
+function boot(options: {
+  mode?: string
+  networkAccess?: boolean
+  worldState?: { active?: (id: string) => boolean }
+  grants?: Record<string, unknown>
+} = {}) {
   const cwd = join(HOME, 'work')
   mkdirSync(cwd, { recursive: true })
   const session = fakeSession(cwd)
-  const fake = fakeCtx(session, options.worldState)
+  const fake = fakeCtx(session, options.worldState, options.grants)
   ;(sandboxPlugin.apply as (ctx: unknown, passed: unknown) => void)(fake.ctx, {
     mode: options.mode ?? 'workspace-write',
     networkAccess: options.networkAccess ?? false,
@@ -246,6 +259,39 @@ describe('对外服务', () => {
     expect(booted.events).toContain('dsc/changed')
     expect(() => booted.service.setDefaultMode('root')).toThrow(/必须/)
   })
+
+  test('P3 request_permissions 增量授权接入沙箱：网络打开 + 额外可写根', () => {
+    const granted = join(HOME, 'granted-out')
+    const booted = boot({
+      grants: {
+        network: { enabled: true },
+        fileSystem: {
+          entries: [{ path: { kind: 'path', path: granted }, access: 'write' }],
+        },
+      },
+    })
+    expect(booted.service.networkAccess).toBe(true)
+    expect(booted.service.canWrite(join(granted, 'a.txt')).allowed).toBe(true)
+    // 再换一个没有授权的实例：同一路径仍在可写根之外。
+    const plain = boot()
+    expect(plain.service.networkAccess).toBe(false)
+    expect(plain.service.canWrite(join(HOME, 'never-granted', 'b.txt')).allowed).toBe(false)
+  })
+
+  test('P6 提供 networkProxy 服务：惰性启动返回本地代理 URL 与 CA，可关闭', async () => {
+    const booted = boot()
+    const proxyService = booted.provided['networkProxy'] as {
+      ensure: () => Promise<{ url: string; caCertPem: string; env: Record<string, string> }>
+      close: () => void
+    }
+    expect(proxyService).toBeDefined()
+    const handle = await proxyService.ensure()
+    expect(handle.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(handle.caCertPem).toContain('BEGIN CERTIFICATE')
+    expect(handle.env.HTTPS_PROXY).toBe(handle.url)
+    expect(handle.env.NODE_EXTRA_CA_CERTS).toContain('ca-cert.pem')
+    proxyService.close()
+  })
 })
 
 describe('守卫判定', () => {
@@ -342,5 +388,50 @@ describe('policy 暴露的一致性', () => {
   test('服务用的档位与 SANDBOX_MODES 表一致', () => {
     const booted = boot()
     expect(policyModule.SANDBOX_MODES).toContain(booted.service.mode)
+  })
+})
+
+describe('security.json 信任档与自定义档案接线', () => {
+  test('untrusted 对已有会话/切档强制只读', () => {
+    const file = join(HOME, 'security.json')
+    writeFileSync(file, JSON.stringify({ trustLevel: 'untrusted' }), 'utf8')
+    try {
+      const booted = boot()
+      booted.session.appendState('permissions', {
+        sandbox: 'danger-full-access',
+        policy: 'auto-edit',
+        reviewer: 'user',
+      } as never)
+      expect(booted.service.mode).toBe('read-only')
+      expect(() => booted.service.setMode('workspace-write')).toThrow(/untrusted/)
+    } finally {
+      writeFileSync(file, '{}', 'utf8')
+      rmSync(file, { force: true })
+    }
+  })
+
+  test('自定义 defaultPermissions 的可写条目进入实际策略', () => {
+    const customRoot = join(HOME, 'custom-root')
+    mkdirSync(customRoot, { recursive: true })
+    const file = join(HOME, 'security.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        defaultPermissions: 'team',
+        profiles: {
+          team: {
+            enforcement: 'managed',
+            fileSystem: { entries: [{ path: { kind: 'path', path: customRoot }, access: 'write' }] },
+          },
+        },
+      }),
+      'utf8',
+    )
+    try {
+      const booted = boot()
+      expect(booted.service.canWrite(join(customRoot, 'a.txt')).allowed).toBe(true)
+    } finally {
+      rmSync(file, { force: true })
+    }
   })
 })

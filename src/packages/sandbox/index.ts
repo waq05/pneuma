@@ -44,10 +44,42 @@ import { registerCommandRunner } from '@pneuma/runtime/core/tools/command-runner
 import { readSandboxRequest } from '@pneuma/runtime/core/tools/sandbox-args.js'
 import { resolveGuardSession } from '@pneuma/runtime/core/guard-session.js'
 import { permissionOf, storedPermissions, writePermissions } from '@pneuma/permission-core/permission-scope.js'
+import {
+  additionalEnablesNetwork,
+  readOnlyPathsFromAdditional,
+  writableRootsFromAdditional,
+} from '@pneuma/runtime/core/security/grants.js'
+import type { AdditionalPermissionProfile } from '@pneuma/runtime/contract.js'
+import {
+  checkManagedCompliance,
+  domainPatternMatches,
+  loadManagedSecurity,
+} from '@pneuma/runtime/core/security/managed.js'
+import { loadSecurityConfig } from '@pneuma/runtime/core/security/config.js'
+import {
+  legacySandboxFromPermissionProfile,
+  resolveNamedPermissionProfile,
+} from '@pneuma/runtime/core/security/permissions.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import type { ToolGuard } from '@pneuma/runtime/core/tool-guards.js'
 import { createDockerRunner, probeDocker } from './backends.js'
 import { canonicalWriteCwd, createWindowsTokenRunner, probeWindowsToken, type WindowsTokenRunnerHandle } from './win/backend.js'
+import { createLinuxBubblewrapRunner, probeLinuxBubblewrap } from './platform/linux.js'
+import { createMacSeatbeltRunner, probeSeatbelt } from './platform/macos.js'
+import { createWindowsMxcRunner, probeWindowsMxcHelper } from './platform/windows-mxc.js'
+import {
+  appendNetworkRule,
+  loadRulesDirectory,
+  rulesDirectory,
+} from '@pneuma/runtime/core/security/rules-store.js'
+import {
+  proxyUrlWithCallId,
+  type CredentialBrokerConfig,
+  type HttpNetworkRuleDef,
+  type NetworkRequestFacts,
+} from '@pneuma/runtime/core/security/network-policy.js'
+import { loadOrCreateMitmCertificateAuthority } from './mitm-ca.js'
+import { createMitmProxy, mitmProxyEnv, type MitmProxy } from './net-mitm.js'
 import { readSetupState, sandboxDir } from './win/account.js'
 import { runSetupElevated, runUninstallElevated } from './win/setup.js'
 import { DEFAULT_SWEEP_AGE_MS, sweepSandboxTemps } from './win/sweep.js'
@@ -74,6 +106,7 @@ import {
   sandboxTmpDir,
   SANDBOX_CONFIG_KEY,
   SANDBOX_MODES,
+  SANDBOX_BACKENDS,
   DEFAULT_SANDBOX_IMAGE,
   type PathCheck,
   type SandboxBackend,
@@ -177,12 +210,56 @@ export const sandboxPlugin: Plugin.Object = {
 
     const currentCwd = (): string => ctx.session.current().meta.cwd
     const currentSessionPath = (): string => ctx.session.current().filePath
+    /** P4：受管安全要求（现读，文件改了按 mtime 自动重载）。 */
+    const managedSecurity = () => loadManagedSecurity({ dscHome: DSC_HOME })
+    const managedNetworkRestricted = (): boolean => {
+      const state = managedSecurity()
+      // 受管配置损坏时按 fail-closed 关网；否则按 requireNetworkRestricted。
+      return state.present && (state.problems.length > 0 || state.requirements.requireNetworkRestricted === true)
+    }
+    const effectiveNetworkAccess = (base: boolean): boolean => (managedNetworkRestricted() ? false : base)
+    /** 切档前按受管要求 + security.json 信任档检查；违规返回理由列表（空 = 允许）。 */
+    const managedSwitchViolations = (mode: SandboxMode): string[] => {
+      const violations: string[] = []
+      const state = managedSecurity()
+      if (state.present) violations.push(...checkManagedCompliance(state, { sandboxMode: mode }))
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      if (loaded.exists && loaded.problems.length > 0) {
+        violations.push(`security.json 无效（fail-closed）：${loaded.problems.join('；')}`)
+      }
+      if (loaded.managed.present && loaded.managed.problems.length > 0) {
+        violations.push(`managed-security.json 无效（fail-closed）：${loaded.managed.problems.join('；')}`)
+      }
+      if (loaded.effective.trustLevel === 'untrusted' && mode !== 'read-only') {
+        violations.push('trustLevel=untrusted 的项目强制只读，不能切到其他档位')
+      }
+      return violations
+    }
 
     /**
      * 沙箱档位**按会话**读（2026-10-28）：会话里有就用会话的，没有就把默认值钉进去。
      * 默认值来自 plugins.json 的沙箱配置——它只对「还没钉过的会话」与新会话生效。
+     * P7：security.json 的 defaultPermissions / trustLevel 优先（损坏按只读 fail-closed）。
      */
-    const defaultMode = (): SandboxMode => readConfig().config.mode
+    const defaultMode = (): SandboxMode => {
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      if (loaded.exists || loaded.managed.present) {
+        if (loaded.problems.length > 0 || (loaded.managed.present && loaded.managed.problems.length > 0)) {
+          return 'read-only'
+        }
+        const effective = loaded.effective
+        if (effective.trustLevel === 'untrusted') return 'read-only'
+        const id = effective.defaultPermissions
+        if (id === ':read-only') return 'read-only'
+        if (id === ':workspace') return 'workspace-write'
+        if (id === ':danger-full-access') return 'danger-full-access'
+        if (id !== undefined) {
+          const profile = resolveNamedPermissionProfile(effective, id, { cwd: currentCwd() })
+          return profile === null ? 'read-only' : (legacySandboxFromPermissionProfile(profile) ?? 'read-only')
+        }
+      }
+      return readConfig().config.mode
+    }
     /** 这次判定属于哪个会话：id → 路径 → 按路径只读加载；解析不到返回 null。 */
     const sessionOf = (sessionId?: string, sessionPath?: string): Session | null =>
       resolveGuardSession(ctx, { sessionId, sessionPath })
@@ -192,10 +269,30 @@ export const sandboxPlugin: Plugin.Object = {
      */
     const sessionOrCurrent = (sessionId?: string, sessionPath?: string): Session =>
       sessionOf(sessionId, sessionPath) ?? ctx.session.current()
-    /** 某个会话现在生效的沙箱档位。 */
-    const modeOf = (session: Session): SandboxMode => permissionOf(session, 'sandbox', defaultMode())
+    /** 某个会话现在生效的沙箱档位（security.json untrusted/损坏强制只读）。 */
+    const modeOf = (session: Session): SandboxMode => {
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      if (
+        (loaded.exists && loaded.problems.length > 0) ||
+        loaded.effective.trustLevel === 'untrusted' ||
+        (loaded.managed.present && loaded.managed.problems.length > 0)
+      ) {
+        return 'read-only'
+      }
+      return permissionOf(session, 'sandbox', defaultMode())
+    }
     /** 只读 peek（不补钉默认值）：world-state 的读路径必须无副作用、可重入。 */
-    const peekModeOf = (session: Session): SandboxMode => storedPermissions(session).sandbox ?? defaultMode()
+    const peekModeOf = (session: Session): SandboxMode => {
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      if (
+        (loaded.exists && loaded.problems.length > 0) ||
+        loaded.effective.trustLevel === 'untrusted' ||
+        (loaded.managed.present && loaded.managed.problems.length > 0)
+      ) {
+        return 'read-only'
+      }
+      return storedPermissions(session).sandbox ?? defaultMode()
+    }
 
     /**
      * 组一份当前策略快照：设置与会话状态都现读，所以设置页改完立刻生效，不用重启宿主。
@@ -218,31 +315,101 @@ export const sandboxPlugin: Plugin.Object = {
       cwdOverride?: string,
       sessionPath?: string,
       modeOverride?: SandboxMode,
+      sessionId?: string,
     ): { config: SandboxConfig; policy: SandboxPolicy; problems: string[] } => {
       const { config, problems } = readConfig()
       const cwd = cwdOverride ?? currentCwd()
-      const mode = modeOverride ?? modeOf(ctx.session.current())
+      const loaded = loadSecurityConfig({ dscHome: DSC_HOME })
+      const securityBroken =
+        (loaded.exists && loaded.problems.length > 0) ||
+        (loaded.managed.present && loaded.managed.problems.length > 0)
+      const untrusted = loaded.effective.trustLevel === 'untrusted'
+      let mode: SandboxMode = securityBroken || untrusted ? 'read-only' : (modeOverride ?? modeOf(ctx.session.current()))
       const granted = sessionPath === undefined ? [] : (sessionRoots.get(sessionPath) ?? [])
+      // P3：`request_permissions` 批准后的 turn/session 增量权限（文件系统 + 网络）。
+      const ownerId = sessionId ?? ctx.session.current().meta.id
+      const approvalService = ctx.get('approval') as
+        | { grantsFor?: (session: string) => AdditionalPermissionProfile }
+        | undefined
+      const additional = approvalService?.grantsFor?.(ownerId) ?? {}
       // 私有临时目录必须与受限令牌后端授权的**同一条**：那边算的是
       // `sandboxTmpDir(DSC_HOME, 规范化后的 cwd)`（backend.ts 的 canonicalWriteCwd，不带会话 id）。
-      // 这里以前按会话 id 算，于是策略层放行一个目录、ACL 授的是另一个，设置页与 /sandbox
-      // 显示的那个目录也没人写（2026-11-17 复核发现，BUG-0005）。
       const tmpDir = sandboxTmpDir(DSC_HOME, canonicalWriteCwd(cwd))
       try {
         mkdirSync(tmpDir, { recursive: true })
       } catch {
         // 目录建不出来时写它就是失败的，不必在这里报错（工具自己会拿到真实错误）
       }
+      const profileWritable: string[] = []
+      const profileReadOnly: string[] = []
+      let profileNetwork: boolean | undefined
+      const profileProblems: string[] = []
+      const profileId = loaded.effective.defaultPermissions
+      if (!securityBroken && !untrusted && profileId !== undefined && !profileId.startsWith(':')) {
+        const profile = resolveNamedPermissionProfile(loaded.effective, profileId, {
+          cwd,
+          extraWritableRoots: config.extraWritableRoots,
+          readOnlySubpaths: config.readOnlySubpaths,
+          privateTmpDir: tmpDir,
+          networkAccess: config.networkAccess,
+        })
+        if (profile === null) {
+          mode = 'read-only'
+          profileProblems.push(`security.json 的权限档案「${profileId}」无法解析（fail-closed 按只读）`)
+        } else if (profile.type === 'disabled') {
+          if (mode !== 'read-only') mode = 'danger-full-access'
+        } else if (profile.type === 'external') {
+          mode = 'read-only'
+          profileProblems.push(`security.json 的权限档案「${profileId}」是 external，沙箱无法自行落地（fail-closed 按只读）`)
+        } else {
+          profileNetwork = profile.network === 'enabled'
+          if (profile.fileSystem.type === 'restricted' && mode !== 'read-only') {
+            for (const entry of profile.fileSystem.entries) {
+              const special = entry.path.kind === 'special' ? entry.path.value : null
+              let base: string | null = entry.path.kind === 'path' ? resolve(cwd, entry.path.path) : null
+              if (special === ':project-roots' || special === ':workspace_roots') base = cwd
+              else if (special === ':tmpdir') base = tmpDir
+              if (base === null) continue
+              const target =
+                entry.path.subpath === undefined || entry.path.subpath === ''
+                  ? base
+                  : resolve(base, entry.path.subpath)
+              if (entry.access === 'write') profileWritable.push(target)
+              else profileReadOnly.push(target)
+            }
+          }
+        }
+      }
+      const networkAccess = untrusted
+        ? false
+        : effectiveNetworkAccess((profileNetwork ?? config.networkAccess) || additionalEnablesNetwork(additional))
+      const extraWritableRoots = [
+        ...config.extraWritableRoots,
+        ...granted,
+        ...writableRootsFromAdditional(additional, cwd),
+        ...profileWritable,
+      ]
+      const readOnlySubpaths = [
+        ...config.readOnlySubpaths,
+        ...readOnlyPathsFromAdditional(additional, cwd),
+        ...profileReadOnly,
+      ]
+      const effectiveConfig: SandboxConfig = {
+        ...config,
+        networkAccess,
+        extraWritableRoots,
+        readOnlySubpaths,
+      }
       const policy = createPolicy({
         mode,
         cwd,
         tmpDir,
-        extraWritableRoots: [...config.extraWritableRoots, ...granted],
-        readOnlySubpaths: config.readOnlySubpaths,
+        extraWritableRoots,
+        readOnlySubpaths,
         dscHome: DSC_HOME,
-        networkAccess: config.networkAccess,
+        networkAccess,
       })
-      return { config, policy, problems: [...problems, ...policy.problems] }
+      return { config: effectiveConfig, policy, problems: [...problems, ...profileProblems, ...policy.problems] }
     }
 
     /** 规则名 → 「怎么合法地做」。 */
@@ -282,9 +449,20 @@ export const sandboxPlugin: Plugin.Object = {
     /** 命令类调用：只有 forbidden 才拒；prompt/allow 都 defer（要不要问由审批层定）。 */
     const execVerdict = (config: SandboxConfig, policy: SandboxPolicy, command: string | undefined): FenceVerdict => {
       if (command === undefined || command.trim() === '') return PASS
+      const rulesDocument = loadRulesDirectory(rulesDirectory(DSC_HOME))
+      if (rulesDocument.problems.length > 0) {
+        return {
+          allowed: false,
+          rule: 'rules-invalid',
+          why: `命令规则文件有问题（fail-closed）：${rulesDocument.problems.join('；')}`,
+          how: '修好 ~/.dsc/rules 目录下的规则文件或旧 policy.rules 后重试；不确定时先改回合法规则',
+        }
+      }
       const verdict = evaluateCommand(command, {
         networkAccess: config.networkAccess,
         checkWrite: (raw) => checkWrite(policy, raw),
+        // P7：codex 兼容 `.rules`（$DSC_HOME/rules 目录下的规则文件）直接接进围栏判定。
+        rulesDocument,
       })
       if (verdict.decision !== 'forbidden') return PASS
       return { allowed: false, rule: verdict.rule, why: verdict.reason, how: howTo(verdict.rule) }
@@ -310,11 +488,27 @@ export const sandboxPlugin: Plugin.Object = {
           }
         }
         const mode = modeOf(session)
-        const { config, policy } = snapshot(input.cwd, input.sessionPath, mode)
-        // 不设围栏的档位：整档交出去（审批与权限模式照常管）
-        if (mode === 'danger-full-access') return { action: 'defer' }
+        const { config, policy } = snapshot(input.cwd, input.sessionPath, mode, input.sessionId)
+        // P4：受管安全要求合规检查（在任何自动放行/档位 defer/读放行之前，损坏配置按 fail-closed）。
+        const managedState = managedSecurity()
+        if (managedState.present) {
+          const violations = checkManagedCompliance(managedState, {
+            sandboxMode: mode,
+            networkAccess: config.networkAccess,
+          })
+          if (violations.length > 0) {
+            return refuse(config, policy, mode, input.toolName, {
+              allowed: false,
+              rule: 'managed-policy',
+              why: `受管安全要求拒绝这次调用：${violations.join('；')}`,
+              how: '把当前档位/权限/网络调到受管允许的范围，或让管理员修改 managed-security.json',
+            })
+          }
+        }
         // 读限制不在本插件职责内：内核 path-policy 已经管凭据读取，这里再拒一次只会给两条理由
         if (input.risk === 'read') return { action: 'defer' }
+        // 不设围栏的档位：整档交出去（审批与权限模式照常管）
+        if (mode === 'danger-full-access') return { action: 'defer' }
 
         // 要的外部隔离没建起来 + 配置选了 fail-closed：写与执行类直接拒（读在上面已经放行）。
         // 这一条排在升权解析之前——升权是「放宽沙箱」，而此刻**沙箱本身不在**，
@@ -452,7 +646,7 @@ export const sandboxPlugin: Plugin.Object = {
       // 这个 agent 自己的档位（后台会话不该拿「你此刻点开的会话」的沙箱说明）。
       const session = sessionOrCurrent(scope?.sessionId)
       const mode = options?.peek === true ? peekModeOf(session) : modeOf(session)
-      const { config, policy, problems } = snapshot(scope?.cwd, undefined, mode)
+      const { config, policy, problems } = snapshot(scope?.cwd, undefined, mode, scope?.sessionId)
       if (mode === 'danger-full-access') {
         return '【沙箱】档位 danger-full-access：沙箱不设围栏，写盘与命令只受权限模式与审批卡约束。'
       }
@@ -554,8 +748,13 @@ export const sandboxPlugin: Plugin.Object = {
       offWinDispose = null
       degradedFailClosed = false
       const { config, explicitBackend } = readConfig()
+      // P4：Linux / macOS / Windows MXC 三个平台原生后端（不经过纯函数选择，避免影响旧规则）。
+      const platformBackend =
+        config.backend === 'linux-bubblewrap' || config.backend === 'macos-seatbelt' || config.backend === 'windows-mxc'
+          ? config.backend
+          : null
 
-      if (config.mode === 'danger-full-access') {
+      if (config.mode === 'danger-full-access' && platformBackend === null) {
         enforcement = 'none'
         activeBackend = 'policy'
         backendAuto = false
@@ -565,6 +764,86 @@ export const sandboxPlugin: Plugin.Object = {
           config.backend !== 'policy' && config.onUnavailable === 'fail-closed'
             ? '档位 danger-full-access：不设围栏；后端与「建不起来就拒」在这一档不生效'
             : '档位 danger-full-access：不设围栏'
+        ctx.emit('dsc/changed')
+        return backendDetail
+      }
+
+      if (platformBackend !== null) {
+        const probe = (): { available: boolean; detail: string } => {
+          if (platformBackend === 'linux-bubblewrap') {
+            if (process.platform !== 'linux') return { available: false, detail: 'linux-bubblewrap 只能用在 Linux' }
+            return probeLinuxBubblewrap()
+          }
+          if (platformBackend === 'macos-seatbelt') {
+            if (process.platform !== 'darwin') return { available: false, detail: 'macos-seatbelt 只能用在 macOS' }
+            return probeSeatbelt()
+          }
+          if (process.platform !== 'win32') return { available: false, detail: 'windows-mxc 只能用在 Windows' }
+          return probeWindowsMxcHelper({ dscHome: DSC_HOME, env: process.env })
+        }
+        const result = probe()
+        if (!result.available) {
+          activeBackend = 'policy'
+          backendAuto = false
+          enforcement = 'partial'
+          degradedFailClosed = config.onUnavailable === 'fail-closed'
+          backendDetail = degradedFailClosed
+            ? `${platformBackend} 原生后端不可用，且配置选了「后端建不起来就拒」：写与执行类工具一律拒（读照常）。${result.detail}`
+            : `${platformBackend} 原生后端不可用，已降级为策略围栏：${result.detail}`
+          ctx.transcript.system(`沙箱：${backendDetail}`)
+          ctx.emit('dsc/changed')
+          return backendDetail
+        }
+        const commonOptions = {
+          // 按本次命令所属会话解析档位、可写根、只读子路径与网络（含 session 档/grants/security.json）。
+          effective: (run: { cwd: string; sessionId?: string; sessionPath?: string }) => {
+            const session = sessionOf(run.sessionId, run.sessionPath)
+            const mode = session === null ? 'read-only' : modeOf(session)
+            if (mode === 'danger-full-access') {
+              return {
+                mode,
+                networkAccess: effectiveNetworkAccess(readConfig().config.networkAccess),
+              }
+            }
+            const snap = snapshot(run.cwd, session?.filePath ?? run.sessionPath, mode, session?.meta.id ?? run.sessionId)
+            return {
+              mode,
+              writableRoots: snap.policy.roots,
+              readOnlySubpaths: snap.policy.readOnlySubpaths,
+              networkAccess: snap.config.networkAccess,
+              tmpDir: snap.policy.tmpDir,
+            }
+          },
+          mode: (): 'read-only' | 'workspace-write' =>
+            readConfig().config.mode === 'read-only' ? 'read-only' : 'workspace-write',
+          extraRoots: (): readonly string[] => {
+            const cfg = readConfig().config
+            return [
+              ...cfg.extraWritableRoots,
+              ...(cfg.grantCacheRoots ? existingCacheRoots(process.platform, process.env) : []),
+            ]
+          },
+          readOnlySubpaths: (): readonly string[] => readConfig().config.readOnlySubpaths,
+          networkAccess: () => effectiveNetworkAccess(readConfig().config.networkAccess),
+          dscHome: DSC_HOME,
+        }
+        const runner =
+          platformBackend === 'linux-bubblewrap'
+            ? createLinuxBubblewrapRunner(commonOptions)
+            : platformBackend === 'macos-seatbelt'
+              ? createMacSeatbeltRunner(commonOptions)
+              : createWindowsMxcRunner(commonOptions)
+        offRunner = registerCommandRunner(runner)
+        offWinDispose = null
+        enforcement = 'full'
+        activeBackend = platformBackend
+        backendAuto = false
+        backendDetail =
+          platformBackend === 'linux-bubblewrap'
+            ? `Linux 沙箱后端已启用（bwrap：${probeLinuxBubblewrap().detail}）`
+            : platformBackend === 'macos-seatbelt'
+              ? `macOS Seatbelt 沙箱后端已启用（${probeSeatbelt().detail}）`
+              : `Windows MXC 原生 helper 沙箱后端已启用（${probeWindowsMxcHelper({ dscHome: DSC_HOME, env: process.env }).detail}）`
         ctx.emit('dsc/changed')
         return backendDetail
       }
@@ -601,8 +880,18 @@ export const sandboxPlugin: Plugin.Object = {
             ...config.extraWritableRoots,
             ...(config.grantCacheRoots ? existingCacheRoots(process.platform, process.env) : []),
           ],
-          networkAccess: () => readConfig().config.networkAccess,
+          networkAccess: () => effectiveNetworkAccess(readConfig().config.networkAccess),
           networkAllowlist: () => readConfig().config.networkAllowlist,
+          managed: () => {
+            const state = managedSecurity()
+            return state.present && state.problems.length === 0 ? state.requirements : undefined
+          },
+          managedProblems: () => {
+            const state = managedSecurity()
+            return state.present ? state.problems : []
+          },
+          networkRules: () => loadRulesDirectory(rulesDirectory(DSC_HOME)).networkRules,
+          rulesProblems: () => loadRulesDirectory(rulesDirectory(DSC_HOME)).problems,
           ...(account === undefined ? {} : { account }),
           onDetail: (message) => {
             if (!disposed) ctx.transcript.system(`沙箱：${message}`)
@@ -662,7 +951,7 @@ export const sandboxPlugin: Plugin.Object = {
         }
         const runner = createDockerRunner({
           image: config.image,
-          networkAccess: () => readConfig().config.networkAccess,
+          networkAccess: () => effectiveNetworkAccess(readConfig().config.networkAccess),
           readOnly: () => readConfig().config.mode === 'read-only',
         })
         offRunner = registerCommandRunner(runner)
@@ -850,6 +1139,9 @@ export const sandboxPlugin: Plugin.Object = {
               { value: 'policy', label: t('field.backend.option.policy') },
               { value: 'windows-token', label: t('field.backend.option.windows-token') },
               { value: 'docker', label: t('field.backend.option.docker') },
+              { value: 'linux-bubblewrap', label: t('field.backend.option.linux-bubblewrap') },
+              { value: 'macos-seatbelt', label: t('field.backend.option.macos-seatbelt') },
+              { value: 'windows-mxc', label: t('field.backend.option.windows-mxc') },
             ],
             help: t('field.backend.help'),
           },
@@ -993,21 +1285,50 @@ export const sandboxPlugin: Plugin.Object = {
           case 'mode': {
             const mode = String(value)
             if (!(SANDBOX_MODES as readonly string[]).includes(mode)) return t('save.badMode', { modes: SANDBOX_MODES.join(' / ') })
+            const violations = managedSwitchViolations(mode as SandboxMode)
+            if (violations.length > 0) return `受管安全要求不允许切到 ${mode}：${violations.join('；')}`
             writePermissions(ctx.session.current(), { sandbox: mode as SandboxMode })
             break
           }
           case 'defaultMode': {
             const mode = String(value)
             if (!(SANDBOX_MODES as readonly string[]).includes(mode)) return t('save.badMode', { modes: SANDBOX_MODES.join(' / ') })
+            const violations = managedSwitchViolations(mode as SandboxMode)
+            if (violations.length > 0) return `受管安全要求不允许把默认档设为 ${mode}：${violations.join('；')}`
             writePluginConfig(SANDBOX_CONFIG_KEY, { mode })
             break
           }
-          case 'networkAccess':
-            writePluginConfig(SANDBOX_CONFIG_KEY, { networkAccess: value === true })
+          case 'networkAccess': {
+            const next = value === true
+            if (next && managedNetworkRestricted()) {
+              return '受管安全要求禁止开启网络访问（requireNetworkRestricted=true）'
+            }
+            writePluginConfig(SANDBOX_CONFIG_KEY, { networkAccess: next })
             break
+          }
           case 'networkAllowlist': {
             const { domains, bad } = parseAllowlistText(typeof value === 'string' ? value : String(value))
             if (bad.length > 0) return t('save.badAllowlist', { bad: bad.join('；') })
+            const managed = managedSecurity()
+            if (managed.present) {
+              if (managed.problems.length > 0) {
+                return `受管安全配置无效，禁止修改出网白名单：${managed.problems.join('；')}`
+              }
+              const req = managed.requirements
+              for (const domain of domains) {
+                if (req.deniedDomains?.some((pattern) => domainPatternMatches(pattern, domain)) === true) {
+                  return `受管安全策略禁止放行域名「${domain}」（命中 deniedDomains）`
+                }
+                if (req.allowedDomains !== undefined) {
+                  const allowed = req.allowedDomains.some(
+                    (pattern) =>
+                      pattern.toLowerCase() === domain.toLowerCase() ||
+                      (!domain.includes('*') && domainPatternMatches(pattern, domain)),
+                  )
+                  if (!allowed) return `受管安全策略不允许把域名「${domain}」加入白名单`
+                }
+              }
+            }
             writePluginConfig(SANDBOX_CONFIG_KEY, { networkAllowlist: domains })
             break
           }
@@ -1025,7 +1346,7 @@ export const sandboxPlugin: Plugin.Object = {
             break
           case 'backend': {
             const backend = String(value)
-            if (backend !== 'policy' && backend !== 'docker' && backend !== 'windows-token') {
+            if (!(SANDBOX_BACKENDS as readonly string[]).includes(backend)) {
               return t('save.badBackend')
             }
             writePluginConfig(SANDBOX_CONFIG_KEY, { backend })
@@ -1135,6 +1456,15 @@ export const sandboxPlugin: Plugin.Object = {
       get mode(): SandboxMode {
         return modeOf(ctx.session.current())
       },
+      modeForSession(sessionId: string): SandboxMode {
+        const session = sessionOf(sessionId)
+        return session === null ? 'read-only' : modeOf(session)
+      },
+      networkAccessForSession(sessionId: string): boolean {
+        const session = sessionOf(sessionId)
+        if (session === null) return false
+        return snapshot(undefined, session.filePath, modeOf(session), session.meta.id).config.networkAccess
+      },
       get enforcement(): SandboxEnforcement {
         return effectiveEnforcement(modeOf(ctx.session.current()))
       },
@@ -1142,14 +1472,15 @@ export const sandboxPlugin: Plugin.Object = {
         return snapshot().policy.roots
       },
       get networkAccess(): boolean {
-        return readConfig().config.networkAccess
+        return snapshot().config.networkAccess
       },
       get tmpDir(): string {
         return snapshot().policy.tmpDir
       },
       canWrite(path: string, cwd?: string, sessionPath?: string): SandboxCheck {
         // cwd 省略时退回会话工作目录（接口约定见 src/services/types.ts 的 SandboxService）。
-        const { policy } = snapshot(cwd, sessionPath, modeOf(sessionOrCurrent(undefined, sessionPath)))
+        const session = sessionOrCurrent(undefined, sessionPath)
+        const { policy } = snapshot(cwd, sessionPath, modeOf(session), session.meta.id)
         const check = checkWrite(policy, path)
         const out: SandboxCheck = { allowed: check.allowed, reason: check.reason }
         if (check.root !== undefined) out.root = check.root
@@ -1161,8 +1492,9 @@ export const sandboxPlugin: Plugin.Object = {
        * 自动放行的最后一道，它不能假设「沙箱一定已经判过」。
        */
       check(target: string | undefined, command: string | undefined, cwd?: string, sessionPath?: string): SandboxVerdict {
-        const mode = modeOf(sessionOrCurrent(undefined, sessionPath))
-        const { config, policy } = snapshot(cwd, sessionPath, mode)
+        const session = sessionOrCurrent(undefined, sessionPath)
+        const mode = modeOf(session)
+        const { config, policy } = snapshot(cwd, sessionPath, mode, session.meta.id)
         if (mode === 'danger-full-access') return { allowed: true, requestable: false }
         const verdict =
           target !== undefined && target.trim() !== ''
@@ -1208,6 +1540,10 @@ export const sandboxPlugin: Plugin.Object = {
         if (!(SANDBOX_MODES as readonly string[]).includes(next)) {
           throw new Error(`沙箱档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${next}」`)
         }
+        const violations = managedSwitchViolations(next)
+        if (violations.length > 0) {
+          throw new Error(`受管安全要求不允许切到 ${next}：${violations.join('；')}`)
+        }
         writePermissions(ctx.session.current(), { sandbox: next })
         ctx.emit('dsc/changed')
       },
@@ -1220,6 +1556,10 @@ export const sandboxPlugin: Plugin.Object = {
         if (!(SANDBOX_MODES as readonly string[]).includes(next)) {
           throw new Error(`沙箱档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${next}」`)
         }
+        const violations = managedSwitchViolations(next)
+        if (violations.length > 0) {
+          throw new Error(`受管安全要求不允许把默认档设为 ${next}：${violations.join('；')}`)
+        }
         writePluginConfig(SANDBOX_CONFIG_KEY, { mode: next })
         ctx.emit('dsc/changed')
         void refreshBackend().catch(() => {
@@ -1228,6 +1568,196 @@ export const sandboxPlugin: Plugin.Object = {
       },
     }
     const offService = ctx.provide('sandbox', service)
+
+    // ── P6：受管网络代理（MITM/CA/审批/凭据代理/请求钩子）服务 ──────────────────
+    /** 惰性启动的受管网络代理；首次 `ensure()` 才落盘 CA 并监听回环端口。 */
+    let managedNetworkProxy: { proxy: MitmProxy; trustEnv: Record<string, string> } | null = null
+    let networkProxyStarting: Promise<{ proxy: MitmProxy; trustEnv: Record<string, string> }> | null = null
+    /** 本会话内已批准的网络主机（allow-session / allow-always）：key → 过期时间。 */
+    const networkSessionApprovals = new Map<string, number>()
+    /** 调用归因 callId → 发起会话 id（由 proxyUrlForCall 绑定）；没有归因时用 defaultSessionId。 */
+    const networkCallSessions = new Map<string, string>()
+    let networkDefaultSessionId: string | null = null
+    /** P6：可通过 networkProxy.configure 注入的代理策略钩子（broker/httpRules/onRequest 等）。 */
+    const networkProxyOverrides: {
+      broker?: CredentialBrokerConfig | (() => CredentialBrokerConfig)
+      httpRules?: () => readonly HttpNetworkRuleDef[]
+      onRequest?: (facts: NetworkRequestFacts) => { action: 'allow' | 'deny' | 'ask'; reason?: string; headers?: Record<string, string | null | undefined>; removeHeaders?: string[] } | Promise<{ action: 'allow' | 'deny' | 'ask'; reason?: string; headers?: Record<string, string | null | undefined>; removeHeaders?: string[] }>
+      callIdOf?: (token: string) => string | undefined
+      onDecision?: (facts: NetworkRequestFacts, decision: 'allow' | 'deny', source: 'policy' | 'approval' | 'hook', reason: string) => void
+    } = {}
+
+    const ensureNetworkProxy = async (): Promise<{ proxy: MitmProxy; trustEnv: Record<string, string> }> => {
+      if (managedNetworkProxy !== null) return managedNetworkProxy
+      if (networkProxyStarting !== null) return networkProxyStarting
+      networkProxyStarting = (async () => {
+        const ca = loadOrCreateMitmCertificateAuthority({ dir: join(DSC_HOME, 'sandbox', 'ca') })
+        const proxy = await createMitmProxy({
+          ca,
+          online: () => effectiveNetworkAccess(readConfig().config.networkAccess),
+          allowlist: () => readConfig().config.networkAllowlist,
+          managed: () => {
+            const state = managedSecurity()
+            return state.present && state.problems.length === 0 ? state.requirements : undefined
+          },
+          managedProblems: () => {
+            const state = managedSecurity()
+            return state.present ? state.problems : []
+          },
+          // 每次请求现读 `.rules`（规则文件改完即时生效；loadRulesDirectory 内部按 mtime/size 缓存）
+          networkRules: () => loadRulesDirectory(rulesDirectory(DSC_HOME)).networkRules,
+          rulesProblems: () => loadRulesDirectory(rulesDirectory(DSC_HOME)).problems,
+          ...(networkProxyOverrides.broker === undefined
+            ? {}
+            : {
+                broker: (): CredentialBrokerConfig => {
+                  const current = networkProxyOverrides.broker
+                  if (current === undefined) return { entries: [] }
+                  return typeof current === 'function' ? current() : current
+                },
+              }),
+          httpRules: () => networkProxyOverrides.httpRules?.() ?? [],
+          ...(networkProxyOverrides.onRequest === undefined ? {} : { onRequest: networkProxyOverrides.onRequest }),
+          ...(networkProxyOverrides.callIdOf === undefined ? {} : { callIdOf: networkProxyOverrides.callIdOf }),
+          ...(networkProxyOverrides.onDecision === undefined
+            ? {}
+            : {
+                onDecision: (
+                  facts: NetworkRequestFacts,
+                  decision: 'allow' | 'deny',
+                  source: 'policy' | 'approval' | 'hook',
+                  reason: string,
+                ) => networkProxyOverrides.onDecision?.(facts, decision, source, reason),
+              }),
+          ask: async (facts, reason) => {
+            // 归因必须指向真实发起会话；没有归因映射时不能回落到「当前查看会话」。
+            const ownerSessionId =
+              (facts.callId === undefined ? undefined : networkCallSessions.get(facts.callId)) ??
+              networkDefaultSessionId ??
+              undefined
+            const session = ownerSessionId === undefined ? null : sessionOf(ownerSessionId)
+            if (session === null) return 'deny'
+            const sessionKey = `${session.meta.id}|${facts.host}|${facts.protocol}`
+            const until = networkSessionApprovals.get(sessionKey)
+            if (until !== undefined && until > Date.now()) return 'allow'
+            const approval = ctx.get('approval') as
+              | {
+                  decide?: (
+                    request: {
+                      toolName: string
+                      argsSummary: string
+                      args?: Record<string, unknown>
+                      cwd?: string
+                      sessionId?: string
+                      sessionPath?: string
+                    },
+                    signal: AbortSignal,
+                    options?: { forceAskReason?: string },
+                  ) => Promise<string>
+                }
+              | undefined
+            if (approval?.decide === undefined) return 'deny'
+            try {
+              const decision = await approval.decide(
+                {
+                  toolName: 'network_access',
+                  argsSummary: `网络访问 ${facts.method} ${facts.host}:${String(facts.port)}${facts.path === '' ? '' : ` ${facts.path}`}`,
+                  args: {
+                    host: facts.host,
+                    port: facts.port,
+                    protocol: facts.protocol,
+                    method: facts.method,
+                    requestPath: facts.path,
+                    ...(facts.callId === undefined ? {} : { callId: facts.callId }),
+                  },
+                  cwd: session.meta.cwd,
+                  sessionId: session.meta.id,
+                  sessionPath: session.filePath,
+                },
+                AbortSignal.timeout(300_000),
+                { forceAskReason: `网络访问需要批准：${reason}` },
+              )
+              if (decision === 'reject') return 'deny'
+              if (decision === 'allow-session' || decision === 'allow-always') {
+                networkSessionApprovals.set(sessionKey, Date.now() + 30 * 60_000)
+              }
+              if (decision === 'allow-always') {
+                try {
+                  appendNetworkRule({
+                    dir: rulesDirectory(DSC_HOME),
+                    rule: {
+                      host: facts.host,
+                      protocol: facts.protocol === 'https' ? 'https' : 'http',
+                      decision: 'allow',
+                      justification: '用户在审批卡永久允许网络访问',
+                    },
+                  })
+                } catch {
+                  // 规则写失败不影响这一次放行
+                }
+              }
+              return 'allow'
+            } catch {
+              return 'deny'
+            }
+          },
+        })
+        const handle = { proxy, trustEnv: ca.trustEnv }
+        managedNetworkProxy = handle
+        networkProxyStarting = null
+        return handle
+      })().catch((error: unknown) => {
+        networkProxyStarting = null
+        throw error
+      })
+      return networkProxyStarting
+    }
+
+    const networkProxyService = {
+      async ensure(options?: { sessionId?: string; cwd?: string }): Promise<{
+        url: string
+        caCertPem: string
+        trustEnv: Record<string, string>
+        env: Record<string, string>
+      }> {
+        if (options?.sessionId !== undefined && options.sessionId !== '') {
+          networkDefaultSessionId = options.sessionId
+        }
+        const handle = await ensureNetworkProxy()
+        return {
+          url: handle.proxy.url,
+          caCertPem: handle.proxy.caCertPem,
+          trustEnv: handle.trustEnv,
+          env: { ...mitmProxyEnv(handle.proxy.url), ...handle.trustEnv },
+        }
+      },
+      url: (): string | null => managedNetworkProxy?.proxy.url ?? null,
+      log: () => managedNetworkProxy?.proxy.log() ?? [],
+      proxyUrlForCall: (baseUrl: string, callId: string, sessionId?: string): string => {
+        if (sessionId !== undefined && sessionId !== '') networkCallSessions.set(callId, sessionId)
+        return proxyUrlWithCallId(baseUrl, callId)
+      },
+      bindCallSession: (callId: string, sessionId: string): void => {
+        if (callId !== '' && sessionId !== '') networkCallSessions.set(callId, sessionId)
+      },
+      /** 注入 broker / httpRules / onRequest / callIdOf / onDecision（需在 ensure 之前调用；已启动会重建）。 */
+      configure: (patch: Partial<typeof networkProxyOverrides>): void => {
+        Object.assign(networkProxyOverrides, patch)
+        if (managedNetworkProxy !== null) {
+          managedNetworkProxy.proxy.close()
+          managedNetworkProxy = null
+        }
+      },
+      close: (): void => {
+        managedNetworkProxy?.proxy.close()
+        managedNetworkProxy = null
+      },
+    }
+    const offNetworkProxy = ctx.provide('networkProxy', networkProxyService)
+    ctx.effect(() => () => {
+      networkProxyService.close()
+      if (typeof offNetworkProxy === 'function') offNetworkProxy()
+    }, 'sandbox: networkProxy dispose')
 
     // 换会话 = 换工作目录：受限令牌后端的可写根必须跟着重建（授权按路径缓存，重复授权幂等）。
     const offSession = ctx.on('dsc/session-open', () => {
@@ -1283,6 +1813,7 @@ export const sandboxPlugin: Plugin.Object = {
     return () => {
       disposed = true
       generation += 1
+      networkProxyService.close()
       offRunner?.()
       offRunner = null
       offWinDispose?.()

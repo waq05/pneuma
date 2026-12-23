@@ -423,6 +423,7 @@ describe('装配与收尾', () => {
       'sandbox: settings.registerSection',
       'sandbox: commands.register',
       'sandbox: commands.register（改动前预览）',
+      'sandbox: networkProxy dispose',
     ])
 
     booted.dispose()

@@ -17,8 +17,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { dscPath } from './path-policy.js'
+import { DSC_HOME, dscPath } from './path-policy.js'
 import { commandIntent } from './command-intent.js'
+import { loadRulesDirectory, rulesDirectory } from './security/rules-store.js'
 
 /** 单条命令段的判定结果（从严到宽）。 */
 export type CommandDecision = 'allow' | 'ask' | 'deny'
@@ -417,21 +418,43 @@ const STREAM_EDITOR_WRITES =
 
 // ---------------------------------------------------------------- 规则文件
 
-/** 读规则文件；文件不存在 = 空规则集（正常情况，不是错误）。 */
-export function readRules(file: string = POLICY_RULES_FILE): RulesFile {
-  if (!existsSync(file)) return { rules: [], problems: [] }
-  const problems: string[] = []
+/** 只读旧 JSON 文件本身（不合并 `.rules` 目录），给 appendRule 避免把目录规则复制回 JSON。 */
+function readLegacyJsonRules(file: string, problems: string[]): PrefixRule[] {
+  if (!existsSync(file)) return []
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(file, 'utf8'))
   } catch (error) {
-    return { rules: [], problems: [`规则文件不是合法 JSON，整份忽略：${(error as Error).message}`] }
+    problems.push(`规则文件不是合法 JSON，整份忽略：${(error as Error).message}`)
+    return []
   }
-  const list = Array.isArray((raw as { rules?: unknown }).rules) ? (raw as { rules: unknown[] }).rules : []
   const rules: PrefixRule[] = []
+  const list = Array.isArray((raw as { rules?: unknown }).rules) ? (raw as { rules: unknown[] }).rules : []
   for (const item of list) {
     const rule = parseRule(item, problems, rules.length)
     if (rule !== null) rules.push(rule)
+  }
+  return rules
+}
+
+/** 读规则文件；文件不存在 = 空规则集（正常情况，不是错误）。 */
+export function readRules(file: string = POLICY_RULES_FILE): RulesFile {
+  const problems: string[] = []
+  const rules: PrefixRule[] = readLegacyJsonRules(file, problems)
+  // P7：默认规则集同时加载 codex 兼容 `$DSC_HOME/rules/*.rules`（显式传别的文件时只读那一份，
+  // 保持旧自检/迁移路径的隔离性）。decision 映射：allow→allow、prompt/prompt-user→ask、forbidden→deny。
+  if (file === POLICY_RULES_FILE) {
+    const doc = loadRulesDirectory(rulesDirectory(DSC_HOME))
+    problems.push(...doc.problems)
+    for (const rule of doc.rules) {
+      const decision: CommandDecision =
+        rule.decision === 'allow' ? 'allow' : rule.decision === 'forbidden' ? 'deny' : 'ask'
+      rules.push({
+        pattern: rule.pattern.map((token) => (Array.isArray(token) ? (token as unknown as string) : token)),
+        decision,
+        ...(rule.justification === undefined ? {} : { justification: rule.justification }),
+      })
+    }
   }
   return { rules, problems }
 }
@@ -477,11 +500,11 @@ function parseRule(item: unknown, problems: string[], index: number): PrefixRule
 
 /** 追加一条规则（审批卡「永久允许」走这里）；已有等价前缀就不重复写。 */
 export function appendRule(rule: PrefixRule, file: string = POLICY_RULES_FILE): void {
-  const current = readRules(file)
-  const sameIndex = current.rules.findIndex(
+  const current = readLegacyJsonRules(file, [])
+  const sameIndex = current.findIndex(
     (existing) => existing.pattern.join(' ') === rule.pattern.join(' ') && existing.decision === rule.decision,
   )
-  const next = [...current.rules]
+  const next = [...current]
   if (sameIndex >= 0) next[sameIndex] = rule
   else next.push(rule)
   mkdirSync(join(file, '..'), { recursive: true })
@@ -573,6 +596,15 @@ export function classifyCommand(command: string, options: ClassifyOptions = {}):
       dangerousHit = true
       decision = strictest(decision, 'ask')
       reasons.push(dangerHit.reason)
+      continue
+    }
+
+    // `.rules` 的 prompt / prompt-user 映射成用户 ask 规则：即使这段是只读命令也必须问人。
+    const askRule = rules.find((rule) => rule.decision === 'ask' && matchRule(rule, segment) !== null)
+    if (askRule !== undefined) {
+      decision = strictest(decision, 'ask')
+      matchedRule = matchedRule ?? askRule
+      reasons.push(`规则要求确认：${askRule.justification ?? askRule.pattern.join(' ')}`)
       continue
     }
 

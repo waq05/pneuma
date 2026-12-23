@@ -698,6 +698,10 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 兜底值而非判官真实判断；ApprovalRequest 加可选 `gateToolName`（队友卡展示名带前缀时
   // 策略判定仍用真实工具名）。纯加法，老界面/老调用方读不到就按原来的字段画。
   'src/contract/approval.ts',
+  // 沙箱审批安全对标（2026-12-22）：新建 `contract/security.ts`（两轴安全模型 DTO：
+  // 权限档 / 审批档 / 增量权限 / 受管要求 / Guardian 配置），在 `contract.ts` 转出一行；
+  // 并在 `runtime.ts` 的 PermissionPresetView 加可选 canonical 投影字段。全是加法。
+  'src/contract/security.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)
