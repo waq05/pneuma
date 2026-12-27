@@ -17,7 +17,10 @@ test('装配形状：包元数据、cordis 行与界面入口声明', () => {
   assert.equal(pkg.pneuma.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.pneuma.order, 370)
   assert.equal(pkg.pneuma.client.platform, 'pneuma')
-  assert.equal(pkg.pneuma.client.api, '^0.9.4')
+  // 版本跟产品号走：读根版本对账，不写死字面量（避免每次发版都漏改这条测试）。
+  const rootVersion = JSON.parse(read('../../../../package.json')).version
+  assert.equal(pkg.version, rootVersion)
+  assert.equal(pkg.pneuma.client.api, `^${rootVersion}`)
   assert.equal(pkg.exports['./client'], './ui/ui.tsx')
   const patch = read('../cordis.patch.yml')
   assert.match(patch, /-\s*id:\s*ui-live/)
