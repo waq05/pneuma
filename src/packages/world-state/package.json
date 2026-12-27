@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/world-state",
-  "version": "0.9.4",
+  "version": "0.10.0",
   "description": "会话状态分段（首轮全量、之后只发变化）",
   "private": true,
   "type": "module",

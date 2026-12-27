@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/session",
-  "version": "0.9.4",
+  "version": "0.10.0",
   "description": "会话存储、恢复与列表",
   "private": true,
   "type": "module",
