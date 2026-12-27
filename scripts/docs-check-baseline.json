@@ -6,13 +6,15 @@
       "rule": "code-path",
       "file": "docs/bugs.md",
       "value": "desktop/shots/out/sidebar-group-icons-1-clicked.png",
-      "reason": "截图产物目录 desktop/shots/** 被 .gitignore 忽略，只在真机跑过时存在"
+      "reason": "截图产物目录 desktop/shots/** 被 .gitignore 忽略，只在真机跑过时存在",
+      "optional": true
     },
     {
       "rule": "code-path",
       "file": "docs/bugs.md",
       "value": "desktop/shots/out/sidebar-icon-before-after.png",
-      "reason": "截图产物目录 desktop/shots/** 被 .gitignore 忽略，只在真机跑过时存在"
+      "reason": "截图产物目录 desktop/shots/** 被 .gitignore 忽略，只在真机跑过时存在",
+      "optional": true
     },
     {
       "rule": "code-path",
@@ -36,7 +38,8 @@
       "rule": "code-path",
       "file": "docs/development.md",
       "value": "desktop/shots/two-halves.png",
-      "reason": "截图产物被 .gitignore 忽略，检出后不存在（脚本 desktop/shots/two-halves.json 仍在）"
+      "reason": "截图产物被 .gitignore 忽略，检出后不存在（脚本 desktop/shots/two-halves.json 仍在）",
+      "optional": true
     },
     {
       "rule": "code-path",
@@ -66,7 +69,8 @@
       "rule": "code-path",
       "file": "docs/plugin-development.md",
       "value": "desktop/shots/dsh-diff-card.png",
-      "reason": "截图产物被 .gitignore 忽略，只在真机走查时生成"
+      "reason": "截图产物被 .gitignore 忽略，只在真机走查时生成",
+      "optional": true
     },
     {
       "rule": "code-path",
@@ -78,7 +82,8 @@
       "rule": "code-path",
       "file": "docs/plugin-development.md",
       "value": "desktop/shots/two-halves.png",
-      "reason": "截图产物被 .gitignore 忽略，只在真机走查时生成"
+      "reason": "截图产物被 .gitignore 忽略，只在真机走查时生成",
+      "optional": true
     },
     {
       "rule": "code-path",

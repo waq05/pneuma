@@ -377,6 +377,12 @@ function main() {
   }
   for (const [index, entry] of pending.entries()) {
     if (used.has(index)) continue
+    // optional 条目指「只在产物缺失时才需要豁免」的机器本地文件（如 .gitignore 掉的截图）：
+    // 产物存在时引用本来就成立，不按基线过期报红。
+    if (entry.optional === true && entry.rule === 'code-path') {
+      const candidate = normalizeCodePath(String(entry.value ?? ''))
+      if (candidate !== null && existsSync(resolve(options.root, candidate.value))) continue
+    }
     violations.push({
       file: entry.file,
       line: 0,

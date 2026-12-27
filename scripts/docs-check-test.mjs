@@ -242,9 +242,36 @@ check('逗号分隔与重复传参等价，单值用法不变', () => {
   assert.match(bad.stderr, /规则名不认识：nope/)
 })
 
+console.log('[11] optional 基线：产物存在时不报过期 → 0')
+check('optional 条目指向的产物存在时保持休眠，缺目标时才计入豁免', () => {
+  const root = fixture('j.md', '# j\n\n`src/core/real.ts` 是存在的。\n')
+  writeBaseline(root, {
+    version: 1,
+    maxEntries: 1,
+    entries: [
+      { rule: 'code-path', file: 'docs/j.md', value: 'src/core/real.ts', reason: '机器本地产物', optional: true },
+    ],
+  })
+  const present = run(root, 'code-path')
+  assert.strictEqual(present.status, 0)
+  assert.strictEqual(present.json.stats.violations, 0)
+  // 换成一个缺失目标并让文档引用它：基线照常命中（不是跳过豁免）
+  const missingRoot = fixture('k.md', '# k\n\n`src/core/gone.ts` 不存在。\n')
+  writeBaseline(missingRoot, {
+    version: 1,
+    maxEntries: 1,
+    entries: [
+      { rule: 'code-path', file: 'docs/k.md', value: 'src/core/gone.ts', reason: '机器本地产物', optional: true },
+    ],
+  })
+  const missing = run(missingRoot, 'code-path')
+  assert.strictEqual(missing.status, 0)
+  assert.strictEqual(missing.json.stats.baselined, 1)
+})
+
 console.log(
   failed === 0
-    ? `\n10 条断言全部通过（${String(passed)}/${String(passed + failed)}）`
+    ? `\n11 条断言全部通过（${String(passed)}/${String(passed + failed)}）`
     : `\n${String(failed)}/${String(passed + failed)} 条断言失败`,
 )
 process.exit(failed === 0 ? 0 : 1)
