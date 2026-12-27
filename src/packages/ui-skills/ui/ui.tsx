@@ -1040,7 +1040,7 @@ function SkillsView(): ReactNode {
       ) : null}
 
       {tab === 'installed' ? (
-        <div className="skills-list">
+        <div className="skills-list dsc-tab-panel-in" key="installed">
           {skillsError !== '' && (
             <div className="settings-note error">{t('list.scanFailed', { message: humanErrorText(skillsError).text })}</div>
           )}
@@ -1193,7 +1193,7 @@ function SkillsView(): ReactNode {
           )}
         </div>
       ) : (
-        <div className="skills-list">
+        <div className="skills-list dsc-tab-panel-in" key="market">
           <div className="market-sources">
             {sources.map((source) => (
               <button

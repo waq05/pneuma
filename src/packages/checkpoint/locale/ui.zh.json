@@ -1,15 +1,15 @@
 {
   "section.title": "回合快照",
-  "section.subtitle": "每个回合前后各留一份工作区快照，仓库放在 ~/.dsc，不碰你自己的 .git",
+  "section.subtitle": "每个回合前后各保存一份工作区快照，仓库位于 ~/.dsc，不会修改仓库自身的 .git",
   "field.enabled.label": "启用回合快照",
-  "field.enabled.help": "关掉后不再存新快照；已经存下的快照不会删除，把开关打开就从下一个回合接着存。",
-  "field.maxRepoMB.label": "影子仓库上限（MB）",
-  "field.maxRepoMB.help": "占用超过这个数就自动停用，并往会话流里说一次；把上限调大后会在下一个回合恢复。",
-  "field.listLimit.label": "/checkpoint list 默认显示几次",
-  "field.listLimit.help": "只影响列出来的条数，不影响存下来的快照（快照不会因为显示上限被删）。",
+  "field.enabled.help": "关闭后不再保存新快照；已有快照不会被删除，重新开启后从下一个回合继续保存。",
+  "field.maxRepoMB.label": "影子仓库容量上限（MB）",
+  "field.maxRepoMB.help": "占用超过该值时自动停用，并在会话中提示一次；调大上限后会在下一个回合恢复。",
+  "field.listLimit.label": "/checkpoint list 默认显示条数",
+  "field.listLimit.help": "仅影响列出的条数，不影响已保存的快照（不会因显示上限删除快照）。",
   "field.repo.label": "影子仓库位置",
-  "save.notNumber": "这里要填一个正数",
-  "save.unknownKey": "这个分区没有这项：{key}",
+  "save.notNumber": "请输入正数",
+  "save.unknownKey": "未知的设置项：{key}。",
   "command.label": "快照",
   "command.description": "看回合快照的仓库、列出最近几次；restore 把工作区还原到某回合之前，并保住你手改的部分"
 }

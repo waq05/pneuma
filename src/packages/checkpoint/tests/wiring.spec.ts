@@ -376,15 +376,15 @@ describe('设置分区', () => {
     expect(section.save('enabled', true)).toBeUndefined()
     expect(savedConfig()).toMatchObject({ enabled: true })
 
-    expect(section.save('maxRepoMB', 'abc')).toBe('这里要填一个正数')
+    expect(section.save('maxRepoMB', 'abc')).toBe('请输入正数')
     expect(section.save('maxRepoMB', 10.6)).toBeUndefined()
     expect(savedConfig()).toMatchObject({ maxRepoMB: 11 })
 
     expect(section.save('listLimit', 9999)).toBeUndefined()
     expect(savedConfig()).toMatchObject({ listLimit: 200 })
-    expect(section.save('listLimit', 0)).toBe('这里要填一个正数')
+    expect(section.save('listLimit', 0)).toBe('请输入正数')
 
-    expect(section.save('nope', 1)).toBe('这个分区没有这项：nope')
+    expect(section.save('nope', 1)).toBe('未知的设置项：nope。')
   })
 
   test('注册的两个退订函数都交给 effect，apply 返回收尾', () => {

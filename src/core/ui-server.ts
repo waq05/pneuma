@@ -52,8 +52,11 @@ import { activeProfileDir } from './profile-dir.js'
 import { uiAssetsDir, uiPluginsDir } from './ui-bundles.js'
 import { isUiBundleRequest, isUiComboRequest, resolveUiResourceRequest, type UiBundleResponse } from './ui-route.js'
 import { checkUiRequestTrust, issueUiCookie, requestAuthority, timingSafeEqualText, verifyUiCookie } from './ui-trust.js'
+import { VOICE_WORKLET_PATH, VOICE_WORKLET_SOURCE } from './voice.js'
 import { readCookie, sendJson, sendText } from './web-http.js'
 import { serveStatic } from './web-static.js'
+import { createVizRoute, VIZ_PATH } from './viz-route.js'
+import { createVizStore } from './viz-store.js'
 
 /** 会话 Cookie 名。 */
 export const UI_COOKIE = 'dsc_ui'
@@ -271,6 +274,12 @@ function sendBundleResponse(res: ServerResponse, resolved: UiBundleResponse): vo
  * `'unsafe-inline'` 只留给 style：React 的行内样式与 xterm 的运行期样式都是
  * style 属性，收掉会全线破相；`img-src` 放开 `data:` 是预览插件的 base64 图片。
  *
+ * `frame-src` 放开 `'self'` 与 `blob:`：`html-viz` 围栏有两条路——能上传时 iframe 指向
+ * 同源的 `/api/viz/<token>`（那边由响应头给它自己的 CSP，脚本可跑；见 `core/viz-route.ts`），
+ * 上传不可用时退回 Blob URL 静态渲染。两种 iframe 都带 `sandbox` 且**不给**
+ * `allow-same-origin`，子文档拿不到本窗口的 cookie 与 DOM。
+ * 不用 `data:` 是因为中文经 percent 编码会膨胀数倍，而 Blob 在内存里就是原文。
+ *
  * 导出给远程控制复用：手机端切壳后伺服的也是这一份文档，同一套策略不该抄第二遍。
  */
 export const UI_CONTENT_SECURITY_POLICY = [
@@ -280,6 +289,7 @@ export const UI_CONTENT_SECURITY_POLICY = [
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
+  "frame-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",
@@ -302,6 +312,8 @@ export async function createUiServer(options: UiServerOptions): Promise<UiServer
   const pluginsDir = options.pluginsDir ?? uiPluginsDir()
   const events = options.events ?? null
   const attachments = options.attachments ?? null
+  // 可视化文档库：交互式 HTML 卡的正文放这里，`/api/viz` 存取（见 viz-route.ts）。
+  const viz = createVizRoute(createVizStore())
   const log = options.log ?? ((line: string): void => { process.stderr.write(`${line}\n`) })
   const ttl = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS
 
@@ -396,6 +408,30 @@ export async function createUiServer(options: UiServerOptions): Promise<UiServer
       return
     }
 
+    // 可视化文档：POST 存一份、GET 取回。取回时带**子文档自己的** CSP（允许内联脚本、
+    // 其余全关），所以交互能跑，而父页面的 `script-src 'self'` 不受影响。鉴权同上。
+    if (viz.matches(url.pathname)) {
+      if (url.pathname === VIZ_PATH) {
+        if (method !== 'POST') {
+          sendText(res, 405, '可视化文档只认 POST')
+          return
+        }
+        await viz.handlePost(req, res)
+        return
+      }
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendText(res, 405, '可视化文档只认 GET 与 HEAD')
+        return
+      }
+      const token = url.pathname.slice(VIZ_PATH.length + 1)
+      if (token.length === 0) {
+        sendText(res, 404, '缺少文档编号')
+        return
+      }
+      viz.handleGet(res, token, method)
+      return
+    }
+
     // 附件：上传走裸字节 POST（不受 64KB JSON 上限约束），读取走同源 GET。
     // 鉴权就在上面那道 Cookie 闸——这里不再重复判，也不认任何查询参数里的凭据。
     if (attachments !== null && url.pathname === '/api/attachments') {
@@ -466,6 +502,23 @@ export async function createUiServer(options: UiServerOptions): Promise<UiServer
         return
       }
       const body = `globalThis.${BOOT_GLOBAL}=${bootJson(buildBoot())}`
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'content-length': Buffer.byteLength(body),
+        'cache-control': 'no-cache',
+      })
+      res.end(method === 'HEAD' ? undefined : body)
+      return
+    }
+    // 录音 worklet：`audioWorklet.addModule()` 只认同源模块（Chromium 对 blob:/data: 一律
+    // 拒绝，页面 CSP 的 `script-src 'self'` 也不放行），所以源码由这里原样发出。
+    // 与 /boot.js 同一档位置（Cookie 闸之后）：页面自己的脚本请求带着同一份 Cookie。
+    if (url.pathname === VOICE_WORKLET_PATH) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendText(res, 405, '录音 worklet 只认 GET 与 HEAD')
+        return
+      }
+      const body = VOICE_WORKLET_SOURCE
       res.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
         'content-length': Buffer.byteLength(body),

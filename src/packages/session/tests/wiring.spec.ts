@@ -8,7 +8,7 @@
  *
  * @module dsc/packages/session/tests/wiring.spec
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
@@ -164,7 +164,7 @@ describe('启动与恢复', () => {
     expect(h.service.loading).toBe(false)
     expect(core.loadLastSessionPath()).toBe(path)
 
-    for (const method of ['open', 'refresh', 'archive', 'archived', 'restore', 'purge', 'rename', 'setPinned', 'userMessages', 'fork', 'rewind'] as const) {
+    for (const method of ['open', 'refresh', 'archive', 'archived', 'restore', 'purge', 'rename', 'setPinned', 'userMessages', 'peek', 'fork', 'rewind'] as const) {
       expect(typeof h.service[method], method).toBe('function')
     }
 
@@ -262,6 +262,45 @@ describe('列表缓存', () => {
       expect(h.service.sessions.some((item) => item.id === h.service.current().filePath && item.unsaved !== true)).toBe(true)
     })
   })
+
+  test('发出第一句的那一拍：回执行就带标题与排序键（顶栏不再退回「新会话」）', async () => {
+    const h = boot({ cwd: WORK })
+    const current = h.service.current()
+    // 这一拍文件还没落盘（写入流异步开文件），回执行只能从内存历史取标题与时间。
+    current.appendUser('  第一句   就是标题  ')
+    await h.service.refresh()
+
+    const row = h.service.sessions.find((item) => item.id === current.filePath)
+    expect(row, '当前会话必须在列表里').toBeDefined()
+    expect(row?.title).toBe('第一句 就是标题')
+    expect(row?.lastTurnAt).toBeGreaterThan(0)
+    // 排序键与扫盘同一口径：有用户消息就按那一拍，别退回创建时刻。
+    expect(row?.updatedAt).toBe(row?.lastTurnAt)
+    expect(row?.unsaved).toBeUndefined()
+  })
+
+  test('本地行认 sidecar 里的名字：改过名的会话在窗口期不闪回第一句', async () => {
+    const h = boot({ cwd: WORK })
+    const current = h.service.current()
+    current.appendUser('原来的第一句')
+    meta.patchSessionMeta(core.uuidOf(current.filePath), { title: '我改的名字' })
+    await h.service.refresh()
+
+    const row = h.service.sessions.find((item) => item.id === current.filePath)
+    expect(row?.title).toBe('我改的名字')
+  })
+
+  test('首条只有空白：不给空标题，按「没有标题」算（不画空行）', async () => {
+    const h = boot({ cwd: WORK })
+    const current = h.service.current()
+    current.appendUser('   ')
+    await waitForWritten(current.filePath)
+    await h.service.refresh()
+
+    const row = h.service.sessions.find((item) => item.id === current.filePath)
+    expect(row).toBeDefined()
+    expect('title' in (row ?? {})).toBe(false)
+  })
 })
 
 describe('归档 / 恢复 / 删除', () => {
@@ -310,9 +349,37 @@ describe('归档 / 恢复 / 删除', () => {
     await h.service.archive([path])
     // 归档目标路径 = 归档根 + 原工作目录名 + 原文件名。
     const archivedPath = join(core.archivedRoot(), basename(dirname(path)), basename(path))
-    expect(h.service.restore([archivedPath])).toMatchObject({ ok: true })
+    expect(h.service.restore([archivedPath])).toMatchObject({ ok: true, restoredPaths: [path] })
     expect(existsSync(path)).toBe(true)
     expect(h.service.restore([join(core.archivedRoot(), 'nope.jsonl')]).ok).toBe(false)
+  })
+
+  test('peek：只读重放普通会话 / 归档会话，越界路径拒绝', async () => {
+    const h = boot({ cwd: WORK })
+    const path = await persisted(WORK, ['peek 这一句'])
+    const entries = await h.service.peek(path)
+    expect(entries.some((entry) => entry.kind === 'user' && entry.text === 'peek 这一句')).toBe(true)
+
+    await h.service.archive([path])
+    const archivedPath = join(core.archivedRoot(), basename(dirname(path)), basename(path))
+    const archivedEntries = await h.service.peek(archivedPath)
+    expect(archivedEntries.some((entry) => entry.kind === 'user' && entry.text === 'peek 这一句')).toBe(true)
+    await expect(h.service.peek(join(HOME, 'outside.jsonl'))).rejects.toThrow('不在')
+  })
+
+  test('归档区的会话不能直接打开：发一条通知，当前会话与目录都不动', async () => {
+    const h = boot({ cwd: WORK })
+    const path = await persisted(WORK, ['在归档区里'])
+    await h.service.archive([path])
+    const archivedPath = join(core.archivedRoot(), basename(dirname(path)), basename(path))
+
+    const before = h.service.current()
+    await h.service.open(archivedPath)
+
+    // 放它进来会造出「归档行 + 活动影子行」两行：`Session.load` 会把路径重算成活动区，
+    // 于是内存里这条会话的身份与磁盘上那份归档文件对不上。
+    expect(h.service.current()).toBe(before)
+    expect(h.events.some((event) => event.name === 'dsc/notice' && String(event.payload).includes('先恢复再打开'))).toBe(true)
   })
 
   test('永久删除：当前会话拒绝；普通会话进回收站并先让 agent 收摊', async () => {
@@ -398,5 +465,33 @@ describe('改名 / 置顶 / 消息清单 / 分叉 / 回退', () => {
     // 内存里的常驻会话不动（没有承接者），盘上追加了一条 rewind 记录。
     expect(h.service.current().messages).toHaveLength(3)
     expect(await waitForContent(current.filePath, '"type":"rewind"')).toContain('"type":"rewind"')
+  })
+})
+
+describe('扫盘失败别动目录（2026-12-07）', () => {
+  test('整个扫盘抛错时列表原样不动，只发一条通知', async () => {
+    const h = boot({ cwd: WORK })
+    const seeded = await persisted(WORK, ['一条会一直在的会话'])
+    await h.service.refresh()
+    const before = h.service.sessions.map((item) => item.id)
+    expect(before).toContain(seeded)
+
+    // 把会话根换成一个同名文件：readdirSync 抛 ENOTDIR，listSessions 整份失败。
+    // 当前会话还没落盘（没开写入流），所以删这个目录不会撞上 Windows 的文件锁；
+    // 前面用例造的会话都已 close。
+    const root = core.sessionsRoot()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    writeFileSync(root, 'not a directory', 'utf8')
+    try {
+      await h.service.refresh()
+      // 一次读盘出错不等于所有会话都没了：行要原样在。
+      expect(h.service.sessions.map((item) => item.id)).toEqual(before)
+      expect(
+        h.events.some((event) => event.name === 'dsc/notice' && String(event.payload).includes('会话列表读取失败')),
+      ).toBe(true)
+    } finally {
+      rmSync(root, { force: true })
+      mkdirSync(root, { recursive: true })
+    }
   })
 })

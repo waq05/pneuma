@@ -285,7 +285,11 @@ describe('展示档与模式菜单', () => {
     const [menuButton, collapse] = [...tabs().querySelectorAll('.sp-toolbar .sp-icon-btn')] as HTMLElement[]
     fireEvent.click(menuButton!)
     expect(tabs().querySelector('.sp-menu')).not.toBeNull()
-    fireEvent.click(tabs().querySelector('.sp-mask') as HTMLElement)
+    const mask = tabs().querySelector('.sp-mask') as HTMLElement
+    // 遮罩 portal 到 .sp-host 之外（与宿主平级）：fixed inset:0 不再被宿主 translate3d 困住。
+    expect(host.querySelector('.sp-mask')).toBeNull()
+    expect(mask.parentElement).toBe(tabs())
+    fireEvent.click(mask)
     expect(tabs().querySelector('.sp-menu')).toBeNull()
     expect(panel.getAttribute('data-expanded')).toBe('1')
 

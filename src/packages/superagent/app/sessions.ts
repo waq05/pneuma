@@ -478,11 +478,30 @@ export class Sessions {
   }
   /** 打开（必要时新建）会话：逻辑 id 先写成 meta 行再 `load`，这样 `Session.meta.id` 就是上游的会话 id。 */
   private openSession(id: string, cwd: string): Session {
+    this.optOutWorldState(id)
     const file = this.sessionFileOf(id)
     mkdirSync(dirname(file), { recursive: true })
     if (existsSync(file) && statSync(file).size > 0) return Session.load(file, true)
     writeFileSync(file, `${JSON.stringify({ type: 'meta', id, cwd, createdAt: Date.now() })}\n`, 'utf8')
     return Session.load(file, true)
+  }
+  /**
+   * superagent 的会话自带完整提示词契约（上游 prompt 修订 + 工单 mandate），不参与
+   * world-state：否则 `prompt` 全局把 instructions/skills/model 从系统提示摘掉，而它的
+   * deps 没有 `syncWorldState` 补 context 记录，模型会凭空少掉这些内容。
+   *
+   * 走 `WorldStateService.disableFor` 按会话 opt-out：主会话/worker 各自的 prompt、
+   * memory 尾部索引与 env-facts 快照都回落旧通道，别的普通会话不受影响。
+   */
+  private optOutWorldState(sessionId: string): void {
+    try {
+      const ws = (this.ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+        | { disableFor?: (sessionId: string) => unknown }
+        | undefined
+      ws?.disableFor?.(sessionId)
+    } catch {
+      // 宿主没挂 world-state 服务（最小装配/单测）时不需要 opt-out
+    }
   }
   /** 一次请求要的 `AgentDeps`：模型路由、系统提示、工具目录、守卫链、流式请求与事件出口。 */
   private depsFor(handle: BoundSession): AgentDeps {

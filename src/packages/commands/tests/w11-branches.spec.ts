@@ -18,6 +18,28 @@ const cwd = mkdtempSync(join(tmpdir(), 'dsc-commands-w11-cwd-'))
 const previousHome = process.env['DSC_HOME']
 process.env['DSC_HOME'] = home
 
+// /copy 的剪贴板子进程换成「立刻正常退出」的桩：CI / 无桌面环境不该真的去碰剪贴板。
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return {
+    ...actual,
+    spawn: () => {
+      const handlers = new Map<string, (arg?: unknown) => void>()
+      return {
+        on: (event: string, handler: (arg?: unknown) => void) => {
+          handlers.set(event, handler)
+        },
+        stdin: {
+          on: () => {},
+          end: () => {
+            queueMicrotask(() => handlers.get('close')?.(0))
+          },
+        },
+      }
+    },
+  }
+})
+
 const { commandsPlugin, runCommand, statusReport, usageReport } = await import('../index.js')
 
 afterAll(() => {
@@ -211,14 +233,15 @@ test('/export 空会话直说没东西可导', () => {
   expect(harness.notices.at(-1)).toContain('还没有消息')
 })
 
-test('/copy：没有可复制回复与有回复两种情况', () => {
+test('/copy：没有可复制回复与有回复两种情况', async () => {
   const harness = mount()
   runCommand('/copy', harness.runtime as never, ui(harness.notices))
   expect(harness.notices.at(-1)).toContain('还没有可复制的回复')
 
   harness.state.entries = [{ kind: 'tool', text: 'ignore' }, { kind: 'text', text: '最终回复' }]
   runCommand('/copy', harness.runtime as never, ui(harness.notices))
-  expect(harness.notices.at(-1)).toContain('已复制上一条回复')
+  const notice = await waitNotice(harness.notices, '已复制上一条回复')
+  expect(notice).toContain('已复制上一条回复')
 })
 
 test('/update：检查失败时把原因原样写进通知', async () => {

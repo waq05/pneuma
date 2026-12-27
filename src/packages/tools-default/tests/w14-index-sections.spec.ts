@@ -143,7 +143,7 @@ afterAll(() => {
 })
 
 describe('设置分区：fields() 与不可用档位', () => {
-  test('预算分区的 fields() 能返回四个字段', async () => {
+  test('预算分区 fields() 返回五个字段（含 readMaxChars）', async () => {
     const { toolsDefaultPlugin: plugin } = await import('../index.js')
     toolsDefaultPlugin = plugin
     const harness = mount()
@@ -153,6 +153,7 @@ describe('设置分区：fields() 与不可用档位', () => {
       'bashMaxTimeoutMs',
       'bashOutputChars',
       'readLineLimit',
+      'readMaxChars',
     ])
   }, 30_000)
 
@@ -169,7 +170,7 @@ describe('设置分区：fields() 与不可用档位', () => {
     expect(select?.options?.some((option) => option.value === 'pwsh')).toBe(true)
 
     const save = section.save as (key: string, value: unknown) => string | SettingsMutationOk | void
-    expect(String(save('bashShell', 'pwsh'))).toContain('没检测到')
+    expect(String(save('bashShell', 'pwsh'))).toContain('未在本机检测到')
   }, 30_000)
 
   test('冷探测：apply 后 12 秒的预热定时器会触发一次 detectShells', async () => {

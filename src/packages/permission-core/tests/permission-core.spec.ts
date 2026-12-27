@@ -112,11 +112,13 @@ test('会话没钉过权限项时补默认值并钉住，真改档位才落盘',
 test('预设表：三项全等才匹配，拼不出预设读作 custom', () => {
   expect(core.BUILTIN_PERMISSION_PRESETS).toHaveLength(4)
   expect(core.DEFAULT_PERMISSION_PRESET).toBe('workspace')
-  expect(core.findPermissionPreset('workspace')?.sandbox).toBe('workspace-write')
+  expect(core.findPermissionPreset('workspace')?.sandbox).toBe('danger-full-access')
+  expect(core.findPermissionPreset('workspace')?.policy).toBe('guarded')
   expect(core.findPermissionPreset(core.CUSTOM_PERMISSION_PRESET)).toBeNull()
   // 表里 read-only 预设的权限模式是 auto-edit（Pneuma 没有单独的 ask 档）。
   expect(core.matchPermissionPreset('read-only', 'auto-edit', 'user')).toBe('read-only')
   expect(core.matchPermissionPreset('danger-full-access', 'full-access', 'auto-review')).toBe('auto-review')
+  expect(core.matchPermissionPreset('danger-full-access', 'guarded', 'user')).toBe('workspace')
   // 只差一项就不算任何预设：这决定了设置页显示「自定义」而不是悄悄套一档。
   expect(core.matchPermissionPreset('read-only', 'readonly', 'user')).toBe(core.CUSTOM_PERMISSION_PRESET)
 })

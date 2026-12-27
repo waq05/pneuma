@@ -47,6 +47,7 @@ interface KernelSurface {
   approval: {
     pendingView(): { id: string; toolName: string; argsSummary?: string } | null | undefined
     answer(answer: 'reject' | 'allow-once'): void
+    setPolicy(next: string): void
   }
   session: { current(): { messages: Array<{ role: string; content: unknown }> } }
 }
@@ -93,6 +94,9 @@ beforeAll(async () => {
   surface = kernel.ctx as unknown as KernelSurface
   // 装一个「有人在看」的界面信号：没有它，审批插件判定「没人能答」，卡根本不弹（直接按拒）。
   surface.provide('interactive', { kind: 'tui', reachable: () => true })
+  // 这一条测的是「技能写入自己那张卡」；出厂自主模式会直接放行写类工具，这里显式回到
+  // 需要审批的自动编辑档，才看得到那张卡。
+  surface.approval.setPolicy('auto-edit')
   watcher = setInterval(() => {
     const view = surface.approval.pendingView()
     if (view !== null && view !== undefined && !cards.some((card) => card.id === view.id)) {

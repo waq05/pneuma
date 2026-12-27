@@ -1,0 +1,39 @@
+{
+  "name": "@pneuma/voice",
+  "version": "0.10.0",
+  "description": "语音输入：页面录一段音频，宿主用你配好的端点转成文字，直接填进输入框",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 3789,
+    "resolution": "overridable",
+    "title": "语音输入",
+    "description": "页面录一段音频，宿主用你配好的端点转成文字，直接填进输入框"
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

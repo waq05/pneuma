@@ -12,13 +12,14 @@
  * @module dsc/plugins/transcript
  */
 import type { Plugin } from '@deepseek-ai/cordis'
+import { existsSync } from 'node:fs'
 import { Transcript } from '@pneuma/runtime/adapter/transcript.js'
 import { estimateSessionCostCny, isDeepseekProvider, isPeakHour, type CostBuckets } from '@pneuma/runtime/core/pricing.js'
 import { readSessionCostBuckets, readSessionUsage } from '@pneuma/runtime/core/usage-log.js'
 import { emptySegments } from '@pneuma/runtime/core/token-estimate.js'
 import type { NoticeMessageView, PlanView, QueuedMessageView, RuntimeSnapshot, StatusView, TranscriptEntry } from '@pneuma/runtime/contract.js'
 import type { AsyncInboxItem } from '@pneuma/runtime/core/session.js'
-import { contentText, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import { SUMMARY_BANNER } from '@pneuma/runtime/core/compact-anchors.js'
 import type { TranscriptService } from '@pneuma/runtime/services/types.js'
 
@@ -62,6 +63,7 @@ function sessionProgress(messages: readonly ChatMessage[]): { turns: number; ste
       continue
     }
     if (message.role !== 'user') continue
+    if (isContextMessage(message)) continue
     if (contentText(message.content).startsWith(SUMMARY_BANNER)) continue
     turns += 1
   }
@@ -88,15 +90,17 @@ export const transcriptPlugin: Plugin.Object = {
      * 键 = 会话 jsonl 路径。dsc/agent-status 事件驱动；当前查看会话的条目不进
      * 这张表——它的状态由 turnState/surfaces 推导（getSnapshot 合并时跳过）。
      * 「just-finished」是转录层自己造的值：后台会话收工时你没在看，侧栏亮
-     * 「已完成」徽标，点开那个会话（session-open）就熄掉。
+     * 「已完成」徽标，点开那个会话（session-open）就熄掉。收工原因是 error 的
+     * 亮「error」（红点）——跑挂和跑完不能是同一个徽标，否则你没看见的那次失败
+     * 会被当成一次正常收工。
      */
     const backgroundStates = new Map<string, RuntimeSnapshot['sessionStates'][string]>()
-    ctx.on('dsc/agent-status', ({ path, state }) => {
+    ctx.on('dsc/agent-status', ({ path, state, reason }) => {
       if (state === 'idle') {
         const previous = backgroundStates.get(path)
         backgroundStates.delete(path)
         if (previous !== undefined && path !== ctx.session.current().filePath) {
-          backgroundStates.set(path, 'just-finished')
+          backgroundStates.set(path, reason === 'error' ? 'error' : 'just-finished')
         }
       } else {
         backgroundStates.set(path, state)
@@ -384,6 +388,11 @@ export const transcriptPlugin: Plugin.Object = {
             // agent 不在 inject 里（转录层不依赖循环插件），走 ctx.get 取；缺席按「能输入」，
             // 免得把「没装 agent 插件」也画成只读。
             acceptsInput: ctx.get('agent')?.acceptsInput(ctx.session.current().meta.id) ?? true,
+            // 会话的目录还在不在（2026-12-05）：工作树被删之后，这条会话仍然打得开、历史也
+            // 看得见，但发出去的话没有地方落。界面据此把输入框换成一行说明。
+            // 每次取帧 stat 一次：一帧最多几次、stat 是微秒级，比为一个随时会被外部改动的
+            // 事实做缓存（还要处理缓存失效）便宜得多。
+            cwdMissing: !existsSync(ctx.session.current().meta.cwd),
           },
           surfaces,
           sessions: ctx.session.sessions,

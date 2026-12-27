@@ -23,9 +23,7 @@ export interface FoldPrefs {
   collapseTiming: CollapseTiming
   /** 收起后显示哪些回复（uiPrefs.foldedReplies）：正文留在屏幕上，还是跟着过程一起藏。 */
   foldedReplies: FoldedReplies
-  /** 定稿的思考行默认展开吗（uiPrefs.reasoningDefaultOpen）。 */
-  reasoningOpen: boolean
-  /** 工具卡默认展开吗（uiPrefs.toolDefaultOpen）。 */
+  /** 工具卡默认展开吗（uiPrefs.toolDefaultOpen）。思考行固定默认收起，不设默认展开项。 */
   toolOpen: boolean
 }
 /** 出厂口径：跑完立刻收起、正文留在屏幕上（与契约里的默认值一致）。 */
@@ -33,7 +31,6 @@ export const FOLD_PREFS: FoldPrefs = {
   policy: processFoldPolicy('standard'),
   collapseTiming: 'completion',
   foldedReplies: 'final',
-  reasoningOpen: false,
   toolOpen: false,
 }
 export const FoldPrefsContext = createContext<FoldPrefs>(FOLD_PREFS)
@@ -124,7 +121,7 @@ declare module '@dsc/ui' {
       owner: { entry: TranscriptEntry; live: boolean; stable: string; sessionId: string | null }
       matched: true
     }
-    // 思考行的正文区：只换正文排版，行头 / 摘要 / 吸附栏 / 折叠态仍归内置 ThinkRow。
+    // 思考行的正文区：只换正文排版，行头 / 摘要 / 折叠态仍归内置 ThinkRow。
     // owner 里的 storeKey 与 ThinkRow 用的是同一个键，接管的正文因此也存得住展开态。
     [TRANSCRIPT_REASONING_BODY_SLOT]: {
       kind: 'chain'
@@ -194,9 +191,9 @@ export const EMPTY_STEP_GROUPING: StepGrouping = { groups: [], headAt: new Map()
  * 为什么刻意**不含 ts**（0.6.67 的抽搐就是这么来的）：直播尾的 `ts` 会在**每一口 delta**
  * 上被刷新（`src/adapter/transcript.ts:911` 的 `last.ts = ts`），拿它拼键等于每来一个字
  * 就把这一行重挂一次。重挂的后果有两个，正好是用户报的两条：
- *   - `@starting-style` 那段高度过渡每次重挂都从 0fr 重播一遍 → 思考块一抽一抽的；
- *   - 组件的 `useState` 初值重新算（跑动中的思考行算出来是「展开」）→ 点收起立刻被打回
- *     展开态，看上去「思考内容关不掉」。
+ *   - 高度动画每次重挂都重播一遍 → 思考块一抽一抽的；
+ *   - 组件的 `useFoldState` 初值重新算（重挂时只有存档能读回，否则回到默认收起）→
+ *     点开/收起立刻被打回原态，看上去「思考内容关不掉」。
  *
  * 为什么也不再用 `entry.id`（2026-11-10）：直播条目的 id 按段落下标发（负数），段一增删
  * 就变，定稿又换成正数——同一段思考在「流式中 → 定稿」之间会换两次身份，展开态于是被

@@ -21,6 +21,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { isLocalFilePath, isRelativeFilePath, MarkdownView, registerFileLinkOpener } from './markdown.js'
+import zh from '../locale/ui.zh.json'
 
 const hl = vi.hoisted(() => ({ highlightToLines: vi.fn() }))
 
@@ -39,6 +40,7 @@ afterEach(() => {
   vi.useRealTimers()
   document.body.innerHTML = ''
   Reflect.deleteProperty(navigator, 'clipboard')
+  Reflect.deleteProperty(document, 'execCommand')
 })
 
 /** 渲染一段 markdown，返回容器。 */
@@ -235,6 +237,21 @@ describe('代码块：高亮状态机与按钮', () => {
     expect(hl.highlightToLines).not.toHaveBeenCalled()
   })
 
+  test('无语言围栏保持块级 pre/code：换行与缩进不塌成一行（F-47）', () => {
+    const { container } = render(
+      <MarkdownView text={'```\n  indented\nline 2\n```\n\n行内 `code`'} path="" />,
+    )
+    const pre = container.querySelector('pre.md-code-plain')
+    expect(pre).not.toBeNull()
+    expect(pre?.querySelector('code')?.textContent).toBe('  indented\nline 2')
+    expect(pre?.getAttribute('data-line-start')).toBe('1')
+    // 行内 code 仍是行内（不在 pre 里），块级围栏也未被当成行内药丸。
+    expect(container.querySelector('p code')?.textContent).toBe('code')
+    expect(container.querySelectorAll('pre code')).toHaveLength(1)
+    expect(container.querySelector('pre.shiki')).toBeNull()
+    expect(hl.highlightToLines).not.toHaveBeenCalled()
+  })
+
   test('流式：等到代码停顿 120ms 才调用高亮；卸载会清掉定时器', async () => {
     vi.useFakeTimers()
     hl.highlightToLines.mockResolvedValue([[{ text: 'x', style: {} }]])
@@ -266,7 +283,7 @@ describe('代码块：高亮状态机与按钮', () => {
     expect(hl.highlightToLines).not.toHaveBeenCalled()
   })
 
-  test('折行开关与复制反馈：成功 1.6s 后复原；写剪贴板失败不抛到界面', async () => {
+  test('折行开关与复制反馈：成功 1.6s 后复原；写剪贴板失败给失败回执且不假装已复制', async () => {
     vi.useFakeTimers()
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -296,6 +313,38 @@ describe('代码块：高亮状态机与按钮', () => {
       fireEvent.click(copyButton!)
     })
     expect(copyButton?.getAttribute('data-copied')).toBeNull()
+    expect(document.querySelector('.dsc-toasts')?.textContent).toContain(zh['primitives.code.copyFailed'])
+  })
+
+  test('Clipboard API 被拒时退回 execCommand 兜底，并清掉临时 textarea', async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error('NotAllowedError')
+    })
+    const execCommand = vi.fn(() => true)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+    const { container } = render(<MarkdownView text={'```ts\nfallback\n```'} path="" />)
+    const copyButton = container.querySelectorAll<HTMLButtonElement>('button.md-code-act')[1]
+
+    await act(async () => {
+      fireEvent.click(copyButton!)
+    })
+    expect(writeText).toHaveBeenCalledWith('fallback')
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(copyButton?.getAttribute('data-copied')).toBe('true')
+    expect(document.querySelectorAll('textarea')).toHaveLength(0)
+  })
+
+  test('非安全上下文没有 Clipboard API 且 execCommand 失败：弹失败回执', async () => {
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn(() => false) })
+    const { container } = render(<MarkdownView text={'```ts\nnope\n```'} path="" />)
+    const copyButton = container.querySelectorAll<HTMLButtonElement>('button.md-code-act')[1]
+
+    await act(async () => {
+      fireEvent.click(copyButton!)
+    })
+    expect(copyButton?.getAttribute('data-copied')).toBeNull()
+    expect(document.querySelector('.dsc-toasts')?.textContent).toContain(zh['primitives.code.copyFailed'])
   })
 })
 

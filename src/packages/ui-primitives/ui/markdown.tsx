@@ -34,8 +34,12 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type Options } fro
 import remarkGfm from 'remark-gfm'
 import { createT } from '@dsc/ui-core'
 import { highlightToLines, type HighlightedCodeLine } from './highlight'
+import { HtmlBlock } from './html-block'
 import { IconCheck, IconCopy, IconWrapLines } from './icons'
+import { MermaidView } from './mermaid-view'
 import { joinPath } from './paths'
+import { toastErr } from './toast'
+import { VizBlock } from './viz-block'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -237,7 +241,71 @@ function rehypeSourceLines(): (tree: SourceLineNode) => void {
 }
 
 /** rehype 插件表：与 remark 一样提成常量，避免每帧新建导致解析管线重建。 */
-const REHYPE_PLUGINS = [rehypeSourceLines] as unknown as Options['rehypePlugins']
+const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [rehypeSourceLines] as unknown as NonNullable<Options['rehypePlugins']>
+
+/** 流式显现用的 hast 节点（只读 text / 元素这两类）。 */
+interface StreamRevealNode {
+  type?: string
+  value?: string
+  tagName?: string
+  properties?: Record<string, unknown>
+  position?: {
+    start?: { offset?: number }
+    end?: { offset?: number }
+  }
+  children?: StreamRevealNode[]
+}
+
+/**
+ * 流式正文的增量显现：只给「这次新长出来的字符」套一层 `.md-stream-new`（300ms opacity）。
+ *
+ * 为什么不改每个块或整段重播：流式里整段重播会让已经读过的内容闪；只包后缀与 ZCode
+ * 的逐词 opacity 同一口径，且只动 opacity，文字从第一帧就占最终位置、不改行高。
+ * 跳过 pre/code 子树，代码高亮与行号结构保持不动；文本节点跨越增量边界时切成前缀 + 后缀。
+ */
+function rehypeStreamReveal(fromOffset: number): (tree: StreamRevealNode) => void {
+  const wrap = (value: string): StreamRevealNode => ({
+    type: 'element',
+    tagName: 'span',
+    properties: { className: ['md-stream-new'] },
+    children: [{ type: 'text', value }],
+  })
+  const walk = (node: StreamRevealNode): void => {
+    if (node.children === undefined) return
+    if (node.tagName === 'pre' || node.tagName === 'code') return
+    const next: StreamRevealNode[] = []
+    for (const child of node.children) {
+      if (child.type === 'text' && typeof child.value === 'string') {
+        const start = child.position?.start?.offset
+        const end = child.position?.end?.offset ?? (start === undefined ? undefined : start + child.value.length)
+        if (start === undefined || end === undefined || end <= fromOffset) {
+          next.push(child)
+          continue
+        }
+        if (child.value.trim() === '') {
+          next.push(child)
+          continue
+        }
+        if (start >= fromOffset) {
+          next.push(wrap(child.value))
+          continue
+        }
+        const cut = Math.max(0, Math.min(child.value.length, fromOffset - start))
+        const prefix = child.value.slice(0, cut)
+        const suffix = child.value.slice(cut)
+        if (prefix !== '') next.push({ type: 'text', value: prefix })
+        if (suffix !== '') next.push(suffix.trim() === '' ? { type: 'text', value: suffix } : wrap(suffix))
+        continue
+      }
+      walk(child)
+      next.push(child)
+    }
+    node.children = next
+  }
+  return (tree): void => {
+    walk(tree)
+  }
+}
 
 /** 没挂改动快照时的空区间表：模块级常量，免得 memo 的入参每帧新引用。 */
 const NO_CHANGED_RANGES: ReadonlyArray<readonly [number, number]> = []
@@ -385,6 +453,60 @@ function plainLines(code: string): ReactNode[] {
 const STREAM_HIGHLIGHT_IDLE_MS = 120
 
 /**
+ * 老式复制兜底：临时 textarea + `execCommand('copy')`。
+ *
+ * 只在前面的 Clipboard API 不可用（非安全上下文，如手机远程的 http 页面）或被拒
+ * （Electron 权限闸）时走这里。先记下当前选区与焦点，收尾还原——复制不该顺手把
+ * 用户选中了半天的正文弄丢。
+ */
+function copyViaSelection(text: string): boolean {
+  if (typeof document === 'undefined' || document.body === null) return false
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const selection = document.getSelection()
+  const ranges = selection === null ? [] : Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index))
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  // 不能 display:none（选不中），也不能留在视口里（会闪一下）；固定定位挪到屏外。
+  area.style.position = 'fixed'
+  area.style.top = '0'
+  area.style.left = '-9999px'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  try {
+    area.select()
+    return typeof document.execCommand === 'function' && document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    area.remove()
+    const current = document.getSelection()
+    if (current !== null) {
+      current.removeAllRanges()
+      for (const range of ranges) current.addRange(range)
+    }
+    active?.focus()
+  }
+}
+
+/**
+ * 写文本进剪贴板：优先 Clipboard API，不可用或被拒时退回老式复制。
+ * @returns 是否成功；失败交给调用方给回执，不再静默
+ */
+async function writeClipboardText(text: string): Promise<boolean> {
+  try {
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+    if (clipboard !== undefined && typeof clipboard.writeText === 'function') {
+      await clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // 非安全上下文 / Electron 权限未放行会 reject，落到下面的兜底再试一次。
+  }
+  return copyViaSelection(text)
+}
+
+/**
  * 一个围栏代码块。
  *
  * 高亮是异步的（语法按需装载），所以有「纯文本先顶着」这一态；两态共用同一套元素
@@ -439,15 +561,16 @@ function CodeBlock({ code, lang, streaming }: { code: string; lang: string; stre
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
   }, [])
   const copy = (): void => {
-    // 非安全上下文（http 打开的面板）里剪贴板会被挡：失败就当没点，别把异常抛到界面。
-    void navigator.clipboard
-      .writeText(code)
-      .then(() => {
-        setCopied(true)
-        if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-        copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
-      })
-      .catch(() => {})
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    void writeClipboardText(code).then((ok) => {
+      if (!ok) {
+        setCopied(false)
+        toastErr(t('primitives.code.copyFailed'))
+        return
+      }
+      setCopied(true)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+    })
   }
   return (
     <div className={wrap ? 'file-code-body file-code-body--wrap' : 'file-code-body'}>
@@ -497,27 +620,77 @@ function CodeBlock({ code, lang, streaming }: { code: string; lang: string; stre
   )
 }
 
-/** 代码块：围栏标注带语言的才走高亮（行内代码与无语言围栏维持原样）。 */
+/**
+ * 代码块：围栏标注带语言的才走高亮；无语言围栏仍保持**块级** `<pre><code>`。
+ *
+ * 为什么不能把无语言围栏退回行内 `<code>`（F-47，BASE 旧缺陷）：`pre` 组件返回 fragment
+ * 不包 `<pre>`，无语言块落到普通 `<code>` 后按浏览器默认 `white-space: normal` 把换行与
+ * 缩进塌成一行，而且没有块级外框。行内代码与块级代码必须分开判：块级 = 带语言标注、
+ * 或 children 含换行、或源位置跨多行。
+ */
 function MarkdownCode({ className, children, node }: {
   className?: string | undefined
   children?: ReactNode
-  node?: { position?: { start?: { offset?: number; line?: number } } | undefined } | undefined
+  node?: {
+    position?: {
+      start?: { offset?: number; line?: number } | undefined
+      end?: { offset?: number; line?: number } | undefined
+    } | undefined
+  } | undefined
 }): JSX.Element {
   const { streaming } = useContext(MARKDOWN_ENV)
   const match = /language-([\w-]+)/.exec(className ?? '')
-  const raw = String(children ?? '').replace(/\n$/, '')
-  if (match === null) return <code className={className}>{children}</code>
+  const text = String(children ?? '')
+  const raw = text.replace(/\n$/, '')
+  if (match === null) {
+    const startLine = node?.position?.start?.line
+    const endLine = node?.position?.end?.line
+    const block = text.includes('\n') || (startLine !== undefined && endLine !== undefined && endLine > startLine)
+    if (!block) return <code className={className}>{children}</code>
+    return (
+      <pre className="md-code-plain" data-line-start={startLine === undefined ? undefined : String(startLine)}>
+        <code>{raw}</code>
+      </pre>
+    )
+  }
   // key 用这块代码在源文本里的起始偏移：流式增长时前面的块偏移不变，React 才会复用
   // 同一个 CodeBlock 实例（连同已经算好的高亮），而不是按位置重建。
   const offset = node?.position?.start?.offset
   const line = node?.position?.start?.line
+  const lang = match[1] as string
+  // mermaid 走自己的视图：它画的是 SVG 而不是上色文本（见 mermaid-view.tsx 文件头）。
+  // 外层容器仍保留 data-line-start，让「文件改动」的标色照常命中这一块。
+  if (lang === 'mermaid') {
+    return (
+      <div className="md-code-block md-code-block--mermaid" data-line-start={line === undefined ? undefined : String(line)}>
+        <MermaidView key={offset === undefined ? undefined : 'mermaid:' + String(offset)} code={raw} streaming={streaming} />
+      </div>
+    )
+  }
+  // viz 围栏：模型写的 JSON 在这里变成一张图表/流程图（见 viz-block.tsx 文件头）。
+  if (lang === 'viz') {
+    return (
+      <div className="md-code-block md-code-block--viz" data-line-start={line === undefined ? undefined : String(line)}>
+        <VizBlock key={offset === undefined ? undefined : 'viz:' + String(offset)} json={raw} streaming={streaming} />
+      </div>
+    )
+  }
+  // html-viz 围栏：模型写的单文件 HTML 关进沙箱跑起来（见 html-block.tsx 文件头）。
+  // 只认这个专用名字——```html 仍然只是代码。
+  if (lang === 'html-viz') {
+    return (
+      <div className="md-code-block md-code-block--htmlviz" data-line-start={line === undefined ? undefined : String(line)}>
+        <HtmlBlock key={offset === undefined ? undefined : 'html-viz:' + String(offset)} code={raw} streaming={streaming} />
+      </div>
+    )
+  }
   return (
     // 外层 div 只为挂源行号（「改动」快照命中时整块标色）；代码块自身的 DOM 骨架不动。
     <div className="md-code-block" data-line-start={line === undefined ? undefined : String(line)}>
       <CodeBlock
         key={offset === undefined ? undefined : 'code:' + String(offset)}
         code={raw}
-        lang={match[1] as string}
+        lang={lang}
         streaming={streaming}
       />
     </div>
@@ -634,6 +807,23 @@ export const MarkdownView = memo(function MarkdownView({ text, path, baseDir, fs
   const env = useMemo<MarkdownEnv>(() => ({ base, fsRead, streaming }), [base, fsRead, streaming])
   const bodyRef = useRef<HTMLDivElement>(null)
   const ranges = changedRanges ?? NO_CHANGED_RANGES
+  // 流式增量边界：上一帧文本是当前文本的前缀时，把后缀标成「新出现」交给 rehype 包 span。
+  // ref 在渲染期读/写一次，StrictMode 重入同文本时沿用同一偏移，保证不会丢显现也不整段重播。
+  const streamRef = useRef({ text, from: text.length })
+  let revealFrom = text.length
+  if (streaming) {
+    const previous = streamRef.current
+    if (text === previous.text) revealFrom = previous.from
+    else if (text.length > previous.text.length && text.startsWith(previous.text)) revealFrom = previous.text.length
+  }
+  streamRef.current = { text, from: revealFrom }
+  const revealPlugins = useMemo(
+    () =>
+      streaming && revealFrom < text.length
+        ? ([...REHYPE_PLUGINS, [rehypeStreamReveal, revealFrom]] as unknown as Options['rehypePlugins'])
+        : REHYPE_PLUGINS,
+    [revealFrom, streaming, text.length],
+  )
   // 渲染完再把「改过」标到块上：DOM 刚生成时还没有类名，这里按 rehypeSourceLines 写下的
   // data-line-* 与改动区间求交。ranges 为空直接跳过，不白遍历一遍 DOM。
   useEffect(() => {
@@ -661,7 +851,7 @@ export const MarkdownView = memo(function MarkdownView({ text, path, baseDir, fs
       <div className="file-md" ref={bodyRef}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={revealPlugins}
           components={MARKDOWN_COMPONENTS}
           urlTransform={keepLocalHref}
         >

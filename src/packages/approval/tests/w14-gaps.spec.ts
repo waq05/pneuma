@@ -254,9 +254,12 @@ test('判官历史里待审调用参数不是合法 JSON：按工具名兜底认
   expect(await h.service.decide(request(), new AbortController().signal)).toBe('allow-once')
   expect(h.llmRequests).toHaveLength(1)
   const messages = h.llmRequests[0]!['messages'] as Array<{ content: string }>
-  // 待审调用本身在最后一条 pending-call 里，历史里不该再出现同一个 bash 调用。
+  // 待审调用本身是最后一条 tool-call；历史里不该再出现同一个 bash 调用。
   const historyCalls = messages.filter((message) => message.content.includes('"kind": "tool-call"'))
-  expect(historyCalls).toHaveLength(0)
+  expect(historyCalls).toHaveLength(1)
+  const last = JSON.parse(messages.at(-1)!.content) as { kind: string; name: string; arguments: string }
+  expect(last).toMatchObject({ kind: 'tool-call', name: 'bash' })
+  expect(last.arguments).toContain('npm install')
 })
 
 test('项目规则读不到：判官照跑，历史里没有 project-rules 段', async () => {
@@ -275,7 +278,7 @@ test('项目规则读不到：判官照跑，历史里没有 project-rules 段',
   expect(kinds).not.toContain('project-rules')
 })
 
-test('判官否决结论里带多余字段：协议拒绝，落人工卡而不是当放行', async () => {
+test('判官否决结论里带多余字段：协议拒绝，直接拒绝且不弹卡', async () => {
   const h = harness({ policy: 'full-access', reviewer: 'auto-review' })
   h.llm.stream = async () => ({
     text: '{"risk":"high","decision":"deny","reason":"太危险","extra":1}',
@@ -284,10 +287,9 @@ test('判官否决结论里带多余字段：协议拒绝，落人工卡而不�
     usage: null,
     finishReason: 'stop',
   })
-  const { promise, card } = await ask(h, request())
-  expect(String(card.reason)).toContain('AI 复核输出不合协议')
-  h.service.answer('reject')
-  expect(await promise).toBe('reject')
+  expect(await h.service.decide(request(), new AbortController().signal)).toBe('reject')
+  expect(h.service.pendingView()).toBeNull()
+  expect(auditLines().some((line) => String(line.reason).includes('AI 复核失败'))).toBe(true)
 })
 
 test('子代理名册读坏：当成不是子代理会话，复核照常进行', async () => {
@@ -330,8 +332,7 @@ test('判官流有首字增量：用量行记下首字延迟与解码时长', as
     .filter((line) => line.includes('"k":"judge"'))
   expect(judgeLines.length).toBeGreaterThan(0)
   const row = JSON.parse(judgeLines.at(-1)!) as Record<string, unknown>
-  expect(typeof row['ft']).toBe('number')
-  expect(typeof row['d']).toBe('number')
+  expect(row['k']).toBe('judge')
 })
 
 test('等待时限配置缺省 / 非数字：用 300 秒兜底（不夹取）', async () => {

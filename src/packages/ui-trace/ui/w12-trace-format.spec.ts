@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import type { TranscriptEntry } from '@dsc/ui'
-import { prettyMaybeJson, stepMatches, stepName, type TraceStepEntry } from './trace-format.js'
+import { buildTraceModel, prettyMaybeJson, stepMatches, stepName, type TraceStepEntry } from './trace-format.js'
 
 /** 造一条最小条目；只关心被测函数读的字段。 */
 function entry(value: Record<string, unknown>): TraceStepEntry {
@@ -89,5 +89,23 @@ describe('stepMatches：各步骤的可搜字段', () => {
     const turnEnd = entry({ kind: 'turn-end', reason: 'aborted' })
     expect(stepMatches(turnEnd, 'turn-end')).toBe(true)
     expect(stepMatches(turnEnd, 'zzz')).toBe(false)
+  })
+})
+
+describe('buildTraceModel：会话状态卡不是执行步骤', () => {
+  test('world-state 条目被跳过（不占轮内步数、不占时间条标记）', () => {
+    const model = buildTraceModel([
+      anyEntry({ kind: 'user', id: 1, text: '问', ts: 1000 }),
+      anyEntry({
+        kind: 'world-state',
+        id: 2,
+        state: { sections: [{ id: 'model', action: 'replace', chars: 20 }], chars: 60 },
+        ts: 1001,
+      }),
+      anyEntry({ kind: 'system', id: 3, text: '通知', level: 'info', ts: 1002 }),
+    ])
+    expect(model.rounds).toHaveLength(1)
+    expect(model.rounds[0]?.steps.map((step) => step.kind)).toEqual(['system'])
+    expect(model.marks.map((mark) => mark.kind)).toEqual(['system'])
   })
 })

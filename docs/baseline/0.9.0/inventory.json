@@ -119,6 +119,15 @@
       "bundle": null
     },
     {
+      "file": "flywheel",
+      "name": "数据飞轮",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "git",
       "name": "Git 只读快照面",
       "enabled": true,
@@ -173,12 +182,30 @@
       "bundle": null
     },
     {
+      "file": "live-computer",
+      "name": "实时看屏操作",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "live-computer",
+      "bundle": null
+    },
+    {
       "file": "llm",
       "name": "模型路由",
       "enabled": true,
       "toggleable": false,
       "source": "builtin",
       "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "local-asr",
+      "name": "本地语音识别",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": "local-asr",
       "bundle": null
     },
     {
@@ -269,6 +296,15 @@
       "toggleable": true,
       "source": "builtin",
       "settingsSection": "ocr",
+      "bundle": null
+    },
+    {
+      "file": "office",
+      "name": "Office 文档生成",
+      "enabled": false,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
       "bundle": null
     },
     {
@@ -382,7 +418,7 @@
     {
       "file": "self-improve",
       "name": "经验沉淀",
-      "enabled": false,
+      "enabled": true,
       "toggleable": true,
       "source": "builtin",
       "settingsSection": "self-improve",
@@ -393,6 +429,15 @@
       "name": "会话",
       "enabled": true,
       "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "session-ref",
+      "name": "会话引用",
+      "enabled": true,
+      "toggleable": true,
       "source": "builtin",
       "settingsSection": null,
       "bundle": null
@@ -578,6 +623,15 @@
       "bundle": null
     },
     {
+      "file": "ui-live",
+      "name": "实时看屏（界面）",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "ui-palette",
       "name": "命令面板（界面）",
       "enabled": true,
@@ -722,6 +776,24 @@
       "bundle": null
     },
     {
+      "file": "viz",
+      "name": "可视化指引",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "voice",
+      "name": "语音输入",
+      "enabled": true,
+      "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
       "file": "waiting",
       "name": "等人登记表",
       "enabled": true,
@@ -751,6 +823,33 @@
     {
       "file": "webserver",
       "name": "本机界面服务",
+      "enabled": true,
+      "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "workflow",
+      "name": "工作流",
+      "enabled": true,
+      "toggleable": true,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "worktree",
+      "name": "工作树",
+      "enabled": true,
+      "toggleable": false,
+      "source": "builtin",
+      "settingsSection": null,
+      "bundle": null
+    },
+    {
+      "file": "world-state",
+      "name": "会话状态",
       "enabled": true,
       "toggleable": false,
       "source": "builtin",
@@ -790,6 +889,12 @@
       "builtin": false
     },
     {
+      "id": "context",
+      "title": "上下文",
+      "order": 37,
+      "builtin": true
+    },
+    {
       "id": "desktop-dock-workspaces",
       "title": "工作区",
       "order": 42,
@@ -818,6 +923,12 @@
       "title": "图片卸载",
       "order": 38,
       "builtin": false
+    },
+    {
+      "id": "local-asr",
+      "title": "本地语音识别",
+      "order": 16,
+      "builtin": true
     },
     {
       "id": "log",
@@ -865,6 +976,12 @@
       "id": "sandbox",
       "title": "文件与命令围栏",
       "order": 31,
+      "builtin": false
+    },
+    {
+      "id": "self-improve",
+      "title": "经验沉淀",
+      "order": 35,
       "builtin": false
     },
     {
@@ -916,6 +1033,12 @@
       "builtin": true
     },
     {
+      "id": "voice",
+      "title": "语音输入",
+      "order": 15,
+      "builtin": true
+    },
+    {
       "id": "web-fetch",
       "title": "网页抓取",
       "order": 47,
@@ -926,118 +1049,129 @@
       "title": "联网搜索",
       "order": 46,
       "builtin": false
+    },
+    {
+      "id": "worktrees",
+      "title": "工作树",
+      "order": 45,
+      "builtin": true
     }
   ],
   "ui": [
     {
       "id": "actions",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "ask",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "browser",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "composer",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "files",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "layout",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
+    },
+    {
+      "id": "live",
+      "platform": "web",
+      "api": "^0.10.0"
     },
     {
       "id": "palette",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "plugins",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "preview",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "prompt",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "renderer",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "sessions",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "settings",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "skills",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "status",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "statusbar",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "superagent",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "tasks",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "team",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "terminal",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "trace",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     {
       "id": "transcript",
       "platform": "web",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     }
   ]
 }

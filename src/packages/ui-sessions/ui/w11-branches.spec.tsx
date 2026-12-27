@@ -383,15 +383,17 @@ describe('底部用量与添加工作区', () => {
     })
     const first = mount(withCost)
     await flush()
-    expect(textOf(first.container.querySelector('.sidebar-footer'))).toContain('15 tok')
-    expect(textOf(first.container.querySelector('.sidebar-footer'))).toContain('¥')
+    fireEvent.click(first.container.querySelector('.sidebar-user-trigger') as HTMLElement)
+    expect(textOf(first.container.querySelector('.sidebar-user-menu-hint'))).toContain('15 tok')
+    expect(textOf(first.container.querySelector('.sidebar-user-menu-hint'))).toContain('¥')
     cleanup()
 
     const noCost = harnessOf({ replies: { usageStats: { days: [{ inputTokens: 1, outputTokens: 1 }] } } })
     const second = mount(noCost)
     await flush()
-    expect(textOf(second.container.querySelector('.sidebar-footer'))).toContain('2 tok')
-    expect(textOf(second.container.querySelector('.sidebar-footer'))).not.toContain('¥')
+    fireEvent.click(second.container.querySelector('.sidebar-user-trigger') as HTMLElement)
+    expect(textOf(second.container.querySelector('.sidebar-user-menu-hint'))).toContain('2 tok')
+    expect(textOf(second.container.querySelector('.sidebar-user-menu-hint'))).not.toContain('¥')
   })
 
   test('添加工作区：无原生桥给说明；选目录抛错也给说明', async () => {

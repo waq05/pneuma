@@ -368,7 +368,11 @@ describe('一轮完整回合', () => {
     ).toBe(true)
     expect(
       harness.events.some(
-        (item) => item.name === 'dsc/agent-status' && (item.args[0] as { state?: string }).state === 'idle',
+        (item) =>
+          item.name === 'dsc/agent-status' &&
+          (item.args[0] as { state?: string }).state === 'idle' &&
+          // 收工状态带结束原因：转录层据此把跑挂的会话翻成红点。
+          (item.args[0] as { reason?: string }).reason === 'completed',
       ),
     ).toBe(true)
 
@@ -432,7 +436,7 @@ describe('缓存归因探针', () => {
       // 第二轮只是历史多了一条 user 消息：纯追加，不写断点。
       expect(rows[1]?.['bp']).toBeUndefined()
       // 第三轮系统提示变了：断在下标 0，来源标记 sys、角色 system。
-      expect(rows[2]?.['bp']).toEqual({ at: 0, role: 'system', sys: true })
+      expect(rows[2]?.['bp']).toEqual({ at: 0, role: 'system', sys: true, epoch: 1 })
     } finally {
       delete process.env['DSC_CACHE_PROBE']
     }

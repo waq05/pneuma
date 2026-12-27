@@ -83,7 +83,88 @@ describe('工具调用 → 中文', () => {
     expect(callMeaning({ toolName: 'mcp_thing' })).toBeNull()
   })
 
+  test('原型成员名不会被当成动作或工具动词', () => {
+    expect(callMeaning({ toolName: 'computer', args: { action: 'constructor' } })).toBe('电脑操作：constructor')
+    expect(callMeaning({ toolName: 'computer', args: { action: '__proto__' } })).toBe('电脑操作：__proto__')
+    expect(callMeaning({ toolName: 'constructor' })).toBeNull()
+    expect(commandMeaning('constructor')).toBe('运行 constructor 命令')
+  })
+
   test('没有命令也没有目标时只说动词', () => {
     expect(callMeaning({ toolName: 'write' })).toBe('写文件')
+  })
+
+  test('电脑操作说清动作与目标（不再只剩一串 JSON）', () => {
+    expect(callMeaning({ toolName: 'computer', args: { action: 'key', key: 'enter', window: 80742922 } })).toBe(
+      '按键 enter（窗口 #80742922）',
+    )
+    expect(callMeaning({ toolName: 'computer', args: { action: 'type', text: 'cmd', window: 131854 } })).toBe(
+      '输入文本「cmd」（窗口 #131854）',
+    )
+    expect(callMeaning({ toolName: 'computer', args: { action: 'click', x: 10, y: 20 } })).toBe('点击 坐标 (10, 20)')
+    expect(
+      callMeaning({
+        toolName: 'computer',
+        args: { action: 'click', target: { type: 'element', index: 3 }, double: true },
+      }),
+    ).toBe('双击 元素 #3')
+    expect(
+      callMeaning({
+        toolName: 'computer',
+        args: { action: 'click', target: { type: 'element', index: 3 }, button: 'right', double: true },
+      }),
+    ).toBe('右键双击 元素 #3')
+    expect(
+      callMeaning({
+        toolName: 'computer',
+        args: {
+          action: 'drag',
+          from: { type: 'element', index: 1 },
+          to: { type: 'coordinate', x: 30, y: 40 },
+        },
+      }),
+    ).toBe('拖拽 元素 #1 → 坐标 (30, 40)')
+    expect(callMeaning({ toolName: 'computer', args: { action: 'key', key: 'enter', repeat: 3, hold_seconds: 2 } })).toBe(
+      '按键 enter ×3 按住 2 秒',
+    )
+    expect(callMeaning({ toolName: 'computer', args: { action: 'key', key: 'a', repeat: Number.POSITIVE_INFINITY } })).toBe(
+      '按键 a',
+    )
+    expect(
+      callMeaning({ toolName: 'computer', args: { action: 'click', target: { type: 'element', index: Number.POSITIVE_INFINITY } } }),
+    ).toBe('点击')
+    expect(callMeaning({ toolName: 'computer', args: { action: 'screenshot' } })).toBe('截屏')
+    expect(callMeaning({ toolName: 'computer_look', args: { action: 'get_app_state' } })).toBe('查看窗口控件')
+    expect(callMeaning({ toolName: 'computer', args: { action: 'mystery' } })).toBe('电脑操作：mystery')
+    expect(callMeaning({ toolName: 'computer_look', args: { action: 'mystery' } })).toBe('查看屏幕：mystery')
+    expect(callMeaning({ toolName: 'computer' })).toBe('操作电脑')
+  })
+
+  test('电脑操作的长文本截断成一行，并标明已截断', () => {
+    const text = callMeaning({
+      toolName: 'computer',
+      args: { action: 'type', text: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${'x'.repeat(80)}` },
+    })
+    expect(text).toContain('输入文本「powershell.exe')
+    expect(text?.endsWith('…（已截断）」')).toBe(true)
+    expect((text ?? '').includes('\n')).toBe(false)
+  })
+
+  test('电脑操作文本剥掉终端转义序列与控制字符（TUI 直接写终端，不能被注入）', () => {
+    const text = callMeaning({
+      toolName: 'computer',
+      args: {
+        action: 'type',
+        text: '\u001b]52;c;cGFzc3dvcmQ=\u0007\n\u001b[31m红色\u001b[0m\u202e反转\u0000',
+      },
+    })
+    expect(text).toBe('输入文本「红色 反转」')
+    expect(text?.includes('\u001b')).toBe(false)
+    expect(text?.includes('\u0007')).toBe(false)
+    expect(text?.includes('\u202e')).toBe(false)
+    const longKey = callMeaning({ toolName: 'computer', args: { action: 'key', key: `${'a'.repeat(80)}\n\u001b[2J` } })
+    expect(longKey?.endsWith('…（已截断）')).toBe(true)
+    expect((longKey ?? '').includes('\n')).toBe(false)
+    expect((longKey ?? '').includes('\u001b')).toBe(false)
   })
 })

@@ -11,17 +11,19 @@
  * 那一档（等宽 + `--dsc-fill-quaternary` 底 + 1px `--dsc-stroke-3` 描边 + `--dsc-r-block`
  * 圆角，见 `views.css` 的 `.file-md pre`），只在它上面加一行 `$ 命令` 和一枚退出码徽章。
  *
- * 退出码从哪来：宿主没有给结构化的退出码，`tools-default/bash.ts` 只在**非 0** 时把
- * 「退出码 N」写进结果文本的第一行（有终止原因时那行排第二），成功时结果里没有这一行。
- * 所以这里从结果文本里解析，并把那一行从正文摘掉——正文里再出现一次就是同一句话两遍。
+ * 退出码从哪来：2026-12-21 起 `tools-default/bash.ts` 统一写四段式结果头
+ * （`Exit code: N|unknown` / `Wall time` / `Total output lines` / `Output:`）；
+ * 老会话日志里仍是「退出码 N」写在前两行。这里两种都解析，并把头从正文摘掉——
+ * 正文里再出现一次就是同一句话两遍。`Exit code: unknown` 与「没有退出码行」分开：
+ * 前者是命令被终止没拿到退出码，不能按成功退出码 0 画。
  *
  * 纯函数（{@link bashCommandOf} / {@link bashOutcomeOf}）不碰 React，调试与回归探针
  * （`scripts/ui-tool-bash-test.mjs`）在 Node 里复刻同一套正则核对分支。
  *
  * @module dsc-ui-shell/plugins/transcript/tool-card/bash-view
  */
-import type { ReactNode } from 'react'
-import { createT, type ToolCallView } from '@dsc/ui'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { IconChevronDown, createT, type ToolCallView } from '@dsc/ui'
 import { formatDuration } from '@dsc/ui-primitives'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../../locale/ui.zh.json'
@@ -31,12 +33,28 @@ import en from '../../locale/ui.en.json'
 const t = createT({ zh, en })
 
 /**
- * 宿主写在结果文本里的退出码那一行。
+ * 宿主写在结果文本里的退出码那一行（旧格式）。
  *
  * 只看前两行：命令被终止时结果的第一行是终止原因（超时 / 用户取消），退出码那行因此
  * 可能落到第二行；再往后就是命令自己的输出，那里出现的「退出码 3」是输出内容，不是状态。
  */
 const EXIT_LINE = /退出码 (\d+)/
+
+/** 新四段式（2026-12-21 起）的头部行：Exit code / Wall time / Total output lines / Output。 */
+const STRUCTURED_EXIT_LINE = /^Exit code: (\d+|unknown)$/
+const STRUCTURED_WALL_LINE = /^Wall time: [\d.]+ seconds$/
+const STRUCTURED_LINES_LINE = /^Total output lines: \d+$/
+const STRUCTURED_OUTPUT_LINE = /^Output:$/
+
+/** 一次 bash 结果解析出的退出信息。 */
+export interface BashOutcome {
+  /** 退出码；unknown 与老日志里没写退出码时都是 null */
+  code: number | null
+  /** 摘掉头部元信息后的正文 */
+  body: string
+  /** 四段式明确写了 `Exit code: unknown`（被终止没拿到退出码），与「没有退出码行」区分 */
+  unknown?: true
+}
 
 /** 从参数 JSON 里取命令；不是 bash 形态（没有 command 字段）就返回 null。 */
 export function bashCommandOf(argsText: string): string | null {
@@ -52,17 +70,31 @@ export function bashCommandOf(argsText: string): string | null {
   }
 }
 
-/** 从结果文本里取退出码，并把 `退出码 N` 那一行从正文里摘掉。 */
-export function bashOutcomeOf(resultText: string | undefined): { code: number | null; body: string } {
-  const text = typeof resultText === 'string' ? resultText : ''
+/** 从结果文本里取退出码，并把头部元信息从正文里摘掉（兼容旧格式 `退出码 N`）。 */
+export function bashOutcomeOf(resultText: string | undefined): BashOutcome {
+  const text = (typeof resultText === 'string' ? resultText : '').replace(/\r\n?/g, '\n')
   const lines = text.split('\n')
+  // 旧格式：前两行里的 `退出码 N`（老会话日志兼容；新格式头两行不会出现「退出码」）。
   const head = lines.slice(0, 2)
   for (let at = 0; at < head.length; at += 1) {
-    const hit = EXIT_LINE.exec(head[at])
+    const hit = EXIT_LINE.exec(head[at] ?? '')
     if (hit === null) continue
     // 整行摘掉（含它自己那一个换行）：其余正文原样保留，连输出自己的缩进都不 trim。
     const rest = [...lines.slice(0, at), ...lines.slice(at + 1)]
     return { code: Number(hit[1]), body: rest.join('\n') }
+  }
+  // 新四段式：四行头必须连续齐全（允许前面有网络抓取围栏那种一行前缀），
+  // 避免命令输出里恰好出现一行 `Exit code: 7` 被误当成结果头。
+  const headEnd = Math.max(0, Math.min(lines.length - 3, 4))
+  for (let at = 0; at < headEnd; at += 1) {
+    const hit = STRUCTURED_EXIT_LINE.exec(lines[at] ?? '')
+    if (hit === null) continue
+    if (!STRUCTURED_WALL_LINE.test(lines[at + 1] ?? '')) continue
+    if (!STRUCTURED_LINES_LINE.test(lines[at + 2] ?? '')) continue
+    if (!STRUCTURED_OUTPUT_LINE.test(lines[at + 3] ?? '')) continue
+    const code = hit[1] === 'unknown' ? null : Number(hit[1])
+    const body = lines.slice(at + 4).join('\n')
+    return hit[1] === 'unknown' ? { code, body, unknown: true } : { code, body }
   }
   return { code: null, body: text }
 }
@@ -88,24 +120,31 @@ function bashStateOf(status: ToolCallView['status']): BashState {
 type ExitTone = 'ok' | 'bad' | 'none'
 
 /** 徽章文案与色档：跑动中不写「退出码 0」（还没跑完就说 0 是错的）。 */
-function exitViewOf(status: ToolCallView['status'], code: number | null): { text: string; tone: ExitTone } {
+function exitViewOf(status: ToolCallView['status'], outcome: BashOutcome): { text: string; tone: ExitTone } {
   if (status === 'running' || status === 'preparing') return { text: t('transcript.tool.bashRunning'), tone: 'none' }
-  if (code !== null) {
-    return { text: t('transcript.tool.bashExit', { code }), tone: code === 0 ? 'ok' : 'bad' }
+  if (outcome.code !== null) {
+    return {
+      text: t('transcript.tool.bashExit', { code: outcome.code }),
+      tone: outcome.code === 0 ? 'ok' : 'bad',
+    }
   }
-  // 解析不到退出码：工具算成功就是 0（宿主成功时本来就不写这一行）。
+  // 四段式明确写了 unknown：命令被终止没拿到退出码，不能按成功 0 画。
+  if (outcome.unknown === true && (status === 'done' || status === 'failed')) {
+    return { text: t('transcript.tool.bashExitUnknown'), tone: 'none' }
+  }
+  // 老格式里没写退出码行：工具算成功就是 0（宿主成功时本来就不写这一行）。
   if (status === 'done') return { text: t('transcript.tool.bashExit', { code: 0 }), tone: 'ok' }
   if (status === 'rejected') return { text: t('transcript.tool.bashRejected'), tone: 'none' }
   if (status === 'aborted') return { text: t('transcript.tool.bashAborted'), tone: 'none' }
   return { text: t('transcript.tool.bashFailed'), tone: 'none' }
 }
 
-/** 终端块：$ 命令 / 输出 / 退出码徽章。 */
+/** 终端块：$ 命令（3 行预览 + 展开命令）/ 输出（5 行内滚）/ 退出码徽章。 */
 export function BashBody({ call }: { call: ToolCallView }): ReactNode {
   // 命令取不到就画空串：调用方（factory）用 bashCommandOf 判过一道，到这里的 bash 卡必有命令。
   const command = bashCommandOf(call.argsText) ?? ''
   const outcome = bashOutcomeOf(call.resultText)
-  const exit = exitViewOf(call.status, outcome.code)
+  const exit = exitViewOf(call.status, outcome)
   const duration = formatDuration(call.durationMs ?? null)
   /**
    * 输出原样交给 `<pre>`（保留自己的换行与缩进）。
@@ -120,13 +159,61 @@ export function BashBody({ call }: { call: ToolCallView }): ReactNode {
   const finished = call.status === 'done'
   const empty = outcome.body.trim() === ''
   const output = empty && finished ? t('transcript.tool.bashNoOutput') : outcome.body
+
+  /**
+   * 命令预览（对齐 ZCode 的 ExecuteCommand）：默认 3 行，超出才出现「展开命令」，
+   * 展开到 10 行内滚。是否超出按真实换行测量（窄屏 / 字号变化都算数），降级环境没有
+   * ResizeObserver 就只在首次量一次。
+   */
+  const cmdId = useId()
+  const cmdRef = useRef<HTMLDivElement | null>(null)
+  const [cmdExpanded, setCmdExpanded] = useState(false)
+  const [cmdOverflowing, setCmdOverflowing] = useState(false)
+  useLayoutEffect(() => {
+    const element = cmdRef.current
+    if (element === null || cmdExpanded) return undefined
+    const measure = (): void => {
+      setCmdOverflowing(element.scrollHeight > element.clientHeight + 1)
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+    }
+  }, [command, cmdExpanded])
+
   return (
     <div className="tc-bash" data-bash-state={bashStateOf(call.status)}>
-      <div className="tc-bash-cmd">
-        <span className="tc-bash-prompt" aria-hidden="true">
-          $
-        </span>
-        <code>{command}</code>
+      <div className="tc-bash-command">
+        <div
+          id={cmdId}
+          ref={cmdRef}
+          className="tc-bash-cmd"
+          data-expanded={cmdExpanded ? '1' : undefined}
+          tabIndex={cmdExpanded ? 0 : undefined}
+        >
+          <span className="tc-bash-prompt" aria-hidden="true">
+            $
+          </span>
+          <code>{command}</code>
+        </div>
+        {cmdOverflowing || cmdExpanded ? (
+          <button
+            type="button"
+            className="tc-bash-cmd-toggle"
+            aria-expanded={cmdExpanded}
+            aria-controls={cmdId}
+            onClick={() => {
+              if (cmdRef.current !== null) cmdRef.current.scrollTop = 0
+              setCmdExpanded(!cmdExpanded)
+            }}
+          >
+            {cmdExpanded ? t('transcript.tool.collapseCommand') : t('transcript.tool.expandCommand')}
+            <IconChevronDown size={11} className="tc-bash-cmd-toggle-chevron" />
+          </button>
+        ) : null}
       </div>
       {output === '' ? null : <pre className="tc-bash-out">{output}</pre>}
       <div className="tc-bash-meta">

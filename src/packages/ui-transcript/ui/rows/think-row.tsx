@@ -5,10 +5,13 @@
  *
  * @module dsc-ui-shell/plugins/transcript/rows/think-row
  */
-import { useContext, useState, type ReactNode } from 'react'
-import { IconChevronDown, IconSpark, createT, type TranscriptEntry } from '@dsc/ui'
+import { useContext, useMemo, useRef, type ReactNode } from 'react'
+import { IconChevronRight, IconSpark, createT, type TranscriptEntry } from '@dsc/ui'
 import { useFoldState } from '../fold-hook'
 import { FoldPrefsContext } from '../shared'
+import { CollapsibleBody } from './fold-body'
+import { summaryForRow } from './think-summary'
+import { useStreamReveal } from './stream-reveal'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../../locale/ui.zh.json'
 import en from '../../locale/ui.en.json'
@@ -16,63 +19,27 @@ import en from '../../locale/ui.en.json'
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
 
-function firstLine(text: string): string {
-  const newline = text.indexOf('\n')
-  return newline === -1 ? text : text.slice(0, newline)
-}
-
-/** 摘要最多留几个字素簇（按码点切，别把代理对劈成半个字）。 */
-const MAX_SUMMARY_CHARS = 80
-
 /**
- * 把摘要收到一行能显示的长度：摘要本来是 `white-space: nowrap` + 省略号，
- * 多出来的字符看不见，却会被扫光那份 `data-shimmer` 整串复制进 `::after` 的 content。
- */
-function clipSummary(text: string): string {
-  const chars = Array.from(text)
-  return chars.length > MAX_SUMMARY_CHARS ? `${chars.slice(0, MAX_SUMMARY_CHARS).join('')}…` : text
-}
-
-/**
- * 最新一个「已经写完的段落」的首行（旧版 `ThinkingBlock.tsx:54-70`，语义同 dsh 的
- * `latestCompletedParagraphFirstLine`）。
- *
- * 段落之间以空行（一行里只有空白）分隔。最后一个段落如果还没写到换行，说明它正在被吐字，
- * 不能拿来当摘要——所以从后往前找第一个「首行已经收尾」的段落。一段都没写完就返回空串，
- * 界面据此只画标题、不画分隔点与摘要。
- */
-function latestCompletedParagraphFirstLine(text: string): string {
-  let summary = ''
-  let paragraphStart = 0
-  const separator = /\r?\n(?:[\t ]*\r?\n)+/g
-  while (true) {
-    const nextParagraph = separator.exec(text)
-    const paragraphEnd = nextParagraph === null ? text.length
-      : nextParagraph.index + nextParagraph[0].indexOf('\n')
-    const newline = text.indexOf('\n', paragraphStart)
-    if (newline !== -1 && newline <= paragraphEnd) {
-      const candidate = text.slice(paragraphStart, newline).trim()
-      if (candidate !== '') summary = candidate
-    }
-    if (nextParagraph === null) return summary
-    paragraphStart = nextParagraph.index + nextParagraph[0].length
-  }
-}
-
-/**
- * 思考块（旧桌面渲染层 `ThinkingBlock.tsx` 的同构移植）：默认折叠成一行
+ * 思考块（旧桌面渲染层 `ThinkingBlock.tsx` 的同构移植）：**默认收起**成一行
  * 「星标 + 标题 + 分隔点 + 摘要」，点开才是完整思考原文。
  *
- * 收起入口**只有折叠行头本身**：2026-12-02 删掉了展开区顶部那条吸附快捷栏——行头自己
- * 是 sticky 的，展开后滚到正文中间也贴在组体顶部，快捷栏与行头在功能、文案上都是重复，
- * 还白占一行高度（用户报障原话：「思考」被写成了两行）。
+ * 2026-12-20 对齐 ZCode 的 Reasoning（`defaultOpen=false`）：
+ * - 跑动中、定稿、老会话重开，**一律收起起步**；只有同一进程里用户手点过的展开态会从
+ *   内存存档读回（见 {@link useFoldState}）。
+ * - 桌面端不再消费 `uiPrefs.reasoningDefaultOpen`（设置页那个「已完成的思考行」下拉已经
+ *   删掉；字段保留给 TUI / 旧配置兼容）。本机旧配置里即使还写着 true，历史会话重开时
+ *   也不会再把所有思考块摊开。
+ * - 展开体是普通块 + 左 1px 竖线 + 240px 内滚，不再有灰底 / 描边 / 吸顶行头；
+ *   开合动画与延迟卸载收在 {@link CollapsibleBody}（`fold-body.tsx`），与工具卡共用。
+ * - 行头文案仍是「思考 · 首行摘要」，正文仍走 MarkdownView（不换纯文本）。
  *
- * 三条与旧版一致、改的时候别破坏的事（前两条正是本批的两个报障）：
+ * 三条与旧版一致、改的时候别破坏的事：
  *
- *  1. **展开区是有条件渲染的**（`open && …`）。少了这个条件，收起时正文照样在 DOM 里、
+ *  1. **收起态正文不进 DOM**（由折叠体在延迟卸载结束后摘掉）。少了这一步，收起时正文
  *     照样占高度——点箭头只转个方向，「思考内容关不掉」。
- *  2. **跑动中的摘要取「最新一个写完的段落的首行」**，不是首行：直播时最后一段还在往外
- *     吐字，拿它当摘要会一个字跳一次（旧版 ThinkingBlock.tsx:7-8 的注释就是这条教训）。
+ *  2. **跑动中的摘要取「当前正在写的那段」的首行并逐字平滑展开**（2026-12-20 用户反馈
+ *     图3：图里 `## 4 步骤` 一行整块出现）。段落来源、行首 markdown 清理与截断在
+ *     `think-summary.ts`，逐字追赶在 `stream-reveal.ts`（rAF 按帧推进，快输出时限速追赶）。
  *     另一半防抖在行 key 上——直播尾的 `ts` 每口 delta 都刷新，键里带上它就会逐字重挂
  *     （见 {@link keyOf}）。
  *  3. **展开态走存档**（`fold-state`）：会话切换会重放历史、条目整表重建，重挂时从存档键
@@ -108,38 +75,28 @@ export function ThinkRow({
 }): ReactNode {
   const prefs = useContext(FoldPrefsContext)
   /**
-   * 展开态：**一律从用户的默认档位起算，跑动中也不替用户展开**。
+   * 展开态：**固定收起起步**（对齐 ZCode 的 `defaultOpen=false`）。
    *
-   * 这里原来写的是 `readFold(storeKey, live || prefs.reasoningOpen)`（直播尾挂载即展开，
-   * 当时认为它是「现在在干什么」的唯一线索）。它在**定稿那一瞬间**会制造一次很难受的
-   * 抽动，也就是 0.6.67 的报障「思考完毕闪屏折叠」：直播尾是负 id 的条目，定稿后换成
-   * 正 id 的新条目（`adapter/transcript.ts` 的 pushThinking），React key 跟着换 →
-   * 旧实例卸载、新实例挂载 → 新实例按默认档位算出来是**收起**，于是用户眼前那段摊开的
-   * 思考在定稿那一拍整体收拢（若开着动效还会从 0fr 重播一次高度过渡）。
-   *
-   * 参考实现从不这么做：dsh 的推理行**永远以收起态起步**，`running` 只改「折叠行右边那句
-   * 预览」的取法（进行中取最新写完段落的首行，定稿后取首行，ReasoningRow.tsx:56），
-   * 行的开合只由用户点击决定（use-disclosure.ts:12-13）。直播的「还活着」由扫光 + 摘要 +
-   * 小圈承载（本组件三样都有），不需要把正文摊开。
+   * 桌面端不再读 `uiPrefs.reasoningDefaultOpen`：历史会话重开时，文档里所有定稿思考行都
+   * 从收起态起步，只有同一进程里用户手点过的存档会读回来（`useFoldState` 仍让手动存档
+   * 优先）。跑动中的直播思考也不自动摊开——内容每口 delta 都在长，自动展开会反复重播
+   * 高度动画；直播的「还活着」由扫光 + 摘要 + 小圈承载。
    */
-  // 默认档取设置里的「思考块默认展开」，**但直播尾一律收起起步**（2026-11-10 对齐 dsh）：
-  // 参考实现的推理行永远是收起态起步，`running` 只改「折叠行右边那句预览」的取法
-  // （ReasoningRow.tsx:64），行的开合只由用户点击决定（use-disclosure.ts:12-13）。
-  // 直播时就自动摊开还有第二个坏处：内容每口 delta 都在长，高度动画跟着重播一次。
-  // 走 useFoldState 是为了让设置一改、已经画出来的定稿行立刻跟上；手动点过的那一条有存档，
-  // 钩子不会去翻它。
-  const [open, setOpenPersisted] = useFoldState(storeKey, !live && prefs.reasoningOpen)
+  const [open, setOpenPersisted] = useFoldState(storeKey, false)
+  /** 收起时若焦点在正文里，折叠体把它还回行头（键盘用户不丢位置）。 */
+  const headRef = useRef<HTMLDivElement | null>(null)
 
   const toggle = (): void => {
     setOpenPersisted(!open)
   }
 
-  // 摘要（折叠态那一行右边那一段）：跑动中只认写完的段落，收工后取首行；`**` 一律去掉。
-  // 长度收在 MAX_SUMMARY：这一行是单行省略号收尾，多留的字符既看不见、又会被扫光那份
-  // `data-shimmer` 复制一遍（::after 的 content 就是整串），长摘要白占 DOM。
-  const summary = clipSummary(
-    (live ? latestCompletedParagraphFirstLine(entry.text) : firstLine(entry.text)).replaceAll('**', ''),
-  )
+  // 摘要（折叠态那一行右边那一段）：跑动中取当前正在写的那段首行，定稿后取全文首行；
+  // 行首 markdown 记号（# / - / > / 序号）与 ** 在这里清掉，长度按字素收在 80。
+  // 直播中再交给 useStreamReveal 逐字平滑展示（rAF 驱动，减少动态效果时直接出全文）。
+  // useMemo（F-48 B2-9）：逐字推进期间每帧都会 setShown 重渲染本组件，正文与 live 没变时
+  // 摘要不该跟着整段重算（那是全文 split + 字素切一遍的最大头）。
+  const summary = useMemo(() => summaryForRow(entry.text, live), [entry.text, live])
+  const shownSummary = useStreamReveal(summary, live)
   // 这一行现在画不画摘要：空摘要不画。四档都画（2026-10-30 起紧凑档也保留摘要）——
   // 摘要回答「这条思考讲了什么」，与整轮折不折是两件事（见 round-fold.tsx 的档位表）。
   const preview = summary !== '' && (live || prefs.policy.reasoningPreview)
@@ -156,6 +113,7 @@ export function ThinkRow({
       {live ? <span className="think-sr">{t('transcript.think.live')}</span> : null}
       <div
         className="think-head"
+        ref={headRef}
         role="button"
         tabIndex={0}
         aria-expanded={open}
@@ -168,8 +126,8 @@ export function ThinkRow({
           toggle()
         }}
       >
-        {/* 首列固定宽度（--proc-gutter）：星标与工具行的「点 + 图标」占同一格，
-            两行文字才落在同一条竖线上（见 docs/ui-design.md §15）。 */}
+        {/* 首列固定宽度（--proc-gutter）：星标占工具行「状态点 + 图标」里的图标那一列
+            （右对齐到 10–22px），与工具图标落在同一条竖线上（见 docs/ui-design.md §15）。 */}
         <span className="think-leading" aria-hidden="true">
           <IconSpark size={12} className="think-star" />
         </span>
@@ -181,26 +139,27 @@ export function ThinkRow({
         {preview ? <span className="think-dot" aria-hidden="true" /> : null}
         {preview ? (
           <span className="think-summary" data-streaming={live ? '1' : undefined}>
-            <span className="think-summary-text" data-shimmer={live ? summary : undefined}>
-              {summary}
+            {/* 扫光复制的是当前已显示的那一截，不能把还没吐出来的字提前画上去。 */}
+            <span className="think-summary-text" data-shimmer={live ? shownSummary : undefined}>
+              {shownSummary}
             </span>
           </span>
         ) : null}
         {/* 进行中的小圈：系统里说「少动」时扫光会停，这枚静态环就是那会儿唯一的活动标记。 */}
         <span className="think-status">{live ? <i className="think-spin" aria-hidden="true" /> : null}</span>
-        <IconChevronDown size={11} className="think-chevron" />
+        <IconChevronRight size={11} className="think-chevron" />
       </div>
-      {/* 展开区：**条件渲染**（见组件注释第 1 条）。高度过渡要裁剪，所以正文外面再包一层
-          .think-body-clip；正文自己的左竖线留在 .think-text 上。 */}
-      {open ? (
-        <div className="think-body">
-          <div className="think-body-clip">
-            {/* 正文由外面给（`transcript.reasoning.body` 槽的当选者，落空是 ThinkText）；没给就画原件——
-                团队页签、测试这些不走槽的调用点行为不变。 */}
-            {body ?? <div className="think-text">{entry.text}</div>}
-          </div>
-        </div>
-      ) : null}
+      {/* 展开区：高度动画 / 淡入淡出 / 延迟卸载 / 焦点归还都收在 CollapsibleBody（fold-body.tsx）。
+          正文由外面给（`transcript.reasoning.body` 槽的当选者，落空是 ThinkText）；没给就画原件——
+          团队页签、测试这些不走槽的调用点行为不变。 */}
+      <CollapsibleBody
+        open={open}
+        className="think-body"
+        innerClassName="think-body-clip"
+        returnFocusRef={headRef}
+      >
+        {body ?? <div className="think-text">{entry.text}</div>}
+      </CollapsibleBody>
     </div>
   )
 }

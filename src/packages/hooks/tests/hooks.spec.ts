@@ -70,18 +70,19 @@ test('README 的 Model Experience 与 Known Limitations 两段都在', () => {
 })
 
 // 事件表是外部钩子的唯一协议面：名字按 codex 写，档位计数写错等于谎报接通情况。
-test('事件名沿用 codex 写法，只有三个事件支持 matcher，档位仍是 3/5/6', () => {
+test('事件名沿用 codex 写法，只有四个事件支持 matcher，档位是 4/5/5', () => {
   for (const event of ['PreToolUse', 'PostToolUse', 'SessionStart', 'Stop']) {
     expect(LIFECYCLE_EVENTS, `事件表缺 ${event}`).toContain(event)
   }
   expect(LIFECYCLE_EVENTS).toHaveLength(14)
-  expect(LIFECYCLE_MATCHER_EVENTS).toEqual(['PreToolUse', 'PostToolUse', 'SessionStart'])
+  expect(LIFECYCLE_MATCHER_EVENTS).toEqual(['PreToolUse', 'PostToolUse', 'SessionStart', 'PermissionRequest'])
   expect(matcherSupported('PreToolUse')).toBe(true)
+  expect(matcherSupported('PermissionRequest')).toBe(true)
   expect(matcherSupported('Stop')).toBe(false)
   const tiers = LIFECYCLE_CAPABILITIES.map((item) => item.tier)
-  expect(tiers.filter((tier) => tier === 'wired')).toHaveLength(3)
+  expect(tiers.filter((tier) => tier === 'wired')).toHaveLength(4)
   expect(tiers.filter((tier) => tier === 'partial')).toHaveLength(5)
-  expect(tiers.filter((tier) => tier === 'unwired')).toHaveLength(6)
+  expect(tiers.filter((tier) => tier === 'unwired')).toHaveLength(5)
 })
 
 // 白名单是空串时**一律放行**（不限制），不是「只放行空命令」——旧标题把两者说反了。

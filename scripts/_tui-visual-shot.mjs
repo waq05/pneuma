@@ -8,6 +8,7 @@
  *   node scripts/_tui-visual-shot.mjs panel 120 40    # 首页 + `/` 面板
  *   node scripts/_tui-visual-shot.mjs model 120 40    # 首页 + `/model ` 模型候选
  *   node scripts/_tui-visual-shot.mjs chat 120 40     # 对话页（喂两条条目）
+ *   node scripts/_tui-visual-shot.mjs rich 120 40     # 长回复 + 思考 + 工具 + 代码块 + 链接 + 任务列表
  *   node scripts/_tui-visual-shot.mjs home 80 24      # 指定尺寸
  *
  * @module dsc/scripts/_tui-visual-shot
@@ -43,8 +44,48 @@ const chatEntries = [
   { id: 3, kind: 'text', text: '看完了：三处要改。\n\n1. pnpm 版本写的是 11，lockfile 是 9 生成的\n2. Windows 上 `pnpm run build` 要 pwsh 7\n3. 缺 `.node-version`' },
 ]
 
+const richEntries = [
+  bootBanner,
+  { id: 2, kind: 'user', text: '解释一下这次改动，并列出验证项' },
+  {
+    id: 3,
+    kind: 'thinking',
+    text: '先看 diff，再按构建、测试、文档三条线总结风险。\n还要确认 Windows 路径与链接行为。',
+    durationMs: 2400,
+  },
+  {
+    id: 4,
+    kind: 'tool',
+    call: {
+      callId: 'c1',
+      name: 'bash',
+      argsText: 'pnpm run build',
+      resultText: '> tsc -p tsconfig.json\n> build ok in 2.4s',
+      status: 'done',
+      durationMs: 1400,
+    },
+  },
+  {
+    id: 5,
+    kind: 'text',
+    text: [
+      '改动要点：',
+      '',
+      '```ts',
+      'const hello = (name: string) => `hi ${name}`',
+      'console.log(hello("numa"))',
+      '```',
+      '',
+      '详见 [项目文档](https://example.com/docs)。',
+      '',
+      '- [x] 构建通过',
+      '- [ ] 真机走查',
+    ].join('\n'),
+  },
+]
+
 const snapshot = {
-  entries: mode === 'chat' || mode === 'chatpanel' ? chatEntries : [bootBanner],
+  entries: mode === 'rich' ? richEntries : mode === 'chat' || mode === 'chatpanel' ? chatEntries : [bootBanner],
   sessions: [],
   sessionsLoading: false,
   sessionStates: {},

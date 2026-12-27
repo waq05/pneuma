@@ -413,15 +413,13 @@ describe('工具参数闸：不碰 worker 的拒绝路径', () => {
     ).rejects.toThrow(/maxReplacements 不能小于 1/)
   })
 
-  test('copy/move 的 gateAs 按目标路径报身份，源参数原样带过去', () => {
+  test('copy/move 的 gateAs 报真名与风险，源与目标参数原样保留给守卫链识别', () => {
     const copy = byName('ops_copy')
-    // cwd 用真实临时绝对路径，别拿 Windows 盘符字面量：`to` 若是相对路径，
-    // gateAs 会按 cwd 展开，在 POSIX 上盘符形状只会被当成普通相对目录名。
     const cwd = join(home, 'work')
     expect(copy.gateAs?.({ path: 'src.txt', to: 'dst/out.txt' }, cwd)).toEqual({
       name: 'ops_copy',
       risk: 'write',
-      args: { path: join(cwd, 'dst', 'out.txt'), to: 'dst/out.txt' },
+      args: { path: 'src.txt', to: 'dst/out.txt' },
     })
     expect(copy.gateAs?.({ path: 'src.txt' }, cwd)).toBeUndefined()
   })
@@ -453,7 +451,7 @@ describe('插件接线：没 worker 时的提示与设置分区，换路径成�
     expect(fields.some((field) => field.type === 'text' && field.key === 'workerPath')).toBe(true)
     expect(values()).toEqual({ workerPath: '', timeoutMs: worker.OPS_TIMEOUT_MS })
 
-    expect(String(save('bogus', 'x'))).toContain('这个分区没有这项')
+    expect(String(save('bogus', 'x'))).toContain('未知的设置项')
     expect(String(save('timeoutMs', 'not-a-number'))).toContain('时限要是一个数字')
     expect(save('timeoutMs', '1000')).toBeUndefined()
     expect(values()['timeoutMs']).toBe(ops.OPS_TIMEOUT_RANGE.min)
@@ -469,7 +467,7 @@ describe('插件接线：没 worker 时的提示与设置分区，换路径成�
 
     // 换成一个不存在的路径：不撤旧批次，只把原因交回去。
     const failed = save('workerPath', join(home, 'typo.exe'))
-    expect(String(failed)).toContain('路径已保存，但没找到 worker')
+    expect(String(failed)).toContain('未找到 worker')
     expect(fake.registered.size).toBe(13)
 
     // 留空 = 自动找：在插件目录放一份之后，swap 成功。

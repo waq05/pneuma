@@ -12,7 +12,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import { createTempDir } from '../../../../tests/support/tmp-dir.js'
 
 const home = createTempDir('dsc-web-search-extra-')
@@ -35,10 +35,25 @@ interface Captured {
 }
 
 let webSearchPlugin: typeof import('../index.js')['webSearchPlugin']
+/** 凭据回退会读 `~/.dsh/.credentials.yaml`：连 HOME/USERPROFILE 一起换到临时目录，别读到开发机的 key。 */
+const savedEnv = {
+  DSC_HOME: process.env['DSC_HOME'],
+  HOME: process.env['HOME'],
+  USERPROFILE: process.env['USERPROFILE'],
+}
 
 beforeAll(async () => {
   process.env['DSC_HOME'] = home
+  process.env['HOME'] = home
+  process.env['USERPROFILE'] = home
   ;({ webSearchPlugin } = await import('../index.js'))
+})
+
+afterAll(() => {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
 })
 
 afterEach(() => {

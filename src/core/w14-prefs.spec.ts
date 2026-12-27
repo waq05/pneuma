@@ -22,7 +22,7 @@ const originalHome = process.env['DSC_HOME']
 process.env['DSC_HOME'] = DSC_HOME
 mkdirSync(DSC_HOME, { recursive: true })
 
-const { DSC_SETTINGS_JSON, readPrefs } = await import('./prefs.js')
+const { DSC_SETTINGS_JSON, readPrefs, sanitizeComposerDrafts } = await import('./prefs.js')
 
 afterAll(() => {
   if (originalHome === undefined) delete process.env['DSC_HOME']
@@ -83,10 +83,29 @@ describe('prefs 读档归一', () => {
     expect(prefs.ui.sessionOrder['D:\\work\\b']).toBeUndefined()
   })
 
-  test('旧档 defaultPolicy: ai-review 落成完全访问 + AI 复核', () => {
+  test('旧档 defaultPolicy: ai-review 降级为自主模式 + 本人审阅（AI 复核不能全局默认）', () => {
     writeSettings({ defaultPolicy: 'ai-review' })
     const prefs = readPrefs()
-    expect(prefs.defaultPolicy).toBe('full-access')
-    expect(prefs.defaultReviewer).toBe('auto-review')
+    expect(prefs.defaultPolicy).toBe('guarded')
+    expect(prefs.defaultReviewer).toBe('user')
+  })
+
+  test('settings.json 里的全局 defaultReviewer=auto-review 读档时降回 user', () => {
+    writeSettings({ defaultReviewer: 'auto-review' })
+    expect(readPrefs().defaultReviewer).toBeNull()
+  })
+
+  test('composerDrafts 清洗：原型键拒绝，超预算跳过当前条但保留后面较新的草稿', () => {
+    const huge = 'x'.repeat(200_000)
+    const raw = JSON.parse(
+      `{"__proto__":{"value":"x"},"constructor":{"value":"y"},"a":{"value":"${huge}","history":[],"attachments":[]},"b":{"value":"${huge}","history":[],"attachments":[]},"c":{"value":"${huge}","history":[],"attachments":[]},"d":{"value":"新草稿","history":[],"attachments":[]}}`,
+    ) as unknown
+    const out = sanitizeComposerDrafts(raw)
+    expect(out?.d?.value).toBe('新草稿')
+    expect(out?.a?.value.length).toBe(200_000)
+    expect(out?.b?.value.length).toBe(200_000)
+    expect(out?.c).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(out ?? {}, '__proto__')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(out ?? {}, 'constructor')).toBe(false)
   })
 })

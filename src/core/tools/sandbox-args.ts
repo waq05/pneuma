@@ -45,20 +45,19 @@ export const sandboxPermissionProperties: Record<string, unknown> = {
     type: 'string',
     enum: [...SANDBOX_PERMISSION_VALUES],
     description:
-      '仅当沙箱（sandbox 插件）以「超出可写范围」为由拒绝过这次操作、且这个操作确实必要时才填：' +
-      '请求把这一次调用放宽到该档位（workspace-write = 留在沙箱内只放宽写边界；' +
-      'danger-full-access = 这一次整个出沙箱）。必须与 justification 同时给出；' +
-      '放宽请求会照常弹审批卡，用户不点同意就不会执行。',
+      '仅当沙箱（sandbox 插件）以「超出可写范围」拒绝过这次操作、且确实必要时才填：请求这一次放宽到该档位' +
+      '（workspace-write = 留在沙箱内只放宽写边界；danger-full-access = 这一次整个出沙箱）。' +
+      '必须与 justification 同时给出；仍会弹审批卡，用户不点同意就不会执行。',
   },
   justification: {
     type: 'string',
-    description: '与 sandbox_permissions 成对出现：一句话说明为什么必须写到可写范围之外（用户据此决定批不批）。',
+    description: '与 sandbox_permissions 成对：一句话说明为什么必须写到可写范围之外（用户据此决定批不批）。',
   },
   sandbox_scope: {
     type: 'string',
     enum: [...SANDBOX_SCOPE_VALUES],
     description:
-      '可选，与 sandbox_permissions 一起给：这一档放宽要持续多久。once（默认）= 只这一次；' +
+      '可选，与 sandbox_permissions 一起给：once（默认）= 只这一次；' +
       'session = 本会话内同类放宽不再问（用户仍要在卡上点「本会话允许」才生效）。',
   },
 }
@@ -86,8 +85,26 @@ export function readSandboxRequest(args: Record<string, unknown>):
       reason: hasScope ? '只给了 sandbox_scope 没给 sandbox_permissions' : '只给了 justification 没给 sandbox_permissions',
     }
   }
-  if (!SANDBOX_PERMISSION_VALUES.includes(String(rawPermission) as SandboxPermission)) {
-    return { kind: 'malformed', reason: `sandbox_permissions 只能是 ${SANDBOX_PERMISSION_VALUES.join(' / ')}` }
+  // canonical 写法（codex 的 use-default / with-additional-permissions / require-escalated）
+  // 与旧取值互认；use-default 表示不请求放宽（单独出现等于没填）。
+  const raw = String(rawPermission)
+  if (raw === 'use-default') {
+    if (justification === '' && !hasScope) return { kind: 'none' }
+    return { kind: 'malformed', reason: 'sandbox_permissions=use-default 表示按默认执行，不能再带 justification 或 sandbox_scope' }
+  }
+  const mapped =
+    raw === 'with-additional-permissions'
+      ? 'workspace-write'
+      : raw === 'require-escalated'
+        ? 'danger-full-access'
+        : raw
+  if (!SANDBOX_PERMISSION_VALUES.includes(mapped as SandboxPermission)) {
+    return {
+      kind: 'malformed',
+      reason:
+        `sandbox_permissions 只能是 ${SANDBOX_PERMISSION_VALUES.join(' / ')}` +
+        '（也接受 with-additional-permissions / require-escalated / use-default）',
+    }
   }
   if (justification === '') {
     return { kind: 'malformed', reason: '请求放宽沙箱必须同时给出 justification（为什么必须写到范围之外）' }
@@ -99,5 +116,5 @@ export function readSandboxRequest(args: Record<string, unknown>):
     }
     scope = String(rawScope) as SandboxScope
   }
-  return { kind: 'ok', permission: String(rawPermission) as SandboxPermission, justification, scope }
+  return { kind: 'ok', permission: mapped as SandboxPermission, justification, scope }
 }

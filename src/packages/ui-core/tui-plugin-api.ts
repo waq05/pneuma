@@ -20,6 +20,16 @@ import { defineUiPlugin } from './plugin.js'
 export const TUI_SLOTS = {
   /** 通知盒下方的插件扩展行（list）：插件在这里放一行状态说明。 */
   noticeExtensions: 'tui.notice.extensions',
+  /** 状态栏扩展段（list）：插件在状态栏右/左追加自己的只读段（宽度由宿主截断/丢弃）。 */
+  statusBarExtensions: 'tui.statusbar.extensions',
+  /** 输入框下方的页脚扩展行（list）：插件贡献动态提示/状态（与内置 hints 同区）。 */
+  composerFooterExtensions: 'tui.composer.footer',
+  /** 工具卡尾部装饰行（list）：插件在工具卡内追加摘要（后端按条目 owner 传 entry）。 */
+  toolCardExtensions: 'tui.toolcard.extensions',
+  /** 直播活动行扩展（list）：活动状态/后台作业的插件装饰。 */
+  activityLineExtensions: 'tui.activity.extensions',
+  /** 转录行扩展（list）：按条目渲染的插件行（owner 传 entry）。 */
+  transcriptRowExtensions: 'tui.transcript.extensions',
 } as const
 
 export { defineUiPlugin, Text }

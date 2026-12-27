@@ -305,6 +305,23 @@ describe('包内分层：六个逻辑包的单向依赖', () => {
     return [...specs].filter((spec) => spec !== '')
   }
 
+  /**
+   * 只收**值**引用：先把 `import type … from '…'` / `export type … from '…'` 整条剔掉。
+   *
+   * 为什么要分这一份：那条「不许跨出本包」钉的是「同一份实现被编进两份 bundle」，
+   * 而纯类型语句编译后整条消失（viz 卡把 `VizCardView` 这类契约类型下放到平台层就是这种，
+   * 见 `ui-primitives/ui/viz-block.tsx:18`）。把类型引用也算进来，等于逼着平台层为几个
+   * 类型别名再抄一份契约——那才是真重复。
+   */
+  function valueImportsOf(text: string): string[] {
+    const clean = text
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1')
+      .replace(/\bimport\s+type\b[\s\S]*?\bfrom\s*['"][^'"]+['"]\s*;?/g, '')
+      .replace(/\bexport\s+type\b[\s\S]*?\bfrom\s*['"][^'"]+['"]\s*;?/g, '')
+    return importsOf(clean)
+  }
+
   test('每个 @dsc/ui-* 别名都落在对应包的 ui/index.ts', () => {
     const packages = JSON.parse(readFileSync(join(UI_SHELL, 'packages.json'), 'utf8')) as Record<string, string>
     const drifted = layerNames.filter(
@@ -379,11 +396,13 @@ describe('包内分层：六个逻辑包的单向依赖', () => {
     for (const name of layerNames) {
       const dir = layerDirs[name] ?? ''
       for (const file of sourceFilesOf(dir)) {
-        for (const spec of importsOf(readFileSync(file, 'utf8'))) {
-          if ((forbiddenUpward[name] ?? []).includes(spec)) {
-            upwardEdges.push(`${relative(REPO_ROOT, file)} → ${spec}`)
-            continue
-          }
+        const text = readFileSync(file, 'utf8')
+        // 往上走一律算违规（哪怕是 `import type`：跨层的类型引用本身就是分层走错的信号）。
+        for (const spec of importsOf(text)) {
+          if ((forbiddenUpward[name] ?? []).includes(spec)) upwardEdges.push(`${relative(REPO_ROOT, file)} → ${spec}`)
+        }
+        // 跨出本包的**值**引用才算「实现被编两份」；纯类型语句编译后消失。
+        for (const spec of valueImportsOf(text)) {
           if (!spec.startsWith('.')) continue
           const target = resolvePath(dirname(file), spec)
           if (target === dir || target.startsWith(dir + sep)) continue

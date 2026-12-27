@@ -19,7 +19,7 @@
  * @module dsc-ui-shell/superagent/superagent
  */
 import type { ReactNode } from 'react'
-import { IconBolt, createT, defineUiPlugin, setShellPage, useShellPage } from '@dsc/ui'
+import { IconBolt, SIDEBAR_USER_ACTION_SLOT, createT, defineUiPlugin, setShellPage, useShellPage } from '@dsc/ui'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -42,21 +42,6 @@ const t = createT({ zh, en })
 /** 这一页在 page-state 里的 id（侧栏入口与页条目约定同一个值）。 */
 const PAGE = 'superagent'
 
-/** 侧栏徽标的内联样式：壳里没有通用的计数徽标原语（spike 里查过），只能自绘一格。 */
-const BADGE_STYLE = {
-  marginLeft: 'auto',
-  minWidth: 18,
-  height: 18,
-  padding: '0 5px',
-  borderRadius: '999px',
-  background: 'var(--dsc-accent)',
-  color: 'var(--dsc-text-on-accent)',
-  fontSize: 'var(--dsc-fs-caption)',
-  lineHeight: '18px',
-  textAlign: 'center',
-  fontVariantNumeric: 'tabular-nums',
-} as const
-
 /**
  * 「能用，但还有一步没配好」那条警告的样式（O1 首次使用引导）。
  *
@@ -72,19 +57,19 @@ const WARN_NOTE_STYLE = {
 export default defineUiPlugin({
   name: t('superagent.plugin.name'),
   apply(ui) {
-    // order 2：排在「会话列表」（`sessions.list`，order 1）之后；写 0 会跑到「新会话」按钮上面。
-    ui.slots.register('shell.sidebar', { id: 'superagent.entry', order: 2 }, EntryRow)
+    // 侧栏底部用户条右侧的动作槽（order 20：排在实时看屏 order 10 之后）。
+    ui.slots.register(SIDEBAR_USER_ACTION_SLOT, { id: 'superagent.entry', order: 20 }, EntryRow)
     // order 30：现有两页是 plugins 10、skills 20，本页接在它们后面。
     ui.slots.register('shell.page', { id: 'superagent.page', order: 30 }, Page)
   },
 })
 
 /**
- * 侧栏那一行：点一下把主区切成 Super Agent 的「工单」页。
+ * 侧栏用户条右侧的小按钮（ZCode 式图标键）：点一下把主区切成 Super Agent 的「工单」页。
  *
  * 收起来的语义沿用壳里的开关（再点一次回对话页）——只在**已经停在工单列表**时才收：
  * 停在概览 / 发布 / 设置 / 工单详情时先回工单列表，否则「点入口去工单」这件事会变成关页面。
- * 选中态用壳现成的 `.nav-item.on`，并把 `aria-pressed` 跟上（只靠颜色说话，读屏用户听不出）。
+ * 选中态用 `.sidebar-user-action.on`，并把 `aria-pressed` 跟上（只靠颜色说话，读屏用户听不出）。
  */
 function EntryRow(): ReactNode {
   const page = useShellPage()
@@ -92,34 +77,34 @@ function EntryRow(): ReactNode {
   const selected = useSelectedTicket()
   const needsYou = useNeedsYou()
   return (
-    <div className="sidebar-nav">
-      <button
-        type="button"
-        className={`nav-item${page === PAGE ? ' on' : ''}`}
-        aria-pressed={page === PAGE}
-        onClick={() => {
-          if (page !== PAGE) {
-            setShellPage(PAGE)
-            setSuperagentTab('tickets')
-            closeTicket()
-            return
-          }
-          if (tab !== 'tickets' || selected !== null) {
-            setSuperagentTab('tickets')
-            closeTicket()
-            return
-          }
-          setShellPage(null)
-        }}
-      >
-        <IconBolt size={15} /> {t('superagent.entry')}
-        {needsYou > 0 ? (
-          <span style={BADGE_STYLE} aria-label={t('superagent.entry.badgeAria', { count: needsYou })}>
-            {needsYou}
-          </span>
-        ) : null}
-      </button>
-    </div>
+    <button
+      type="button"
+      className={`sidebar-user-action${page === PAGE ? ' on' : ''}`}
+      aria-pressed={page === PAGE}
+      aria-label={t('superagent.entry')}
+      title={t('superagent.entry')}
+      onClick={() => {
+        if (page !== PAGE) {
+          setShellPage(PAGE)
+          setSuperagentTab('tickets')
+          closeTicket()
+          return
+        }
+        if (tab !== 'tickets' || selected !== null) {
+          setSuperagentTab('tickets')
+          closeTicket()
+          return
+        }
+        setShellPage(null)
+      }}
+    >
+      <IconBolt size={16} />
+      {needsYou > 0 ? (
+        <span className="sidebar-user-action-badge" aria-label={t('superagent.entry.badgeAria', { count: needsYou })}>
+          {needsYou}
+        </span>
+      ) : null}
+    </button>
   )
 }
 
@@ -203,7 +188,7 @@ function PageBody(): ReactNode {
           </div>
         ) : null}
 
-        <div role="tabpanel">
+        <div role="tabpanel" key={tab} className="dsc-tab-panel-in">
           {surface === null ? (
             // 宿主插件默认关着：这一格整个缺席。给一句能操作的，别画成空白页。
             <div className="plugins-empty">{t('superagent.state.missing')}</div>

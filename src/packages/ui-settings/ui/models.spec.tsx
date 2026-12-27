@@ -109,10 +109,10 @@ function fakeNative(replies: Record<string, (args: unknown[]) => unknown> = {}):
 }
 
 /** 挂一次 ModelsGroup（通道与桥由调用方给）。 */
-function mount(channel: HostChannel): ReturnType<typeof render> {
+function mount(channel: HostChannel, onChanged?: () => void): ReturnType<typeof render> {
   return render(
     <RuntimeProvider channel={channel}>
-      <ModelsGroup />
+      <ModelsGroup onChanged={onChanged} />
     </RuntimeProvider>,
   )
 }
@@ -213,7 +213,7 @@ test('新增端点填了非法名字 → 提交被拦，报错原文在 Toast �
   const nameInput = form.querySelector('input.setting-input') as HTMLInputElement
   fireEvent.change(nameInput, { target: { value: 'Bad Name!' } })
   fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-  await waitFor(() => expect(lastToast()).toContain('端点名只能用小写字母、数字、- 或 _'))
+  await waitFor(() => expect(lastToast()).toContain('端点名只能包含小写字母、数字、- 或 _'))
   expect(native.calls, '校验不过不得写桥').toHaveLength(0)
 })
 
@@ -230,7 +230,7 @@ test('新增端点模型 id 空白 → 提交被拦（宿主那侧同样拒收�
   fireEvent.change(inputs[0] as HTMLInputElement, { target: { value: 'newprov' } })
   fireEvent.change(inputs[2] as HTMLInputElement, { target: { value: 'https://x.example/v1' } })
   fireEvent.click(form.querySelector('[data-provider-save="1"]') as HTMLElement)
-  await waitFor(() => expect(lastToast()).toContain('每个模型都要填 id'))
+  await waitFor(() => expect(lastToast()).toContain('每个模型都必须填写 id'))
   expect(native.calls).toHaveLength(0)
 })
 
@@ -322,4 +322,43 @@ test('拉取清单弹窗：每行带推断来源（data-discover-source 四档�
   // 本页的读数口径：≥1M 显示「1M」，其余取整到 K（models.tsx 自己的 contextLabel）。
   expect(row.querySelector('.ctx')?.textContent).toBe('1M')
   expect(row.textContent).toContain('图')
+})
+
+// ── 选择配置：原生文件对话框选 YAML → 宿主切换活动配置并重读 ───────────────────────
+
+test('选择配置按钮：pickConfigFile → setConfigFile，成功后重读模型配置', async () => {
+  const native = fakeNative({
+    pickConfigFile: () => 'D:\\other\\config.yaml',
+    setConfigFile: () => ({ ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' }),
+  })
+  const { channel, calls } = fakeChannel(configOf(), {
+    setConfigFile: { ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' },
+  })
+  const page = mount(channel)
+  await waitRail(page)
+  const choose = page.container.querySelector('[data-models-choose-config="1"]') as HTMLButtonElement | null
+  expect(choose).not.toBeNull()
+  expect(choose?.textContent).toBe('选择配置')
+  fireEvent.click(choose as HTMLButtonElement)
+  await waitFor(() => expect(native.calls.map((call) => call.op)).toEqual(['pickConfigFile', 'setConfigFile']))
+  expect(native.calls[1]?.args).toEqual(['D:\\other\\config.yaml'])
+  await waitFor(() => expect(lastToast()).toContain('已切换配置文件'))
+  expect(calls.filter((call) => call.method === 'getModelConfig').length).toBeGreaterThanOrEqual(2)
+})
+
+test('选择配置成功后调用 onChanged：让壳重取分区清单，跨页信息行不再停在旧路径', async () => {
+  fakeNative({
+    pickConfigFile: () => 'D:\\other\\config.yaml',
+    setConfigFile: () => ({ ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' }),
+  })
+  const { channel } = fakeChannel(configOf(), {
+    setConfigFile: { ok: true, notice: '已切换配置文件：D:\\other\\config.yaml' },
+  })
+  let changed = 0
+  const page = mount(channel, () => {
+    changed += 1
+  })
+  await waitRail(page)
+  fireEvent.click(page.container.querySelector('[data-models-choose-config="1"]') as HTMLButtonElement)
+  await waitFor(() => expect(changed).toBe(1))
 })

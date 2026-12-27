@@ -48,15 +48,17 @@ check('契约说清命令类工具的摘要给的是命令原文', contract.incl
 check('审批插件引入 callMeaning', plugin.includes("from './call-meaning.js'"))
 check('插件在裁决时算出含义', plugin.includes('const meaning = callMeaning({'))
 check('插件把命令原文当参数摘要', plugin.includes('const summary = command ?? request.argsSummary'))
-check('视图用传进来的摘要', plugin.includes('argsSummary: redact(input.summary)'))
-check('含义进了视图', plugin.includes('...(input.meaning === null ? {} : { meaning: input.meaning })'))
+check('视图用传进来的摘要', plugin.includes('argsSummary: summary'))
+check('含义进了视图', plugin.includes('...(meaning === null ? {} : { meaning })'))
+check('含义与摘要都遮红', plugin.includes('const summary = redact(input.summary)') && plugin.includes('const meaning = input.meaning === null ? null : redact(input.meaning)'))
 
 // ── [2] 两张卡 ────────────────────────────────────────────────────────────────
 
 console.log('[2] 插件壳的卡片')
 for (const [name, source] of [['插件壳', shell]]) {
   check(`${name}：画含义行`, source.includes('className="approval-meaning"'))
-  check(`${name}：低风险不画徽章`, source.includes("request.risk === 'low' ? null :"))
+  check(`${name}：低风险不画徽章`, source.includes("request.risk === 'low' && !riskEstimated ? null :"))
+  check(`${name}：兜底风险显示风险待确认`, source.includes("t('risk.estimated')"))
   check(`${name}：通用兜底理由不占版面`, source.includes('isGenericReason(request.reason)'))
   check(`${name}：档位行收进悬浮提示`, source.includes('title={modeLine}'))
   check(`${name}：不再常驻「5 分钟没人答」`, !source.includes('<span className="hint">5 分钟没人答'))
@@ -73,16 +75,18 @@ for (const [name, source] of [['插件壳', shell]]) {
 // 终端那张卡没有悬浮提示可躲，所以只收两样：风险标签与通用兜底理由；
 // 含义行照加，三张卡的说法因此一致。
 console.log('[2b] 终端卡片')
-check('终端：画含义行', tui.includes('request.meaning === undefined ? null : <Text {...TEXT.body}>{request.meaning}</Text>'))
-check('终端：低风险不挂标签', tui.includes("request.risk === 'low' ? null : ("))
+check('终端：画含义行', tui.includes('<Text {...TEXT.body}>{meaningText}</Text>'))
+check('终端：含义渲染前净化', tui.includes('sanitizeApprovalText(request.meaning)'))
+check('终端：低风险不挂标签', tui.includes("request.risk === 'low' && !riskEstimated ? null : ("))
+check('终端：兜底风险显示待确认', tui.includes("const riskText = riskEstimated ? '风险待确认' : risk.text"))
 check('终端：通用兜底理由不占行', tui.includes('!GENERIC_REASONS.has(request.reason)'))
-check('终端：中高风险仍挂标签', tui.includes('（{risk.text}）'))
+check('终端：中高风险仍挂标签', tui.includes('（{riskText}）'))
 
 // 档位行是「设置的回声」：只该出现在悬浮提示里，不该再常驻一行。
 check('插件壳：档位不再单独占一行', !shell.includes('<span className="approval-mode">'))
 
 // 低风险徽章收掉之后，中高风险必须照旧画出来（别把整枚徽章一起删了）。
-check('插件壳：中高风险仍画徽章', shell.includes('{risk.label}'))
+check('插件壳：中高风险仍画徽章', shell.includes('risk-badge') && shell.includes("t('risk.estimated') : risk.label"))
 
 // 命令原文带上完整悬浮提示：卡片那行会被省略号截断，全文得能看。
 check('插件壳：命令原文有悬浮全文', shell.includes('title={request.argsSummary}'))

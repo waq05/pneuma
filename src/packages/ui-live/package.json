@@ -1,0 +1,45 @@
+{
+  "name": "@pneuma/ui-live",
+  "version": "0.10.0",
+  "description": "实时看屏的界面：侧栏开关、桌面胶囊、叠加层绘制、实时音视频与模型切换",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./client": "./ui/ui.tsx",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 370,
+    "resolution": "overridable",
+    "title": "实时看屏（界面）",
+    "description": "实时看屏的界面：侧栏开关、桌面胶囊、叠加层绘制、实时音视频与模型切换",
+    "client": {
+      "platform": "pneuma",
+      "api": "^0.10.0"
+    },
+    "toggleable": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

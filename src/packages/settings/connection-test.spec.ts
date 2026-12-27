@@ -196,7 +196,7 @@ describe('④ 失败路径：折成一句话，不往外抛', () => {
     const started = Date.now()
     const outcome = await testConnection(route, hanging, 300)
     expect(outcome.ok).toBe(false)
-    expect(outcome.error?.startsWith('超时：')).toBe(true)
+    expect(outcome.error?.startsWith('请求超时：')).toBe(true)
     expect(Date.now() - started).toBeLessThan(3000)
     expect(outcome.ms).toBeGreaterThanOrEqual(0)
   })

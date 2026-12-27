@@ -522,6 +522,25 @@ export const remotePlugin: Plugin.Object = {
         // 手机点的那一下要在审计里认得出（source='web'，见 core/audit.ts）
         return await Reflect.apply(runtime.answerApproval, runtime, [args[0], 'web'])
       }
+      // 输入区草稿属于本机壳的隐私数据：远程壳/控制端读写 UI 偏好时不透出也不接受覆写。
+      if (method === 'getUiPrefs') {
+        const prefs = (await Reflect.apply(runtime.getUiPrefs, runtime, args)) as unknown
+        if (prefs !== null && typeof prefs === 'object' && !Array.isArray(prefs)) {
+          const rest = { ...(prefs as Record<string, unknown>) }
+          delete rest['composerDrafts']
+          return rest
+        }
+        return prefs
+      }
+      if (method === 'setUiPrefs') {
+        const patch = args[0]
+        if (patch !== null && typeof patch === 'object' && !Array.isArray(patch)) {
+          const rest = { ...(patch as Record<string, unknown>) }
+          delete rest['composerDrafts']
+          if (Object.keys(rest).length === 0) return { ok: true }
+          args = [rest, ...args.slice(1)]
+        }
+      }
       const fn = (runtime as unknown as Record<string, unknown>)[method]
       if (typeof fn !== 'function') throw new Error(`运行时没有这个方法：${method}`)
       return await Reflect.apply(fn, runtime, args)

@@ -7,6 +7,7 @@
  * @module dsc/contract/session
  */
 // @@imports@@
+import type { ThemeMode } from './theme.js'
 
 /** /resume 会话选择器与侧栏的一行。 */
 export interface SessionSummary {
@@ -31,13 +32,24 @@ export interface SessionSummary {
   /** 归档时间；undefined = 还在活动区。归档不等于删除，恢复后回到列表。 */
   archivedAt?: number
   /**
-   * 这一行是**当前**那条还没发过消息的会话：路径已经定下，但文件还没落盘
-   * （宿主 `refresh()` 为它补的临时行，切走就没了）。
+   * 这一行是**当前**那条还没发过消息的会话：路径已经定下，但文件还没落盘。
    *
    * 界面据此把它当“只读回执”画：改名 / 置顶 / 归档 / 分叉都按路径找文件，
    * 文件还不存在，点了只会弹失败——这类动作对它一律不给。
+   *
+   * 它只会从有变无，不会从无变有（与 dsh 的 `blank` 同一条规矩）：第一条消息被接受
+   * 的那一刻就翻掉（见 `packages/session/index.ts` 的 `dsc/turn-start` 监听）。
+   * 这一行由会话目录补（`packages/session/catalog.ts`），不是扫盘的副产品——所以
+   * 「写入流刚打开、磁盘上还读不到」的那一小段里它照样在列表里。
    */
   unsaved?: boolean
+  /**
+   * 工作树归属（只在工作树会话上有值）。
+   *
+   * 侧栏据此把这一行归回源项目：不读它，工作树会话会因为 cwd 不同而变成一个独立的
+   * 工作区分组，用户会看到两个同名项目。`root` 用来在行上标出「哪棵树」。
+   */
+  worktree?: { repo: string; root: string; ref: string | null; sha: string }
 }
 
 /** 归档列表的一行（设置 → 归档）。 */
@@ -51,6 +63,17 @@ export interface ArchivedSessionView {
   /** 归档时间；老数据没记过就退化成文件时间。 */
   archivedAt: number
 }
+
+/**
+ * 恢复归档会话的结果：成功时附带恢复后的活动区路径。
+ *
+ * 为什么必须把新路径带回来：归档是一次 rename，恢复也是一次 rename；调用方（/resume
+ * 的归档页、工作树浮层）恢复后要立刻打开那条会话，拿旧归档路径去 `openSession` 会被
+ * 「归档区里不能直接打开」的校验拦下（`packages/session/index.ts` 的 open）。
+ */
+export type SessionRestoreResult =
+  | { ok: true; notice?: string; restoredPaths: string[] }
+  | { ok: false; error: string }
 
 /** 归档页的一页数据：条目 + 回收站情况。 */
 export interface ArchivedPage {
@@ -69,9 +92,6 @@ export type SessionGroupKey = 'workspace' | 'tree' | 'flat'
 
 /** 已归档会话在侧栏里的显隐：隐藏（默认）、并入列表一起看，或只看归档。 */
 export type ArchivedFilter = 'hide' | 'show' | 'only'
-
-/** 主题模式：固定深色、固定浅色，或跟着系统的浅色偏好走。 */
-export type ThemeMode = 'dark' | 'light' | 'claude' | 'system'
 
 /**
  * 全局字号缩放倍数（1 = 正文 14px 基准）。桌面端把它直接写成 `--dsc-font-scale`。
@@ -156,6 +176,34 @@ export interface StatusBarPrefsView {
   session: boolean
 }
 
+/**
+ * 界面动效偏好（`~/.dsc/settings.json` 的 `ui.motion`）。
+ *
+ * - `animations` 是总开关：桌面端与 TUI 的过渡、扫光、点火、品牌序列都受它管；
+ *   系统 `prefers-reduced-motion: reduce` 仍会强制降级（比这个开关更硬）。
+ * - `starfield` 只控空输入区的星光场；它与总开关是「且」关系，单独关掉不会影响
+ *   其他动效，关掉总开关则星光一起停。
+ */
+export interface MotionPrefsView {
+  animations: boolean
+  starfield: boolean
+}
+
+/** 动效偏好出厂默认：都开（系统要求少动时由消费方降级）。 */
+export const DEFAULT_MOTION_PREFS: MotionPrefsView = {
+  animations: true,
+  starfield: true,
+}
+
+/** 把老存档 / 老宿主 / 手改坏档里的 `ui.motion` 归一成全键视图。 */
+export function normalizeMotionPrefs(value: unknown): MotionPrefsView {
+  const source = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+  return {
+    animations: source.animations !== false,
+    starfield: source.starfield !== false,
+  }
+}
+
 /** 侧栏界面偏好，存在 `~/.dsc/settings.json`，桌面端与以后别的界面共用。 */
 export interface UiPrefsView {
   sessionSort: SessionSortKey
@@ -203,6 +251,8 @@ export interface UiPrefsView {
   buttonScale: number
   /** 密度档位。 */
   density: UiDensity
+  /** 动效总开关与特色特效开关；缺键由 {@link normalizeMotionPrefs} 回落默认。 */
+  motion: MotionPrefsView
   /** 过程折叠程度（紧凑 / 标准 / 详细 / 逐条摊开），默认 standard。 */
   processFold: UiProcessFold
   /**
@@ -216,18 +266,15 @@ export interface UiPrefsView {
    */
   foldedReplies: UiFoldedReplies
   /**
-   * 定稿的思考行默认展开吗（默认 false = 折叠成一行「思考过程」）。
+   * 思考块默认展开吗（默认 false）。**桌面会话流不再消费这一项**：思考行固定收起起步
+   * （对齐 ZCode 的 Reasoning `defaultOpen=false`），历史会话重开也不会把思考块全部摊开；
+   * 用户手点过的展开态由进程内折叠存档负责。
    *
-   * 为什么与 {@link processFold} 分成两套：档位管的是「整轮折不折、阶段要不要分组」这一层
-   * 结构，这两项管的是最里层「单条思考 / 单张工具卡默认长什么样」。dsh 没有这两项——它的
-   * 可选性只体现在四个档位加上每层手动开合，所以这是 dsc 自己的增量（用户要求「可选折叠
-   * 思考、工具调用」）。两条轴正交：档位是粗档，这两项是在档位之上的默认态微调。
-   *
-   * 只管**定稿**条目：跑动中的那一段思考永远是展开的（它是「现在在干什么」的唯一线索，
-   * 见 ThinkingBlock 的 showPreview 那条同样的理由）。用户手点的展开态优先于这里的默认值。
+   * 字段保留给 TUI 设置分区（Ctrl+T 的初始值）与旧配置兼容，别删——删了旧 settings.json
+   * 的深合并与 TUI 分区都会对不上。
    */
   reasoningDefaultOpen: boolean
-  /** 工具卡默认展开吗（默认 false = 只显示一行「工具名 + 状态」）。口径同 {@link reasoningDefaultOpen}。 */
+  /** 工具卡默认展开吗（默认 false = 只显示一行「工具名 + 状态」；桌面会话流读取这一项）。 */
   toolDefaultOpen: boolean
   /**
    * 侧栏各工作区分组的展开状态（cwd → 展开？），对齐 dsh 的 groupExpansion：
@@ -270,6 +317,19 @@ export interface UiPrefsView {
    * 仍是**本机**的窗口几何，不是跨机器偏好；值由壳的世界限夹，读档这里只挡脏值。
    */
   panelWidths: PanelWidthsView
+  /**
+   * 输入区草稿的宿主镜像（可选）：桌面壳每次启动换端口，localStorage 按源隔离，
+   * 跨宿主重启要恢复草稿只能把可恢复的那一份也落在 settings.json。旧宿主不返回该键，
+   * 消费方按空表处理。
+   */
+  composerDrafts?: Record<string, ComposerDraftView>
+}
+
+/** 输入区草稿的宿主镜像形状（只含可恢复部分：正文 / 历史 / 已完成附件）。 */
+export interface ComposerDraftView {
+  value: string
+  history: string[]
+  attachments: Array<Record<string, unknown>>
 }
 
 /** 面板几何（px；缺键 = 这一项没拖过，用样式表默认）。 */

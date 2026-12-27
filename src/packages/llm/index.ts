@@ -138,6 +138,8 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
         apiKey: provider.apiKey,
         model: modelName,
         maxTokens: model?.maxTokens,
+        // 工具结果预算等按实际路由取窗口（最小窗口收紧），别拿当前查看会话的模型算。
+        contextWindow: model?.contextWindow ?? 128_000,
         temperature: config.temperature,
         thinking: wire.thinking,
         reasoningEffort: wire.reasoningEffort,
@@ -222,6 +224,9 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
       modelOf(session) {
         return effectiveOf(session).model
       },
+      effortOf(session) {
+        return effectiveOf(session).effort
+      },
       contextWindowOf(session) {
         return windowOf(effectiveOf(session))
       },
@@ -264,9 +269,19 @@ export const llmPlugin: Plugin.Object<DscCoreConfig> = {
               const id = debug.requestId ?? debug.cfRay
               if (id !== undefined) {
                 ctx.logger.debug('llm %s request-id %s', api, id)
-                // 同时落进会话日志（note 记录）：事后按会话回查「那一次请求」靠这一条。
-                // note 不进提示词、不上界面，也不改请求体，只占日志一行。
-                ctx.session.current().appendNote('llm/request-id', `${api} ${id}`)
+                // 同时落进请求所属会话的日志（note 记录）：事后按会话回查「那一次请求」靠这一条。
+                // note 不进提示词、不上界面，也不改请求体，只占日志一行；后台/队友请求按
+                // request.sessionId 归属，解析不到就不写，避免污染当前查看会话的日志与 mtime。
+                const sessionId = request.sessionId
+                const agent = ctx.get('agent') as
+                  | { sessionById?: (sessionId: string) => { appendNote?: (id: string, text: string) => void } | undefined }
+                  | undefined
+                const owner =
+                  sessionId === undefined || sessionId === ''
+                    ? ctx.session.current()
+                    : (agent?.sessionById?.(sessionId) ??
+                      (sessionId === ctx.session.current().meta.id ? ctx.session.current() : null))
+                owner?.appendNote?.('llm/request-id', `${api} ${id}`)
               }
               handlers.onRequestDebug?.(debug)
             },

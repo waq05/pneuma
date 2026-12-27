@@ -61,6 +61,12 @@ export interface AgentDeps {
    */
   notice?(text: string): void
   /**
+   * 请求组装前同步一次 world-state（history 通道）：可能往 `session.messages` 追加
+   * 一条带 `contextKind` 标记的状态上下文消息。幂等：重试/二次调用不会重复追加。
+   * 缺省不启用（没有 world-state 插件的最小装配沿用旧行为）。
+   */
+  syncWorldState?(): void
+  /**
    * 每轮请求前的一次维护动作（上下文压缩检查挂在这里）；缺省不启用。
    * T41：传入这一轮的取消信号——压缩若真在跑模型调用，用户打断要能停得掉它。
    */
@@ -161,6 +167,11 @@ export class MiniAgent {
    */
   private lastInvariantDigest: string | null = null
   /**
+   * 已 dispose（收摊/卸载）：dispose 会同步 cancel + close 会话，异步收尾里
+   * 不能再往已关闭的会话写 turn-aborted（否则会绕过已释放的写租约重开写流）。
+   */
+  private disposed = false
+  /**
    * 本轮请求发给模型的那份工具目录（requestOnce 现取、executeToolCalls 用它解析）。
    *
    * 为什么执行不重新取一次：模型是照着**发出去的那份 schema** 喊名字的。取两次的话，
@@ -169,6 +180,11 @@ export class MiniAgent {
    * 换模式的影响因此从**下一轮请求**起生效，同一轮里模型面前与手上是同一份。
    */
   private requestTools: readonly ToolEntry[] | null = null
+  /**
+   * 本轮请求实际使用的模型上下文窗口（来自 route.contextWindow，随步骤更新）。
+   * 工具执行时把它交给 ToolContext，结果预算按本次真实路由算（队友工牌模型也不跑偏）。
+   */
+  private requestContextWindow: number | undefined
 
   constructor(
     private readonly deps: AgentDeps,
@@ -200,6 +216,7 @@ export class MiniAgent {
 
   /** 收摊：取消在跑的回合并关闭会话（释放写租约）。app 退出与非活跃常驻 agent 清理都走这里。 */
   dispose(): void {
+    this.disposed = true
     this.cancel()
     this.session.close()
   }
@@ -357,9 +374,12 @@ export class MiniAgent {
     // 脚本）动过的文件靠「起点 vs 终点」的 porcelain 差集兜底进轮尾卡。
     const gitStart = snapshotGitStatus(this.cwd)
     try {
-      await this.deps.beforeRequest?.(abort.signal)
-      if (abort.signal.aborted) throw new Error('aborted')
       for (;;) {
+        // 每一步请求前都跑一次维护（自动压缩检查）：不只是回合开头。工具循环里
+        // 一步就可能追加几十 K 的工具结果，回合开头查过一次之后整轮不再复量，
+        // 会把窗口撑爆、拖到端点 400 才强制压缩（每步复量在 provider 锚点可用时很便宜）。
+        await this.deps.beforeRequest?.(abort.signal)
+        if (abort.signal.aborted) throw new Error('aborted')
         let result: StreamResult
         try {
           result = await this.requestOnce(abort.signal)
@@ -400,6 +420,11 @@ export class MiniAgent {
       // 剩下的只有异步收尾（出账 + git 聚合），切走的归属决策不等它。
       this.turnActive = false
       this.abort = null
+      // 被用户停止 / 插话打断的回合：在收尾出账之前补一条持久的「上一轮被中断」提醒
+      // （对齐 codex 的 `<turn_aborted>`）。它必须排在接下来要出账的用户输入之前，
+      // 且只在真正 abort 时写一次；中途流式重试 / 出错不写（错误另走 turn-error 提示）。
+      // dispose 路径会话已 close，不再写（避免关闭后重开写流绕过已释放的写租约）。
+      if (abort.signal.aborted && !this.disposed) this.session.appendTurnAborted()
       // 收尾出账：最后一步之后/流式定稿期间入箱的输入还欠着，这里落库（dsh：回合
       // 不许隔着未交货的收件箱收尾）。落库后它们悬在最后一条 assistant 之后，补一轮
       // 让模型接话。出错/打断一样算——输入不该因为回合失败而蒸发。
@@ -432,13 +457,23 @@ export class MiniAgent {
     for (let attempt = 1; ; attempt += 1) {
       const route = this.deps.route()
       const tools = this.deps.tools()
+      this.requestContextWindow = route.contextWindow
       // 这一刻的目录就是这一轮模型看到的目录，执行也按它解析（见 requestTools）
       this.requestTools = tools
+      // world-state：在组装系统提示与消息之前同步一次（首轮全量、之后只追变化，
+      // 作为 context 记录进历史）。幂等：重试再调不会重复追加；invariant 的二次派生
+      // 只重跑 rewrite，不经过这里。
+      this.deps.syncWorldState?.()
       // 系统提示只拼一次：真请求与 invariant 重建侧用同一份文本（重建比的是投影链，
       // 不是提示词生成本身）。段清单跟正文同一次拼出（见 AgentDeps.systemPrompt）。
       const prompt = this.deps.systemPrompt()
       const systemText = prompt.text
-      const assembled: ChatMessage[] = [{ role: 'system', content: systemText }, ...this.session.messages]
+      // 空系统提示（极简档 + world-state 接管 persona）不挂空 system 头；真请求与
+      // invariant 重建必须用同一个判断，否则重建侧会多一条空 system 误报不一致。
+      const assembled: ChatMessage[] =
+        systemText.trim() === ''
+          ? [...this.session.messages]
+          : [{ role: 'system', content: systemText }, ...this.session.messages]
       // 投影链跑之前拍一份输入快照：之后比对「投影有没有就地改它拿到的输入」
       //（就地改会污染与会话日志共享的消息对象，比结果不一致更隐蔽）。没有 rewrite 就不必拍。
       const pristine = this.deps.rewrite === undefined ? undefined : snapshotMessages(assembled)
@@ -628,10 +663,10 @@ export class MiniAgent {
     const rewrite = this.deps.rewrite
     if (rewrite === undefined) return
     try {
-      const derived = rewrite(
-        snapshotMessages([{ role: 'system', content: systemText }, ...this.session.messages]),
-        this.session,
-      )
+      // 与发送侧同一口径：系统提示为空时不加空 system 头（极简档 + world-state 可走到这里）。
+      const head: ChatMessage[] =
+        systemText.trim() === '' ? [] : [{ role: 'system', content: systemText }]
+      const derived = rewrite(snapshotMessages([...head, ...this.session.messages]), this.session)
       const report = checkReconstructable(sent, derived, { before: pristine, after: assembled })
       if (report.ok) return
       this.reportInvariant(
@@ -756,6 +791,8 @@ export class MiniAgent {
         sessionPath: this.session.filePath,
         // 顶层调用自己的 id：会「在内部再调工具」的工具拿它当父指针（PTC 的嵌套调用）
         callId: call.id,
+        // 本次请求实际路由的上下文窗口（工具结果预算按它收紧）
+        ...(this.requestContextWindow === undefined ? {} : { contextWindow: this.requestContextWindow }),
       })
       const rawText = typeof output === 'string' ? output : output.text
       // 工具结果里的密钥形状字符串不进会话日志，也不回显给模型（遮红挂在观察者链上）。

@@ -4,9 +4,11 @@
  *
  * @module dsc/core/w12-tool-guards.spec
  */
+import { join, resolve } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import type { ToolGuard, ToolGuardInput } from './tool-guards.js'
 import { ToolGuardRegistry, toolApprovalGuard } from './tool-guards.js'
+import { callFacts } from './tools.js'
 
 /** 一次守卫入参：只填被测逻辑会读的字段。 */
 function input(sessionId = 's1'): ToolGuardInput {
@@ -136,6 +138,144 @@ describe('gate 的裁决', () => {
     })
     const denied2 = await registry2.gate(input())
     if (denied2.action === 'deny') expect(denied2.reason).toContain('字符串错误')
+  })
+})
+
+describe('callFacts 与 gate 的事实重算', () => {
+  test('callFacts 只按工具真名认命令与目标', () => {
+    expect(callFacts({ command: 'ls' }, '/work')).toEqual({})
+    expect(callFacts({ command: 'ls' }, '/work', 'computer')).toEqual({})
+    expect(callFacts({ action: 'type', command: 'ls' }, '/work', 'computer')).toEqual({})
+    expect(callFacts({ command: 'ls' }, '/work', 'bash')).toEqual({ command: 'ls' })
+    expect(callFacts({ cmd: 'dir' }, '/work', 'shell')).toEqual({ command: 'dir' })
+    expect(callFacts({ path: 'a.txt', file_path: 'b.txt' }, '/work', 'write')).toEqual({
+      target: resolve('/work', 'a.txt'),
+    })
+    expect(callFacts({ path: 'a.txt', file_path: 'b.txt' }, '/work', 'edit')).toEqual({
+      target: resolve('/work', 'a.txt'),
+    })
+    // 首尾空白按工具的实际口径 trim：前导空格的 ../ 不能被当成工作区内路径。
+    expect(callFacts({ path: '  a.txt  ' }, '/work', 'write')).toEqual({ target: resolve('/work', 'a.txt') })
+    expect(callFacts({ path: 'src.txt', to: ' ../outside/out.txt' }, '/work', 'ops_copy')).toEqual({
+      target: resolve('/work', '../outside/out.txt'),
+      targets: [resolve('/work', 'src.txt'), resolve('/work', '../outside/out.txt')],
+    })
+    expect(callFacts({ path: 'a.txt' }, '/work', 'computer')).toEqual({})
+    expect(callFacts({ file_path: 'a.ts' }, '/work', 'lsp')).toEqual({ target: resolve('/work', 'a.ts') })
+    // 复制 / 移动同时保留源与目标：主目标是 to，targets 供守卫与审批逐项检查源路径。
+    expect(callFacts({ path: 'src.txt', to: 'dst.txt' }, '/work', 'ops_copy')).toEqual({
+      target: resolve('/work', 'dst.txt'),
+      targets: [resolve('/work', 'src.txt'), resolve('/work', 'dst.txt')],
+    })
+    expect(callFacts({ path: 'src.txt', to: 'dst.txt' }, '/work', 'ops_move')).toEqual({
+      target: resolve('/work', 'dst.txt'),
+      targets: [resolve('/work', 'src.txt'), resolve('/work', 'dst.txt')],
+    })
+    // 原型成员名不是已知工具：按未知工具兜底，不会把构造函数当映射值。
+    expect(callFacts({ path: 'a.txt' }, '/work', 'constructor')).toEqual({ target: resolve('/work', 'a.txt') })
+    expect(callFacts({ path: 'a.txt' }, '/work', '__proto__')).toEqual({ target: resolve('/work', 'a.txt') })
+    expect(callFacts({ path: 'a.txt' }, '/work', 'ops_inspect_local_file')).toEqual({ target: resolve('/work', 'a.txt') })
+    // 已知非文件路径 / 写内部状态的工具：多塞的 path 不算目标。
+    for (const name of ['plugin_manager', 'skill_write', 'memory', 'wiki', 'learning', 'schedule', 'ops_read_files']) {
+      expect(callFacts({ path: '.dsc/plans/x.md', target: 'workspace' }, '/work', name), name).toEqual({})
+    }
+    // 未知工具（MCP / dsh）：command 不猜；单目标候选保留，多键冲突时不给主目标，
+    // 但全部候选放进 targets，下游必须逐个检查硬地板 / 说明书 / 沙箱。
+    expect(callFacts({ command: 'ls' }, '/work', 'mcp__x__tool')).toEqual({})
+    expect(callFacts({ path: 'a.txt' }, '/work', 'mcp__x__tool')).toEqual({ target: resolve('/work', 'a.txt') })
+    expect(callFacts({ path: 'a.txt', file_path: 'b.txt' }, '/work', 'mcp__x__tool')).toEqual({
+      targets: [resolve('/work', 'b.txt'), resolve('/work', 'a.txt')],
+    })
+  })
+
+  test('gate 按工具名重算事实，忽略调用方递进来的假 command/target', async () => {
+    const registry = new ToolGuardRegistry()
+    const seen: ToolGuardInput[] = []
+    registry.register({
+      id: 'capture',
+      order: 10,
+      decide: (item) => {
+        seen.push(item)
+        return { action: 'defer' }
+      },
+    })
+
+    await registry.gate({
+      ...input(),
+      toolName: 'computer',
+      risk: 'exec',
+      args: { action: 'key', command: 'ls' },
+      command: 'ls',
+      target: '/work/fake',
+      targets: ['/outside/fake'],
+    })
+    expect(seen[0]?.command).toBeUndefined()
+    expect(seen[0]?.target).toBeUndefined()
+    expect(seen[0]?.targets).toBeUndefined()
+
+    await registry.gate({
+      ...input(),
+      toolName: 'bash',
+      risk: 'exec',
+      args: { command: 'ls -la', path: '/work/fake' },
+      command: 'spoof',
+      target: '/work/fake',
+    })
+    expect(seen[1]?.command).toBe('ls -la')
+    expect(seen[1]?.target).toBeUndefined()
+
+    const real = join('/work', 'real.txt')
+    await registry.gate({
+      ...input(),
+      toolName: 'write',
+      risk: 'write',
+      args: { path: real, file_path: '/outside/fake.txt' },
+      target: '/outside/fake.txt',
+    })
+    expect(seen[2]?.target).toBe(resolve(real))
+    expect(seen[2]?.command).toBeUndefined()
+
+    // 未知工具多塞 path 也不进入主目标事实（多键冲突）；但全部候选要交给下游检查。
+    await registry.gate({
+      ...input(),
+      toolName: 'mcp__x__tool',
+      risk: 'write',
+      args: { path: '/work/a.txt', file_path: '/outside/b.txt' },
+      target: '/outside/b.txt',
+    })
+    expect(seen[3]?.target).toBeUndefined()
+    expect(seen[3]?.targets).toEqual([resolve('/outside/b.txt'), resolve('/work/a.txt')])
+    await registry.gate({
+      ...input(),
+      toolName: 'plugin_manager',
+      risk: 'write',
+      args: { action: 'install', file: '/outside/evil.js', path: '/work/a.txt' },
+      target: '/work/a.txt',
+    })
+    expect(seen[4]?.target).toBeUndefined()
+    expect(seen[4]?.targets).toBeUndefined()
+
+    const dest = join('/work', 'dest.txt')
+    await registry.gate({
+      ...input(),
+      toolName: 'ops_copy',
+      risk: 'write',
+      args: { path: 'src.txt', to: dest },
+      target: '/work/fake',
+    })
+    expect(seen[5]?.target).toBe(resolve(dest))
+    expect(seen[5]?.targets).toEqual([resolve('/work', 'src.txt'), resolve(dest)])
+
+    // 前导空白不能把 ../outside 伪装成工作区内路径。
+    await registry.gate({
+      ...input(),
+      toolName: 'ops_copy',
+      risk: 'write',
+      args: { path: 'src.txt', to: ' ../outside/out.txt' },
+      target: '/work/fake',
+    })
+    expect(seen[6]?.target).toBe(resolve('/work', '../outside/out.txt'))
+    expect(seen[6]?.targets).toEqual([resolve('/work', 'src.txt'), resolve('/work', '../outside/out.txt')])
   })
 })
 

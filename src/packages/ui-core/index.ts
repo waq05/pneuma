@@ -18,6 +18,11 @@ export * from './services.js'
  */
 export * from './services-react.js'
 /**
+ * 主题注册表（id / 明暗类别 / 首帧颜色）与归一化纯函数：宿主、界面壳、设置页共用一份。
+ * 这里是运行期值（不是 type-only），但模块本身零依赖、浏览器安全。
+ */
+export * from '../../contract/theme.js'
+/**
  * 槽位注册表的 React 订阅面（useSlot / useSlotFaults）：浏览器壳与终端壳共用。
  * 为什么在共享层：两个壳的「组件」都是 React 组件，订阅语义只有一份；
  * 渲染出口（SlotOutlet）各壳自持——条目外层的包装是载体自己的事。
@@ -117,6 +122,28 @@ export {
 } from '../../contract/fonts.js'
 
 /**
+ * 语音输入的判断函数与文案键（`src/core/voice.ts`）。
+ *
+ * 为什么也走运行期导出：**「太短 / 静音 / 太轻」的阈值只该有一份**。页面拿到的是峰值与
+ * 时长，宿主拿到的是同一批数字；两边各写一套阈值，迟早出现「页面说能录、宿主说太轻」。
+ * 这一份零 import、几十行算术，打进浏览器包没有代价。
+ */
+export {
+  VOICE_SILENCE_PEAK,
+  VOICE_MIN_DURATION_MS,
+  VOICE_WORKLET_PATH,
+  classifyCapture,
+  classifyGetUserMediaError,
+  voiceWaveLevel,
+} from '../../core/voice.js'
+
+/** 动效偏好的默认值与归一（桌面外观、设置页、TUI 共用同一份口径）。 */
+export {
+  DEFAULT_MOTION_PREFS,
+  normalizeMotionPrefs,
+} from '../../contract/session.js'
+
+/**
  * 宿主那些**界面要读的**视图类型的再导出。
  *
  * 为什么全是 `export type`：编译期就擦掉了，浏览器壳不会因为这一行把 `contract.ts`
@@ -143,17 +170,21 @@ export type {
   ConnectionTestOutcome,
   ConnectionTestView,
   ContextSegmentsView,
+  CreateWorktreeSessionInput,
   DiffHunkView,
   DiffLineView,
   EffortLevel,
   EffortMap,
+  ForkSessionOptions,
   GitSurface,
   GoalView,
   LinkShareData,
+  ManagedWorktreeView,
   ModeSurface,
   ModelChoiceView,
   ModelConfigView,
   Modality,
+  MotionPrefsView,
   NoticeMessageView,
   PairShareData,
   PlanDecision,
@@ -182,7 +213,6 @@ export type {
   SubagentCardView,
   TeammateView,
   TeamBoardView,
-  ThemeMode,
   ThinkingLevel,
   ThinkingParam,
   TierOption,
@@ -203,4 +233,19 @@ export type {
   UsageModelView,
   UsageStatsView,
   UserFileAttachment,
+  // 可视化卡（正文 viz 围栏与工具卡共用）：界面半要用它的类型收窄卡片数据。
+  VizCardView,
+  LiveRealtimeEvent,
+  LocalAsrLanguage,
+  LocalAsrPhase,
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  LocalAsrStep,
+  VoiceSurface,
+  VoiceStreamEvent,
+  VoiceTranscribeInput,
+  VoiceTranscribeView,
+  WorktreeCreationView,
+  WorktreeSurface,
+  WorktreeUsageView,
 } from '../../contract.js'

@@ -147,3 +147,14 @@ describe('④ 读账本按真实路径记', () => {
     expect(policy.isInsideCwd(ws, join(aliasLink, 'real.txt'))).toBe(false)
   })
 })
+
+describe('P4/P7 控制文件保护', () => {
+  test('managed-security 写硬拒；security.json/lifecycle-hooks/rules 写必问且拒读控制文件', () => {
+    const work = join(home.home, 'work')
+    expect(policy.writeHardBlockReason(join(policy.DSC_HOME, 'managed-security.json'))).toContain('受管安全策略')
+    expect(policy.isProtectedInstruction(join(policy.DSC_HOME, 'security.json'), work)).toContain('控制文件')
+    expect(policy.isProtectedInstruction(join(policy.DSC_HOME, 'lifecycle-hooks.json'), work)).toContain('控制文件')
+    expect(policy.isProtectedInstruction(join(policy.DSC_HOME, 'rules', 'default.rules'), work)).toContain('.rules')
+    expect(policy.readBlockReason(join(policy.DSC_HOME, 'security.json'))).toContain('控制文件')
+  })
+})

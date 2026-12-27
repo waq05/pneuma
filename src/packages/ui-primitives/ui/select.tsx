@@ -15,6 +15,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { createPortal } from 'react-dom'
 import { IconCheck, IconChevronDown } from './icons'
 import { anchorNameOf, anchorPositioningSupported, anchoredStyles } from './anchored'
+import { Presence } from './motion'
 
 /** 一个候选项：值 + 展示文字。 */
 export interface SelectOption<T extends string> {
@@ -83,10 +84,10 @@ export function Select<T extends string>(props: {
   useLayoutEffect(() => {
     // 浏览器自己会贴（CSS 锚点定位）：不量、不设坐标，打开就是终态。
     if (cssAnchor) return
-    if (!open) {
-      setPlace(null)
-      return
-    }
+    // 关闭时不把 place 清空：Presence 还要留 180ms 播退场动画，退场期间保留最后一次位置
+    // 与宽度，节点才不会在 `visibility: hidden` 下原地消失（无锚点定位的内核，F-68）。
+    // 下次打开会在绘制前重新量一次并覆盖。
+    if (!open) return
     const button = buttonRef.current
     const pop = popRef.current
     if (button === null || pop === null) return
@@ -195,12 +196,14 @@ export function Select<T extends string>(props: {
         <span className="select-value">{label}</span>
         <IconChevronDown size={14} className="select-chevron" />
       </button>
-      {open &&
-        createPortal(
+      {createPortal(
+        <Presence show={open}>
+          {(leaving) => (
           <div
             ref={popRef}
             id={listId}
             className="select-pop"
+            data-leaving={leaving ? '1' : undefined}
             role="listbox"
             style={
               anchored !== null
@@ -230,9 +233,11 @@ export function Select<T extends string>(props: {
                 </button>
               )
             })}
-          </div>,
-          document.body,
-        )}
+          </div>
+          )}
+        </Presence>,
+        document.body,
+      )}
     </>
   )
 }

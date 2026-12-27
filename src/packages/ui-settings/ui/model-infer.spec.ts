@@ -136,7 +136,7 @@ test('查不到就落回缺省 128k / 只吃文本，来源记 default，提示�
   expect(unknown.contextWindow).toBe(FALLBACK_CONTEXT)
   expect(unknown.contextWindow).toBe(128_000)
   expect(unknown.modalities.join('+')).toBe('text')
-  expect(unknown.note).toContain('没查到')
+  expect(unknown.note).toContain('未识别该 id 的模型家族')
   expect(unknown.note).toContain('128k')
 })
 

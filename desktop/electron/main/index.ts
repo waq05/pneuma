@@ -8,11 +8,13 @@
  * @module desktop/main
  */
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell, utilityProcess, type UtilityProcess } from 'electron'
-import type { NativeImage } from 'electron'
+import type { NativeImage, WebContents } from 'electron'
 import { validateNativeCall, type NativeOp } from '@dsc/runtime/core/native-bridge.js'
+import { isThemeId, normalizeThemeMode, resolveThemeId, themeDefinitionOf, type ThemeId } from '@dsc/runtime/contract/theme.js'
 import {
   DOCK_AGENT_VIEW_PREFIX,
   DOCK_OPEN_TIMEOUT_MS,
@@ -35,60 +37,119 @@ import {
   type DockCommandResult,
 } from './dock.js'
 import { dscHome, readState, resolveHeadlessEntry, settingsPath, writeState } from './dsc-core.js'
+import {
+  bannerLiveOverlay,
+  clearLiveOverlay,
+  disposeLiveOverlay,
+  drawLiveOverlay,
+  hideLiveOverlay,
+  liveDisplayInfo,
+  showLiveOverlay,
+} from './live-overlay.js'
+import { disposeLiveCapsule, hideLiveCapsule, showLiveCapsule, updateLiveCapsule } from './live-capsule.js'
 import { readSessionUsage } from './session-usage.js'
-import { ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
+import { applyNow, checkNow, downloadNow, ensureChecked, installNow, startUpdateChecks, stopUpdateChecks } from './update.js'
+import {
+  NotificationSessionStore,
+  deliverNotificationReply,
+  errorText,
+  languageFromConfigText,
+  notificationReplyPlaceholder,
+  notificationTagArguments,
+  openNotificationSessionForTag,
+  parseNotificationActivation,
+  parseNotificationPayload,
+} from './notification-policy.js'
+import { mainWindowPermissionAllowed } from './main-permissions.js'
 
 let mainWindow: BrowserWindow | null = null
 let protocol: HostProtocol | null = null
 let quitting = false
 /** 计划内重启（插件变更）时抑制 host-exit 事件，避免 renderer 误报崩溃。 */
 let suppressHostExit = false
+/** 多屏采集轮转下标：每次 liveDisplayInfo 归零，连续 getDisplayMedia 依次取主屏→其它屏。 */
+let liveCaptureCycle = 0
 
 /** 当前宿主工作目录（会话 cwd；desktop.json 记忆）。 */
 let hostCwd = ''
 
+/**
+ * 还活着的系统通知：保留最近 20 条的强引用。
+ *
+ * 为什么不能只写 `const notification = new Notification(...)`：函数返回后 JS 包装随时
+ * 可能被回收，Windows 侧按 tag 找不到原来的通知对象，实例上的 click / reply 监听就丢了
+ * （通知还在屏幕上，点下去什么也不发生）；对象回收还可能把通知从通知中心一并撤下。
+ * Electron 44 的 `Notification.handleActivation` 能兜住被回收 / 通知中心旧通知 / 冷启动
+ * 这几种情况，这份引用再让通知在系统通知中心留得久一点。上限 20 条防止无限攒对象。
+ */
+const liveNotifications = new Set<Notification>()
+const NOTIFICATION_KEEP = 20
+
+/**
+ * 通知 id（Windows toast 的 tag）→ 产生它的会话路径（最近 50 条 LRU，跨重启落盘）。
+ *
+ * 映射来自渲染层 `notify` 载荷里的 `sessionPath`，不再猜「主进程最新快照的会话」：
+ * 快照随时会被用户切会话覆盖，通知到达晚一拍就会投错。落盘文件只存随机 id 与
+ * 会话路径（不存标题 / 正文），权限 0600，解析时逐条校验，坏文件当空表。
+ */
+const NOTIFICATION_SESSIONS_FILE = 'notification-sessions.json'
+let notificationSessionStore: NotificationSessionStore | null = null
+
+function notificationSessionsPath(): string {
+  return join(dscHome(), NOTIFICATION_SESSIONS_FILE)
+}
+
+function loadNotificationSessions(): NotificationSessionStore {
+  try {
+    return NotificationSessionStore.fromJSON(JSON.parse(readFileSync(notificationSessionsPath(), 'utf8')))
+  } catch {
+    // 文件不存在 / 坏 JSON：当成空表。
+    return new NotificationSessionStore()
+  }
+}
+
+function notificationSessions(): NotificationSessionStore {
+  if (notificationSessionStore === null) notificationSessionStore = loadNotificationSessions()
+  return notificationSessionStore
+}
+
+function persistNotificationSessions(): void {
+  if (notificationSessionStore === null) return
+  try {
+    mkdirSync(dscHome(), { recursive: true })
+    writeFileSync(notificationSessionsPath(), JSON.stringify(notificationSessionStore.toJSON()), {
+      encoding: 'utf8',
+      mode: 0o600,
+    })
+  } catch (error) {
+    process.stderr.write(`[dsc-desktop] 通知会话映射落盘失败：${errorText(error)}\n`)
+  }
+}
+
+/** `Notification.handleActivation` 的回调实参类型（Electron 的 ActivationArguments）。 */
+type NotificationActivationDetails = Parameters<Parameters<typeof Notification.handleActivation>[0]>[0]
+
 /** 原生窗口控件区的高度：renderer 的窗口控件条（caption-bar）是 36px，多给 2px 让按钮命中区不裁边。 */
 const CAPTION_HEIGHT = 38
 /**
- * 主题三档。`system` 在读档时按当前系统深浅解析成 dark / light——窗口与启动页
- * 只认一个确定值。
- */
-type UiTheme = 'dark' | 'light' | 'claude'
-
-/**
- * 三档主题的页面底色、控件区符号色与强调色。
- *
- * 数值取自 `ui-shell/src/legacy/tokens.css` 里 `--dsc-bg-page` / `--dsc-chrome-symbol` /
- * `--dsc-accent` 算出来的实际值：窗口在 renderer 报来真颜色之前先按它上色，开窗那一帧
- * 才不会和界面差一个色号。浅色与米白这两档以前没有（只有一份深色的 `DARK_CHROME`），
- * 所以选浅色主题的人每次开窗都先看见一块深色。
- */
-const THEME_PAINT: Readonly<Record<UiTheme, { page: string; symbol: string; accent: string }>> = {
-  dark: { page: '#151517', symbol: '#b7babf', accent: '#5686fe' },
-  light: { page: '#f8f9fe', symbol: '#515154', accent: '#0053fd' },
-  claude: { page: '#faf9f5', symbol: '#504d48', accent: '#d97757' },
-}
-
-/**
- * 当前窗口主题：读 `settings.json` 的 `ui.themeMode`，`system` 按系统深浅解析。
+ * 当前窗口主题（解析后的具体主题 id）：读 `settings.json` 的 `ui.themeMode`，
+ * `system` 按当前系统深浅解析成 dark / light。
  *
  * 为什么要主进程自己读一遍：窗口底色、控件区、启动页这三样必须在**第一帧之前**定下，
- * 而壳要到界面脚本跑起来才知道主题（`getUiPrefs` 还是异步的）。读不到就按系统深浅起步，
- * 界面随后会把真颜色推过来。
+ * 而壳要到界面脚本跑起来才知道主题（`getUiPrefs` 还是异步的）。主题表住在
+ * `src/contract/theme.ts`，配色与首帧颜色从那一份取，不再在这里另抄一份。
  */
-function readUiTheme(): UiTheme {
+function readUiTheme(): ThemeId {
+  let mode = normalizeThemeMode(undefined)
   try {
     const doc = JSON.parse(readFileSync(settingsPath(), 'utf8')) as {
       ui?: { themeMode?: unknown }
     }
-    const mode = doc.ui?.themeMode
-    if (mode === 'dark' || mode === 'light' || mode === 'claude') return mode
+    mode = normalizeThemeMode(doc.ui?.themeMode)
   } catch {
-    // 首次运行没有 settings.json，或文件坏了：按系统深浅起步即可
+    // 首次运行没有 settings.json，或文件坏了：走契约里的出厂默认主题。
   }
-  // 没配过 / 文件坏了：跟宿主的出厂默认走（claude 暖米白），不再按系统深浅起步——
-  // 出厂默认既然定了 claude，第一帧就该是 claude，否则未选过主题的用户每次开窗都先闪一下深色。
-  return 'claude'
+  return resolveThemeId(mode, !nativeTheme.shouldUseDarkColors)
 }
 
 /**
@@ -172,11 +233,12 @@ function uiProfile(): 'shell' {
  *
  * @param theme - 当前窗口主题（决定底色与强调色）
  */
-function splashHtml(theme: UiTheme): string {
-  const paint = THEME_PAINT[theme]
-  const ink = theme === 'dark' ? '255,255,255' : '0,0,0'
+function splashHtml(theme: ThemeId): string {
+  const definition = themeDefinitionOf(theme)
+  const paint = definition.boot
+  const ink = paint.ink
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Pneuma</title><style>
-:root{color-scheme:${theme === 'dark' ? 'dark' : 'light'}}
+:root{color-scheme:${definition.kind}}
 html,body{height:100%}
 body{margin:0;display:flex;align-items:center;justify-content:center;background:${paint.page};
   font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -692,6 +754,8 @@ function showMainWindow(): void {
   }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
+  // 从通知/托盘唤回时窗口可能被别的窗口压着：show 之后不保证 z-order 到顶。
+  mainWindow.moveTop()
   mainWindow.focus()
 }
 
@@ -959,6 +1023,18 @@ async function pickDirectory(): Promise<string> {
   return resolve(outcome.filePaths[0] ?? '')
 }
 
+/** 弹系统文件选择框、只返回路径（取消给空串）：设置里的路径字段用它挑文件。 */
+async function pickFile(): Promise<string> {
+  if (mainWindow === null) return ''
+  const outcome = await dialog.showOpenDialog(mainWindow, {
+    title: '选择文件',
+    properties: ['openFile'],
+    defaultPath: app.getPath('home'),
+  })
+  if (outcome.canceled || outcome.filePaths.length === 0) return ''
+  return resolve(outcome.filePaths[0] ?? '')
+}
+
 /**
  * 弹系统文件选择框挑一份配置文件（模型端点那一份 YAML）。取消给空串。
  *
@@ -1025,6 +1101,45 @@ function openExternalUrl(url: unknown): void {
   void shell.openExternal(url)
 }
 
+/**
+ * 系统设置页的固定地址（语音输入打不开麦克风时的出口，与 ZCode 的
+ * `MICROPHONE_SETTINGS_URLS` 同一张表）。
+ *
+ * 为什么由主进程定死：渲染层只能说要「哪一类设置」，递不进任意协议地址——`ms-settings:`
+ * 与 `x-apple.systempreferences:` 都是能唤起系统面板的 URI，让它自由拼接等于开一个
+ * 「用系统壳打开任意东西」的口子。
+ *
+ * 为什么只收两个平台：Linux 桌面环境没有统一的设置页地址，没收录的平台返回 false，
+ * 界面据此退成一句文字说明，而不是给一颗点了没反应的按钮。
+ */
+const OS_SETTINGS_URLS: Partial<Record<NodeJS.Platform, Readonly<Record<string, string>>>> = {
+  win32: {
+    sound: 'ms-settings:sound',
+    'privacy-microphone': 'ms-settings:privacy-microphone',
+  },
+  darwin: {
+    sound: 'x-apple.systempreferences:com.apple.preference.sound?input',
+    'privacy-microphone': 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  },
+}
+
+/**
+ * 打开系统设置里与麦克风有关的那一页。
+ * @returns true = 交出去了（真的调了系统）；false = 这个平台没有对应页面
+ */
+function openOsSettingsPage(target: unknown): Promise<boolean> {
+  const url = OS_SETTINGS_URLS[process.platform]?.[String(target)]
+  if (url === undefined) return Promise.resolve(false)
+  if (process.env.DSC_NO_EXTERNAL_OPEN === '1') {
+    selfcheckNote(`[selfcheck] 跳过打开系统设置：${url}\n`)
+    return Promise.resolve(true)
+  }
+  return shell.openExternal(url).then(
+    () => true,
+    () => false,
+  )
+}
+
 /** 原生窗口控件区上色：只收 #rrggbb（带 alpha 的颜色到了系统那侧会被丢掉）。 */
 function applyWindowChrome(bar: unknown, symbol: unknown): void {
   if (isSelfCheck()) {
@@ -1037,34 +1152,184 @@ function applyWindowChrome(bar: unknown, symbol: unknown): void {
 
 /** 原生弹层（下拉、右键菜单）的深浅。 */
 function applyThemeSource(mode: unknown): void {
-  // claude 是浅色的暖米白主题：系统画的那层（原生下拉、右键菜单）只有深浅两种，
-  // 报 light 才是对的——直接透传 'claude' 会被 nativeTheme 拒掉，弹层会留在上一档。
-  const resolved = mode === 'claude' ? 'light' : mode
-  if (resolved !== 'dark' && resolved !== 'light' && resolved !== 'system') return
+  // 原生弹层（下拉、右键菜单）只有深浅两种：具体主题报它的明暗类别（claude 等浅色主题
+  // 报 light，深色主题报 dark）；system 原样透传，让 OS 自己翻面。
+  const resolved = mode === 'system' ? 'system' : isThemeId(mode) ? themeDefinitionOf(mode).kind : null
+  if (resolved === null) return
   if (isSelfCheck()) selfcheckNote(`[selfcheck] 原生主题源 ${String(resolved)}\n`)
   nativeTheme.themeSource = resolved
 }
 
-/** 系统通知：点通知 = 回到主窗口（缩托盘/最小化时尤其实用）。返回是否真的弹了。 */
+/**
+ * 通知回复框的占位符语言：先看宿主语言配置（settings.json 的 configFile 指向的那份
+ * config.yaml，或默认 ~/.dsc/config.yaml 的顶层 `language:`），没配就退回系统语言。
+ * 中文给中文占位符，其它给英文。
+ */
+function notificationReplyLanguage(): string {
+  try {
+    let configured: string | null = null
+    let file = join(dscHome(), 'config.yaml')
+    try {
+      const settings = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { configFile?: unknown }
+      const custom = typeof settings.configFile === 'string' ? settings.configFile.trim() : ''
+      if (custom !== '' && existsSync(custom)) file = custom
+    } catch {
+      // settings.json 不在 / 坏了：用默认 config.yaml。
+    }
+    if (existsSync(file)) configured = languageFromConfigText(readFileSync(file, 'utf8'))
+    if (configured !== null) return configured
+  } catch {
+    // 配置读不出来：退回系统语言。
+  }
+  try {
+    return app.getLocale()
+  } catch {
+    return ''
+  }
+}
+
+/** 通知相关的失败反馈：写日志，并在主窗口上给一条可见的警告（不让回复静默丢失）。 */
+function reportNotificationFailure(message: string): void {
+  if (isSelfCheck()) selfcheckNote(`[selfcheck] 通知失败：${message}\n`)
+  else process.stderr.write(`[dsc-desktop] 通知失败：${message}\n`)
+  const options = { type: 'warning' as const, title: 'Pneuma', message, buttons: ['好'] }
+  const win = mainWindow
+  if (win !== null && !win.isDestroyed()) void dialog.showMessageBox(win, options).catch(() => undefined)
+  else void dialog.showMessageBox(options).catch(() => undefined)
+}
+
+/**
+ * 系统通知：点通知 = 回到主窗口（缩托盘/最小化时尤其实用）；带上 Reply 输入框，
+ * 回复直接投回产生通知的会话。返回是否真的弹了。
+ *
+ * 会话归属来自渲染层载荷的 `sessionPath`；没带就不建映射，点击只唤回窗口、回复拒绝
+ * 并提示，绝不拿「当前会话」顶包。
+ */
 function notifyUser(payload: unknown): boolean {
   if (mainWindow === null) return false
-  const title = typeof (payload as { title?: unknown } | null)?.title === 'string' ? (payload as { title: string }).title.trim() : ''
-  if (title === '') return false
-  const rawBody = typeof (payload as { body?: unknown } | null)?.body === 'string' ? (payload as { body: string }).body.trim() : ''
+  const parsed = parseNotificationPayload(payload)
+  if (parsed === null) return false
+  const { title, body: rawBody, sessionPath } = parsed
   const iconDir = app.isPackaged ? process.resourcesPath : join(__dirname, '..', '..', 'build')
   const iconFile = [join(iconDir, 'icon.png'), join(iconDir, 'icon-tray.png')].find((p) => existsSync(p))
+  const id = randomUUID()
+  if (sessionPath !== null) {
+    notificationSessions().remember(id, sessionPath)
+    persistNotificationSessions()
+  }
+  const supportsReply = process.platform === 'win32' || process.platform === 'darwin'
   const notification = new Notification({
+    id,
     title,
     ...(rawBody !== '' ? { body: rawBody } : {}),
     ...(iconFile !== undefined ? { icon: iconFile } : {}),
+    // 与 Codex 同款：Windows 11 在卡片底部画一个输入框 + Reply 按钮（回复事件走
+    // handleActivation，文本由系统从 `reply` / `userInputs.reply` 带回）。
+    ...(supportsReply
+      ? { hasReply: true, replyPlaceholder: notificationReplyPlaceholder(notificationReplyLanguage()) }
+      : {}),
     silent: true,
   })
   if (isSelfCheck()) {
     process.stderr.write(`[selfcheck] 系统通知：${title}${rawBody === '' ? '' : ` / ${rawBody}`}\n`)
   }
-  notification.on('click', () => showMainWindow())
+  liveNotifications.add(notification)
+  while (liveNotifications.size > NOTIFICATION_KEEP) {
+    const oldest = liveNotifications.values().next().value
+    if (oldest === undefined) break
+    liveNotifications.delete(oldest)
+  }
+  notification.on('failed', (_event, error) => {
+    liveNotifications.delete(notification)
+    process.stderr.write(`[dsc] 系统通知弹出失败（${title}）：${error}\n`)
+  })
+  if (!usesGlobalNotificationActivation()) {
+    // Windows 44+ 统一走 handleActivation（对象被 GC、通知中心里的旧通知、冷启动都兜得住）；
+    // 其它平台（或没有这条 API 的 Electron）仍用实例事件。实例事件本身不带 arguments，
+    // 直接把当前通知的 id 拼成 tag=… 走统一入口（否则 click / reply 找不到原会话）。
+    const tagArgs = notificationTagArguments(id)
+    notification.on('click', () => handleNotificationActivation({ type: 'click', arguments: tagArgs }))
+    notification.on('reply', (details) =>
+      handleNotificationActivation({ type: 'reply', arguments: tagArgs, reply: details.reply }),
+    )
+  }
   notification.show()
   return true
+}
+
+/** 这台 Electron 有没有 `Notification.handleActivation`（Windows 44+ 的全局激活口子）。 */
+function usesGlobalNotificationActivation(): boolean {
+  return process.platform === 'win32' && typeof Notification.handleActivation === 'function'
+}
+
+/**
+ * 通知被点击 / 回复 / 按钮激活后的统一出口。
+ *
+ * 为什么统一走这里：Windows 的 toast 激活由系统回调到主进程（`Notification.handleActivation`），
+ * 即使原来的 Notification 对象已经被回收也能收到。先把主窗口叫回来；是回复就再经宿主把
+ * 文本投回产生通知的那条会话（先切会话再 submit，和界面上手输一样走同一套宿主方法）。
+ */
+function handleNotificationActivation(details: NotificationActivationDetails): void {
+  const { tag, isReply, replyText } = parseNotificationActivation(details)
+  if (isSelfCheck()) {
+    selfcheckNote(
+      `[selfcheck] 通知激活：type=${details.type}${tag === null ? '' : ` tag=${tag}`}${replyText === '' ? '' : ` 回复=${replyText}`}\n`,
+    )
+  }
+  showMainWindow()
+  if (isReply) {
+    if (replyText !== '') void replyToNotification(tag, replyText)
+    return
+  }
+  // 点通知正文：能把 tag 对到会话就切过去；对不到（部分系统点击不带 tag）停在前台当前会话。
+  if (tag !== null) void openNotificationSession(tag)
+}
+
+/** 把窗口切到这条通知对应的会话（拿不到映射只记日志；openSession 失败给可见提示）。 */
+async function openNotificationSession(tag: string): Promise<void> {
+  await openNotificationSessionForTag(tag, {
+    lookup: (id) => notificationSessions().lookup(id),
+    openSession: async (sessionPath) => {
+      const host = protocol
+      if (host === null) throw new Error('宿主进程未运行')
+      await host.invoke('openSession', [sessionPath])
+    },
+    log: (line) => process.stderr.write(`[dsc-desktop] ${line}\n`),
+    report: (message) => reportNotificationFailure(message),
+  })
+}
+
+/** 把内联回复投回通知所属会话：校验长度与映射 → 切会话 → submit；失败给可见提示。 */
+async function replyToNotification(tag: string | null, text: string): Promise<void> {
+  await deliverNotificationReply(tag, text, {
+    lookup: (id) => notificationSessions().lookup(id),
+    openSession: async (sessionPath) => {
+      const host = protocol
+      if (host === null) throw new Error('宿主进程未运行')
+      await host.invoke('openSession', [sessionPath])
+    },
+    submit: async (replyText) => {
+      const host = protocol
+      if (host === null) throw new Error('宿主进程未运行')
+      await host.invoke('submit', [replyText])
+    },
+    log: (line) => process.stderr.write(`[dsc-desktop] ${line}\n`),
+    report: (message) => reportNotificationFailure(message),
+  })
+}
+
+/**
+ * 注册 Windows 通知激活回调（应用启动时调一次）。
+ *
+ * 为什么不能在每条通知上只挂 `notification.on('click')`：实例被 GC 后监听就随对象消失；
+ * `Notification.handleActivation` 是 Electron 44 提供的全局口子，启动早于通知激活时还会
+ * 立即补发此前积压的那一次（冷启动点通知）。
+ */
+function registerNotificationActivation(): void {
+  if (!usesGlobalNotificationActivation()) return
+  Notification.handleActivation((details) => {
+    handleNotificationActivation(details)
+  })
 }
 
 /**
@@ -1110,6 +1375,7 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   },
   chooseDirectory: () => chooseDirectory(),
   pickDirectory: () => pickDirectory(),
+  pickFile: () => pickFile(),
   rememberCwd: ([path]) => {
     rememberCwdEntry(String(path))
   },
@@ -1122,6 +1388,7 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   openExternal: ([url]) => {
     openExternalUrl(url)
   },
+  openOsSettings: ([target]) => openOsSettingsPage(target),
   openWorkspace: ([kind, dir]) => openWorkspace(String(kind), typeof dir === 'string' ? dir : undefined),
   installSkill: () => installSkillsByDialog(),
   installPlugin: () => installPluginsByDialog(),
@@ -1236,10 +1503,46 @@ const NATIVE_HANDLERS: Readonly<Record<NativeOp, (args: readonly unknown[]) => u
   browserClose: ([id]) => {
     closeDockBrowser(String(id))
   },
-  /** 问一次更新状态（本次运行还没问过就顺手补一次，见 update.ts 的 ensureChecked）。 */
-  checkUpdate: () => ensureChecked(),
-  /** 就地更新：下载安装器 → 起安装程序 → 退出应用。返回 { ok } 或 { ok:false, error }。 */
+  /** 问一次更新状态。传 `true` = 强制现问（设置页「检查更新」按钮），否则懒检查见 update.ts 的 ensureChecked。 */
+  checkUpdate: ([force]) => (force === true ? checkNow() : ensureChecked()),
+  /** 只下载安装器（进度经 update-progress 推）；失败回 { ok:false, error }。 */
+  downloadUpdate: () => downloadNow(),
+  /** 启动已下载的安装程序并退出应用；包不在或起不来都回原因，不退出。 */
+  applyUpdate: () => applyNow(),
+  /** 就地更新（下载 + 安装一步到位）：老调用方语义。 */
   installUpdate: () => installNow(),
+  /**
+   * 实时看屏的透明叠加层：show / hide / clear / draw / banner 五档。窗口的建立、点击穿透、
+   * 排除采集与紧急停止快捷键都在 live-overlay.ts；这里只按实参分派。
+   */
+  liveOverlay: ([action, payload]) => {
+    const verb = String(action)
+    if (verb === 'show') return showLiveOverlay(mainWindow)
+    if (verb === 'hide') return hideLiveOverlay()
+    if (verb === 'clear') return clearLiveOverlay()
+    if (verb === 'banner') return bannerLiveOverlay(payload)
+    if (verb === 'draw') {
+      const record =
+        payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : null
+      return drawLiveOverlay(record !== null && 'ops' in record ? record['ops'] : payload)
+    }
+    throw new Error(`叠加层不认识的操作：${verb}`)
+  },
+  /** 显示器信息：主屏/全部屏的 DIP bounds、缩放系数与叠加层状态；同时重置多屏采集轮转。 */
+  liveDisplayInfo: () => {
+    liveCaptureCycle = 0
+    return liveDisplayInfo()
+  },
+  /** 实时看屏胶囊：show / hide / update 三档（窗口由 live-capsule.ts 建，排除采集）。 */
+  liveCapsule: ([action, payload]) => {
+    const verb = String(action)
+    if (verb === 'show') return showLiveCapsule(mainWindow)
+    if (verb === 'hide') return hideLiveCapsule()
+    if (verb === 'update') return updateLiveCapsule(payload)
+    throw new Error(`胶囊不认识的操作：${verb}`)
+  },
 }
 
 /**
@@ -1312,7 +1615,7 @@ function rememberWindowBounds(win: BrowserWindow): void {
 function createWindow(): void {
   const memory = loadWindowMemory()
   const theme = readUiTheme()
-  const paint = THEME_PAINT[theme]
+  const paint = themeDefinitionOf(theme).boot
   mainWindow = new BrowserWindow({
     width: memory.width,
     height: memory.height,
@@ -1343,6 +1646,79 @@ function createWindow(): void {
   })
   // dock.ts 通过全局引用向 renderer 推送事件（pty 数据 / 浏览器状态）
   ;(globalThis as { __dscMainWindow?: BrowserWindow }).__dscMainWindow = mainWindow
+
+  /**
+   * 主窗口权限白名单：只放 `media` 里的音频（麦克风，语音输入）、`display-capture`
+   * （实时看屏的 `getDisplayMedia`）与 `clipboard-sanitized-write`（复制按钮）。
+   *
+   * 为什么必须显式写：Electron 默认不弹权限框、也不放行 `getUserMedia` / 剪贴板写入——
+   * 不注册这个处理器，页面里点麦克风或复制只会拿到一个 `NotAllowedError`，界面上表现为
+   * 「点了没反应」。`navigator.clipboard.writeText` 也会先后走 `clipboard-sanitized-write`
+   * 的请求与检查，漏了它代码块、轮尾、会话 ID 等所有复制入口都会静默失败。
+   *
+   * 边界：只给**主窗口**。`media` 按 details.mediaTypes / mediaType 只放 `audio`，摄像头
+   * （video）请求虽然也走 `media` 这条，但会被显式拒绝；地理、通知、剪贴板读取等不放行
+   * （同一个 session 里 dock 的浏览器视图另有自己的处理器，见 `dock.ts` 那句「一律拒绝」）。
+   * `setPermissionCheckHandler` 也要一起给：`getUserMedia` 与剪贴板写入之前浏览器会先做一次
+   * 同步检查，只注册请求处理器会在检查那一步就被拒。
+   */
+  const mainSession = mainWindow.webContents.session
+  /**
+   * 实时看屏的主屏采集：`getDisplayMedia` 不需要选源弹窗，直接给主显示器那一台。
+   * 只对主窗口的请求生效（与权限白名单同一扇门），浏览器页签的会话另有处理器。
+   */
+  mainSession.setDisplayMediaRequestHandler((request, callback) => {
+    if (!request.videoRequested) {
+      callback(null)
+      return
+    }
+    const primary = screen.getPrimaryDisplay()
+    const ordered = [
+      primary,
+      ...screen
+        .getAllDisplays()
+        .filter((display) => display.id !== primary.id)
+        .sort((a, b) => a.id - b.id),
+    ]
+    const target = ordered[liveCaptureCycle % Math.max(1, ordered.length)] ?? primary
+    liveCaptureCycle += 1
+    void desktopCapturer
+      .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+      .then((sources) => {
+        const source =
+          sources.find((item) => item.display_id === String(target.id)) ??
+          sources.find((item) => item.display_id === String(primary.id)) ??
+          sources[0]
+        if (source === undefined) {
+          callback(null)
+          return
+        }
+        // 系统音频 loopback（仅 Windows）：请求了音频且平台支持时一起返回
+        if (request.audioRequested && process.platform === 'win32') {
+          callback({ video: source, audio: 'loopback' })
+          return
+        }
+        callback({ video: source })
+      })
+      .catch(() => {
+        callback(null)
+      })
+  })
+  const allowedMainPermission = (
+    contents: WebContents | null,
+    permission: string,
+    media: string | readonly string[] | null | undefined,
+  ): boolean => contents === mainWindow?.webContents && mainWindowPermissionAllowed(permission, media)
+  mainSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    // media 请求要看 details.mediaTypes（如 ['audio'] / ['video'] / ['audio','video']）；
+    // 其它权限没有这一项。
+    const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined
+    callback(allowedMainPermission(contents, permission, mediaTypes))
+  })
+  mainSession.setPermissionCheckHandler((contents, permission, _requestingOrigin, details) => {
+    // 同步检查给单个 mediaType（'audio' / 'video' / 'unknown'）。
+    return allowedMainPermission(contents, permission, details.mediaType)
+  })
 
   // 主窗口只跑界面，绝不许自己换页。
   //
@@ -1511,10 +1887,19 @@ function createWindow(): void {
     }
   })
 
+  // 渲染进程崩溃时不能把透明叠加层 / 胶囊 / 全局快捷键留在桌面上：一起收干净。
+  mainWindow.webContents.on('render-process-gone', () => {
+    disposeLiveOverlay()
+    disposeLiveCapsule()
+  })
+
   mainWindow.on('closed', () => {
     // 窗口没了，内嵌浏览器的原生视图跟着收掉：它们挂在窗口的 contentView 上，
     // 不显式销毁会一直吊到进程退出（每台都带一个渲染进程）。
     disposeDockBrowsers()
+    // 实时看屏的叠加层、胶囊与全局快捷键同理：主窗口没了就一起收掉。
+    disposeLiveOverlay()
+    disposeLiveCapsule()
     mainWindow = null
   })
 }
@@ -1613,6 +1998,9 @@ if (!gotLock) {
       protocol?.browserEvent(event)
     })
     createWindow()
+    // 必须在窗口建好之后注册：冷启动点通知时 Electron 会立刻补发积压的激活事件，
+    // 回调里会调 showMainWindow()（窗口还没建时它会自己 createWindow）。
+    registerNotificationActivation()
     // 检查更新排期：时机现读 settings.json，所以改设置不用重启就生效（见 update.ts）。
     // 退出动作复用托盘那条「完全退出」——装完要真的把应用关掉，安装器才换得动文件。
     startUpdateChecks({ window: () => mainWindow, quit: quitApp })
@@ -1624,5 +2012,11 @@ if (!gotLock) {
 
   app.on('window-all-closed', () => {
     quitApp()
+  })
+
+  // 退出兜底：即使主窗口没有走 closed / 渲染进程先没了，也要销毁叠加层、胶囊并注销急停快捷键。
+  app.on('will-quit', () => {
+    disposeLiveOverlay()
+    disposeLiveCapsule()
   })
 }

@@ -39,5 +39,12 @@
   "files.diff.allTitle": "All uncommitted changes",
   "files.diff.closeTip": "Close",
   "files.diff.close": "Close the diff view",
-  "files.diff.empty": "No changes to show."
+  "files.diff.empty": "No changes to show.",
+  "files.graph.tab": "Git graph",
+  "files.graph.title": "Commit graph",
+  "files.graph.refresh": "Reload the commit graph",
+  "files.graph.refreshTip": "Reload",
+  "files.graph.loading": "Reading the commit graph…",
+  "files.graph.empty": "This repository has no commits yet.",
+  "files.graph.failed": "Failed to read the commit graph: {message}"
 }

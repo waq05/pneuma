@@ -131,7 +131,7 @@ hermes 的 `DESIGN.md` 开头有七条，逐条换成 dsc 的说法：
 | --- | --- | --- |
 | 阴影 | `--dsc-shadow-xs` `-sm` `-md` `-float` `-composer` | `xs` 贴地、`md` 菜单与下拉、`float` 弹层与对话框、`composer` 输入区 |
 | 层级 | `--dsc-z-dock` 20 / `-handle` 24 / `-menu` 40 / `-backdrop` 120 / `-modal` 130 / `-modal-popover` 140 / `-toast` 200 / `-tip` 210 / `-picker` 220 / `-crash` 1500 | 选一档，**不许写 `z-index: 9999`**。正文右上角的胶囊取 `-menu` − 1（39）：它要盖正文，但永远让位给菜单 |
-| 动效 | `--dsc-dur` 100ms / `--dsc-dur-slow` 180ms / `--dsc-ease` `cubic-bezier(0.4, 0, 0.2, 1)` | 过渡只写 `var(--dsc-dur) var(--dsc-ease)`。缓动先加速后减速，收尾不硬停 |
+| 动效 | `--dsc-dur-fast` 120ms / `--dsc-dur` 140ms / `--dsc-dur-slow` 200ms / `--dsc-dur-enter` 260ms / `--dsc-dur-exit` 180ms / `--dsc-ease` `cubic-bezier(0.16, 1, 0.3, 1)` / `--dsc-ease-standard` / `--dsc-ease-enter` | 真源统一在 `legacy/tokens.css`（`styles.css` 不再重复覆盖）；常规过渡用 `var(--dsc-dur) var(--dsc-ease)`，底部停靠卡进出用 enter/exit 两档 |
 | 提示 | `--dsc-tip-delay` 200ms / `--dsc-tip-warm` 300ms | 令牌还在，但没有消费方：本壳没有自绘提示层，见 §7 |
 
 **故意保留的颜色字面量只有两类**：界面自己的 6 处（品牌渐变 logo 和它上面的白字、彩底上的白色图标、
@@ -180,9 +180,11 @@ VS Code 蓝、复制蓝灰）。后一类跟主题明暗无关，换成 `--dsc-*
 
 ## 4. 布局与几何
 
-- 三栏：56px 图标窄栏 → 可拖宽的侧栏（默认 237px）→ 正文列。侧栏和正文列两侧都能拖
+- 三栏：56px 图标窄栏 → 可拖宽的侧栏（默认 264px，拖拽下限仍 200px）→ 正文列。侧栏和正文列两侧都能拖
   （`src/packages/ui-primitives/ui/thread-resizer.tsx`，拖出来的宽度写成根元素上的 CSS 变量，
   同时镜像进 `settings.json` 的 `ui.panelWidths`，换端口/换工作目录回来还是这个宽度）。
+- **独立面板（布局 B，2026-12）**：桌面窗口里主区与右侧 dock 各自成框（`--dsc-panel-gap: 4px`、`--dsc-panel-radius: 12px`，细边框 + 轻阴影），外沿与 gap 露出侧栏底色；`.workspace-panels` 包住 `.main[data-workspace-frame='conversation']` 与 `.dock-frame`。窄屏（≤860px）退回无框通栏。状态胶囊默认落在顶栏页签行右端（顶栏右下角；玻璃同浮层菜单档，可按住拖动并记位置），输入框上方不再有胶囊宿主。
+- 动效开关：`ui.motion = { animations, starfield }`（`appearance.ts` 写到根节点 `data-motion` / `data-starfield`）；系统 `prefers-reduced-motion` 与总开关都会让动效瞬时到位。宠物本轮不做。
 - 页面左右留白用 `--dsc-page-inset`，内容最大宽度 `--dsc-page-max`；正文段落宽度 `--dsc-thread-max`（96ch，没拖过时的默认值）。
 - 列表行之间**默认不加分隔线**，用间距分开；确实需要时用一条 `--dsc-stroke-3` 发丝线。
 - 顶栏高度和原生控件条联动，见 §10。
@@ -385,11 +387,13 @@ VS Code 蓝、复制蓝灰）。后一类跟主题明暗无关，换成 `--dsc-*
 
 ## 8. 动效与直接操作
 
-- 过渡用 `var(--dsc-dur) var(--dsc-ease)`（100ms）或 `--dsc-dur-slow`（180ms）。**不许写 `transition: all`**，
-  也不许在热交互上做布局动画。
-- 动效跟着状态走，**绝不延迟状态**：选中、按下、拖拽目标当帧就位。
-- `base.css` 已经处理了两件事：`prefers-reduced-motion` 时一律瞬时到位；
-  `prefers-reduced-transparency` 时撤掉所有 `backdrop-filter`（模糊层每帧重采样，贵）。
+- 过渡用 `var(--dsc-dur) var(--dsc-ease)`（140ms）或 `--dsc-dur-slow`（200ms）；底部停靠卡进/退场用 `--dsc-dur-enter` / `--dsc-dur-exit`。**不许写 `transition: all`**，也不许在热交互上做布局动画。
+- 动效跟着状态走，**绝不延迟状态**：选中、按下、拖拽目标当帧就位。工具栏读数切换走 200ms 纵向滚动（`.dsc-roll-text`），状态读数更新走 160ms 逐字翻牌（`FlipMetric`），流式正文只对新后缀做 300ms opacity 显现（`.md-stream-new`，不碰行高）。
+- 面板开合 200ms；期间给 `.app` 加 `.panel-animating` 锁正文列宽，拖动/缩放不锁。侧栏宽度动画只在展开态生效。
+- 交互层（2026-12）：统一用 `Presence` 包浮层/菜单/设置弹窗——进场 160–260ms 淡入 + 上浮/缩放，`show` 转 false 后保留上一帧 180ms 播退场再卸载（无 `matchMedia` 的纯 DOM 测试环境立即卸载）；模型三页、权限/模式/分支/`/`/`@` 面板、设置搜索弹窗、设置下拉 `Select` 全走这一套。设置面板遮罩淡入 + 面板 260ms 上浮，设置切页按 `pageId` 重挂播 180ms `dsc-page-in`；技能/插件整页、已安装↔市场、插件列表↔详情、Super Agent 页签、对话↔轨迹都播 200–220ms 入场。按钮（`.icon-btn`/`.model-btn`/`.preset-chip`/侧栏与设置导航/主次按钮/菜单项等）`:active` 缩 0.96、120ms 回弹。
+- 直播行（2026-12，对照 ZCode `ChatLoading`）：`LiveOrb` 105 个点做球体↔大写 N 字形变形（约 8.24s 一轮，rAF 只在运行期跑，reduced-motion 停静态大写 N），「Numa 工作中，用时 X」整句用 `dsc-live-gradient` 4s 流光渐变（强色 0–34%/66–100%、中间透明带）；运行中/准备中工具行的动词、状态、待办当前项同样套流光。`data-motion='reduced'` 与系统 reduce-motion 下流光关闭并还原语义字色，不让透明字色把内容藏掉。
+- 特色特效：空态品牌点阵（`BrandIntro`，一次约 3.5s、播完即停）+ 输入区星光（`Starfield`，120ms 拍、15s 后 1s 淡出）；`max` 档切换触发一次性 effort 点火（Wave/Ribbon/Pulse，约 1s）。以上都受 `data-motion` 与系统 `prefers-reduced-motion` 管。
+- `base.css` 已经处理了两件事：`prefers-reduced-motion` 时一律瞬时到位；`styles.css` 的 `:root[data-motion='reduced']` 对应用内总开关。`prefers-reduced-transparency` 时撤掉所有 `backdrop-filter`（模糊层每帧重采样，贵）。
 - 直接操作先画界面、后落盘，失败可见地回滚（原则 7）。
 - 隐藏不等于卸载：贵的界面保持挂载，用 `hidden` / `inert` 控制可见性。
 
@@ -621,7 +625,8 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
 ### 15.2 三条硬规则
 
 1. **一条轴**：`--proc-gutter: 22px`（状态点 6 + 4 + 图标 12）配 `--proc-gap: 6px`，文字左缘恒等于
-   「容器左缘 + 8 + 22 + 6」。新增行型也必须进这条轴，不许自己写 padding 拼出来。
+   「容器左缘 + 8 + 22 + 6」。新增行型也必须进这条轴，不许自己写 padding 拼出来。单图标行
+   （思考星标、组头类别图标）右对齐到 10–22px 的图标列，与工具行图标同一条竖线。
 2. **一条缩进**：组内缩进只在 `.step-body` 给一次（`--proc-indent: 20px`），组内卡片不许再写
    `margin-left`。竖线画在 `.step-body` 的左边，颜色用 `--dsc-stroke-1`（`--dsc-stroke-2` 太淡，
    截图里看不见）。窄屏只覆盖 `--proc-indent` 这一个令牌，不另写 padding。
@@ -637,6 +642,9 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
   不参与 22px 图标列。
 - **工具名与摘要表**（`ui-primitives/tool-summary.ts` 的 `KNOWN_TOOLS` / `SUMMARY_FIELDS`）决定 L2
   能不能读出内容。表里缺条目时，行会退化成「工具调用 · run_code」且没有摘要——那要补表，改样式没用。
+  2026-12-20 对齐 ZCode：`bash` / `shell` / `pwsh` 的收起行优先显示模型在参数里写的 `description`
+  （没写才回退命令原文，组头实时详情同口径）；`run_code` 先取 `description`、再回退 `code` 首行注释；
+  `read` / `write` / `edit` 的路径换成文件类型图标 + basename 的文件 chip（完整路径留在悬停提示里）。
 
 ### 15.3.1 独立条目原地摆，不排到轮尾（2026-11-07）
 
@@ -710,12 +718,17 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
 判一次：任何一层带焦点 → 整批一个 `hidden` 都不挂，只放行那一层（其余层跟着整轮的展开
 状态走）；一层都不带 → 整批统一提交。细节见 `fold-motion.ts` 模块头「末帧要再查一次焦点」。
 
-另外两条与 dsh 对齐的默认态：
+另外几条与 ZCode / dsh 对齐的默认态（2026-12-20 更新）：
 
-- **直播思考固定收起起步**，设置里的「思考块默认展开」只在定稿后参与（`think-row.tsx`）。
-- **思考展开区不做高度过渡**：`grid-template-rows: 0fr → 1fr` 的终点按过渡开始那一刻的内容
-  高度算，直播中内容每口 delta 都在长，多出来的部分会被裁掉（灰底多一块、正文缺半行）。
-  dsh 是条件渲染、瞬时出现（`DisclosureRow.tsx:121-122`）。
+- **思考行（直播 / 定稿 / 历史重开）固定收起起步**（对齐 ZCode 的 `defaultOpen=false`）；桌面端不再
+  消费 `uiPrefs.reasoningDefaultOpen`（设置页的「已完成的思考行」下拉已删，字段保留给 TUI 与旧配置
+  兼容）。用户手点过的展开态仍由进程内折叠存档读回（`think-row.tsx`）。
+- **思考与工具共用的展开/收起动画**由 `rows/fold-body.tsx` 用 Web Animations API 驱动（300ms 高度 +
+  淡入淡出，收起延迟 300ms 卸载，可打断，焦点归还行头，reduced-motion / jsdom 同步切换）；不再用
+  `grid-template-rows: 0fr → 1fr`（终点按过渡起点内容高度算，直播吐字会被裁掉）。
+- **思考展开样式对齐 ZCode**：无灰底 / 描边 / 吸顶行头，正文区左 1px 竖线 + 240px 内滚；箭头用右向
+  chevron，静息隐藏、hover/focus 显现、展开转 90°。工具卡移除 `.tc-bar` 吸附栏；bash 卡改圆角卡片、
+  命令 3 行预览 + 展开命令、输出 5 行内滚。
 
 ### 15.3.4 会话区的三种节点各有一条链（2026-11-10）
 
@@ -725,7 +738,7 @@ cd D:\dsc\desktop && pnpm run dist:dir     # → dist/win-unpacked/Pneuma.exe
 | --- | --- | --- |
 | `transcript.node` | 一整行（选择器按 `entry.kind` 认领） | 换掉某类条目的整个外观 |
 | `transcript.toolview` | 一次工具调用（按工具名认领） | 工具卡；内置那张也在链上，只是兜底位 |
-| `transcript.reasoning.body` | 思考行的**正文区** | 只换思考正文的排版，行头 / 摘要 / 吸附栏 / 折叠交互仍归内置 `ThinkRow` |
+| `transcript.reasoning.body` | 思考行的**正文区** | 只换思考正文的排版，行头 / 摘要 / 折叠交互仍归内置 `ThinkRow` |
 
 两条约束，写错的表现都很像「插件没装好」：
 
@@ -751,7 +764,7 @@ node scripts/ui-think-markdown-test.mjs     # 思考正文走 MarkdownView、代
 node scripts/ui-row-memo-test.mjs           # 行体比较器只比 entry/live/renderSlot，不许比 Row 本身
 node desktop/shots/_verify-think-identity.mjs  # 真机：点开的直播思考跨过「工具调用 / 下一段思考」仍展开
 node desktop/shots/_verify-think-markdown.mjs  # 真机：思考里的代码块 / 列表 / 加粗排出来，且兜底没套壳
-node desktop/shots/_verify-think-sticky.mjs    # 真机：组体滚 160px 后行头仍吸在顶部，且点它还能收起
+node scripts/ui-think-head-cover-test.mjs    # 思考块展开样式不变量：无灰底/吸顶、左竖线+240px 内滚、箭头显隐
 node scripts/ui-tool-bash-test.mjs          # 命令类工具卡：退出码解析、命令解析、只在对话页生效
 node desktop/shots/_verify-bash-card.mjs    # 真机：bash 卡是终端块（$ 命令 / 输出 / 退出码徽章）
 node scripts/ui-edit-generation-test.mjs    # 重答清这一轮的存档：精确键不误伤 turn:10、前缀不误伤 r10

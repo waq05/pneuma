@@ -1,0 +1,4 @@
+# 数据飞轮
+- insert:
+    - id: flywheel
+      name: '@pneuma/flywheel'

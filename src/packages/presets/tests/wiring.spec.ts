@@ -79,7 +79,7 @@ interface PresetServiceLike {
 }
 
 type Projector = (tools: Array<{ name: string; presets?: string[] }>, scope?: { sessionId?: string }) => Array<{ name: string }>
-type SkeletonFilter = (ids: string[], scope?: { sessionId?: string }) => string[]
+type SkeletonFilter = (ids: string[], scope?: { sessionId?: string; cwd?: string }) => string[]
 
 interface Harness {
   services: Map<string, unknown>
@@ -96,9 +96,17 @@ interface Harness {
   setSession(session: FakeSession): void
   mode: string
   policy: string
+  wsSections: Array<{
+    id: string
+    order: number
+    read(scope: { sessionId?: string }): unknown
+    renderFull(scope: { sessionId?: string }): string | null
+    renderChange(next: unknown, prev: unknown, scope: { sessionId?: string }): string | null
+  }>
+  wsFilters: SkeletonFilter[]
 }
 
-function fakeCtx(options: { defaultPreset?: string } = {}): Harness {
+function fakeCtx(options: { defaultPreset?: string; worldState?: boolean; worldStateInactive?: boolean } = {}): Harness {
   const services = new Map<string, unknown>()
   const commands: Harness['commands'] = []
   const prompts: Harness['prompts'] = []
@@ -109,18 +117,36 @@ function fakeCtx(options: { defaultPreset?: string } = {}): Harness {
   const notices: string[] = []
   const handlers = new Map<string, (...args: never[]) => void>()
   const session = newSession()
+  const wsSections: Harness['wsSections'] = []
+  const wsFilters: SkeletonFilter[] = []
+  const worldStateService = {
+    register(section: Harness['wsSections'][number]) {
+      wsSections.push(section)
+      return () => undefined
+    },
+    registerFilter(_id: string, fn: SkeletonFilter) {
+      wsFilters.push(fn)
+      return () => undefined
+    },
+    isActive: () => options.worldStateInactive !== true,
+  }
 
   const harness = {
     prefs: { defaultPreset: options.defaultPreset ?? '' },
     session,
     mode: 'build',
     policy: 'auto-edit',
+    wsSections: [],
+    wsFilters: [],
     setSession(next: FakeSession): void {
       harness.session = next
     },
   } as unknown as Harness
 
   const ctx = {
+    get(name: string) {
+      return name === 'worldState' && options.worldState === true ? worldStateService : undefined
+    },
     session: { current: () => harness.session },
     commands: {
       register(spec: Harness['commands'][number]['spec'], run: Harness['commands'][number]['run']) {
@@ -187,6 +213,8 @@ function fakeCtx(options: { defaultPreset?: string } = {}): Harness {
   harness.events = events
   harness.notices = notices
   harness.handlers = handlers
+  harness.wsSections = wsSections
+  harness.wsFilters = wsFilters
   return harness
 }
 
@@ -315,6 +343,53 @@ describe('提示段与骨架取舍', () => {
     service.use('lean')
     expect(filter(ids)).toEqual(['preset:persona', 'tool-rules', 'instructions', 'skills'])
     expect(persona.render()).toBe('简单点。')
+  })
+
+  test('world-state 在时：persona 走 history 段且快照只存摘要，极简档只摘 instructions/skills/model', () => {
+    const harness = fakeCtx({ worldState: true })
+    // 旧 prompt 通道仍登记，但 world-state 启用时返回空串不重复；角色设定走 history 段。
+    expect(harness.prompts).toHaveLength(1)
+    expect(harness.prompts[0]?.id).toBe('preset:persona')
+    expect(harness.prompts[0]?.render()).toBe('')
+    expect(harness.wsSections).toHaveLength(1)
+    const persona = harness.wsSections[0]!
+    const wsFilter = harness.wsFilters[0]!
+    const service = serviceOf(harness)
+    expect(persona.id).toBe('persona')
+    expect(persona.order).toBe(180)
+
+    const ids = ['instructions', 'skills', 'model', 'environment', 'mode', 'sandbox', 'permissions', 'goal', 'persona']
+    // 标准档：全部段保留；正文为空时 persona 状态不存在
+    expect(wsFilter(ids, { sessionId: harness.session.meta.id, cwd: harness.session.meta.cwd })).toEqual(ids)
+    expect(persona.read({ sessionId: harness.session.meta.id })).toBeNull()
+
+    // 极简档：保留安全/行为/角色段，只摘 instructions / skills / model
+    service.use('minimal')
+    expect(wsFilter(ids, { sessionId: harness.session.meta.id, cwd: harness.session.meta.cwd })).toEqual([
+      'environment',
+      'mode',
+      'sandbox',
+      'permissions',
+      'goal',
+      'persona',
+    ])
+    const snapshot = persona.read({ sessionId: harness.session.meta.id }) as { preset: string; digest: string }
+    expect(snapshot.preset).toBe('minimal')
+    expect(snapshot.digest).toMatch(/^[0-9a-f]{16}$/)
+    // 快照里不再重复存整段角色设定正文
+    expect(JSON.stringify(snapshot)).not.toContain('helpful software engineer')
+    expect(persona.renderFull({ sessionId: harness.session.meta.id })).toContain('You are a helpful software engineer assistant.')
+    // 撤销文案不依赖当前档位正文是否为空（原先 prompt 非空就返回 null，撤销会丢）
+    expect(persona.renderChange(null, snapshot, { sessionId: harness.session.meta.id })).toContain('（撤销）')
+  })
+
+  test('world-state 会话 opt-out：旧 prompt persona 仍返回角色设定（superagent 回落契约）', () => {
+    const harness = fakeCtx({ worldState: true, worldStateInactive: true })
+    const service = serviceOf(harness)
+    service.use('minimal')
+    const persona = harness.prompts.find((item) => item.id === 'preset:persona')
+    expect(persona).toBeDefined()
+    expect(persona?.render()).toContain('You are a helpful software engineer assistant.')
   })
 })
 

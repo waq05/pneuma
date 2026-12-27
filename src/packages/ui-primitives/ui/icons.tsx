@@ -144,6 +144,23 @@ export function IconStop(props: IconProps): JSX.Element {
   return base(<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />, props)
 }
 
+/**
+ * 麦克风（语音输入）。
+ *
+ * 画法与这一套里其他图标一致：24 格、1.6 描边、只用 currentColor——这样它在任何按钮的
+ * 悬停/禁用态下都跟着变色，不需要第二条样式规则。
+ */
+export function IconMic(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M6 11a6 6 0 0 0 12 0" />
+      <path d="M12 19v2" />
+    </>,
+    props,
+  )
+}
+
 export function IconCopy(props: IconProps): JSX.Element {
   return base(
     <>
@@ -309,6 +326,63 @@ export function IconLayers(props: IconProps): JSX.Element {
   )
 }
 
+/** 输入区 `+` 菜单：附件（回形针）。 */
+export function IconPaperclip(props: IconProps): JSX.Element {
+  return base(
+    <path d="M20.2 11.3 11.8 19.7a5 5 0 0 1-7.1-7.1l8.1-8.1a3.4 3.4 0 0 1 4.8 4.8l-8 8a1.8 1.8 0 0 1-2.6-2.6l7.4-7.4" />,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：工作流（串联节点）。 */
+export function IconWorkflow(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="3.5" y="4" width="6" height="5" rx="1.4" />
+      <rect x="14.5" y="15" width="6" height="5" rx="1.4" />
+      <path d="M6.5 9v4.5a2 2 0 0 0 2 2h6" />
+      <path d="M17.5 15V9.5a1.5 1.5 0 0 0-1.5-1.5h-4" />
+    </>,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：计划模式（清单 + 勾）。 */
+export function IconPlan(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="5" y="3.5" width="14" height="17" rx="2" />
+      <path d="M8.5 8h7" />
+      <path d="m8.5 12.5 1.6 1.6 3-3" />
+      <path d="M8.5 17h7" />
+    </>,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：绘图（图片框 + 山）。 */
+export function IconImage(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+      <circle cx="9" cy="10" r="1.4" />
+      <path d="m5 17 4.5-4.5 3 3 2.5-2.5L20 17.5" />
+    </>,
+    props,
+  )
+}
+
+/** 输入区 `+` 菜单：文件（折角文档）。 */
+export function IconFile(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <path d="M6.5 3.5h7l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-9.5A1.5 1.5 0 0 1 5 20.5v-15a1.5 1.5 0 0 1 1.5-2Z" />
+      <path d="M13.5 3.5v4h4" />
+    </>,
+    props,
+  )
+}
+
 /** 模型（输入区那颗模型 chip，对照 ZCode 触发器上的 PackageIcon）：一个封好的包裹 ——
  *  顶面 + 前缝，比「叠片」更具体，也不会和旁边的模式 chip 撞形。 */
 export function IconPackage(props: IconProps): JSX.Element {
@@ -407,6 +481,20 @@ export function IconBranch(props: IconProps): JSX.Element {
       <circle cx="17" cy="9.5" r="2.1" />
       <path d="M7 7.6v8.8" />
       <path d="M7 12.2h3.6a4.3 4.3 0 0 0 4.3-4.3V9.5" />
+    </>,
+    props,
+  )
+}
+
+/** Git 图谱：左边一列提交点、右边一条分叉线（分支菜单的「Git 图谱」入口与页签图标共用）。 */
+export function IconGitGraph(props: IconProps): JSX.Element {
+  return base(
+    <>
+      <circle cx="6" cy="5.5" r="2" />
+      <circle cx="6" cy="18.5" r="2" />
+      <circle cx="18" cy="5.5" r="2" />
+      <path d="M6 7.5v9" />
+      <path d="M18 7.5v2.6a3.4 3.4 0 0 1-3.4 3.4H9.4A3.4 3.4 0 0 0 6 16.9" />
     </>,
     props,
   )

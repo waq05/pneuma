@@ -44,7 +44,7 @@ const shell = read(resolveUiHalf('settings') + '/ui.tsx')
 // ── [1] 三处都过筛选 ─────────────────────────────────────────────────────────
 console.log('[1] 滤掉的分区清单，三处都过')
 {
-  check("有一份壳自己的「不列」清单", /const HIDDEN_SECTIONS: ReadonlySet<string> = new Set\(\['skills'\]\)/.test(shell))
+  check("有一份壳自己的「不列」清单", /const HIDDEN_SECTIONS: ReadonlySet<string> = new Set\(\['skills', 'log'\]\)/.test(shell))
   check('导航列表过筛选', /\.filter\(\(section\) => !HIDDEN_SECTIONS\.has\(section\.id\)\)/.test(shell))
   check(
     '选中分区查找也过（否则点开就是「未知分区」）',
@@ -52,9 +52,14 @@ console.log('[1] 滤掉的分区清单，三处都过')
   )
   check(
     '侧栏「开门并跳到某分区」的 target 也过（事件带 skills 时不跳进死分区）',
-    /section !== '' && !HIDDEN_SECTIONS\.has\(section\)\) setActive\(section\)/.test(shell),
+    /section !== '' && !HIDDEN_SECTIONS\.has\(section\)\) \{[\s\S]{0,160}?setActive\(section\)/.test(shell),
   )
-  check('三处一共用到三次（少一处就会露出未列出的分区）', (shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length === 3, String((shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length))
+  const hiddenUses = (shell.match(/HIDDEN_SECTIONS\.has\(/g) ?? []).length
+  check(
+    '导航、选中、开门入口都过筛选（三处以上；用户菜单新增的开门/挂载消费两路也过滤）',
+    hiddenUses >= 3,
+    String(hiddenUses),
+  )
   check(
     '清单里写了为什么不列（技能中心是侧栏的整页 + 宿主那份还有人用）',
     /技能中心已经是侧栏的独立整页/.test(shell) && /TUI 的设置浮层与冻结的旧桌面版/.test(shell),
@@ -81,8 +86,10 @@ console.log('[3] 其余手画分区没被挤掉')
     ['models', 'ModelsGroup', './models'],
     ['usage', 'UsageGroup', './usage'],
     ['archive', 'ArchiveGroup', './archive'],
+    ['worktrees', 'WorktreesGroup', './worktrees'],
   ]) {
-    check(`分支还在：${id} → <${group} />`, shell.includes(`section.id === '${id}' ?`) && shell.includes(`<${group} />`))
+    // 组件可以带 props（如 WorktreesGroup 的 onClose）：只钉分支与组件名，不要求自闭合写法。
+    check(`分支还在：${id} → <${group} … />`, shell.includes(`section.id === '${id}' ?`) && new RegExp(`<${group}\\b`).test(shell))
     check(`${group} 仍从 ${file} 导入`, shell.includes(`from '${file}'`))
   }
   check('没手画的那几个照旧落回 NotYetPanel（说清去哪做，不假装有界面）', shell.includes('<NotYetPanel section={section} />'))

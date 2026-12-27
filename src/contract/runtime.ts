@@ -11,6 +11,23 @@ import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, EffortLevel, 
 import type { AskUserView, BackgroundWorkView, GoalView, PlanEntryView, PlanView, ScheduledTaskView, TodoView } from './task.js'
 import type { ContextSegmentsView, TranscriptEntry } from './transcript.js'
 import type { TokenUsageView } from './usage.js'
+import type { WorktreeSurface } from './worktree.js'
+import type { VoiceSurface } from './voice.js'
+import type {
+  LiveConfirmInput,
+  LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
+  LiveStartInput,
+  LiveStatusView,
+  LiveStepInput,
+  LiveStepResult,
+  LiveSurface,
+} from './live.js'
 
 /**
  * 底部状态行数据：只放对话引擎自己的事实（哪条会话、哪个模型、这一轮在干什么）。
@@ -87,6 +104,16 @@ export interface StatusView {
    * 缺省（老宿主不给这一项）= 能输入，界面按正常输入框画。
    */
   acceptsInput?: boolean
+  /**
+   * 当前会话的工作目录已经不存在了（2026-12-05，工作树模式带来的第一类真实场景）。
+   *
+   * 会走到这一格的有两种人：用户在工作树里跑完一轮，然后在 numa 之外把那条工作树删了；
+   * 或者删了工作树但会话还留着。这时会话能打开、历史能看，但**发出去的话没有地方落**
+   * （文件工具、bash、checkpoint 都会当场报 ENOENT）。
+   *
+   * 缺省（老宿主不给这一项）= 目录还在，界面按正常输入框画。
+   */
+  cwdMissing?: boolean
 }
 
 /** 档位按钮的一项：档位 id + 按钮文字 + 悬浮说明。 */
@@ -136,6 +163,12 @@ export interface PermissionPresetView {
   reviewer: ApprovalReviewer
   /** 出厂自带（删不掉，改不了）。 */
   builtin: boolean
+  /** P7：canonical 审批轴投影（旧界面忽略即可）。 */
+  approval?: 'untrusted' | 'on-request' | 'granular' | 'never'
+  /** P7：canonical 权限档案 id 投影（`:read-only` / `:workspace` / `:danger-full-access`）。 */
+  permissionProfileId?: string
+  /** P7：受管配置是否限制了该预设（仅诊断/界面提示用）。 */
+  managedRestricted?: boolean
 }
 
 /** 打包权限预设投影：当前生效的 + 新会话默认的 + 全部可选。 */
@@ -241,6 +274,15 @@ export interface GitSurface {
   detached: boolean
   /** 工作目录内有改动的文件数（含未跟踪；口径与「变更」页签一致）。 */
   dirtyFileCount: number
+  /**
+   * 仓库里没有可用的 HEAD（一次提交都没有）：刚 `git init`，或者 clone / fetch 半途失败，
+   * HEAD 停在 `refs/heads/.invalid` 这种名字上。
+   *
+   * 用途只有一个：输入区那颗工作树开关据此置灰。工作树要先解析起点（默认 HEAD）才建得出来，
+   * 这种仓库点了发送只会收到一句「解析不到起点」，不如在钮上就说清楚（2026-12-14 现场）。
+   * 省略 = false（老宿主不认这一项）。
+   */
+  headMissing?: boolean
 }
 
 /**
@@ -466,6 +508,22 @@ export interface RuntimeSurfaces {
    * 界面读到 `undefined` 按「未启动」画（与 `scheduled` 的缺席约定一致）。
    */
   superagent: SuperagentSurface
+  /**
+   * 正在创建的工作树（worktree 插件贡献）。**可选**：插件被停用或旧宿主没有这片，
+   * 界面读到 `undefined` 就当作「没有正在创建的任务」——这与 `scheduled` 的缺席约定一致，
+   * 也避免旧界面在新宿主上因为少一格而整块不画。
+   */
+  worktree?: WorktreeSurface
+  /**
+   * 语音输入（voice 插件贡献）。**可选**：插件被停用、或老宿主没有这片时，界面按
+   * 「语音不可用」处理——麦克风钮不画，不是画出来点了才报错。
+   */
+  voice?: VoiceSurface
+  /**
+   * 实时看屏操作（live-computer 插件贡献）。**可选**：插件默认关着，关着时整格缺席，
+   * 界面按「未启动」画。
+   */
+  liveComputer?: LiveSurface
 }
 
 /**
@@ -498,6 +556,51 @@ declare module './snapshot.js' {
     superagentCleanWorktree(input: SuperagentTicketRef | string): Promise<void>
     /** 只读读一张工单的执行会话转录。 */
     superagentPeekSession(input: SuperagentTicketRef | string): Promise<TranscriptEntry[]>
+  }
+}
+
+/**
+ * `DscRuntime` 上的实时看屏通道（live-computer 插件提供，默认关着）。
+ *
+ * 连续采集在界面里跑，每轮带一帧引用进来；宿主负责规划、安全判定、koffi 执行与
+ * 返回叠加层标注。没有全双工实时模型时由内置回退规划器（视觉 + 工具调用）顶上。
+ */
+declare module './snapshot.js' {
+  interface DscRuntime {
+    /** 显式开一场实时会话；已有会话时先收掉旧的。 */
+    liveStart(input?: LiveStartInput): Promise<LiveStatusView>
+    /** 急停 + 收掉会话（界面同时停采集、收叠加层）。 */
+    liveStop(): Promise<LiveStatusView>
+    /** 读当前状态（不产生副作用）。 */
+    liveStatus(): Promise<LiveStatusView>
+    /** 给一帧 + 一句指令：规划、安全判定、执行低风险动作、返回标注 / 挂起确认。 */
+    liveStep(input: LiveStepInput): Promise<LiveStepResult>
+    /** 确认或拒绝挂起的敏感动作。 */
+    liveConfirm(input: LiveConfirmInput): Promise<LiveStepResult>
+    /** 开启实时链路（Qwen 等 provider 适配器；宿主带凭据连 WebSocket）。 */
+    liveRealtimeStart(input?: LiveRealtimeStartInput): Promise<LiveStatusView>
+    /** 上传一块 PCM16 16k 单声道音频（base64）到实时会话。 */
+    liveRealtimeAudio(input: LiveRealtimeAudioInput): Promise<void>
+    /** 上传一帧 JPEG 画面（base64）与主屏物理矩形到实时会话。 */
+    liveRealtimeImage(input: LiveRealtimeImageInput): Promise<void>
+    /** 发一条文字输入到实时会话。 */
+    liveRealtimeText(input: LiveRealtimeTextInput): Promise<void>
+    /** 更新会话上下文（写配置并在实时会话里告知模型）。 */
+    liveSetContext(input: LiveContextInput): Promise<LiveStatusView>
+    /** 切换 Planner Hold（暂停/恢复模型的新动作）。 */
+    liveSetPlannerHold(input: LivePlannerHoldInput): Promise<LiveStatusView>
+    /** 切换运行偏好（systemAudio / readback）并写回配置。 */
+    liveSetPreference(input: LivePreferenceInput): Promise<LiveStatusView>
+    /** 停止实时链路并收尾。 */
+    liveRealtimeStop(): Promise<LiveStatusView>
+    /** 开唤醒词监听（默认关闭；开启后空闲时本地 VAD 分段送实时模型做转写匹配）。 */
+    liveWakeStart(): Promise<LiveStatusView>
+    /** 上传一块唤醒词监听音频（PCM16 16k 单声道 base64）。 */
+    liveWakeAudio(input: LiveRealtimeAudioInput): Promise<void>
+    /** 结束当前人声片段并提交转写。 */
+    liveWakeCommit(): Promise<void>
+    /** 停止唤醒词监听。 */
+    liveWakeStop(): Promise<LiveStatusView>
   }
 }
 

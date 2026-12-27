@@ -23,7 +23,21 @@ import { clampInt as clamp } from '@pneuma/runtime/core/clamp.js'
 import type { ToolOutput } from '@pneuma/runtime/core/tools.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
 import { fetchPage } from './http.js'
-import { renderBody } from './html.js'
+
+/**
+ * HTML→Markdown 转换器按需加载：`html.js` 顶层会拉起 turndown + domino（约 60ms），
+ * 而大多数会话从头到尾都不会调用 `web_fetch`。第一次真正抓网页时再 import，并和
+ * 网络请求并行，启动路径不再付这份模块解析与编译成本。
+ */
+type HtmlModule = typeof import('./html.js')
+let htmlModule: Promise<HtmlModule> | null = null
+function loadHtml(): Promise<HtmlModule> {
+  return (htmlModule ??= import('./html.js').catch((error: unknown) => {
+    // 首次加载失败不能把 rejected Promise 永久钉在缓存里：清掉，下次调用可重试。
+    htmlModule = null
+    throw error
+  }))
+}
 
 /**
  * 设置面文案的取词器：语言来自 `config.yaml` 的 `language:`，字典是本包的
@@ -76,11 +90,10 @@ export const webFetchPlugin: Plugin.Object = {
      */
     const grab = async (url: string, signal: AbortSignal): Promise<ToolOutput> => {
       const current = readConfig()
-      const page = await fetchPage(
-        url,
-        { timeoutMs: current.timeoutSec * 1000, maxBodyChars: current.maxChars },
-        signal,
-      )
+      const [page, { renderBody }] = await Promise.all([
+        fetchPage(url, { timeoutMs: current.timeoutSec * 1000, maxBodyChars: current.maxChars }, signal),
+        loadHtml(),
+      ])
       const rendered = renderBody(page.kind, page.content, current.maxChars)
       const truncated = page.truncated || rendered.sourceTruncated
       const head = `抓取 ${page.url}（HTTP ${page.statusCode}）`
@@ -193,11 +206,14 @@ export const webFetchPlugin: Plugin.Object = {
       },
       action: async (name): Promise<string> => {
         if (name !== 'test') throw new Error(`这个分区没有这个按钮：${name}`)
-        const page = await fetchPage(
-          'https://example.com',
-          { timeoutMs: config.timeoutSec * 1000, maxBodyChars: config.maxChars },
-          new AbortController().signal,
-        )
+        const [page, { renderBody }] = await Promise.all([
+          fetchPage(
+            'https://example.com',
+            { timeoutMs: config.timeoutSec * 1000, maxBodyChars: config.maxChars },
+            new AbortController().signal,
+          ),
+          loadHtml(),
+        ])
         const rendered = renderBody(page.kind, page.content, config.maxChars)
         return t('action.ok', {
           code: String(page.statusCode),

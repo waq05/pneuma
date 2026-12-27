@@ -10,7 +10,7 @@
  * @module dsc/core/tools/bash
  */
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
-import type { ToolEntry } from '../../core/tools.js'
+import type { ToolContext, ToolEntry } from '../../core/tools.js'
 import { classifyCommand } from '../../core/command-policy.js'
 import { redact, scrubChildEnv } from '../../core/secrets.js'
 import { wrapUntrusted } from '../../core/untrusted.js'
@@ -40,6 +40,21 @@ export const BASH_DEFAULT_BUDGETS: BashBudgets = {
 
 /** 会从网上拉内容的命令：输出是外部数据，进对话前必须过围栏（网页里的「指令」不是给你的）。 */
 export const NETWORK_FETCH_RE = /\b(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm)(\.exe)?\b/i
+
+/**
+ * 命令类工具（bash / shell / pwsh）共用的 `description` 字段说明。
+ *
+ * 口径照 ZCode 的 Bash 工具（`contracts/src/tools/bash.ts` 的 `BASH_DESCRIPTION_FIELD_PROMPT`）：
+ * 模型为每次调用写一句面向用户的短说明，界面收起行直接显示它、不露出命令原文；
+ * 它是可选参数，老会话或模型没写时由界面回退到命令原文（见 `tool-summary.ts`）。
+ */
+export const COMMAND_DESCRIPTION_PROPERTY = {
+  type: 'string',
+  description:
+    '一句话说明这条命令要做什么（界面拿它当收起行标题，通常看不到命令原文）：用中文动宾短语直接说目的，' +
+    '不要复述命令、参数、flag 或文件路径。简单命令 5–10 字（如「列出当前目录文件」「查看工作区状态」）；' +
+    '复杂命令补足上下文（如「查找并删除所有临时文件」）。',
+} as const
 
 /**
  * 收掉一整棵进程树（2026-09-29）：`child.kill` 只杀直系子进程——
@@ -153,6 +168,7 @@ export function spawnShell(
   options?: ShellRunOptions,
 ): Promise<string> {
   return new Promise((resolvePromise, rejectPromise) => {
+    const startedAt = Date.now()
     // 执行计划带了自定义 spawn（受限令牌这类 node spawn 表达不了的）就走它；
     // 默认路径与加这条缝之前完全一致。
     const child = plan.spawn
@@ -217,22 +233,34 @@ export function spawnShell(
       // 真终端（plan.tty）直接把收到的字节按 UTF-8 原样解出来：不走 GBK 回落猜测，
       // 也不截断——见 spawnShell 的注释。两条分支之外与非 tty 路径完全一致
       const raw = Buffer.concat(chunks)
-      const text = plan.tty === true ? raw.toString('utf8') : truncateBashOutput(decodeShellOutput(raw), outputLimit)
+      const decoded = plan.tty === true ? raw.toString('utf8') : decodeShellOutput(raw)
+      const text = plan.tty === true ? decoded : truncateBashOutput(decoded, outputLimit)
       const body = text.trim()
-      const lines: string[] = []
-      if (reason !== null) lines.push(reason)
-      if (code !== 0 && reason === null) lines.push(`退出码 ${String(code)}`)
-      lines.push(body === '' ? (reason === null ? '（无输出）' : '（进程被终止，没有收到输出）') : body)
+      // 输出行数按原始输出算（截断说明与元信息不算命令输出行）
+      const totalLines =
+        decoded === '' ? 0 : decoded.split('\n').length - (decoded.endsWith('\n') ? 1 : 0)
+      const bodyLines: string[] = []
+      if (reason !== null) bodyLines.push(reason)
+      bodyLines.push(body === '' ? (reason === null ? '（无输出）' : '（进程被终止，没有收到输出）') : body)
       // 真正丢过字节才补这一行：tty 分支没有 truncateBashOutput 的提示，非 tty 分支的
       // 提示算的是「已收到文本里省掉多少字符」、并不知道上限外还扔了多少——两者都要说清。
       // 这一行和正文一起过 redact，不绕过脱敏
       if (dropped > 0) {
-        lines.push(
+        bodyLines.push(
           `[输出超过字节上限（${String(outputLimit * 4)} 字节，即设置里「命令输出封顶」${String(outputLimit)} 字的 4 倍），` +
             `已丢弃 ${String(dropped)} 字节；要看完整输出就把「命令输出封顶」调大后重跑，或把命令范围缩小分段读]`,
         )
       }
-      resolvePromise(redact(lines.join('\n')))
+      // 结构照 codex 的四段式：退出码 / 耗时 / 总行数在正文外，模型不必重跑确认成败与耗时；
+      // 元信息不参与截断（truncateBashOutput 只作用于 Output 正文）。
+      const wallSeconds = ((Date.now() - startedAt) / 1000).toFixed(2)
+      const header = [
+        `Exit code: ${code === null ? 'unknown' : String(code)}`,
+        `Wall time: ${wallSeconds} seconds`,
+        `Total output lines: ${String(totalLines)}`,
+        'Output:',
+      ]
+      resolvePromise(redact(`${header.join('\n')}\n${bodyLines.join('\n')}`))
     }
     const arm = (why: string): void => {
       reason = why
@@ -422,6 +450,8 @@ async function runShell(
   signal: AbortSignal,
   background?: ShellRunOptions,
   tty?: { cols?: number; rows?: number },
+  sessionId?: string,
+  sessionPath?: string,
 ): Promise<string> {
   const { env } = scrubChildEnv(process.env)
   // 执行器取「实际能跑的那个」：沙箱档位下 Git Bash 会换成 PowerShell（见
@@ -433,7 +463,14 @@ async function runShell(
     if (tty.cols !== undefined) base.cols = tty.cols
     if (tty.rows !== undefined) base.rows = tty.rows
   }
-  const run = { command, cwd, timeoutMs, signal }
+  const run = {
+    command,
+    cwd,
+    timeoutMs,
+    signal,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(sessionPath === undefined ? {} : { sessionPath }),
+  }
   const { plan, changed } = await planCommand(run, base)
   try {
     return await spawnShell(plan, timeoutMs, outputLimit, signal, background)
@@ -450,9 +487,9 @@ export function runShellBackground(
   command: string,
   cwd: string,
   outputLimit: number,
-  background: ShellRunOptions & { trackKey: string },
+  background: ShellRunOptions & { trackKey: string; sessionId?: string },
 ): void {
-  void runShell(command, cwd, 86_400_000, outputLimit, new AbortController().signal, background).catch(
+  void runShell(command, cwd, 86_400_000, outputLimit, new AbortController().signal, background, undefined, background.sessionId).catch(
     (error: unknown) => {
       background.onError?.(error instanceof Error ? error.message : String(error))
     },
@@ -515,6 +552,7 @@ function shellNoun(choice: ShellChoice): string {
 export function createBashTool(
   budgets: BashBudgets = BASH_DEFAULT_BUDGETS,
   background?: { launch(command: string, cwd: string, owner?: string): string },
+  outputCharsOf?: (ctx: ToolContext) => number,
 ): ToolEntry {
   // 说明里的终端名在**注册时**定（默认终端改了会重注册，见 tools-default 的 syncTools）。
   // 用**实际执行器**而不是配置值：沙箱档位下 Git Bash 起不来，会换成 PowerShell，
@@ -525,47 +563,43 @@ export function createBashTool(
   return {
     name: 'bash',
     description:
-      `执行 ${noun} 命令（工作目录 = 会话目录）。只留给「非 shell 不可」的事：构建、安装、git、跑测试、查进程。` +
-      '不要用 cat/head/tail 读文件（用 read），不要用 grep/rg' +
-      (powershell ? '/Get-ChildItem -Recurse' : ' -r') +
-      ' 找代码（用 grep/glob），' +
-      '不要用 echo 重定向或 heredoc 造文件（用 write），不要用 sed/awk 改文件（用 edit）。' +
-      '一条命令里有 | ; && 时会被切成几段分别判定，任何一段危险整条就要问用户；带重定向或变量赋值的段不给走已授权规则。' +
-      '耗时命令设 timeoutMs；构建/测试/起服务这类更长的活传 run_in_background 转后台，立即返回 job id。' +
-      '只有在需要全屏程序或真终端行为（vim/htop、进度条、需要 tty 才肯输出的工具）时才传 tty=true：' +
-      '开了之后子进程的 stdout 是真终端，输出带 ANSI 控制序列，你要按终端渲染着读，而不是当纯文本逐行找关键字；' +
-      '拿不准就别开（默认 false，走普通管道，输出没有控制序列）。',
+      `执行 ${noun} 命令（工作目录 = 会话目录）。只留给构建、安装、git、跑测试、查进程这类非 shell 不可的事。` +
+      '读文件用 read（别 cat/head/tail）；找代码用 grep/glob' +
+      (powershell ? '（别用 Get-ChildItem -Recurse）' : ' -r') +
+      '；新建/整写用 write，改文件用 edit（别用 echo 重定向、heredoc、sed/awk 改）。' +
+      '命令里有 | ; && 会分段判定，任一段危险整条要问；带重定向或变量赋值的段不走已授权规则。' +
+      '耗时命令设 timeoutMs；长任务传 run_in_background 转后台并返回 job id。' +
+      '仅全屏程序或需要 tty 行为（vim/htop、进度条）时传 tty=true：输出带 ANSI，按终端渲染读；拿不准别开。',
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string', description: '要执行的命令' },
+        description: COMMAND_DESCRIPTION_PROPERTY,
         timeoutMs: {
           type: 'number',
           description: `超时毫秒数（默认 ${budgets.timeoutMs}，上限 ${budgets.maxTimeoutMs}）`,
         },
         tty: {
           type: 'boolean',
-          description:
-            'true = 给这条命令一个真终端（pty）。只有全屏程序或「没 tty 就不出彩」的工具才需要；' +
-            '开了以后输出带 ANSI 控制序列，要按终端渲染来读。默认 false',
+          description: 'true = 给命令一个真终端（pty），输出带 ANSI 控制序列；仅全屏程序或需 tty 时用，默认 false',
         },
         cols: {
           type: 'integer',
           minimum: 20,
           maximum: 500,
-          description: 'pty 列数（只在 tty=true 时有意义，默认 120）',
+          description: 'pty 列数（tty=true 时有效，默认 120）',
         },
         rows: {
           type: 'integer',
           minimum: 20,
           maximum: 500,
-          description: 'pty 行数（只在 tty=true 时有意义，默认 30）',
+          description: 'pty 行数（tty=true 时有效，默认 30）',
         },
         ...(background !== undefined
           ? {
               run_in_background: {
                 type: 'boolean',
-                description: 'true = 转入后台：立即返回 job id 不占回合，输出用 job_output 读，完成时自动通知',
+                description: 'true = 转后台：立即返回 job id，输出用 job_output 读，完成时自动通知',
               },
             }
           : {}),
@@ -591,7 +625,12 @@ export function createBashTool(
       // tty 只在这一条（前台）路径上组装：后台作业与 terminal 会话的组装各有入口，
       // 这一批不碰（见 runShell 的注释）。
       const tty = args.tty === true ? ttyPlan(args.cols, args.rows) : undefined
-      const output = await runShell(args.command, ctx.cwd, timeoutMs, budgets.outputChars, ctx.signal, undefined, tty)
+      const resolvedOutput = outputCharsOf?.(ctx)
+      const outputChars =
+        resolvedOutput !== undefined && Number.isFinite(resolvedOutput) && resolvedOutput > 0
+          ? Math.min(budgets.outputChars, Math.floor(resolvedOutput))
+          : budgets.outputChars
+      const output = await runShell(args.command, ctx.cwd, timeoutMs, outputChars, ctx.signal, undefined, tty, ctx.sessionId, ctx.sessionPath)
       // 下载类命令的输出是外部内容：包裹围栏再进对话（先遮红后包裹，遮红在 spawnShell 里已完成）。
       if (NETWORK_FETCH_RE.test(args.command)) return wrapUntrusted('bash', output)
       return output
@@ -724,6 +763,7 @@ export class JobTable {
     // 后台没有超时（那是后台的意义所在），也不接取消信号——打断回合不打断构建
     runShellBackground(command, cwd, JOB_OUTPUT_CAP, {
       trackKey: id,
+      ...(owner === undefined ? {} : { sessionId: owner }),
       onChunk: append,
       onExit: (code) => {
         if (job.status !== 'running') return

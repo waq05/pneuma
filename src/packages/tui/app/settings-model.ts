@@ -12,7 +12,27 @@
  *
  * @module dsc-tui/app/settings-model
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { SettingsField, SettingsSectionView, SettingsValues } from '@pneuma/runtime/contract.js'
+
+/** TUI 的 custom 分区指引文案（中英字典在 `locale/ui.zh.json` / `ui.en.json`）。 */
+function customHintText(key: string, fallback: string): string {
+  try {
+    const raw = process.env.NUMA_TUI_LANG ?? process.env.LANG ?? process.env.LC_ALL ?? ''
+    const lang = /^en(?:$|[-_.])/i.test(raw.trim()) ? 'en' : 'zh'
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(import.meta.dirname, '..', 'locale', `ui.${lang}.json`), 'utf8'),
+    )
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const value = (parsed as Record<string, unknown>)[key]
+      if (typeof value === 'string' && value.trim() !== '') return value
+    }
+  } catch {
+    // 读不到/.缓存坏：回落中文硬编码文案
+  }
+  return fallback
+}
 
 /** 当前展开的组子页（null/缺省 = 不在组子页）。 */
 export interface SettingsGroupRef {
@@ -148,6 +168,24 @@ const CUSTOM_HINTS: Record<string, { text: string; jump?: 'model-picker' | 'usag
   skills: [{ text: '技能目录 ~/.dsc/skills；开关管理在桌面端' }],
   usage: [{ text: '查看用量统计', jump: 'usage' }],
   archive: [{ text: '/resume 的已归档页可恢复会话' }],
+  worktrees: [
+    { text: '受管工作树的全局清点（占用 / 时间 / 清理）在桌面端设置里' },
+    { text: '终端里可用 /worktree 查看、打开或删除当前仓库的工作树' },
+  ],
+  'local-asr': [
+    {
+      text: customHintText(
+        'settings.customHint.localAsr.1',
+        '本地语音识别的模型下载与路径配置在桌面端「设置 → 语音输入」里',
+      ),
+    },
+    {
+      text: customHintText(
+        'settings.customHint.localAsr.2',
+        '在终端里使用语音输入前，请先在桌面端下载并校验离线模型',
+      ),
+    },
+  ],
 }
 
 /** 单个分区的正文行（卡片顶边之后、底边之前的那段）；根页与分区页共用一份装配。 */
@@ -270,4 +308,87 @@ export function focusableRows(rows: SettingsRow[], sections: SettingsSectionView
 export function settingsWindowStart(focusRow: number, viewport: number, total: number): number {
   if (viewport <= 0 || total <= viewport) return 0
   return Math.max(0, Math.min(focusRow - viewport + 1, focusRow, total - viewport))
+}
+
+/** 设置行文本（搜索过滤用）：把字段/组/选项的可读文字拼出。 */
+function searchableRowText(row: SettingsRow, sections: readonly SettingsSectionView[]): string {
+  const sectionId = 'sectionId' in row ? row.sectionId : null
+  const section = sectionId === null ? undefined : sections.find((entry) => entry.id === sectionId)
+  const fieldOf = (fieldIndex: number): SettingsField | undefined => section?.fields[fieldIndex]
+  switch (row.kind) {
+    case 'card-top':
+      return `${row.title} ${row.subtitle ?? ''}`
+    case 'section':
+      return `${row.title} ${row.subtitle ?? ''}`
+    case 'group':
+      return `${row.title} ${row.description ?? ''}`
+    case 'hint':
+      return row.text
+    case 'field': {
+      const field = fieldOf(row.fieldIndex)
+      if (field === undefined) return ''
+      const extra =
+        field.type === 'info'
+          ? field.text
+          : field.type === 'button'
+            ? field.label
+            : field.type === 'select'
+              ? field.options.map((option) => option.label).join(' ')
+              : ''
+      return `${field.label ?? ''} ${'key' in field ? field.key : ''} ${field.help ?? ''} ${extra}`
+    }
+    case 'table-head':
+    case 'table-add':
+    case 'table-cell': {
+      const field = fieldOf(row.fieldIndex)
+      if (field === undefined || field.type !== 'rows') return ''
+      const columns = field.columns.map((column) => column.label).join(' ')
+      return `${field.label} ${field.key} ${columns}`
+    }
+    case 'checks-head':
+    case 'checks-group':
+    case 'checks-option': {
+      const field = fieldOf(row.fieldIndex)
+      if (field === undefined || field.type !== 'checks') return ''
+      const own =
+        row.kind === 'checks-option'
+          ? `${row.label} ${row.value} ${row.detail ?? ''}`
+          : row.kind === 'checks-group'
+            ? row.title
+            : ''
+      return `${field.label} ${field.key} ${own}`
+    }
+    default:
+      return ''
+  }
+}
+
+/**
+ * `/settings <词>` 的过滤（P1 E4）：命中字段标签/键/帮助文字/选项名，返回可渲染的行表
+ * （顶部一张搜索结果卡、底部封边）。无命中时给一条空结果卡，不把整页清成空白。
+ */
+export function filterSettingsRows(
+  rows: readonly SettingsRow[],
+  sections: readonly SettingsSectionView[],
+  query: string,
+): SettingsRow[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') return [...rows]
+  const hits = rows.filter((row) => {
+    if (row.kind === 'card-top' || row.kind === 'card-bottom' || row.kind === 'spacer') return false
+    return searchableRowText(row, sections).toLowerCase().includes(needle)
+  })
+  if (hits.length === 0) {
+    return [
+      { kind: 'card-top', sectionId: 'search', title: '设置搜索', subtitle: `没有匹配「${query.trim()}」的项` },
+      { kind: 'card-bottom' },
+    ]
+  }
+  const first = hits[0]
+  const sectionId = first !== undefined && 'sectionId' in first ? first.sectionId : 'search'
+  return [
+    { kind: 'card-top', sectionId, title: '设置搜索', subtitle: `${hits.length} 项 · ${query.trim()}` },
+    ...hits,
+    { kind: 'card-bottom' },
+  ]
 }

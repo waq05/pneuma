@@ -1,0 +1,4 @@
+# 会话状态
+- insert:
+    - id: world-state
+      name: '@pneuma/world-state'

@@ -1,0 +1,4 @@
+{
+  "title": "Local speech recognition",
+  "description": "Optional offline SenseVoice model for local voice input and wake word"
+}

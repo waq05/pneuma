@@ -18,6 +18,7 @@
  * @module dsc-ui-shell/plugins/palette
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type WheelEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   IconClose,
   IconSearch,
@@ -35,6 +36,18 @@ import en from '../locale/ui.en.json'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
+
+/**
+ * 挂到壳的根级浮层挂点（`index.html` 的 `#dsc-overlay-root`）。
+ *
+ * 命令面板登记在 `shell.header` 槽里，DOM 是 `.topbar` 的子孙；浮动顶栏建了自己的
+ * 层叠上下文，遮罩的 `--dsc-z-picker` 会被锁在顶栏里，反而被 z-index 30 的输入区压住。
+ * 单元测试直接渲染面板时没有这个挂点，退回原地渲染。
+ */
+function withOverlay(node: ReactNode): ReactNode {
+  const host = typeof document === 'undefined' ? null : document.getElementById('dsc-overlay-root')
+  return host === null ? node : createPortal(node, host)
+}
 
 /** 面板打开的事件名（别处想给面板加入口时发它，不需要 import 本插件）。 */
 const OPEN_EVENT = 'shell.palette.open'
@@ -86,6 +99,9 @@ function PalettePanel(): ReactNode {
       return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable
     }
     const onKey = (event: KeyboardEvent): void => {
+      // 输入法组合中（选字/候选框）与已被输入框处理过的按键不再当全局快捷键：
+      // 否则 Esc 取消候选会把面板一起关掉。
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       // Ctrl+Shift+K 归旁问（2026-10-25）：带 Shift 的那一下不算命令面板，否则两个面板一起弹。
       if (event.shiftKey && event.key.toLowerCase() === 'k') return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -177,6 +193,10 @@ function PalettePanel(): ReactNode {
   useEffect(() => {
     setActive(0)
   }, [query])
+  // 动作表/会话更新导致结果变短时，高亮也要夹回有效范围。
+  useEffect(() => {
+    setActive((index) => Math.max(0, Math.min(index, Math.max(0, shown.length - 1))))
+  }, [shown.length])
 
   /**
    * 高亮走到哪，列表就滚到哪。
@@ -200,12 +220,12 @@ function PalettePanel(): ReactNode {
   }
 
   if (help) {
-    return (
+    return withOverlay(
       <ShortcutSheet
         onClose={() => {
           setHelp(false)
         }}
-      />
+      />,
     )
   }
   if (!open) return null
@@ -217,7 +237,7 @@ function PalettePanel(): ReactNode {
     setOpen(false)
   }
 
-  return (
+  return withOverlay(
     <div
       className="palette-mask"
       onMouseDown={() => {
@@ -243,10 +263,17 @@ function PalettePanel(): ReactNode {
             value={query}
             placeholder={t('palette.search.placeholder')}
             aria-label={t('palette.search.aria')}
+            role="combobox"
+            aria-controls="palette-list"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-activedescendant={shown[active] === undefined ? undefined : `palette-row-${String(active)}`}
             onChange={(event) => {
               setQuery(event.target.value)
             }}
             onKeyDown={(event) => {
+              // 输入法组合中（选字 / 候选框）的回车与方向键归输入法，不拿来选命令或移动高亮。
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
               if (event.key === 'ArrowDown') {
                 event.preventDefault()
                 setActive((index) => Math.min(index + 1, shown.length - 1))
@@ -286,11 +313,18 @@ function PalettePanel(): ReactNode {
             <IconClose size={15} />
           </button>
         </div>
-        <div className="palette-list" ref={list} role="listbox" aria-label={t('palette.list.aria')}>
+        <div
+          id="palette-list"
+          className="palette-list"
+          ref={list}
+          role="listbox"
+          aria-label={t('palette.list.aria')}
+        >
           {shown.length === 0 ? <div className="palette-empty">{t('palette.empty')}</div> : null}
           {shown.map((item, index) => (
             <ItemRow
               key={item.id}
+              id={`palette-row-${String(index)}`}
               item={item}
               active={index === active}
               // 第一行、以及与上一行不同组时才插小标题（组标题不参与上下键）。
@@ -321,7 +355,7 @@ function PalettePanel(): ReactNode {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
   )
 }
 
@@ -412,12 +446,14 @@ function wheelToList(event: WheelEvent<HTMLElement>, node: HTMLDivElement | null
 
 /** 一行结果（带组小标题与右侧键位）。 */
 function ItemRow({
+  id,
   item,
   active,
   header,
   onHover,
   onPick,
 }: {
+  id: string
   item: PaletteItem
   active: boolean
   header: string | undefined
@@ -430,6 +466,7 @@ function ItemRow({
       <button
         type="button"
         role="option"
+        id={id}
         aria-selected={active}
         className="palette-row"
         data-active={active ? '1' : undefined}

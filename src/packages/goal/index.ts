@@ -214,6 +214,42 @@ export const goalPlugin: Plugin.Object = {
     ctx.provide('goal', service)
     ctx.effect(() => ctx.surfaces.register('goal', () => service.goalView()), 'goal: surfaces.register')
 
+    // world-state history 段：会话目标（只取稳定字段，不含每轮递增的 rounds/revision）。
+    const wsService = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+      | { register?: (section: unknown) => () => void }
+      | undefined
+    if (typeof wsService?.register === 'function') {
+      const offGoalState = wsService.register!({
+        id: 'goal',
+        order: 170,
+        version: 1,
+        read(scope: { session: Session; stateSession?: Session }) {
+          const goal = (scope.stateSession ?? scope.session).state('goal')
+          if (goal === null || goal === undefined) return null
+          return {
+            id: goal.id,
+            objective: goal.objective,
+            phase: goal.phase,
+            ...(goal.blockedReason === undefined ? {} : { blockedReason: goal.blockedReason }),
+          }
+        },
+        renderFull(scope: { session: Session; stateSession?: Session }) {
+          const goal = (scope.stateSession ?? scope.session).state('goal')
+          if (goal === null || goal === undefined) return null
+          const lines = ['## 会话目标', `- 目标：${goal.objective}`, `- 阶段：${goal.phase}`]
+          if (goal.blockedReason !== undefined) lines.push(`- 卡在：${goal.blockedReason}`)
+          return lines.join('\n')
+        },
+        renderChange(next: { objective: string; phase: string; blockedReason?: string } | null, _prev: unknown, _scope: { session: Session; stateSession?: Session }) {
+          if (next === null) return '## 会话目标（撤销）\n当前会话目标已清除。'
+          const lines = ['## 会话目标（替换）', '以下为当前目标，替换之前的目标说明：', `- 目标：${next.objective}`, `- 阶段：${next.phase}`]
+          if (next.blockedReason !== undefined) lines.push(`- 卡在：${next.blockedReason}`)
+          return lines.join('\n')
+        },
+      })
+      ctx.effect(() => offGoalState, 'goal: worldState.register')
+    }
+
     const goalTool: ToolEntry = {
       name: 'goal',
       description:
@@ -277,7 +313,7 @@ export const goalPlugin: Plugin.Object = {
 
     // /goal：用户侧的目标操作（模型不能自己续命）。
     ctx.effect(() => ctx.commands.register(
-      { name: 'goal', args: '<目标 | pause | resume | clear | rounds>', description: '设置或控制会话目标（跨轮自动续跑）' },
+      { name: 'goal', args: '<目标 | pause | resume | clear | rounds>', description: '设置或控制会话目标（跨轮自动续跑）', shell: true },
       ({ args, ui }) => {
         const head = args[0] ?? ''
         if (head === '') {

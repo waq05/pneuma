@@ -116,6 +116,9 @@ let seq = 0
 /** 一条人打的用户消息 / 一条机器投递的通知。 */
 const userOf = (text: string, internal = false): TranscriptEntry =>
   ({ kind: 'user', id: (seq += 1), text, ts: seq, ...(internal ? { internal: true } : {}) }) as TranscriptEntry
+/** 一条助手正文（把轮与轮之间隔开；编辑钮的定位只看 `.user-turn`）。 */
+const textOf = (text: string): TranscriptEntry =>
+  ({ kind: 'text', id: (seq += 1), text, ts: seq }) as TranscriptEntry
 
 /** 造三条：人打的第 0 轮 → 机器投递的通知 → 人打的第 1 轮（编辑它）。 */
 const entriesOf = (): TranscriptEntry[] => [
@@ -124,8 +127,11 @@ const entriesOf = (): TranscriptEntry[] => [
   userOf('第二问，我要改这句话'),
 ]
 
-/** 渲染整棵流并触发「编辑并重发」第三条（第二问）。 */
-async function editSecondTurn(channel: ReturnType<typeof makeChannel>): Promise<ReturnType<typeof render>> {
+/** 渲染整棵流并触发「编辑并重发」第二条（第二问）。 */
+async function editSecondTurn(
+  channel: ReturnType<typeof makeChannel>,
+  expectedTurns = 2,
+): Promise<ReturnType<typeof render>> {
   const rendered = render(
     <RuntimeProvider channel={channel}>
       <TranscriptFlow renderSlot={renderSlot} />
@@ -136,7 +142,7 @@ async function editSecondTurn(channel: ReturnType<typeof makeChannel>): Promise<
   })
   // 每条人打的用户行都有 hover 浮出的编辑钮（internal 那条画成唤醒卡，没有编辑钮）。
   const turns = rendered.container.querySelectorAll('.user-turn')
-  expect(turns.length).toBe(2)
+  expect(turns.length).toBe(expectedTurns)
   const editButton = (turns[1] as HTMLElement).querySelector('.user-act') as HTMLElement
   fireEvent.click(editButton)
   const box = rendered.container.querySelector('.user-edit-box') as HTMLTextAreaElement
@@ -214,6 +220,36 @@ describe('重答这一拍清掉这一轮的折叠存档（ui-edit-generation [1]
     expect(readFold('uuid-1:step:r10:think:0', false)).toBe(true)
     // 清的是重答那一轮的键：turnFoldKey(sid, keep) 的形状（键与 fold-state 同源）。
     expect(turnFoldKey('uuid-1', 1)).toBe('uuid-1:turn:1')
+  })
+})
+
+describe('重答清掉 keep..当前最大轮（F-45）', () => {
+  test('编辑第 2 条用户消息：保留轮之前的键不动，被作废的后续轮残留键一并清掉', async () => {
+    const entries = [
+      userOf('第一问'), textOf('第一答'),
+      userOf('第二问，我要改这句话'), textOf('第二答'),
+      userOf('第三问'), textOf('第三答'),
+    ]
+    const keys = [
+      'uuid-1:turn:0', 'uuid-1:turn:1', 'uuid-1:turn:2', 'uuid-1:turn:10',
+      'uuid-1:r0:think:0', 'uuid-1:r1:think:0', 'uuid-1:r2:think:0',
+      'uuid-1:step:r0:think:0', 'uuid-1:step:r1:think:0', 'uuid-1:step:r2:think:0',
+    ]
+    for (const key of keys) writeFold(key, true)
+    const channel = makeChannel(entries)
+    await editSecondTurn(channel, 3)
+    // keep=1，当前最大轮=2：round 1 与 round 2 的整轮 / 行 / 组键全清。
+    for (const key of [
+      'uuid-1:turn:1', 'uuid-1:turn:2',
+      'uuid-1:r1:think:0', 'uuid-1:r2:think:0',
+      'uuid-1:step:r1:think:0', 'uuid-1:step:r2:think:0',
+    ]) {
+      expect(readFold(key, false), `${key} 应已清`).toBe(false)
+    }
+    // 前面的轮（round 0）与范围外的大轮号（turn:10）不受影响。
+    for (const key of ['uuid-1:turn:0', 'uuid-1:turn:10', 'uuid-1:r0:think:0', 'uuid-1:step:r0:think:0']) {
+      expect(readFold(key, false), `${key} 应保留`).toBe(true)
+    }
   })
 })
 

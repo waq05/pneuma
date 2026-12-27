@@ -42,4 +42,4 @@
 - 默认开：cordis.patch.yml 里没有 `disabled`，文件头第 2 行也写着「默认开」。
 - inject 六个服务：`guards`、`transcript`、`settings`、`prompt`、`commands`、`session`（index.ts:139）。
 - 两个守卫同住一个插件：order 8 的 `sandbox` 与 order 25 的 `file-review`（index.ts:280-281、363-370）。
-- 默认档位 workspace-write；后端出厂写的是 policy，但 Windows 上「没显式选过」时默认档会自动启用受限令牌（`resolveBackendChoice` 的规则 3，policy.ts:143），其他平台或探测不可用时仍是策略围栏；缓存目录（npm/pnpm/cargo/pip/yarn）默认放行，只认已经存在的目录。设置分区 id `sandbox`、order 31，预览在其中的「改动预览」组（index.ts:620-626）；命令 `/sandbox` 看现状与最近 3 次拒绝（index.ts:911-919）。
+- 默认档位 danger-full-access（自主模式不设沙箱围栏；需要围栏时在设置里切回 workspace-write）；后端出厂写的是 policy，但 Windows 上「没显式选过」时默认档会自动启用受限令牌（`resolveBackendChoice` 的规则 3，policy.ts:143），其他平台或探测不可用时仍是策略围栏；缓存目录（npm/pnpm/cargo/pip/yarn）默认放行，只认已经存在的目录。设置分区 id `sandbox`、order 31，预览在其中的「改动预览」组（index.ts:620-626）；命令 `/sandbox` 看现状与最近 3 次拒绝（index.ts:911-919）。

@@ -139,6 +139,7 @@ const readRows = () =>
       const box = row.getBoundingClientRect()
       return {
         dir: (row.querySelector('.dir')?.textContent ?? '').trim(),
+        active: row.classList.contains('active'),
         expanded: row.getAttribute('aria-expanded'),
         iconDisplay: icon === null ? 'missing' : getComputedStyle(icon).display,
         chevronDisplay: chevron === null ? 'missing' : getComputedStyle(chevron).display,
@@ -297,9 +298,22 @@ if (point !== null) {
     `display=${String(clicked?.chevronDisplay)}`,
   )
   assert(
-    '[2] 展开态用的是「打开的文件夹」图标（svg 三个子节点 rect/rect/path）',
-    clicked !== null && JSON.stringify(clicked.iconChildren) === JSON.stringify(['rect', 'rect', 'path']),
+    `[2] 展开态图标与归属匹配（${clicked.active ? '当前工作区=琥珀双色 rect/rect/path' : '非当前工作区=线性 path/path'}）`,
+    clicked !== null &&
+      JSON.stringify(clicked.iconChildren) ===
+        JSON.stringify(clicked.active ? ['rect', 'rect', 'path'] : ['path', 'path']),
     JSON.stringify(clicked?.iconChildren),
+  )
+  assert(
+    '[2] 只有当前工作区使用彩色图标（其余组行的展开态是线性图标）',
+    afterClick
+      .filter((row) => row.expanded === 'true')
+      .every((row) =>
+        row.active
+          ? JSON.stringify(row.iconChildren) === JSON.stringify(['rect', 'rect', 'path'])
+          : JSON.stringify(row.iconChildren) === JSON.stringify(['path', 'path']),
+      ),
+    JSON.stringify(afterClick.map((row) => ({ dir: row.dir, active: row.active, expanded: row.expanded, children: row.iconChildren }))),
   )
   assert(
     '[2] 这一行此刻是 aria-expanded="true"',
@@ -328,8 +342,10 @@ if (point !== null) {
     `display=${String(shut?.iconDisplay)}`,
   )
   assert(
-    '[3] 收起后换成收起态图标（svg 两个子节点 rect/rect）',
-    shut !== null && JSON.stringify(shut.iconChildren) === JSON.stringify(['rect', 'rect']),
+    `[3] 收起后换成收起态图标（${shut?.active ? '当前工作区=琥珀双色 rect/rect' : '非当前工作区=线性 path'}）`,
+    shut !== null &&
+      JSON.stringify(shut.iconChildren) ===
+        JSON.stringify(shut.active ? ['rect', 'rect'] : ['path']),
     JSON.stringify(shut?.iconChildren),
   )
   assert(

@@ -84,7 +84,7 @@ interface GoalServiceLike {
 
 interface Harness {
   tools: GoalTool[]
-  commands: Array<{ spec: { name: string; args: string }; run: (payload: Record<string, unknown>) => void }>
+  commands: Array<{ spec: { name: string; args: string; shell?: boolean }; run: (payload: Record<string, unknown>) => void }>
   surfaces: Map<string, () => unknown>
   carries: Array<(session?: FakeSession) => string>
   sections: Array<Record<string, unknown>>
@@ -220,7 +220,7 @@ describe('挂载面', () => {
     expect(harness.tools[0]).toMatchObject({ name: 'goal', risk: 'read' })
     expect(harness.tools[0]!.parameters.required).toEqual(['action'])
     expect(Object.keys(harness.tools[0]!.parameters.properties).sort()).toEqual(['action', 'maxRounds', 'objective', 'reason'])
-    expect(harness.commands[0]!.spec).toMatchObject({ name: 'goal' })
+    expect(harness.commands[0]!.spec).toMatchObject({ name: 'goal', shell: true })
     expect(harness.commands[0]!.spec.args).toContain('pause')
     expect(harness.surfaces.has('goal')).toBe(true)
     expect(harness.carries).toHaveLength(1)

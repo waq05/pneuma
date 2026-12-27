@@ -20,11 +20,36 @@ import {
   trustThirdPartyUiPlugin,
 } from '@pneuma/runtime/core/ui-bundles.js'
 import { buildUsageStats } from '@pneuma/runtime/core/usage-log.js'
+import { sanitizeComposerDrafts } from '@pneuma/runtime/core/prefs.js'
+import { isTeammateSessionFile } from '@pneuma/runtime/core/session.js'
 import { sideAskOnce } from '@pneuma/runtime/core/side-ask.js'
 import { shellCommandRejection, shellCommands } from '@pneuma/commands-core/commands-completion.js'
-import type { DscRuntime, SettingsMutation, UiPrefsView } from '@pneuma/runtime/contract.js'
+import type {
+  CreateWorktreeSessionInput,
+  DscRuntime,
+  ForkSessionOptions,
+  LiveConfirmInput,
+  LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
+  LiveStartInput,
+  LiveStepInput,
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  RemoveWorktreeInput,
+  SettingsMutation,
+  UiPrefsView,
+  VoiceAudioInput,
+  VoiceStartInput,
+  VoiceTranscribeInput,
+} from '@pneuma/runtime/contract.js'
 import {
   FONT_SIZE_PX_DEFAULT,
+  LOCAL_ASR_LANGUAGES,
   fontScaleFromTextSizePx,
   normalizeTextSizePx,
   textSizePxFromLegacy,
@@ -44,6 +69,20 @@ function superagentTicketId(input: unknown): string {
     if (typeof id === 'string') return id
   }
   throw new Error('要给一个工单 id（`{ id }` 或裸字符串）')
+}
+
+/** local-asr 插件缺席时的占位状态：界面上说清为什么不能用。 */
+function missingLocalAsrStatus(): LocalAsrStatusView {
+  return {
+    pluginRunning: false,
+    phase: 'unprepared',
+    ready: false,
+    preparing: false,
+    modelDir: '',
+    languages: [...LOCAL_ASR_LANGUAGES],
+    downloadSources: [],
+    problem: '未启用，请到插件中心启用',
+  }
 }
 
 /**
@@ -163,6 +202,205 @@ export const runtimePlugin: Plugin.Object = {
 
       newSessionIn(cwd: string) {
         return ctx.session.open(undefined, cwd)
+      },
+
+      // 工作树三条：建（建树 + 在树里开会话 + 发首条消息，一步到位）、列、删。
+      // 服务可能缺席（插件被停用），按「没开就说清楚」处理，不要静默什么都不做。
+      async createWorktreeSession(input: CreateWorktreeSessionInput) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) throw new Error('工作树插件没开，建不了工作树')
+        return worktree.createSession(input)
+      },
+
+      async listWorktrees(input?: { repo?: string }) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) return []
+        return worktree.list(input)
+      },
+
+      async measureWorktree(input: { path: string }) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) return null
+        return worktree.measure(input)
+      },
+
+      async removeWorktree(input: RemoveWorktreeInput) {
+        const worktree = ctx.get('worktree')
+        if (worktree === undefined) throw new Error('工作树插件没开，删不了工作树')
+        return worktree.remove(input)
+      },
+
+      // 语音五条：批量转写（录完一次请求）+ 实时流式（开始 / 送块 / 结束 / 取消）。
+      // 宿主只做识别，采集在页面里。插件缺席时说清楚为什么不灵。
+      async voiceTranscribe(input: VoiceTranscribeInput) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.transcribe(input)
+      },
+
+      async voiceStart(input: VoiceStartInput) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.startRealtime(input)
+      },
+
+      async voiceAudio(input: VoiceAudioInput) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.sendRealtime(input)
+      },
+
+      async voiceFinish(requestId: string) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) throw new Error('语音识别插件没开')
+        return voice.finishRealtime(requestId)
+      },
+
+      async voiceCancel(requestId: string) {
+        const voice = ctx.get('voice')
+        if (voice === undefined) return false
+        return voice.cancel(requestId)
+      },
+
+      // 本地离线语音识别：状态轮询 / 后台下载模型 / 取消准备。插件没开时给可读的占位状态。
+      async localAsrStatus(): Promise<LocalAsrStatusView> {
+        const local = ctx.get('localAsr')
+        if (local === undefined) return missingLocalAsrStatus()
+        return local.status()
+      },
+
+      async localAsrPrepare(input?: LocalAsrPrepareInput) {
+        const local = ctx.get('localAsr')
+        if (local === undefined) throw new Error('本地语音识别插件未启用，请到插件中心启用')
+        return local.prepare(input)
+      },
+
+      async localAsrCancel(): Promise<LocalAsrStatusView> {
+        const local = ctx.get('localAsr')
+        if (local === undefined) return missingLocalAsrStatus()
+        return local.cancel()
+      },
+
+      // 实时看屏操作：插件默认关着，缺席时说清楚并让界面能画「未启动」。
+      async liveStart(input?: LiveStartInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.start(input)
+      },
+
+      async liveStop() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.stop()
+      },
+
+      async liveStatus() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) {
+          return {
+            active: false,
+            pluginRunning: false,
+            sessionId: null,
+            startedAt: null,
+            expiresAt: null,
+            provider: '',
+            model: '',
+            planner: 'none' as const,
+            configured: false,
+            problem: '实时看屏插件未启用，请到插件中心启用',
+            allowlist: [],
+            disabledActions: [],
+            actionsExecuted: 0,
+            pendingConfirm: false,
+            koffi: { available: false, problem: '插件未启用' },
+            auditEnabled: false,
+          }
+        }
+        return live.status()
+      },
+
+      async liveStep(input: LiveStepInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.step(input)
+      },
+
+      async liveConfirm(input: LiveConfirmInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.confirm(input)
+      },
+
+      async liveRealtimeStart(input?: LiveRealtimeStartInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.realtimeStart(input)
+      },
+
+      async liveRealtimeAudio(input: LiveRealtimeAudioInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        await live.realtimeAudio(input)
+      },
+
+      async liveRealtimeImage(input: LiveRealtimeImageInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        await live.realtimeImage(input)
+      },
+
+      async liveRealtimeText(input: LiveRealtimeTextInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        await live.realtimeText(input)
+      },
+
+      async liveSetContext(input: LiveContextInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.setContext(input)
+      },
+
+      async liveSetPlannerHold(input: LivePlannerHoldInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.setPlannerHold(input)
+      },
+
+      async liveSetPreference(input: LivePreferenceInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.setPreference(input)
+      },
+
+      async liveRealtimeStop() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.realtimeStop()
+      },
+
+      async liveWakeStart() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.wakeStart()
+      },
+
+      async liveWakeAudio(input: LiveRealtimeAudioInput) {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        await live.wakeAudio(input)
+      },
+
+      async liveWakeCommit() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        await live.wakeCommit()
+      },
+
+      async liveWakeStop() {
+        const live = ctx.get('liveComputer')
+        if (live === undefined) throw new Error('实时看屏插件未启用，请到插件中心启用')
+        return live.wakeStop()
       },
 
       async compact() {
@@ -345,8 +583,10 @@ export const runtimePlugin: Plugin.Object = {
 
       peekTranscript(file) {
         const team = ctx.get('team')
-        if (team === undefined) return Promise.reject(new Error('子智能体插件没开，看不到队友的运行记录'))
-        return team.peek(file)
+        if (team !== undefined && isTeammateSessionFile(file)) return team.peek(file)
+        // 普通会话 / 归档会话走 session 的只读重放：契约里的 peekTranscript 本来就不只服务队友
+        //（会话选择器右侧预览、/agents 的后台会话行都要读它们），只有队友记录才需要 team 的权限校验。
+        return ctx.session.peek(file)
       },
 
       // ── Super Agent 工单 ───────────────────────────────────────────────────
@@ -655,7 +895,23 @@ export const runtimePlugin: Plugin.Object = {
         return Promise.resolve(ctx.session.userMessages(path))
       },
 
-      forkSession(path, index) {
+      async forkSession(path, index, options?: ForkSessionOptions) {
+        if (options?.worktree !== undefined) {
+          const worktree = ctx.get('worktree')
+          if (worktree === undefined) {
+            return { ok: false, error: '工作树插件没开，建不了工作树' }
+          }
+          try {
+            return { ok: true, path: (await worktree.forkSession({
+              sessionPath: path,
+              beforeUserMessage: index,
+              ...(options.worktree.ref === undefined ? {} : { ref: options.worktree.ref }),
+              ...(options.worktree.carryChanges === undefined ? {} : { carryChanges: options.worktree.carryChanges }),
+            })).sessionPath }
+          } catch (error) {
+            return { ok: false, error: errText(error) }
+          }
+        }
         return Promise.resolve(ctx.session.fork(path, index))
       },
 
@@ -673,6 +929,12 @@ export const runtimePlugin: Plugin.Object = {
         // 同一次会话里旧消费方（手机远程、没升级的插件）读 `getUiPrefs().fontSize`
         // 会读到旧数，表现就是「设置里显示 16px、远程那边还是 14px」。
         const next: Partial<UiPrefsView> = { ...patch }
+        // 草稿镜像写盘前先按读档同一口径清洗：远程/插件传来的脏形状不落盘。
+        if (next.composerDrafts !== undefined) {
+          const sanitized = sanitizeComposerDrafts(next.composerDrafts)
+          if (sanitized === undefined) delete next.composerDrafts
+          else next.composerDrafts = sanitized
+        }
         if (next.textSizePx !== undefined) {
           // 先归一再派生：插件可能发 30 或 16.6，落盘的 px 与派生的倍率必须同源，
           // 否则会出现「设置页显示 30px、正文按 22px 画」这种要等下次读档才对齐的偏差。
@@ -692,6 +954,10 @@ export const runtimePlugin: Plugin.Object = {
           return Promise.resolve({ ok: true })
         }
         if (patch.panelWidths !== undefined && Object.keys(patch).length === 1) {
+          return Promise.resolve({ ok: true })
+        }
+        // 输入区草稿镜像同理：随打随存的静默写入，不能每敲一句弹一次「已保存」。
+        if (patch.composerDrafts !== undefined && Object.keys(patch).length === 1) {
           return Promise.resolve({ ok: true })
         }
         const notice =
@@ -717,6 +983,8 @@ export const runtimePlugin: Plugin.Object = {
                       patch.density !== undefined ||
                       patch.buttonScale !== undefined
                     ? '已保存外观设置'
+                    : patch.motion !== undefined
+                      ? '已保存动效设置'
                     : patch.processFold !== undefined
                       ? patch.processFold === 'compact'
                         ? '过程折叠程度改为紧凑：整轮收起、阶段分组，思考行不显示摘要，组头不报实时详情'

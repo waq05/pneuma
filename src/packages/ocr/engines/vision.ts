@@ -12,10 +12,13 @@
 import type { LlmRoute, StreamHandlers, StreamRequest, StreamResult } from '@pneuma/runtime/core/llm.js'
 import type { OcrEngine, OcrInput, OcrResult } from '../engines.js'
 import { dataUrlOf, loadImageForOcr, type LoadedImage } from '../engines.js'
+import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 
 /** vision 引擎需要的 llm 能力（结构上就是宿主 `ctx.llm` 的这几项）。 */
 export interface VisionLlm {
   readonly inputModalities: readonly string[]
+  /** 端点名（仅用于用量记账；老调用点/测试桩可以不给）。 */
+  readonly provider?: string
   route(): LlmRoute
   stream(api: string, request: StreamRequest, handlers: StreamHandlers): Promise<StreamResult>
 }
@@ -89,6 +92,24 @@ export function createVisionEngine(options: VisionEngineOptions): OcrEngine {
         { onDelta() {} },
       )
       const text = result.text.trim()
+      // OCR 也是真实模型调用：记一条辅助用量（k: 'ocr'），设置页总账能看到。
+      try {
+        if (result.usage !== null) {
+          appendUsageRecord({
+            k: 'ocr',
+            provider: options.llm.provider ?? '',
+            model: route.model,
+            i: result.usage.inputTokens,
+            o: result.usage.outputTokens,
+            ...(result.usage.cacheHitTokens === undefined ? {} : { ch: result.usage.cacheHitTokens }),
+            ...(result.usage.cacheMissTokens === undefined ? {} : { cm: result.usage.cacheMissTokens }),
+            sid: '',
+            lm: now() - started,
+          })
+        }
+      } catch {
+        // 记账失败不影响识别结果
+      }
       if (text === '') {
         throw new Error('模型没有返回任何文字（可能这张图里没有字，或这个端点其实不支持视觉）')
       }

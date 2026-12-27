@@ -207,6 +207,8 @@ jobs:
         run: pnpm run build
       - name: 性能基准（对比本机基线；runner 不符时只记录）
         run: pnpm run test:bench
+      - name: 规模化基准（千会话 / 50MB 用量 / 启动分段；runner 不符时只记录）
+        run: pnpm run test:bench:scale
 
   cli:
     name: 真入口 e2e（bin/dsc.js）

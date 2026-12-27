@@ -1,0 +1,2298 @@
+{
+  "{hint}；点开看轮次、步骤、速度与时间": [
+    "{hint}；diankaikanlunci、buzhou、suduyushijian",
+    "{hint}；dkklc、bz、sdysj"
+  ],
+  "{role} 默认轮次": [
+    "{role} morenlunci",
+    "{role} mrlc"
+  ],
+  "{service} 的 API key": [
+    "{service} de api key",
+    "{service} d api key"
+  ],
+  "{service} 密钥状态": [
+    "{service} miyaozhuangtai",
+    "{service} myzt"
+  ],
+  "{who} 传来一条消息，本步结束会交给模型": [
+    "{who} chuanlaiyitiaoxiaoxi，benbujieshuhuijiaogeimoxing",
+    "{who} clytxx，bbjshjgmx"
+  ],
+  "{who}，汇报了，本步结束会交给模型": [
+    "{who}，huibaole，benbujieshuhuijiaogeimoxing",
+    "{who}，hbl，bbjshjgmx"
+  ],
+  "{who}，交回了 findings，本步结束会交给模型": [
+    "{who}，jiaohuile findings，benbujieshuhuijiaogeimoxing",
+    "{who}，jhl findings，bbjshjgmx"
+  ],
+  "/checkpoint list 默认显示条数": [
+    "/checkpoint list morenxianshitiaoshu",
+    "/checkpoint list mrxsts"
+  ],
+  "14 个事件的接入情况（{unwired} 个未接入）": [
+    "14 geshijiandejieruqingkuang（{unwired} geweijieru）",
+    "14 gsjdjrqk（{unwired} gwjr）"
+  ],
+  "阿里云读光": [
+    "aliyunduguang",
+    "alydg"
+  ],
+  "安全策略": [
+    "anquancelüe",
+    "aqcl"
+  ],
+  "安全钩子": [
+    "anquangouzi",
+    "aqgz"
+  ],
+  "安全余量（token，0 = 按窗口自动）": [
+    "anquanyuliang（token，0 = anchuangkouzidong）",
+    "aqyl（token，0 = ackzd）"
+  ],
+  "按当前脚本内容重新批准": [
+    "andangqianjiaobenneirongchongxinpizhun",
+    "adqjbnrcxpz"
+  ],
+  "按需加载档位": [
+    "anxujiazaidangwei",
+    "axjzdw"
+  ],
+  "白名单条数": [
+    "baimingdantiaoshu",
+    "bmdts"
+  ],
+  "百炼业务空间 ID": [
+    "bailianyewukongjian id",
+    "blywkj id"
+  ],
+  "版本不满足": [
+    "banbenbumanzu",
+    "bbbmz"
+  ],
+  "包含归档会话": [
+    "baohanguidanghuihua",
+    "bhgdhh"
+  ],
+  "包含回收站与队友日志": [
+    "baohanhuishouzhanyuduiyourizhi",
+    "bhhszydyrz"
+  ],
+  "保留的工具结果图片张数": [
+    "baoliudegongjujieguotupianzhangshu",
+    "bldgjjgtpzs"
+  ],
+  "保留的用户图片张数": [
+    "baoliudeyonghutupianzhangshu",
+    "bldyhtpzs"
+  ],
+  "保留的最近工具结果条数": [
+    "baoliudezuijingongjujieguotiaoshu",
+    "bldzjgjjgts"
+  ],
+  "保留天数": [
+    "baoliutianshu",
+    "blts"
+  ],
+  "保留图片的最近回合数": [
+    "baoliutupiandezuijinhuiheshu",
+    "bltpdzjhhs"
+  ],
+  "本次挂载的统计": [
+    "benciguazaidetongji",
+    "bcgzdtj"
+  ],
+  "本地模型状态": [
+    "bendimoxingzhuangtai",
+    "bdmxzt"
+  ],
+  "本地语音识别": [
+    "bendiyuyinshibie",
+    "bdyysb"
+  ],
+  "本工作区事实的字数上限": [
+    "bengongzuoqushishidezishushangxian",
+    "bgzqssdzssx"
+  ],
+  "编辑后报告新引入的报错": [
+    "bianjihoubaogaoxinyinrudebaocuo",
+    "bjhbgxyrdbc"
+  ],
+  "标签：{text}": [
+    "biaoqian：{text}",
+    "bq：{text}"
+  ],
+  "标题": [
+    "biaoti",
+    "bt"
+  ],
+  "标准模式": [
+    "biaozhunmoshi",
+    "bzms"
+  ],
+  "补上 API Key 就能开始": [
+    "bushang api key jiunengkaishi",
+    "bs api key jnks"
+  ],
+  "采集系统音频（Windows）": [
+    "caijixitongyinpin（windows）",
+    "cjxtyp（windows）"
+  ],
+  "采集帧率": [
+    "caijizhenlü",
+    "cjzl"
+  ],
+  "采样温度": [
+    "caiyangwendu",
+    "cywd"
+  ],
+  "操作电脑桌面": [
+    "caozuodiannaozhuomian",
+    "czdnzm"
+  ],
+  "操作审计日志": [
+    "caozuoshenjirizhi",
+    "czsjrz"
+  ],
+  "侧栏浏览器": [
+    "celanliulanqi",
+    "clllq"
+  ],
+  "测试连接": [
+    "ceshilianjie",
+    "cslj"
+  ],
+  "测试默认引擎": [
+    "ceshimorenyinqing",
+    "csmryq"
+  ],
+  "测试搜索「Pneuma」": [
+    "ceshisousuo「pneuma」",
+    "csss「pneuma」"
+  ],
+  "测试抓取 example.com": [
+    "ceshizhuaqu example.com",
+    "cszq example.com"
+  ],
+  "插件": [
+    "chajian",
+    "cj"
+  ],
+  "插件目录": [
+    "chajianmulu",
+    "cjml"
+  ],
+  "查看侧栏浏览器免审批": [
+    "chakancelanliulanqimianshenpi",
+    "ckclllqmsp"
+  ],
+  "查看当前标签页": [
+    "chakandangqianbiaoqianye",
+    "ckdqbqy"
+  ],
+  "查看当前前台窗口": [
+    "chakandangqianqiantaichuangkou",
+    "ckdqqtck"
+  ],
+  "查看服务器状态": [
+    "chakanfuwuqizhuangtai",
+    "ckfwqzt"
+  ],
+  "查看评估报告": [
+    "chakanpinggubaogao",
+    "ckpgbg"
+  ],
+  "查看屏幕免审批": [
+    "chakanpingmumianshenpi",
+    "ckpmmsp"
+  ],
+  "常驻工具": [
+    "changzhugongju",
+    "czgj"
+  ],
+  "撤销批准": [
+    "chexiaopizhun",
+    "cxpz"
+  ],
+  "抽帧数量": [
+    "chouzhenshuliang",
+    "czsl"
+  ],
+  "出站白名单（分号分隔域名）": [
+    "chuzhanbaimingdan（fenhaofengeyuming）",
+    "czbmd（fhfgym）"
+  ],
+  "触发降级为指针的用量百分比": [
+    "chufajiangjiweizhizhendeyongliangbaifenbi",
+    "cfjjwzzdylbfb"
+  ],
+  "触发转存的字符阈值": [
+    "chufazhuancundezifuyuzhi",
+    "cfzcdzfyz"
+  ],
+  "创建并检出分支": [
+    "chuangjianbingjianchufenzhi",
+    "cjbjcfz"
+  ],
+  "创造模式": [
+    "chuangzaomoshi",
+    "czms"
+  ],
+  "达到长度上限": [
+    "dadaochangdushangxian",
+    "ddcdsx"
+  ],
+  "打开会话时自动整理": [
+    "dakaihuihuashizidongzhengli",
+    "dkhhszdzl"
+  ],
+  "代码审查 · {teammate}": [
+    "daimashencha · {teammate}",
+    "dmsc · {teammate}"
+  ],
+  "代码跳转与报错": [
+    "daimatiaozhuanyubaocuo",
+    "dmtzybc"
+  ],
+  "代码字体": [
+    "daimaziti",
+    "dmzt"
+  ],
+  "单场会话上限（分钟）": [
+    "danchanghuihuashangxian（fenzhong）",
+    "dchhsx（fz）"
+  ],
+  "单次调用超时（毫秒）": [
+    "dancidiaoyongchaoshi（haomiao）",
+    "dcdycs（hm）"
+  ],
+  "单次调用时限（毫秒）": [
+    "dancidiaoyongshixian（haomiao）",
+    "dcdysx（hm）"
+  ],
+  "单次检索返回上限": [
+    "dancijiansuofanhuishangxian",
+    "dcjsfhsx"
+  ],
+  "单次结果条数上限": [
+    "dancijieguotiaoshushangxian",
+    "dcjgtssx"
+  ],
+  "单次录音上限（秒）": [
+    "danciluyinshangxian（miao）",
+    "dclysx（m）"
+  ],
+  "单次续读行数": [
+    "dancixuduxingshu",
+    "dcxdxs"
+  ],
+  "单次压缩不足时的最大追加次数": [
+    "danciyasuobuzushidezuidazhuijiacishu",
+    "dcysbzsdzdzjcs"
+  ],
+  "单次正文字数上限": [
+    "dancizhengwenzishushangxian",
+    "dczwzssx"
+  ],
+  "单次抓取超时（秒）": [
+    "dancizhuaquchaoshi（miao）",
+    "dczqcs（m）"
+  ],
+  "单次最长运行秒数": [
+    "dancizuichangyunxingmiaoshu",
+    "dczcyxms"
+  ],
+  "单个文件字节上限": [
+    "dangewenjianzijieshangxian",
+    "dgwjzjsx"
+  ],
+  "单条清理的最低节省 token 数": [
+    "dantiaoqinglidezuidijiesheng token shu",
+    "dtqldzdjs token s"
+  ],
+  "单条预览最大显示行数": [
+    "dantiaoyulanzuidaxianshixingshu",
+    "dtylzdxsxs"
+  ],
+  "单文件大小上限（字节）": [
+    "danwenjiandaxiaoshangxian（zijie）",
+    "dwjdxsx（zj）"
+  ],
+  "单文件上限（MB）": [
+    "danwenjianshangxian（mb）",
+    "dwjsx（mb）"
+  ],
+  "单页字节上限": [
+    "danyezijieshangxian",
+    "dyzjsx"
+  ],
+  "当前分区状态": [
+    "dangqianfenquzhuangtai",
+    "dqfqzt"
+  ],
+  "当前会话的写入范围": [
+    "dangqianhuihuadexierufanwei",
+    "dqhhdxrfw"
+  ],
+  "当前会话强制执行等级": [
+    "dangqianhuihuaqiangzhizhixingdengji",
+    "dqhhqzzxdj"
+  ],
+  "当前会话思考强度": [
+    "dangqianhuihuasikaoqiangdu",
+    "dqhhskqd"
+  ],
+  "当前脚本状态": [
+    "dangqianjiaobenzhuangtai",
+    "dqjbzt"
+  ],
+  "当前配置": [
+    "dangqianpeizhi",
+    "dqpz"
+  ],
+  "当前生效": [
+    "dangqianshengxiao",
+    "dqsx"
+  ],
+  "当前探测结果": [
+    "dangqiantancejieguo",
+    "dqtcjg"
+  ],
+  "当前文件": [
+    "dangqianwenjian",
+    "dqwj"
+  ],
+  "当前选中规则": [
+    "dangqianxuanzhongguize",
+    "dqxzgz"
+  ],
+  "当前状态": [
+    "dangqianzhuangtai",
+    "dqzt"
+  ],
+  "等太久了，请求被掐断": [
+    "dengtaijiule，qingqiubeiqiaduan",
+    "dtjl，qqbqd"
+  ],
+  "递归层级": [
+    "diguicengji",
+    "dgcj"
+  ],
+  "第 {n} 轮": [
+    "di {n} lun",
+    "d {n} l"
+  ],
+  "吊销": [
+    "diaoxiao",
+    "dx"
+  ],
+  "吊销全部设备": [
+    "diaoxiaoquanbushebei",
+    "dxqbsb"
+  ],
+  "定时任务": [
+    "dingshirenwu",
+    "dsrw"
+  ],
+  "动效": [
+    "dongxiao",
+    "dx"
+  ],
+  "动作间隔": [
+    "dongzuojiange",
+    "dzjg"
+  ],
+  "动作间隔（毫秒）": [
+    "dongzuojiange（haomiao）",
+    "dzjg（hm）"
+  ],
+  "独立审计日志": [
+    "dulishenjirizhi",
+    "dlsjrz"
+  ],
+  "读不到产物": [
+    "dubudaochanwu",
+    "dbdcw"
+  ],
+  "读不到入口": [
+    "dubudaorukou",
+    "dbdrk"
+  ],
+  "端点": [
+    "duandian",
+    "dd"
+  ],
+  "断开后自动重连": [
+    "duankaihouzidongzhonglian",
+    "dkhzdzl"
+  ],
+  "队友模型": [
+    "duiyoumoxing",
+    "dymx"
+  ],
+  "队友授权申请": [
+    "duiyoushouquanshenqing",
+    "dysqsq"
+  ],
+  "对方服务自己出错了": [
+    "duifangfuwuzijichucuole",
+    "dffwzjccl"
+  ],
+  "对方没有这个东西": [
+    "duifangmeiyouzhegedongxi",
+    "dfmyzgdx"
+  ],
+  "对话框策略": [
+    "duihuakuangcelüe",
+    "dhkcl"
+  ],
+  "对话折叠、显示选项与任务提醒": [
+    "duihuazhedie、xianshixuanxiangyurenwutixing",
+    "dhzd、xsxxyrwtx"
+  ],
+  "额外工作区根目录": [
+    "ewaigongzuoqugenmulu",
+    "ewgzqgml"
+  ],
+  "发送测试推送": [
+    "fasongceshituisong",
+    "fscsts"
+  ],
+  "访问地址": [
+    "fangwendizhi",
+    "fwdz"
+  ],
+  "服务名": [
+    "fuwuming",
+    "fwm"
+  ],
+  "服务器清单（一行 JSON）": [
+    "fuwuqiqingdan（yihang json）",
+    "fwqqd（yh json）"
+  ],
+  "附加可写根目录（分号分隔）": [
+    "fujiakexiegenmulu（fenhaofenge）",
+    "fjkxgml（fhfg）"
+  ],
+  "附件": [
+    "fujian",
+    "fj"
+  ],
+  "复盘间隔（用户发言轮数）": [
+    "fupanjiange（yonghufayanlunshu）",
+    "fpjg（yhfyls）"
+  ],
+  "改动前后的上下文行数": [
+    "gaidongqianhoudeshangxiawenxingshu",
+    "gdqhdsxwxs"
+  ],
+  "改动预览": [
+    "gaidongyulan",
+    "gdyl"
+  ],
+  "给模型端点加一个模型": [
+    "geimoxingduandianjiayigemoxing",
+    "gmxddjygmx"
+  ],
+  "更新源": [
+    "gengxinyuan",
+    "gxy"
+  ],
+  "工具 schema 体积诊断": [
+    "gongju schema tijizhenduan",
+    "gj schema tjzd"
+  ],
+  "工具按需加载": [
+    "gongjuanxujiazai",
+    "gjaxjz"
+  ],
+  "工具卡": [
+    "gongjuka",
+    "gjk"
+  ],
+  "工具卡默认展开": [
+    "gongjukamorenzhankai",
+    "gjkmrzk"
+  ],
+  "工具说明": [
+    "gongjushuoming",
+    "gjsm"
+  ],
+  "工具预算": [
+    "gongjuyusuan",
+    "gjys"
+  ],
+  "工作流": [
+    "gongzuoliu",
+    "gzl"
+  ],
+  "工作目录已不存在": [
+    "gongzuomuluyibucunzai",
+    "gzmlybcz"
+  ],
+  "工作区": [
+    "gongzuoqu",
+    "gzq"
+  ],
+  "工作区文件": [
+    "gongzuoquwenjian",
+    "gzqwj"
+  ],
+  "工作树": [
+    "gongzuoshu",
+    "gzs"
+  ],
+  "工作树管理": [
+    "gongzuoshuguanli",
+    "gzsgl"
+  ],
+  "钩子默认超时（毫秒）": [
+    "gouzimorenchaoshi（haomiao）",
+    "gzmrcs（hm）"
+  ],
+  "钩子配置文件": [
+    "gouzipeizhiwenjian",
+    "gzpzwj"
+  ],
+  "钩子执行失败时按拦截处理": [
+    "gouzizhixingshibaishianlanjiechuli",
+    "gzzxsbsaljcl"
+  ],
+  "关闭，快捷键 Esc": [
+    "guanbi，kuaijiejian esc",
+    "gb，kjj esc"
+  ],
+  "关闭浏览器": [
+    "guanbiliulanqi",
+    "gbllq"
+  ],
+  "关窗缩到托盘": [
+    "guanchuangsuodaotuopan",
+    "gcsdtp"
+  ],
+  "关于": [
+    "guanyu",
+    "gy"
+  ],
+  "归档": [
+    "guidang",
+    "gd"
+  ],
+  "归档区是空的": [
+    "guidangqushikongde",
+    "gdqskd"
+  ],
+  "过程折叠": [
+    "guochengzhedie",
+    "gczd"
+  ],
+  "过程折叠程度": [
+    "guochengzhediechengdu",
+    "gczdcd"
+  ],
+  "还没有技能": [
+    "haimeiyoujineng",
+    "hmyjn"
+  ],
+  "黑名单条数": [
+    "heimingdantiaoshu",
+    "hmdts"
+  ],
+  "后端无法启动时": [
+    "houduanwufaqidongshi",
+    "hdwfqds"
+  ],
+  "后端状态": [
+    "houduanzhuangtai",
+    "hdzt"
+  ],
+  "后台队友汇报方式": [
+    "houtaiduiyouhuibaofangshi",
+    "htdyhbfs"
+  ],
+  "后台通知": [
+    "houtaitongzhi",
+    "httz"
+  ],
+  "候选保留天数": [
+    "houxuanbaoliutianshu",
+    "hxblts"
+  ],
+  "候选数量上限": [
+    "houxuanshuliangshangxian",
+    "hxslsx"
+  ],
+  "候选与记录文件": [
+    "houxuanyujiluwenjian",
+    "hxyjlwj"
+  ],
+  "画面新鲜度窗口（毫秒）": [
+    "huamianxinxianduchuangkou（haomiao）",
+    "hmxxdck（hm）"
+  ],
+  "唤醒词监听": [
+    "huanxingcijianting",
+    "hxcjt"
+  ],
+  "唤醒词口令": [
+    "huanxingcikouling",
+    "hxckl"
+  ],
+  "唤醒词识别": [
+    "huanxingcishibie",
+    "hxcsb"
+  ],
+  "恢复电脑操作": [
+    "huifudiannaocaozuo",
+    "hfdncz"
+  ],
+  "恢复默认": [
+    "huifumoren",
+    "hfmr"
+  ],
+  "回到底部": [
+    "huidaodibu",
+    "hddb"
+  ],
+  "回合结束提示音": [
+    "huihejieshutishiyin",
+    "hhjstsy"
+  ],
+  "回合快照": [
+    "huihekuaizhao",
+    "hhkz"
+  ],
+  "回落顺序": [
+    "huiluoshunxu",
+    "hlsx"
+  ],
+  "回退规划端点名": [
+    "huituiguihuaduandianming",
+    "htghddm"
+  ],
+  "回退规划模型": [
+    "huituiguihuamoxing",
+    "htghmx"
+  ],
+  "会话目标": [
+    "huihuamubiao",
+    "hhmb"
+  ],
+  "会话上下文": [
+    "huihuashangxiawen",
+    "hhsxw"
+  ],
+  "会话引用": [
+    "huihuayinyong",
+    "hhyy"
+  ],
+  "会话状态": [
+    "huihuazhuangtai",
+    "hhzt"
+  ],
+  "绘图": [
+    "huitu",
+    "ht"
+  ],
+  "火山 Access Token": [
+    "huoshan access token",
+    "hs access token"
+  ],
+  "火山 API Key（可选）": [
+    "huoshan api key（kexuan）",
+    "hs api key（kx）"
+  ],
+  "火山 App ID": [
+    "huoshan app id",
+    "hs app id"
+  ],
+  "极简模式": [
+    "jijianmoshi",
+    "jjms"
+  ],
+  "计划": [
+    "jihua",
+    "jh"
+  ],
+  "计划模式": [
+    "jihuamoshi",
+    "jhms"
+  ],
+  "记录仅属于当前仓库的事实": [
+    "jilujinshuyudangqiancangkudeshishi",
+    "jljsydqckdss"
+  ],
+  "记录用户偏好（USER.md）": [
+    "jiluyonghupianhao（user.md）",
+    "jlyhph（user.md）"
+  ],
+  "技能": [
+    "jineng",
+    "jn"
+  ],
+  "技能目录": [
+    "jinengmulu",
+    "jnml"
+  ],
+  "技能状态": [
+    "jinengzhuangtai",
+    "jnzt"
+  ],
+  "加载更早的 {shown} 轮（上面还有 {total} 轮）": [
+    "jiazaigengzaode {shown} lun（shangmianhaiyou {total} lun）",
+    "jzgzd {shown} l（smhy {total} l）"
+  ],
+  "监听端口": [
+    "jiantingduankou",
+    "jtdk"
+  ],
+  "检测结果": [
+    "jiancejieguo",
+    "jcjg"
+  ],
+  "检查更新": [
+    "jianchagengxin",
+    "jcgx"
+  ],
+  "检查网络第二级": [
+    "jianchawangluodierji",
+    "jcwldej"
+  ],
+  "检查运行状态": [
+    "jianchayunxingzhuangtai",
+    "jcyxzt"
+  ],
+  "键盘快捷键": [
+    "jianpankuaijiejian",
+    "jpkjj"
+  ],
+  "将生成结果返回给模型": [
+    "jiangshengchengjieguofanhuigeimoxing",
+    "jscjgfhgmx"
+  ],
+  "交互与通知": [
+    "jiaohuyutongzhi",
+    "jhytz"
+  ],
+  "角色目录": [
+    "juesemulu",
+    "jsml"
+  ],
+  "脚本钩子": [
+    "jiaobengouzi",
+    "jbgz"
+  ],
+  "脚本默认超时（毫秒）": [
+    "jiaobenmorenchaoshi（haomiao）",
+    "jbmrcs（hm）"
+  ],
+  "脚本批准名单": [
+    "jiaobenpizhunmingdan",
+    "jbpzmd"
+  ],
+  "脚本执行失败时按拦截处理": [
+    "jiaobenzhixingshibaishianlanjiechuli",
+    "jbzxsbsaljcl"
+  ],
+  "截图编码": [
+    "jietubianma",
+    "jtbm"
+  ],
+  "截图最长边": [
+    "jietuzuichangbian",
+    "jtzcb"
+  ],
+  "界面布局（ui-layout）": [
+    "jiemianbuju（ui-layout）",
+    "jmbj（ui-layout）"
+  ],
+  "界面动效": [
+    "jiemiandongxiao",
+    "jmdx"
+  ],
+  "界面规则": [
+    "jiemianguize",
+    "jmgz"
+  ],
+  "界面渲染器（ui-renderer）": [
+    "jiemianxuanranqi（ui-renderer）",
+    "jmxrq（ui-renderer）"
+  ],
+  "界面字号": [
+    "jiemianzihao",
+    "jmzh"
+  ],
+  "紧急停止电脑操作": [
+    "jinjitingzhidiannaocaozuo",
+    "jjtzdncz"
+  ],
+  "禁用动作": [
+    "jinyongdongzuo",
+    "jydz"
+  ],
+  "经验沉淀": [
+    "jingyanchendian",
+    "jycd"
+  ],
+  "旧工具结果清理": [
+    "jiugongjujieguoqingli",
+    "jgjjgql"
+  ],
+  "开启远程控制": [
+    "kaiqiyuanchengkongzhi",
+    "kqyckz"
+  ],
+  "看懂代码": [
+    "kandongdaima",
+    "kddm"
+  ],
+  "可交互等待上限": [
+    "kejiaohudengdaishangxian",
+    "kjhddsx"
+  ],
+  "空闲超时（秒，0 = 关闭）": [
+    "kongxianchaoshi（miao，0 = guanbi）",
+    "kxcs（m，0 = gb）"
+  ],
+  "空闲阈值（分钟）": [
+    "kongxianyuzhi（fenzhong）",
+    "kxyz（fz）"
+  ],
+  "控制台缓冲条数": [
+    "kongzhitaihuanchongtiaoshu",
+    "kzthcts"
+  ],
+  "快照": [
+    "kuaizhao",
+    "kz"
+  ],
+  "快照字符上限": [
+    "kuaizhaozifushangxian",
+    "kzzfsx"
+  ],
+  "来自会话「{owner}」": [
+    "laizihuihua「{owner}」",
+    "lzhh「{owner}」"
+  ],
+  "朗读模型回复": [
+    "langdumoxinghuifu",
+    "ldmxhf"
+  ],
+  "历史保留条数": [
+    "lishibaoliutiaoshu",
+    "lsblts"
+  ],
+  "历史会话搜索": [
+    "lishihuihuasousuo",
+    "lshhss"
+  ],
+  "历史思考重放": [
+    "lishisikaozhongfang",
+    "lsskzf"
+  ],
+  "立即检查": [
+    "lijijiancha",
+    "ljjc"
+  ],
+  "立即清理": [
+    "lijiqingli",
+    "ljql"
+  ],
+  "立即清理溢出目录": [
+    "lijiqingliyichumulu",
+    "ljqlycml"
+  ],
+  "立即刷新注入的记忆": [
+    "lijishuaxinzhurudejiyi",
+    "ljsxzrdjy"
+  ],
+  "立即探测后端": [
+    "lijitancehouduan",
+    "ljtchd"
+  ],
+  "立即整理": [
+    "lijizhengli",
+    "ljzl"
+  ],
+  "立即整理（条目归档、孤儿 notes 回收）": [
+    "lijizhengli（tiaomuguidang、guer notes huishou）",
+    "ljzl（tmgd、ge notes hs）"
+  ],
+  "连不上宿主": [
+    "lianbushangsuzhu",
+    "lbssz"
+  ],
+  "连接手机": [
+    "lianjieshouji",
+    "ljsj"
+  ],
+  "连续被拒后熔断": [
+    "lianxubeijuhourongduan",
+    "lxbjhrd"
+  ],
+  "连续失败次数上限": [
+    "lianxushibaicishushangxian",
+    "lxsbcssx"
+  ],
+  "联网搜索": [
+    "lianwangsousuo",
+    "lwss"
+  ],
+  "浏览器": [
+    "liulanqi",
+    "llq"
+  ],
+  "浏览器可执行文件": [
+    "liulanqikezhixingwenjian",
+    "llqkzxwj"
+  ],
+  "浏览器推送（Web Push）": [
+    "liulanqituisong（web push）",
+    "llqts（web push）"
+  ],
+  "轮次上限": [
+    "luncishangxian",
+    "lcsx"
+  ],
+  "麦克风": [
+    "maikefeng",
+    "mkf"
+  ],
+  "麦克风设备名": [
+    "maikefengshebeiming",
+    "mkfsbm"
+  ],
+  "锚点索引字符预算": [
+    "maodiansuoyinzifuyusuan",
+    "mdsyzfys"
+  ],
+  "媒体显示": [
+    "meitixianshi",
+    "mtxs"
+  ],
+  "每次返回条数": [
+    "meicifanhuitiaoshu",
+    "mcfhts"
+  ],
+  "每次放宽增加的轮次": [
+    "meicifangkuanzengjiadelunci",
+    "mcfkzjdlc"
+  ],
+  "每次写入均需确认": [
+    "meicixierujunxuqueren",
+    "mcxrjxqr"
+  ],
+  "每隔若干轮自动复盘记忆": [
+    "meigeruoganlunzidongfupanjiyi",
+    "mgrglzdfpjy"
+  ],
+  "每会话队友并发上限": [
+    "meihuihuaduiyoubingfashangxian",
+    "mhhdybfsx"
+  ],
+  "每轮按时间卸载旧图片": [
+    "meilunanshijianxiezaijiutupian",
+    "mlasjxzjtp"
+  ],
+  "每轮做梦最多写入页数": [
+    "meilunzuomengzuiduoxieruyeshu",
+    "mlzmzdxrys"
+  ],
+  "每批处理文件数": [
+    "meipichuliwenjianshu",
+    "mpclwjs"
+  ],
+  "密度": [
+    "midu",
+    "md"
+  ],
+  "敏感动作需确认": [
+    "mingandongzuoxuqueren",
+    "mgdzxqr"
+  ],
+  "敏感确认超时（秒）": [
+    "minganquerenchaoshi（miao）",
+    "mgqrcs（m）"
+  ],
+  "名称": [
+    "mingcheng",
+    "mc"
+  ],
+  "命令白名单": [
+    "minglingbaimingdan",
+    "mlbmd"
+  ],
+  "命令超时上限（毫秒）": [
+    "minglingchaoshishangxian（haomiao）",
+    "mlcssx（hm）"
+  ],
+  "命令黑名单": [
+    "minglingheimingdan",
+    "mlhmd"
+  ],
+  "命令输出上限（字符）": [
+    "minglingshuchushangxian（zifu）",
+    "mlscsx（zf）"
+  ],
+  "命令长度上限（字符）": [
+    "minglingchangdushangxian（zifu）",
+    "mlcdsx（zf）"
+  ],
+  "命中片段长度（字符）": [
+    "mingzhongpianduanchangdu（zifu）",
+    "mzpdcd（zf）"
+  ],
+  "模式": [
+    "moshi",
+    "ms"
+  ],
+  "模型": [
+    "moxing",
+    "mx"
+  ],
+  "模型：{name}（点开换）": [
+    "moxing：{name}（diankaihuan）",
+    "mx：{name}（dkh）"
+  ],
+  "模型缓存目录": [
+    "moxinghuancunmulu",
+    "mxhcml"
+  ],
+  "模型配置": [
+    "moxingpeizhi",
+    "mxpz"
+  ],
+  "模型重试（第 {n} 次）": [
+    "moxingchongshi（di {n} ci）",
+    "mxcs（d {n} c）"
+  ],
+  "模型状态": [
+    "moxingzhuangtai",
+    "mxzt"
+  ],
+  "默认命令超时（毫秒）": [
+    "morenminglingchaoshi（haomiao）",
+    "mrmlcs（hm）"
+  ],
+  "默认模型": [
+    "morenmoxing",
+    "mrmx"
+  ],
+  "默认时区": [
+    "morenshiqu",
+    "mrsq"
+  ],
+  "默认视频服务": [
+    "morenshipinfuwu",
+    "mrspfw"
+  ],
+  "默认图片服务": [
+    "morentupianfuwu",
+    "mrtpfw"
+  ],
+  "默认引擎": [
+    "morenyinqing",
+    "mryq"
+  ],
+  "默认终端": [
+    "morenzhongduan",
+    "mrzd"
+  ],
+  "默认最大轮次": [
+    "morenzuidalunci",
+    "mrzdlc"
+  ],
+  "目标": [
+    "mubiao",
+    "mb"
+  ],
+  "目录状态": [
+    "muluzhuangtai",
+    "mlzt"
+  ],
+  "目录总量上限（MB）": [
+    "muluzongliangshangxian（mb）",
+    "mlzlsx（mb）"
+  ],
+  "目录总字节上限": [
+    "muluzongzijieshangxian",
+    "mlzzjsx"
+  ],
+  "内核 API 版本": [
+    "neihe api banben",
+    "nh api bb"
+  ],
+  "内容变了，要重新确认": [
+    "neirongbianle，yaochongxinqueren",
+    "nrbl，ycxqr"
+  ],
+  "排查问题": [
+    "paichawenti",
+    "pcwt"
+  ],
+  "判定超时（秒）": [
+    "pandingchaoshi（miao）",
+    "pdcs（m）"
+  ],
+  "判定模式": [
+    "pandingmoshi",
+    "pdms"
+  ],
+  "判定模型": [
+    "pandingmoxing",
+    "pdmx"
+  ],
+  "旁问": [
+    "pangwen",
+    "pw"
+  ],
+  "配置存在问题（已使用默认值）": [
+    "peizhicunzaiwenti（yishiyongmorenzhi）",
+    "pzczwt（ysymrz）"
+  ],
+  "配置目录": [
+    "peizhimulu",
+    "pzml"
+  ],
+  "配置文件": [
+    "peizhiwenjian",
+    "pzwj"
+  ],
+  "配置问题": [
+    "peizhiwenti",
+    "pzwt"
+  ],
+  "配置有问题，现在一律拒": [
+    "peizhiyouwenti，xianzaiyilüju",
+    "pzywt，xzylj"
+  ],
+  "批准此脚本": [
+    "pizhuncijiaoben",
+    "pzcjb"
+  ],
+  "披露档位预设": [
+    "piludangweiyushe",
+    "pldwys"
+  ],
+  "凭据不对或过期": [
+    "pingjubuduihuoguoqi",
+    "pjbdhgq"
+  ],
+  "凭据库": [
+    "pingjuku",
+    "pjk"
+  ],
+  "屏幕采集范围": [
+    "pingmucaijifanwei",
+    "pmcjfw"
+  ],
+  "启动时打开麦克风": [
+    "qidongshidakaimaikefeng",
+    "qdsdkmkf"
+  ],
+  "启动与实例": [
+    "qidongyushili",
+    "qdysl"
+  ],
+  "启用 OCR 识图": [
+    "qiyong ocr shitu",
+    "qy ocr st"
+  ],
+  "启用安全钩子": [
+    "qiyonganquangouzi",
+    "qyaqgz"
+  ],
+  "启用代码跳转与报错": [
+    "qiyongdaimatiaozhuanyubaocuo",
+    "qydmtzybc"
+  ],
+  "启用定时任务": [
+    "qiyongdingshirenwu",
+    "qydsrw"
+  ],
+  "启用改动前预览": [
+    "qiyonggaidongqianyulan",
+    "qygdqyl"
+  ],
+  "启用共享任务板（team_task 工具）": [
+    "qiyonggongxiangrenwuban（team_task gongju）",
+    "qygxrwb（team_task gj）"
+  ],
+  "启用回合快照": [
+    "qiyonghuihekuaizhao",
+    "qyhhkz"
+  ],
+  "启用经验沉淀": [
+    "qiyongjingyanchendian",
+    "qyjycd"
+  ],
+  "启用上下文门控": [
+    "qiyongshangxiawenmenkong",
+    "qysxwmk"
+  ],
+  "启用生成工具": [
+    "qiyongshengchenggongju",
+    "qyscgj"
+  ],
+  "启用外部命令钩子": [
+    "qiyongwaibuminglinggouzi",
+    "qywbmlgz"
+  ],
+  "启用未完成任务提醒": [
+    "qiyongweiwanchengrenwutixing",
+    "qywwcrwtx"
+  ],
+  "启用选中的规则": [
+    "qiyongxuanzhongdeguize",
+    "qyxzdgz"
+  ],
+  "启用选中的脚本": [
+    "qiyongxuanzhongdejiaoben",
+    "qyxzdjb"
+  ],
+  "启用长期记忆": [
+    "qiyongchangqijiyi",
+    "qycqjy"
+  ],
+  "启用知识库（跨来源整理）": [
+    "qiyongzhishiku（kualaiyuanzhengli）",
+    "qyzsk（klyzl）"
+  ],
+  "强制后端": [
+    "qiangzhihouduan",
+    "qzhd"
+  ],
+  "清单缺声明": [
+    "qingdanqueshengming",
+    "qdqsm"
+  ],
+  "清空「{cell}」分区": [
+    "qingkong「{cell}」fenqu",
+    "qk「{cell}」fq"
+  ],
+  "清空本会话任务板": [
+    "qingkongbenhuihuarenwuban",
+    "qkbhhrwb"
+  ],
+  "清理旧工具结果": [
+    "qinglijiugongjujieguo",
+    "qljgjjg"
+  ],
+  "清理时机": [
+    "qinglishiji",
+    "qlsj"
+  ],
+  "清理这张工单的工作树？": [
+    "qinglizhezhanggongdandegongzuoshu？",
+    "qlzzgddgzs？"
+  ],
+  "请求太频繁，被服务方限流了": [
+    "qingqiutaipinfan，beifuwufangxianliule",
+    "qqtpf，bfwfxll"
+  ],
+  "求值顺序": [
+    "qiuzhishunxu",
+    "qzsx"
+  ],
+  "全局事实的字数上限": [
+    "quanjushishidezishushangxian",
+    "qjssdzssx"
+  ],
+  "权限预设": [
+    "quanxianyushe",
+    "qxys"
+  ],
+  "确认清空该分区": [
+    "querenqingkonggaifenqu",
+    "qrqkgfq"
+  ],
+  "让出主控位": [
+    "rangchuzhukongwei",
+    "rczkw"
+  ],
+  "任务板": [
+    "renwuban",
+    "rwb"
+  ],
+  "任务板目录": [
+    "renwubanmulu",
+    "rwbml"
+  ],
+  "任务清单": [
+    "renwuqingdan",
+    "rwqd"
+  ],
+  "任务清单（{count} 条）": [
+    "renwuqingdan（{count} tiao）",
+    "rwqd（{count} t）"
+  ],
+  "任务提醒音": [
+    "renwutixingyin",
+    "rwtxy"
+  ],
+  "日志": [
+    "rizhi",
+    "rz"
+  ],
+  "日志级别": [
+    "rizhijibie",
+    "rzjb"
+  ],
+  "日志目录": [
+    "rizhimulu",
+    "rzml"
+  ],
+  "容器镜像": [
+    "rongqijingxiang",
+    "rqjx"
+  ],
+  "熔断冷却（毫秒）": [
+    "rongduanlengque（haomiao）",
+    "rdlq（hm）"
+  ],
+  "熔断阈值（连续拒绝次数）": [
+    "rongduanyuzhi（lianxujujuecishu）",
+    "rdyz（lxjjcs）"
+  ],
+  "三个分区文件": [
+    "sangefenquwenjian",
+    "sgfqwj"
+  ],
+  "沙箱私有临时目录": [
+    "shaxiangsiyoulinshimulu",
+    "sxsylsml"
+  ],
+  "删除端点「{name}」？": [
+    "shanchuduandian「{name}」？",
+    "scdd「{name}」？"
+  ],
+  "删除模型「{id}」？": [
+    "shanchumoxing「{id}」？",
+    "scmx「{id}」？"
+  ],
+  "删除选中的规则": [
+    "shanchuxuanzhongdeguize",
+    "scxzdgz"
+  ],
+  "删除选中的脚本": [
+    "shanchuxuanzhongdejiaoben",
+    "scxzdjb"
+  ],
+  "删除选中的条目": [
+    "shanchuxuanzhongdetiaomu",
+    "scxzdtm"
+  ],
+  "上次截屏后的动作上限": [
+    "shangcijiepinghoudedongzuoshangxian",
+    "scjphddzsx"
+  ],
+  "上下文": [
+    "shangxiawen",
+    "sxw"
+  ],
+  "上下文压缩": [
+    "shangxiawenyasuo",
+    "sxwys"
+  ],
+  "上下文已用 {percent}%": [
+    "shangxiawenyiyong {percent}%",
+    "sxwyy {percent}%"
+  ],
+  "上下文注入": [
+    "shangxiawenzhuru",
+    "sxwzr"
+  ],
+  "设置": [
+    "shezhi",
+    "sz"
+  ],
+  "审查改动": [
+    "shenchagaidong",
+    "scgd"
+  ],
+  "生成服务": [
+    "shengchengfuwu",
+    "scfw"
+  ],
+  "生成视频": [
+    "shengchengshipin",
+    "scsp"
+  ],
+  "时间概览": [
+    "shijiangailan",
+    "sjgl"
+  ],
+  "识别通道": [
+    "shibietongdao",
+    "sbtd"
+  ],
+  "识别语言": [
+    "shibieyuyan",
+    "sbyy"
+  ],
+  "实际读取的配置文件": [
+    "shijiduqudepeizhiwenjian",
+    "sjdqdpzwj"
+  ],
+  "实际执行器": [
+    "shijizhixingqi",
+    "sjzxq"
+  ],
+  "实时 WebSocket 地址模板": [
+    "shishi websocket dizhimuban",
+    "ss websocket dzmb"
+  ],
+  "实时附加指令": [
+    "shishifujiazhiling",
+    "ssfjzl"
+  ],
+  "实时看屏": [
+    "shishikanping",
+    "sskp"
+  ],
+  "实时模式": [
+    "shishimoshi",
+    "ssms"
+  ],
+  "实时模型": [
+    "shishimoxing",
+    "ssmx"
+  ],
+  "实时模型音色": [
+    "shishimoxingyinse",
+    "ssmxys"
+  ],
+  "使用评估（注入 / 引用 / 死重）": [
+    "shiyongpinggu（zhuru / yinyong / sizhong）",
+    "sypg（zr / yy / sz）"
+  ],
+  "始终保留的工具（每行一个）": [
+    "shizhongbaoliudegongju（meixingyige）",
+    "szbldgj（mxyg）"
+  ],
+  "视觉模型": [
+    "shijuemoxing",
+    "sjmx"
+  ],
+  "视频超时（秒）": [
+    "shipinchaoshi（miao）",
+    "spcs（m）"
+  ],
+  "视图选项": [
+    "shituxuanxiang",
+    "stxx"
+  ],
+  "收起后保留": [
+    "shouqihoubaoliu",
+    "sqhbl"
+  ],
+  "收起后显示的回复": [
+    "shouqihouxianshidehuifu",
+    "sqhxsdhf"
+  ],
+  "手机连接": [
+    "shoujilianjie",
+    "sjlj"
+  ],
+  "首次重连等待（毫秒）": [
+    "shoucizhongliandengdai（haomiao）",
+    "sczldd（hm）"
+  ],
+  "受控浏览器": [
+    "shoukongliulanqi",
+    "skllq"
+  ],
+  "授权模型": [
+    "shouquanmoxing",
+    "sqmx"
+  ],
+  "数据目录": [
+    "shujumulu",
+    "sjml"
+  ],
+  "说明": [
+    "shuoming",
+    "sm"
+  ],
+  "思考": [
+    "sikao",
+    "sk"
+  ],
+  "思考块默认展开": [
+    "sikaokuaimorenzhankai",
+    "skkmrzk"
+  ],
+  "思考强度": [
+    "sikaoqiangdu",
+    "skqd"
+  ],
+  "思考强度：{level}（点开换档）": [
+    "sikaoqiangdu：{level}（diankaihuandang）",
+    "skqd：{level}（dkhd）"
+  ],
+  "搜索服务": [
+    "sousuofuwu",
+    "ssfw"
+  ],
+  "搜索设置": [
+    "sousuoshezhi",
+    "sssz"
+  ],
+  "搜索条目（输入后点击别处生效）": [
+    "sousuotiaomu（shuruhoudianjibiechushengxiao）",
+    "sstm（srhdjbcsx）"
+  ],
+  "索引目录": [
+    "suoyinmulu",
+    "syml"
+  ],
+  "索引文件": [
+    "suoyinwenjian",
+    "sywj"
+  ],
+  "索引注入的行数上限": [
+    "suoyinzhurudexingshushangxian",
+    "syzrdxssx"
+  ],
+  "索引状态": [
+    "suoyinzhuangtai",
+    "syzt"
+  ],
+  "它停在这里等你回答": [
+    "tatingzaizhelidengnihuida",
+    "ttzzldnhd"
+  ],
+  "提交": [
+    "tijiao",
+    "tj"
+  ],
+  "提交图谱": [
+    "tijiaotupu",
+    "tjtp"
+  ],
+  "提权安装网络管控（需要一次 UAC）": [
+    "tiquananzhuangwangluoguankong（xuyaoyici uac）",
+    "tqazwlgk（xyyc uac）"
+  ],
+  "提醒间隔（轮）": [
+    "tixingjiange（lun）",
+    "txjg（l）"
+  ],
+  "添加到规则列表": [
+    "tianjiadaoguizeliebiao",
+    "tjdgzlb"
+  ],
+  "添加到脚本列表": [
+    "tianjiadaojiaobenliebiao",
+    "tjdjblb"
+  ],
+  "添加工作区": [
+    "tianjiagongzuoqu",
+    "tjgzq"
+  ],
+  "通用": [
+    "tongyong",
+    "ty"
+  ],
+  "通知 Webhook": [
+    "tongzhi webhook",
+    "tz webhook"
+  ],
+  "图片卸载": [
+    "tupianxiezai",
+    "tpxz"
+  ],
+  "图像 / 视频生成": [
+    "tuxiang / shipinshengcheng",
+    "tx / spsc"
+  ],
+  "团队模式（允许两层分派）": [
+    "tuanduimoshi（yunxuliangcengfenpai）",
+    "tdms（yxlcfp）"
+  ],
+  "推送状态": [
+    "tuisongzhuangtai",
+    "tszt"
+  ],
+  "退出计划模式": [
+    "tuichujihuamoshi",
+    "tcjhms"
+  ],
+  "外部钩子未接入与未生效的部分": [
+    "waibugouziweijieruyuweishengxiaodebufen",
+    "wbgzwjrywsxdbf"
+  ],
+  "外部命令（codex 事件名）": [
+    "waibumingling（codex shijianming）",
+    "wbml（codex sjm）"
+  ],
+  "外观": [
+    "waiguan",
+    "wg"
+  ],
+  "完全访问": [
+    "wanquanfangwen",
+    "wqfw"
+  ],
+  "网络第二级（提权配置）": [
+    "wangluodierji（tiquanpeizhi）",
+    "wldej（tqpz）"
+  ],
+  "网络访问": [
+    "wangluofangwen",
+    "wlfw"
+  ],
+  "网络缓冲条数": [
+    "wangluohuanchongtiaoshu",
+    "wlhcts"
+  ],
+  "网页抓取": [
+    "wangyezhuaqu",
+    "wyzq"
+  ],
+  "危险命令硬拦截": [
+    "weixianminglingyinglanjie",
+    "wxmlylj"
+  ],
+  "尾部保留比例（占模型窗口的百分比）": [
+    "weibubaoliubili（zhanmoxingchuangkoudebaifenbi）",
+    "wbblbl（zmxckdbfb）"
+  ],
+  "未安装 dsh-ops": [
+    "weianzhuang dsh-ops",
+    "waz dsh-ops"
+  ],
+  "未被引用多久视为陈旧（天）": [
+    "weibeiyinyongduojiushiweichenjiu（tian）",
+    "wbyydjswcj（t）"
+  ],
+  "未设置 defaultRisk 时的风险档位": [
+    "weishezhi defaultrisk shidefengxiandangwei",
+    "wsz defaultrisk sdfxdw"
+  ],
+  "文档与批量读取": [
+    "wendangyupiliangduqu",
+    "wdypldq"
+  ],
+  "文件与命令围栏": [
+    "wenjianyuminglingweilan",
+    "wjymlwl"
+  ],
+  "握手超时（毫秒）": [
+    "woshouchaoshi（haomiao）",
+    "wscs（hm）"
+  ],
+  "无窗口运行": [
+    "wuchuangkouyunxing",
+    "wckyx"
+  ],
+  "无人值守": [
+    "wurenzhishou",
+    "wrzs"
+  ],
+  "系统不允许这一步": [
+    "xitongbuyunxuzheyibu",
+    "xtbyxzyb"
+  ],
+  "系统提示": [
+    "xitongtishi",
+    "xtts"
+  ],
+  "下载进度 {percent}%": [
+    "xiazaijindu {percent}%",
+    "xzjd {percent}%"
+  ],
+  "下载目录": [
+    "xiazaimulu",
+    "xzml"
+  ],
+  "先连接一个模型": [
+    "xianlianjieyigemoxing",
+    "xljygmx"
+  ],
+  "显示 Token 用量": [
+    "xianshi token yongliang",
+    "xs token yl"
+  ],
+  "显示工作目录": [
+    "xianshigongzuomulu",
+    "xsgzml"
+  ],
+  "显示缓存命中率": [
+    "xianshihuancunmingzhonglü",
+    "xshcmzl"
+  ],
+  "显示会话 ID": [
+    "xianshihuihua id",
+    "xshh id"
+  ],
+  "显示会话费用": [
+    "xianshihuihuafeiyong",
+    "xshhfy"
+  ],
+  "显示会话模式": [
+    "xianshihuihuamoshi",
+    "xshhms"
+  ],
+  "显示模型": [
+    "xianshimoxing",
+    "xsmx"
+  ],
+  "显示权限模式": [
+    "xianshiquanxianmoshi",
+    "xsqxms"
+  ],
+  "显示上下文用量": [
+    "xianshishangxiawenyongliang",
+    "xssxwyl"
+  ],
+  "显示思考强度": [
+    "xianshisikaoqiangdu",
+    "xsskqd"
+  ],
+  "现在撤下了这些": [
+    "xianzaichexialezhexie",
+    "xzcxlzx"
+  ],
+  "协议": [
+    "xieyi",
+    "xy"
+  ],
+  "写入技能前需要审批": [
+    "xierujinengqianxuyaoshenpi",
+    "xrjnqxysp"
+  ],
+  "卸载网络管控（需要一次 UAC）": [
+    "xiezaiwangluoguankong（xuyaoyici uac）",
+    "xzwlgk（xyyc uac）"
+  ],
+  "新规则：告知模型与用户的理由": [
+    "xinguize：gaozhimoxingyuyonghudeliyou",
+    "xgz：gzmxyyhdly"
+  ],
+  "新规则：命中后的操作": [
+    "xinguize：mingzhonghoudecaozuo",
+    "xgz：mzhdcz"
+  ],
+  "新规则：匹配模式（正则，不区分大小写）": [
+    "xinguize：pipeimoshi（zhengze，buqufendaxiaoxie）",
+    "xgz：ppms（zz，bqfdxx）"
+  ],
+  "新规则：匹配字段": [
+    "xinguize：pipeiziduan",
+    "xgz：ppzd"
+  ],
+  "新规则：适用工具": [
+    "xinguize：shiyonggongju",
+    "xgz：sygj"
+  ],
+  "新会话的默认写入范围": [
+    "xinhuihuademorenxierufanwei",
+    "xhhdmrxrfw"
+  ],
+  "新会话星光": [
+    "xinhuihuaxingguang",
+    "xhhxg"
+  ],
+  "新建示例角色": [
+    "xinjianshilijuese",
+    "xjsljs"
+  ],
+  "新建终端": [
+    "xinjianzhongduan",
+    "xjzd"
+  ],
+  "新脚本：关联事件": [
+    "xinjiaoben：guanlianshijian",
+    "xjb：glsj"
+  ],
+  "新脚本：命令": [
+    "xinjiaoben：mingling",
+    "xjb：ml"
+  ],
+  "新脚本：适用工具（正则）": [
+    "xinjiaoben：shiyonggongju（zhengze）",
+    "xjb：sygj（zz）"
+  ],
+  "新目标默认轮次上限": [
+    "xinmubiaomorenluncishangxian",
+    "xmbmrlcsx"
+  ],
+  "新添加的脚本无需确认即可执行": [
+    "xintianjiadejiaobenwuxuquerenjikezhixing",
+    "xtjdjbwxqrjkzx"
+  ],
+  "选择分区": [
+    "xuanzefenqu",
+    "xzfq"
+  ],
+  "选择规则": [
+    "xuanzeguize",
+    "xzgz"
+  ],
+  "选择脚本": [
+    "xuanzejiaoben",
+    "xzjb"
+  ],
+  "选择配置": [
+    "xuanzepeizhi",
+    "xzpz"
+  ],
+  "选择条目": [
+    "xuanzetiaomu",
+    "xztm"
+  ],
+  "压力推进阈值（字符）": [
+    "yalituijinyuzhi（zifu）",
+    "yltjyz（zf）"
+  ],
+  "压力线（上下文占比）": [
+    "yalixian（shangxiawenzhanbi）",
+    "ylx（sxwzb）"
+  ],
+  "压缩后保留的最近消息条数": [
+    "yasuohoubaoliudezuijinxiaoxitiaoshu",
+    "yshbldzjxxts"
+  ],
+  "延后规则（每行一条，支持 *）": [
+    "yanhouguize（meixingyitiao，zhichi *）",
+    "yhgz（mxyt，zc *）"
+  ],
+  "已编辑 {count} 个文件": [
+    "yibianji {count} gewenjian",
+    "ybj {count} gwj"
+  ],
+  "已加载的外部命令钩子": [
+    "yijiazaidewaibuminglinggouzi",
+    "yjzdwbmlgz"
+  ],
+  "已配对设备": [
+    "yipeiduishebei",
+    "ypdsb"
+  ],
+  "已知限制": [
+    "yizhixianzhi",
+    "yzxz"
+  ],
+  "溢出目录": [
+    "yichumulu",
+    "ycml"
+  ],
+  "音色": [
+    "yinse",
+    "ys"
+  ],
+  "应用白名单": [
+    "yingyongbaimingdan",
+    "yybmd"
+  ],
+  "影子仓库容量上限（MB）": [
+    "yingzicangkurongliangshangxian（mb）",
+    "yzckrlsx（mb）"
+  ],
+  "影子仓库位置": [
+    "yingzicangkuweizhi",
+    "yzckwz"
+  ],
+  "用户偏好的字数上限": [
+    "yonghupianhaodezishushangxian",
+    "yhphdzssx"
+  ],
+  "用户原话引用字符预算": [
+    "yonghuyuanhuayinyongzifuyusuan",
+    "yhyhyyzfys"
+  ],
+  "用量统计": [
+    "yongliangtongji",
+    "yltj"
+  ],
+  "与命令风险规则的分工": [
+    "yuminglingfengxianguizedefengong",
+    "ymlfxgzdfg"
+  ],
+  "与内置插件撞名": [
+    "yuneizhichajianzhuangming",
+    "ynzcjzm"
+  ],
+  "与已有插件撞名": [
+    "yuyiyouchajianzhuangming",
+    "yyycjzm"
+  ],
+  "语言服务器空闲超时（秒）": [
+    "yuyanfuwuqikongxianchaoshi（miao）",
+    "yyfwqkxcs（m）"
+  ],
+  "语音输入": [
+    "yuyinshuru",
+    "yysr"
+  ],
+  "预览": [
+    "yulan",
+    "yl"
+  ],
+  "预览保留的行数": [
+    "yulanbaoliudexingshu",
+    "ylbldxs"
+  ],
+  "域名规则（允许 / !拒绝）": [
+    "yumingguize（yunxu / !jujue）",
+    "ymgz（yx / !jj）"
+  ],
+  "远程控制": [
+    "yuanchengkongzhi",
+    "yckz"
+  ],
+  "云 OCR 服务": [
+    "yun ocr fuwu",
+    "y ocr fw"
+  ],
+  "允许 Agent 为队友选择模型": [
+    "yunxu agent weiduiyouxuanzemoxing",
+    "yx agent wdyxzmx"
+  ],
+  "允许局域网访问": [
+    "yunxujuyuwangfangwen",
+    "yxjywfw"
+  ],
+  "允许模型向队友分派任务": [
+    "yunxumoxingxiangduiyoufenpairenwu",
+    "yxmxxdyfprw"
+  ],
+  "允许写入常见缓存目录": [
+    "yunxuxieruchangjianhuancunmulu",
+    "yxxrcjhcml"
+  ],
+  "允许页面执行 JS": [
+    "yunxuyemianzhixing js",
+    "yxymzx js"
+  ],
+  "运行方式": [
+    "yunxingfangshi",
+    "yxfs"
+  ],
+  "运行日志": [
+    "yunxingrizhi",
+    "yxrz"
+  ],
+  "运行与缓冲": [
+    "yunxingyuhuanchong",
+    "yxyhc"
+  ],
+  "运行状态": [
+    "yunxingzhuangtai",
+    "yxzt"
+  ],
+  "在调用链中的位置": [
+    "zaidiaoyonglianzhongdeweizhi",
+    "zdylzdwz"
+  ],
+  "在守卫链中的位置": [
+    "zaishouweilianzhongdeweizhi",
+    "zswlzdwz"
+  ],
+  "在线模型列表 · {name}": [
+    "zaixianmoxingliebiao · {name}",
+    "zxmxlb · {name}"
+  ],
+  "暂无用量记录。": [
+    "zanwuyongliangjilu。",
+    "zwyljl。"
+  ],
+  "长期记忆": [
+    "changqijiyi",
+    "cqjy"
+  ],
+  "长输出转存": [
+    "changshuchuzhuancun",
+    "csczc"
+  ],
+  "折叠时机": [
+    "zhedieshiji",
+    "zdsj"
+  ],
+  "这段记录只读": [
+    "zheduanjiluzhidu",
+    "zdjlzd"
+  ],
+  "这个路径不存在了": [
+    "zhegelujingbucunzaile",
+    "zgljbczl"
+  ],
+  "这一步没有完成": [
+    "zheyibumeiyouwancheng",
+    "zybmywc"
+  ],
+  "这一份太大了": [
+    "zheyifentaidale",
+    "zyftdl"
+  ],
+  "帧宽（像素）": [
+    "zhenkuan（xiangsu）",
+    "zk（xs）"
+  ],
+  "正文": [
+    "zhengwen",
+    "zw"
+  ],
+  "正文字体": [
+    "zhengwenziti",
+    "zwzt"
+  ],
+  "支持语言": [
+    "zhichiyuyan",
+    "zcyy"
+  ],
+  "知识库页数上限": [
+    "zhishikuyeshushangxian",
+    "zskyssx"
+  ],
+  "知识库总字节上限": [
+    "zhishikuzongzijieshangxian",
+    "zskzzjsx"
+  ],
+  "直接填写 key（可选）": [
+    "zhijietianxie key（kexuan）",
+    "zjtx key（kx）"
+  ],
+  "只读": [
+    "zhidu",
+    "zd"
+  ],
+  "只读子路径（分号分隔）": [
+    "zhiduzilujing（fenhaofenge）",
+    "zdzlj（fhfg）"
+  ],
+  "只回答，不动手": [
+    "zhihuida，budongshou",
+    "zhd，bds"
+  ],
+  "终端": [
+    "zhongduan",
+    "zd"
+  ],
+  "终端环境": [
+    "zhongduanhuanjing",
+    "zdhj"
+  ],
+  "终端界面": [
+    "zhongduanjiemian",
+    "zdjm"
+  ],
+  "重建索引": [
+    "chongjiansuoyin",
+    "cjsy"
+  ],
+  "重连全部服务器": [
+    "zhonglianquanbufuwuqi",
+    "zlqbfwq"
+  ],
+  "重新检测": [
+    "chongxinjiance",
+    "cxjc"
+  ],
+  "主回合仅直接写入用户纠正的事实": [
+    "zhuhuihejinzhijiexieruyonghujiuzhengdeshishi",
+    "zhhjzjxryhjzdss"
+  ],
+  "主题": [
+    "zhuti",
+    "zt"
+  ],
+  "主题、字体、字号与密度": [
+    "zhuti、ziti、zihaoyumidu",
+    "zt、zt、zhymd"
+  ],
+  "转写模型": [
+    "zhuanxiemoxing",
+    "zxmx"
+  ],
+  "装不上": [
+    "zhuangbushang",
+    "zbs"
+  ],
+  "状态": [
+    "zhuangtai",
+    "zt"
+  ],
+  "状态栏": [
+    "zhuangtailan",
+    "ztl"
+  ],
+  "准备命令": [
+    "zhunbeimingling",
+    "zbml"
+  ],
+  "资源 ID（可选）": [
+    "ziyuan id（kexuan）",
+    "zy id（kx）"
+  ],
+  "子智能体与任务板": [
+    "zizhinengtiyurenwuban",
+    "zzntyrwb"
+  ],
+  "自动复盘的工具调用阈值": [
+    "zidongfupandegongjudiaoyongyuzhi",
+    "zdfpdgjdyyz"
+  ],
+  "自动检查": [
+    "zidongjiancha",
+    "zdjc"
+  ],
+  "自动压缩触发阈值（占模型上下文窗口的百分比）": [
+    "zidongyasuochufayuzhi（zhanmoxingshangxiawenchuangkoudebaifenbi）",
+    "zdyscfyz（zmxsxwckdbfb）"
+  ],
+  "自主模式": [
+    "zizhumoshi",
+    "zzms"
+  ],
+  "总节省比例达到多少才清理（%）": [
+    "zongjieshengbilidadaoduoshaocaiqingli（%）",
+    "zjsbldddscql（%）"
+  ],
+  "最大并发工单数": [
+    "zuidabingfagongdanshu",
+    "zdbfgds"
+  ],
+  "最近 3 次拒绝": [
+    "zuijin 3 cijujue",
+    "zj 3 cjj"
+  ],
+  "最近变更": [
+    "zuijinbiangeng",
+    "zjbg"
+  ],
+  "最近命中": [
+    "zuijinmingzhong",
+    "zjmz"
+  ],
+  "最长重连等待（毫秒）": [
+    "zuichangzhongliandengdai（haomiao）",
+    "zczldd（hm）"
+  ],
+  "做点东西": [
+    "zuodiandongxi",
+    "zddx"
+  ],
+  "AI 复核": [
+    "ai fuhe",
+    "ai fh"
+  ],
+  "API key 环境变量名": [
+    "api key huanjingbianliangming",
+    "api key hjblm"
+  ],
+  "DeepSeek 密钥": [
+    "deepseek miyao",
+    "deepseek my"
+  ],
+  "DeepSeek 内部搜索轮数": [
+    "deepseek neibusousuolunshu",
+    "deepseek nbssls"
+  ],
+  "DeepSeek 搜索接口地址": [
+    "deepseek sousuojiekoudizhi",
+    "deepseek ssjkdz"
+  ],
+  "DeepSeek 搜索模型": [
+    "deepseek sousuomoxing",
+    "deepseek ssmx"
+  ],
+  "ffmpeg 路径": [
+    "ffmpeg lujing",
+    "ffmpeg lj"
+  ],
+  "Git 管理": [
+    "git guanli",
+    "git gl"
+  ],
+  "HTML 卡片": [
+    "html kapian",
+    "html kp"
+  ],
+  "JPEG 质量": [
+    "jpeg zhiliang",
+    "jpeg zl"
+  ],
+  "MCP 工具按需加载": [
+    "mcp gongjuanxujiazai",
+    "mcp gjaxjz"
+  ],
+  "MCP 外部工具": [
+    "mcp waibugongju",
+    "mcp wbgj"
+  ],
+  "OCR 识图": [
+    "ocr shitu",
+    "ocr st"
+  ],
+  "Pneuma 版本": [
+    "pneuma banben",
+    "pneuma bb"
+  ],
+  "Pneuma 测试推送": [
+    "pneuma ceshituisong",
+    "pneuma csts"
+  ],
+  "Pneuma 还在等人": [
+    "pneuma haizaidengren",
+    "pneuma hzdr"
+  ],
+  "Pneuma 轮完成": [
+    "pneuma lunwancheng",
+    "pneuma lwc"
+  ],
+  "profile 目录": [
+    "profile mulu",
+    "profile ml"
+  ],
+  "PTC 模式": [
+    "ptc moshi",
+    "ptc ms"
+  ],
+  "read 默认读取行数": [
+    "read morenduquxingshu",
+    "read mrdqxs"
+  ],
+  "read 输出上限（字符）": [
+    "read shuchushangxian（zifu）",
+    "read scsx（zf）"
+  ],
+  "read-state 文件数": [
+    "read-state wenjianshu",
+    "read-state wjs"
+  ],
+  "read-state 字符预算": [
+    "read-state zifuyusuan",
+    "read-state zfys"
+  ],
+  "VAD 模型文件": [
+    "vad moxingwenjian",
+    "vad mxwj"
+  ],
+  "Webhook 状态": [
+    "webhook zhuangtai",
+    "webhook zt"
+  ],
+  "Windows 本地 OCR": [
+    "windows bendi ocr",
+    "windows bd ocr"
+  ],
+  "worker 禁用命令": [
+    "worker jinyongmingling",
+    "worker jyml"
+  ],
+  "worker 路径": [
+    "worker lujing",
+    "worker lj"
+  ],
+  "worker 路径（留空自动查找）": [
+    "worker lujing（liukongzidongchazhao）",
+    "worker lj（lkzdcz）"
+  ],
+  "worker 模型": [
+    "worker moxing",
+    "worker mx"
+  ]
+}

@@ -152,6 +152,7 @@ function fakeCtx(): Harness {
     rename: vi.fn(async () => ({ ok: true, notice: '已改名' })),
     setPinned: vi.fn(async () => ({ ok: true, notice: '已置顶' })),
     userMessages: vi.fn(() => ['第一条', '第二条']),
+    peek: vi.fn(async (file: string) => [{ role: 'user', text: `会话 ${file}` }]),
     fork: vi.fn(() => ({ ok: true, path: 'C:/fork.jsonl' })),
     rewind: vi.fn(() => ({ ok: true, notice: '已回退' })),
   }
@@ -413,7 +414,8 @@ describe('可选服务：队友、后台作业、Super Agent', () => {
     await expect(h.service.stopTeammate('a')).rejects.toThrow('子智能体插件没开')
     await expect(h.service.messageTeammate('a', 'x')).rejects.toThrow('子智能体插件没开')
     await expect(h.service.removeTeammate('a')).rejects.toThrow('子智能体插件没开')
-    await expect(h.service.peekTranscript('C:/t.jsonl')).rejects.toThrow('子智能体插件没开')
+    // peekTranscript 不只服务队友：普通会话走 session 的只读重放，team 缺席也能看。
+    expect(await h.service.peekTranscript('C:/t.jsonl')).toEqual([{ role: 'user', text: '会话 C:/t.jsonl' }])
     await expect(h.service.stopBackground('job-1')).rejects.toThrow('后台作业表不在')
     await expect(h.service.readBackground('job-1')).rejects.toThrow('后台作业表不在')
     // 没开插件时 runtime 先拒绝、不看入参形状，所以这里故意给不完整的入参。
@@ -442,7 +444,12 @@ describe('可选服务：队友、后台作业、Super Agent', () => {
     expect(await h.service.stopTeammate('A')).toBe('停了 A')
     expect(await h.service.messageTeammate('A', '走')).toBe('A:走')
     expect(await h.service.removeTeammate('A')).toBe('移除了 A')
-    expect(await h.service.peekTranscript('C:/t.jsonl')).toEqual([{ role: 'user', text: 'C:/t.jsonl' }])
+    // 队友记录走 team.peek；普通会话文件走 session.peek（ep 单元测试不落盘，按路径前缀分支）。
+    const teammateFile = join(HOME, 'sessions', '.teammates', 'x.jsonl')
+    expect(await h.service.peekTranscript(teammateFile)).toEqual([{ role: 'user', text: teammateFile }])
+    expect(team.peek).toHaveBeenCalledWith(teammateFile)
+    expect(await h.service.peekTranscript('C:/t.jsonl')).toEqual([{ role: 'user', text: '会话 C:/t.jsonl' }])
+    expect(team.peek).not.toHaveBeenCalledWith('C:/t.jsonl')
 
     const works = { stop: vi.fn(async (id: string) => `停了 ${id}`), read: vi.fn(async () => ({ text: '输出' })) }
     h.optional.set('backgroundWorks', works)

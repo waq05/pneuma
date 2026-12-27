@@ -209,11 +209,18 @@ for (const pkg of packages) {
    * 就会出现「源码里 main 写着 index.js，装上去那份没有 main」——发行版解析落回默认，
    * 类型在编辑器里全丢，而且看不出来。
    *
-   * files 只列产物里真的有的：README 不进包（它留在源码树），locale / prompts 有才列。
+   * files 只列产物里真的有的：README 不进包（它留在源码树），locale / prompts 有才列；
+   * 源清单里额外声明的单文件（这个包除了 index 还有别的模块，例如 session 的 catalog）
+   * 只要产物里真的存在就带上——否则装上去那份会漏文件，而源码树里一切正常，看不出毛病。
    */
+  const declaredFiles = Array.isArray(pkg.manifest.files) ? pkg.manifest.files : []
+  const declaredSingles = declaredFiles.filter(
+    (entry) => typeof entry === 'string' && !entry.includes('*') && existsSync(join(dest, entry)),
+  )
   const outFiles = [
     'index.js',
     'index.d.ts',
+    ...declaredSingles.filter((entry) => entry !== 'index.js' && entry !== 'index.d.ts'),
     ...(existsSync(pkg.patchFile) ? ['cordis.patch.yml'] : []),
     ...(existsSync(localeSrc) ? ['locale/**'] : []),
     ...(existsSync(promptsSrc) ? ['prompts/**'] : []),

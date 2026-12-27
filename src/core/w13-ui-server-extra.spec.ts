@@ -14,6 +14,7 @@ import { createServer, request, type Server } from 'node:http'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { createTempDir } from '../../tests/support/tmp-dir.js'
+import { VOICE_WORKLET_PATH, VOICE_WORKLET_SOURCE } from './voice.js'
 
 const HOME = createTempDir('dsc-w13-ui-server-')
 process.env['DSC_HOME'] = HOME
@@ -178,8 +179,30 @@ describe('启动图与静态伺服', () => {
     expect(post.body).toContain('启动图脚本只认 GET 与 HEAD')
   })
 
-  test('静态页：index.html 注入启动脚本与 CSP；资源文件原样给', async () => {
-    const page = await http(handle.port, 'GET', '/', { cookie })
+  /**
+   * 录音 worklet 这一条不是「多一条静态资源」：`audioWorklet.addModule()` 只认同源模块，
+   * 上一版用 Blob URL 因此从来没成功过（Chromium 一律 AbortError）。这条把「同源可加载、
+   * 内容就是 core/voice.ts 那一份、且没绕过鉴权」三件事钉在一起。
+   */
+  test('/worklet/pcm-capture.js：同源伺服录音 worklet，未带 Cookie 仍要 401', async () => {
+    const worklet = await http(handle.port, 'GET', VOICE_WORKLET_PATH, { cookie })
+    expect(worklet.status).toBe(200)
+    expect(String(worklet.headers['content-type'] ?? '')).toContain('javascript')
+    expect(worklet.headers['cache-control']).toBe('no-cache')
+    expect(worklet.body).toContain('registerProcessor("dsc-pcm-capture"')
+    expect(worklet.body).toBe(VOICE_WORKLET_SOURCE)
+    const head = await http(handle.port, 'HEAD', VOICE_WORKLET_PATH, { cookie })
+    expect(head.status).toBe(200)
+    expect(head.body).toBe('')
+    const post = await http(handle.port, 'POST', VOICE_WORKLET_PATH, { cookie })
+    expect(post.status).toBe(405)
+    expect(post.body).toContain('录音 worklet 只认 GET 与 HEAD')
+    // 它在 Cookie 闸之后：匿名请求拿不到（与 /boot.js 同一档，不因为「只是一段脚本」开口子）。
+    const anonymous = await http(handle.port, 'GET', VOICE_WORKLET_PATH)
+    expect(anonymous.status).toBe(401)
+  })
+
+  test('静态页：index.html 注入启动脚本与 CSP；资源文件原样给', async () => {    const page = await http(handle.port, 'GET', '/', { cookie })
     expect(page.status).toBe(200)
     expect(page.body).toContain('<script src="/boot.js"></script>')
     expect(String(page.headers['content-security-policy'] ?? '')).toContain("script-src 'self'")
@@ -360,5 +383,51 @@ describe('签名密钥文件的落盘分支', () => {
     const cookie = await exchangeToken(handle)
     const boot = await http(handle.port, 'GET', '/api/boot', { cookie })
     expect(boot.status).toBe(200)
+  })
+})
+
+describe('可视化文档路由（/api/viz）', () => {
+  /**
+   * 这条用例专门钉「路由必须排在凭据闸之后」：viz-store 是全局内存，
+   * 匿名可写等于谁都能往宿主进程里塞文档。
+   */
+  test('匿名请求被凭据闸挡下；换票后 POST 存、GET 取、未知名 404', async () => {
+    const dirs = makeUiDirs()
+    const handle = await start({ host: { name: 'Pneuma', version: 'test' }, ...dirs, log: () => {} })
+
+    const anonymousGet = await http(handle.port, 'GET', '/api/viz/whatever')
+    expect(anonymousGet.status).toBe(401)
+
+    const anonymousPost = await http(
+      handle.port,
+      'POST',
+      '/api/viz',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ html: '<p>x</p>' }),
+    )
+    expect(anonymousPost.status).toBe(401)
+
+    const cookie = await exchangeToken(handle)
+    const posted = await http(
+      handle.port,
+      'POST',
+      '/api/viz',
+      { 'content-type': 'application/json', cookie },
+      JSON.stringify({ html: '<p>hello</p>' }),
+    )
+    expect(posted.status).toBe(200)
+    const payload = JSON.parse(posted.body) as { ok: boolean; url: string }
+    expect(payload.ok).toBe(true)
+    expect(payload.url.startsWith('/api/viz/')).toBe(true)
+
+    const fetched = await http(handle.port, 'GET', payload.url, { cookie })
+    expect(fetched.status).toBe(200)
+    expect(fetched.body).toBe('<p>hello</p>')
+    const csp = String(fetched.headers['content-security-policy'] ?? '')
+    expect(csp).toContain("script-src 'unsafe-inline'")
+    expect(csp).toContain('sandbox allow-scripts')
+
+    const missing = await http(handle.port, 'GET', '/api/viz/nope', { cookie })
+    expect(missing.status).toBe(404)
   })
 })

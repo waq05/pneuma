@@ -12,6 +12,9 @@
  *
  * @module dsc-tui/app/theme
  */
+import { themeByName, type ThemeTokens } from './theme-presets.js'
+import { registerSyntaxTheme, setDefaultSyntaxTheme } from './syntax.js'
+import { applyColorLevel, type ColorLevel } from './terminal-enhancements.js'
 
 /** 真彩色板（hex），单一真源——组件里不许再写颜色字面量。 */
 export const PALETTE = {
@@ -183,7 +186,7 @@ export const CONTEXT_SEGMENTS = [
 ] as const
 
 /** 强调色：输入行提示符、光标、活动块的描边，对应渲染层的 `--dsc-accent`。 */
-export const ACCENT = PALETTE.accent
+export let ACCENT: string = PALETTE.accent
 
 /**
  * 右侧轮数刻度栏的配色（对齐 dsh-TUI）：当前视口所在的那一轮用**与正文同色**的亮线，
@@ -205,3 +208,147 @@ export const BORDER = {
   active: ACCENT,
   alert: PALETTE.warning,
 } as const
+
+
+// ── 主题切换（P1 G1/E5） ──────────────────────────────────────────────────────
+//
+// 既有组件都是按导入的 `PALETTE` / `TEXT` / `STATUS_COLOR` 等对象的**属性**在渲染时读色，
+// 所以切换主题只需原地更新这些对象的字段（对象身份不变，导入方不用改）；`ACCENT` 是
+// 字符串，用 ES 模块 live binding 重新赋值。`applyTheme` 同时把语法高亮的默认主题换成
+// 由当前主题 token 生成的 shiki 主题，代码块/界面一起变。
+
+let activeThemeName = 'gentle-mist'
+/**
+ * 每个主题 id 当前注册的语法主题名与内容签名。
+ *
+ * 名字只有两个槽位（`tui-<id>` / `tui-<id>-alt`）：同 id 换配色时切到另一个槽位，
+ * 避开 shiki `setTheme` 的 `_lastTheme` 缓存导致同名重载不生效，同时注册表大小按
+ * 主题 id 数 × 2 有界；签名不变则跳过重注册。
+ */
+interface RegisteredSyntaxTheme {
+  signature: string
+  name: string
+  slot: 0 | 1
+}
+const registeredThemes = new Map<string, RegisteredSyntaxTheme>()
+let activeColorLevel: ColorLevel = 'truecolor'
+
+/** 设置当前配色量化级别（256/16 时主题色就近量化；truecolor/none 保持原 hex）。 */
+export function setThemeColorLevel(level: ColorLevel): void {
+  activeColorLevel = level
+}
+
+export function themeColorLevel(): ColorLevel {
+  return activeColorLevel
+}
+
+function quantizeHex(hex: string): string {
+  if (activeColorLevel !== '256' && activeColorLevel !== '16') return hex
+  return applyColorLevel(hex, activeColorLevel) ?? hex
+}
+
+function quantizeTheme(theme: ThemeTokens): ThemeTokens {
+  if (activeColorLevel !== '256' && activeColorLevel !== '16') return theme
+  const mapGroup = <T extends object>(group: T): T => {
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(group)) out[key] = quantizeHex(String(value))
+    return out as T
+  }
+  return {
+    ...theme,
+    palette: mapGroup(theme.palette),
+    syntax: mapGroup(theme.syntax),
+    diff: mapGroup(theme.diff),
+    status: mapGroup(theme.status),
+  }
+}
+
+function shikiThemeOf(theme: ThemeTokens): Record<string, unknown> {
+  return {
+    name: `tui-${theme.id}`,
+    type: theme.mode === 'light' ? 'light' : 'dark',
+    colors: {
+      'editor.background': theme.palette.surface,
+      'editor.foreground': theme.palette.text,
+    },
+    tokenColors: [
+      { settings: { foreground: theme.syntax.variable } },
+      { scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: theme.syntax.comment, fontStyle: 'italic' } },
+      { scope: ['keyword', 'keyword.control', 'storage', 'storage.type', 'storage.modifier'], settings: { foreground: theme.syntax.keyword } },
+      { scope: ['string', 'string.quoted', 'string.template', 'punctuation.definition.string'], settings: { foreground: theme.syntax.string } },
+      { scope: ['constant.numeric', 'constant.language', 'constant.character'], settings: { foreground: theme.syntax.number } },
+      { scope: ['constant', 'variable.other.constant', 'support.constant'], settings: { foreground: theme.syntax.constant } },
+      { scope: ['entity.name.function', 'support.function', 'meta.function-call'], settings: { foreground: theme.syntax.function } },
+      { scope: ['entity.name.type', 'entity.name.class', 'support.type', 'support.class'], settings: { foreground: theme.syntax.type } },
+      { scope: ['keyword.operator', 'punctuation.separator', 'punctuation.terminator'], settings: { foreground: theme.syntax.operator } },
+      { scope: ['variable', 'variable.other', 'meta.definition.variable'], settings: { foreground: theme.syntax.variable } },
+      { scope: ['entity.name.tag'], settings: { foreground: theme.syntax.tag } },
+      { scope: ['entity.other.attribute-name'], settings: { foreground: theme.syntax.attribute } },
+      { scope: ['string.regexp'], settings: { foreground: theme.syntax.regexp } },
+      { scope: ['constant.character.escape'], settings: { foreground: theme.syntax.escaped } },
+      { scope: ['invalid', 'invalid.illegal'], settings: { foreground: theme.syntax.invalid } },
+      { scope: ['punctuation', 'meta.brace'], settings: { foreground: theme.syntax.punctuation } },
+      { scope: ['support.type.property-name', 'variable.other.property', 'meta.object-literal.key'], settings: { foreground: theme.syntax.property } },
+    ],
+  }
+}
+
+function syntaxThemeSignature(theme: ThemeTokens): string {
+  return JSON.stringify(shikiThemeOf(theme))
+}
+
+function syntaxThemeSlotName(themeId: string, slot: 0 | 1): string {
+  return slot === 0 ? `tui-${themeId}` : `tui-${themeId}-alt`
+}
+
+/** 当前主题 id。 */
+export function activeTheme(): string {
+  return activeThemeName
+}
+
+/**
+ * 切换 TUI 主题（未知名字回落默认主题）。原地更新所有颜色对象并注册/启用语法主题；
+ * 返回解析后的主题对象。
+ */
+export function applyTheme(name: string | null | undefined): ThemeTokens {
+  const rawTheme = themeByName(name)
+  const theme = quantizeTheme(rawTheme)
+  activeThemeName = theme.id
+  const palette = PALETTE as unknown as Record<string, string>
+  for (const [key, value] of Object.entries(theme.palette)) palette[key] = value
+  const text = TEXT as unknown as Record<string, { color?: string; dimColor?: boolean; bold?: boolean }>
+  text.body = { color: theme.palette.text, bold: false }
+  text.secondary = { dimColor: true, bold: false }
+  text.label = { dimColor: true, bold: false }
+  const status = STATUS_COLOR as unknown as Record<string, string | undefined>
+  status.idle = undefined
+  status.pending = theme.status.pending
+  status.done = theme.status.done
+  status.failed = theme.status.failed
+  status.waiting = theme.status.waiting
+  const diff = DIFF_COLOR as unknown as Record<string, string>
+  diff.add = theme.diff.add
+  diff.del = theme.diff.del
+  const rail = RAIL_COLOR as unknown as Record<string, string>
+  rail.active = theme.palette.text
+  rail.idle = theme.palette.subtle
+  rail.arrow = theme.palette.inactive
+  rail.arrowOff = theme.palette.subtle
+  const border = BORDER as unknown as Record<string, string>
+  border.frame = theme.palette.border
+  border.active = theme.palette.accent
+  border.alert = theme.palette.warning
+  ACCENT = theme.palette.accent
+  const signature = syntaxThemeSignature(theme)
+  let registered = registeredThemes.get(theme.id)
+  if (registered === undefined || registered.signature !== signature) {
+    const slot: 0 | 1 = registered === undefined ? 0 : registered.slot === 0 ? 1 : 0
+    const name = syntaxThemeSlotName(theme.id, slot)
+    if (registerSyntaxTheme(name, shikiThemeOf(theme) as never)) {
+      registered = { signature, name, slot }
+      registeredThemes.set(theme.id, registered)
+    }
+  }
+  setDefaultSyntaxTheme(registered?.name)
+  return theme
+}

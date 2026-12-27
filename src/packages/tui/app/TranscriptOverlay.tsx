@@ -10,10 +10,11 @@
  * @module dsc-tui/app/TranscriptOverlay
  */
 import { Box, Text } from 'ink'
-import { forwardRef } from 'react'
-import type { JSX } from 'react'
+import { forwardRef, useState } from 'react'
+import type { JSX, ReactNode } from 'react'
 import type { TranscriptEntry } from '@pneuma/runtime/contract.js'
 import { Entry } from './ChatView.js'
+import { selectionMarkdownHighlights } from './entry-visual-lines.js'
 import type { RegisterClick } from './click.js'
 import { HINT as HINT_TEXT } from './keymap.js'
 import type { ViewportLayout } from './scroll-model.js'
@@ -54,14 +55,37 @@ export interface TranscriptOverlayProps {
   registerClick?: RegisterClick
   /** 已展开的工具卡与切换回调（与聊天区同一份）：浮层里点工具卡也能展开。 */
   expandedTools?: ReadonlySet<number>
+  toolOverrides?: ReadonlyMap<number, boolean>
+  toolDefaultOpen?: boolean
   onToggleTool?: (id: number) => void
+  /** 每块思考的独立展开覆盖与切换回调（与聊天区同一份）。 */
+  thinkingOverrides?: ReadonlyMap<number, boolean>
+  /** 思考块默认展开（与聊天区共用 Ctrl+T / reasoningDefaultOpen）。 */
+  expandThinking?: boolean
+  onToggleThinking?: (id: number) => void
+  /** 搜索条（App 在 Ctrl+F 时注入；省略 = 没在搜索）。 */
+  searchBar?: ReactNode
+  /** 搜索当前命中。 */
+  searchHighlight?: { entryId: number; line: number; col: number; length: number } | null
+  themeRevision?: number
+  onOpenLink?: (url: string) => void
+  /** 插件槽位：工具卡尾部与条目行尾扩展。 */
+  toolCardExtras?: (entry: TranscriptEntry) => ReactNode
+  rowExtras?: (entry: TranscriptEntry) => ReactNode
+  /** 浮层内选区提示（快捷键标签来自 keymap，缺省用内置文案）。 */
+  copyHint?: string
+  /** 动效总开关（透传给 Entry 的 spinner/扫光；缺省开）。 */
+  animations?: boolean
+  /** 空态文案（缺省「（这个会话还没有条目）」；子代理转录加载失败时显示原因）。 */
+  emptyHint?: string
 }
 
 export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOverlayProps>(
   function TranscriptOverlay(
-    { entries, total, title, columns, viewportLines, hint, registerClick, expandedTools, onToggleTool },
+    { entries, total, title, columns, viewportLines, hint, registerClick, expandedTools, toolOverrides, toolDefaultOpen, onToggleTool, thinkingOverrides, expandThinking = false, onToggleThinking, searchBar, searchHighlight, themeRevision, onOpenLink, toolCardExtras, rowExtras, copyHint, animations = true, emptyHint },
     ref,
   ): JSX.Element {
+    const [hasSelection, setHasSelection] = useState(false)
     return (
       <Box
         borderStyle="round"
@@ -78,28 +102,74 @@ export const TranscriptOverlay = forwardRef<TranscriptViewportApi, TranscriptOve
           maxWidth={Math.max(20, columns - PAD.page * 2 - OVERLAY_CHROME_COLUMNS)}
           viewportLines={viewportLines}
           showRail
+          onSelectionChange={setHasSelection}
+          {...(rowExtras === undefined ? {} : { rowExtras })}
+          expandThinking={expandThinking}
+          thinkingOverrides={thinkingOverrides}
+          toolOverrides={toolOverrides}
+          toolDefaultOpen={toolDefaultOpen}
+          animations={animations}
           registerClick={registerClick}
-          emptyHint="（这个会话还没有条目）"
+          emptyHint={emptyHint ?? '（这个会话还没有条目）'}
           header={(layout) => (
             <Text {...TEXT.label} color={ACCENT} wrap="truncate-end">
               {titleText(title, total, layout)}
             </Text>
           )}
           footer={
-            <Text {...TEXT.secondary} wrap="truncate-end">
-              {hint ?? HINT}
-            </Text>
+            <>
+              {searchBar}
+              {hasSelection ? (
+                <Text {...TEXT.label} color={ACCENT} wrap="truncate-end">
+                  {copyHint ?? '已选内容 · Ctrl+C 复制 · Esc 取消选区'}
+                </Text>
+              ) : null}
+              <Text {...TEXT.secondary} wrap="truncate-end">
+                {hint ?? HINT}
+              </Text>
+            </>
           }
-          renderEntry={(entry) => (
+          renderEntry={(entry, contentWidth, selection, expandedOverride) => {
+            const expandedThinking =
+              expandedOverride ?? (thinkingOverrides?.get(entry.id) ?? expandThinking)
+            const expandedTool =
+              entry.kind === 'tool'
+                ? (expandedOverride ??
+                  (toolOverrides?.has(entry.id) === true
+                    ? toolOverrides.get(entry.id) === true
+                    : toolDefaultOpen === true))
+                : undefined
+            const highlights = selectionMarkdownHighlights(
+              entry,
+              {
+                width: Math.max(8, contentWidth),
+                ...(expandedThinking ? { expandedThinking } : {}),
+                ...(expandedTool === undefined ? {} : { expandedTool }),
+              },
+              selection,
+            )
+            return (
             <Entry
               entry={entry}
               streaming={false}
-              expandThinking={false}
+              expandThinking={expandedThinking}
+              expandedOverride={expandedOverride}
+              animations={animations}
+              contentWidth={contentWidth}
+              {...(highlights.length === 0 ? {} : { selectionHighlights: highlights })}
               expandedTools={expandedTools}
+              toolOverrides={toolOverrides}
+              toolDefaultOpen={toolDefaultOpen}
               onToggleTool={onToggleTool}
+              onToggleThinking={onToggleThinking}
+              searchHighlight={searchHighlight}
+              onOpenLink={onOpenLink}
+              {...(themeRevision === undefined ? {} : { themeRevision })}
+              {...(toolCardExtras === undefined ? {} : { toolCardExtras })}
               registerClick={registerClick}
             />
-          )}
+            )
+          }}
         />
       </Box>
     )

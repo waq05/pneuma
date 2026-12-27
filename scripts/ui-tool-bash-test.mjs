@@ -50,19 +50,35 @@ const check = (name, condition, detail) => {
 }
 
 // ── 复刻的两段纯函数（与 bash-view.tsx 里的实现逐字同形）───────────────────────
-/** 与产品侧同一个正则：宿主写的那一行就是「退出码 3」。 */
+/** 旧格式：宿主写的那一行就是「退出码 3」。 */
 const EXIT_LINE = /退出码 (\d+)/
+/** 新四段式（2026-12-21 起）：Exit code / Wall time / Total output lines / Output。 */
+const STRUCTURED_EXIT_LINE = /^Exit code: (\d+|unknown)$/
+const STRUCTURED_WALL_LINE = /^Wall time: [\d.]+ seconds$/
+const STRUCTURED_LINES_LINE = /^Total output lines: \d+$/
+const STRUCTURED_OUTPUT_LINE = /^Output:$/
 
-/** 从结果文本里取退出码，并把 `退出码 N` 那一行从正文里摘掉。 */
+/** 从结果文本里取退出码，并把头部元信息从正文里摘掉（兼容旧格式 `退出码 N`）。 */
 const outcomeOf = (resultText) => {
-  const text = typeof resultText === 'string' ? resultText : ''
+  const text = (typeof resultText === 'string' ? resultText : '').replace(/\r\n?/g, '\n')
   const lines = text.split('\n')
   const head = lines.slice(0, 2)
   for (let at = 0; at < head.length; at += 1) {
-    const hit = EXIT_LINE.exec(head[at])
+    const hit = EXIT_LINE.exec(head[at] ?? '')
     if (hit === null) continue
     const rest = [...lines.slice(0, at), ...lines.slice(at + 1)]
     return { code: Number(hit[1]), body: rest.join('\n') }
+  }
+  const headEnd = Math.max(0, Math.min(lines.length - 3, 4))
+  for (let at = 0; at < headEnd; at += 1) {
+    const hit = STRUCTURED_EXIT_LINE.exec(lines[at] ?? '')
+    if (hit === null) continue
+    if (!STRUCTURED_WALL_LINE.test(lines[at + 1] ?? '')) continue
+    if (!STRUCTURED_LINES_LINE.test(lines[at + 2] ?? '')) continue
+    if (!STRUCTURED_OUTPUT_LINE.test(lines[at + 3] ?? '')) continue
+    const code = hit[1] === 'unknown' ? null : Number(hit[1])
+    const body = lines.slice(at + 4).join('\n')
+    return hit[1] === 'unknown' ? { code, body, unknown: true } : { code, body }
   }
   return { code: null, body: text }
 }
@@ -81,9 +97,10 @@ const commandOf = (argsText) => {
 }
 
 /** 徽章走的哪一支（复刻 exitViewOf 的分支顺序，只判「哪一句文案」不判译文）。 */
-const exitKeyOf = (status, code) => {
+const exitKeyOf = (status, outcome) => {
   if (status === 'running' || status === 'preparing') return 'transcript.tool.bashRunning'
-  if (code !== null) return 'transcript.tool.bashExit'
+  if (outcome.code !== null) return 'transcript.tool.bashExit'
+  if (outcome.unknown === true && (status === 'done' || status === 'failed')) return 'transcript.tool.bashExitUnknown'
   if (status === 'done') return 'transcript.tool.bashExit'
   if (status === 'rejected') return 'transcript.tool.bashRejected'
   if (status === 'aborted') return 'transcript.tool.bashAborted'
@@ -137,6 +154,36 @@ console.log('[1] 解析退出码：从结果文本前两行取「退出码 N」�
     '正文不 trim（输出自己的缩进原样保留）',
     outcomeOf('退出码 1\n    缩进两格\n').body === '    缩进两格\n',
     JSON.stringify(outcomeOf('退出码 1\n    缩进两格\n').body),
+  )
+
+  check(
+    '新四段式正则存在（Exit code: N|unknown / Output:）',
+    BASH_VIEW.includes('Exit code: (\\d+|unknown)') && BASH_VIEW.includes('Output:'),
+    'bash-view.tsx 里找不到四段式的头部正则',
+  )
+  const structured = outcomeOf('Exit code: 2\nWall time: 0.12 seconds\nTotal output lines: 2\nOutput:\n第一行\n第二行\n')
+  check(
+    '四段式 → code=2、正文只留 Output 段',
+    structured.code === 2 && structured.body === '第一行\n第二行\n',
+    JSON.stringify(structured),
+  )
+  const unknown = outcomeOf('Exit code: unknown\nWall time: 1.00 seconds\nTotal output lines: 0\nOutput:\n（无输出）')
+  check(
+    'Exit code: unknown → code=null、unknown=true，正文仍取 Output 段',
+    unknown.code === null && unknown.unknown === true && unknown.body === '（无输出）',
+    JSON.stringify(unknown),
+  )
+  const legacyWithHeaderLikeOutput = outcomeOf('退出码 3\nExit code: 7\n输出')
+  check(
+    '老日志正文里出现独立 `Exit code: 7` 不被误判成四段式',
+    legacyWithHeaderLikeOutput.code === 3 && legacyWithHeaderLikeOutput.body === 'Exit code: 7\n输出',
+    JSON.stringify(legacyWithHeaderLikeOutput),
+  )
+  const incomplete = outcomeOf('Exit code: 7\n不是四段头')
+  check(
+    '四段头不完整时不当四段式（正文原样保留）',
+    incomplete.code === null && incomplete.body === 'Exit code: 7\n不是四段头',
+    JSON.stringify(incomplete),
   )
 }
 
@@ -202,11 +249,12 @@ console.log('[3] 装配：factory 的 bash 分支只认三个名字且要求有 
     !BASH_CODE.includes('退出码 0'),
     'bash-view.tsx 的代码里出现了字面量「退出码 0」',
   )
-  check('运行中 → 运行中文案', exitKeyOf('running', null) === 'transcript.tool.bashRunning')
-  check('运行中即使已经解析出 0 也不写退出码', exitKeyOf('running', 0) === 'transcript.tool.bashRunning')
-  check('成功且解析不到退出码 → 0', exitKeyOf('done', null) === 'transcript.tool.bashExit')
-  check('失败且解析不到退出码 → 失败文案', exitKeyOf('failed', null) === 'transcript.tool.bashFailed')
-  check('被拒 → 已拒绝文案', exitKeyOf('rejected', null) === 'transcript.tool.bashRejected')
+  check('运行中 → 运行中文案', exitKeyOf('running', { code: null }) === 'transcript.tool.bashRunning')
+  check('运行中即使已经解析出 0 也不写退出码', exitKeyOf('running', { code: 0 }) === 'transcript.tool.bashRunning')
+  check('成功且解析不到退出码 → 0', exitKeyOf('done', { code: null }) === 'transcript.tool.bashExit')
+  check('四段式 unknown → 退出码未知文案', exitKeyOf('done', { code: null, unknown: true }) === 'transcript.tool.bashExitUnknown')
+  check('失败且解析不到退出码 → 失败文案', exitKeyOf('failed', { code: null }) === 'transcript.tool.bashFailed')
+  check('被拒 → 已拒绝文案', exitKeyOf('rejected', { code: null }) === 'transcript.tool.bashRejected')
 
   // 「（无输出）」只在跑完之后才画：跑动中写这句等于断言一件还没发生的事。
   const emptyLine = BASH_CODE.split('\n').find((line) => line.includes('bashNoOutput')) ?? ''
@@ -253,19 +301,30 @@ console.log('[4] 样式：与代码块同一档、输出限高自滚、徽章分
 
   check('views.css 有 .tc-bash 一组规则', sectionAt !== -1 && section.includes('.tc-bash-cmd'))
   const bashRoot = ruleOf('.tc-bash')
-  check('外观与 `.file-md pre` 同一档（四级底 + 三级描边 + 块圆角 + 等宽 + 12px）',
+  check('ZCode 同款圆角卡片（四级底 + 三级描边 + 卡片圆角 + 内距 + 等宽 + 12px）',
     bashRoot.includes('var(--dsc-fill-quaternary)') &&
       bashRoot.includes('1px solid var(--dsc-stroke-3)') &&
-      bashRoot.includes('var(--dsc-r-block)') &&
+      bashRoot.includes('var(--dsc-r-card)') &&
+      bashRoot.includes('padding: var(--dsc-sp-5) var(--dsc-sp-6)') &&
       bashRoot.includes('var(--dsc-font-mono)') &&
       bashRoot.includes('var(--dsc-fs-caption)'),
-    bashRoot.replace(/\s+/g, ' ').slice(0, 160),
+    bashRoot.replace(/\s+/g, ' ').slice(0, 180),
   )
 
   const out = ruleOf('.tc-bash-out')
-  check('输出限高 min(240px, 30vh)', out.includes('max-height: min(240px, 30vh)'), out.replace(/\s+/g, ' ').slice(0, 160))
+  check('输出限高 5 行（calc(1.6em * 5)）', out.includes('max-height: calc(1.6em * 5)'), out.replace(/\s+/g, ' ').slice(0, 160))
   check('输出自己滚（overflow: auto）', out.includes('overflow: auto'), out.replace(/\s+/g, ' ').slice(0, 160))
   check('输出保留原样换行（white-space: pre-wrap）', out.includes('white-space: pre-wrap'))
+
+  const cmdBox = ruleOf('.tc-bash-cmd')
+  check('命令默认 3 行预览（calc(1.6em * 3) + overflow: hidden）',
+    cmdBox.includes('max-height: calc(1.6em * 3)') && cmdBox.includes('overflow: hidden'), cmdBox.replace(/\s+/g, ' ').slice(0, 160))
+  const cmdExpanded = ruleOf(".tc-bash-cmd[data-expanded='1']")
+  check('展开命令到 10 行内滚（calc(1.6em * 10) + overflow-y: auto）',
+    cmdExpanded.includes('max-height: calc(1.6em * 10)') && cmdExpanded.includes('overflow-y: auto'),
+    cmdExpanded.replace(/\s+/g, ' ').slice(0, 160))
+  check('有「展开命令 / 收起命令」切换按钮样式',
+    ruleOf('.tc-bash-cmd-toggle') !== '' && BASH_VIEW.includes('transcript.tool.expandCommand') && BASH_VIEW.includes('transcript.tool.collapseCommand'))
 
   const cmd = ruleOf('.tc-bash-cmd code')
   check('命令按原样折行（white-space: pre-wrap），不压成一长条', cmd.includes('white-space: pre-wrap'))

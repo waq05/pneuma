@@ -7,7 +7,12 @@
  *   - restricting 列表 = [logon SID, Everyone, …可写根 SID]。
  *     **保活组 logon+Everyone 不能省**：CNG 密钥隔离文件与每登录会话的目录
  *     只授给登录会话 SID，缺了它们 DLL 初始化直接 0xC0000142（pwsh 则 0xE0434352）；
- *   - 完整性降到 Low（S-1-16-4096）。Untrusted 实测起不来 pwsh（BCrypt 0x8007045A），不用；
+ *   - 完整性**保持不变**（沿用创建者令牌的中等完整性）。旧实现曾把令牌降到
+ *     Low（S-1-16-4096），导致 Git Bash 等 MSYS2 进程建不了 `\BaseNamedObjects`
+ *     命名对象（0xC0000142 / Win32 错误 5），且工作区会被永久打上低完整性标签；
+ *     codex 的 Windows 受限令牌同样不降完整性，隔离只靠 WRITE_RESTRICTED + 能力 SID。
+ *     （注：Git Bash 在 WRITE_RESTRICTED 下仍会因限制 SID 列表不含用户 SID 而建不了
+ *     共享内存对象，所以终端层仍保留 PowerShell 兜底；那是写受限语义，不是完整性。）
  *   - 顺手把新令牌的**默认 DACL** 塞一条能力 SID 的 FILE_ALL_ACCESS ACE：
  *     沙箱进程自己建匿名管道时 pass-2 交集检查要过这条，否则孙进程 stdio 全断。
  *
@@ -29,15 +34,12 @@ import {
   FILE_ALL_ACCESS,
   GRANT_ACCESS,
   PROCESS_QUERY_INFORMATION,
-  SE_GROUP_INTEGRITY,
   SE_GROUP_LOGON_ID,
   SID_AND_ATTRIBUTES_SIZE,
   SID_MAX_BYTES,
   TokenDefaultDacl,
   TokenGroups,
-  TokenIntegrityLevel,
   TOKEN_ACCESS,
-  WinLowLabelSid,
   WinWorldSid,
   EA_OFFSETS,
   TRUSTEE_IS_SID,
@@ -63,7 +65,7 @@ export function sidStringToBuffer(bound: BoundWin32, sid: string): Buffer {
   }
 }
 
-/** Well-known SID → 字节副本（Everyone / 低完整性标签）。 */
+/** Well-known SID → 字节副本（Everyone 等）。 */
 export function wellKnownSidBuffer(bound: BoundWin32, kind: number): Buffer {
   const buffer = Buffer.alloc(SID_MAX_BYTES)
   // cbSid 是进出的 uint32：必须用真 Buffer 当 'void *'（API 的回写才能读回；
@@ -119,14 +121,6 @@ function packRestrictingSids(bound: BoundWin32, sidBuffers: readonly Buffer[]): 
     // Attributes 保持 0：受限 SID 不带 SE_GROUP 标志
   }
   return packed
-}
-
-/** TOKEN_MANDATORY_LABEL 载荷：{ Sid 指针, SE_GROUP_INTEGRITY }。 */
-function packIntegrityLabel(bound: BoundWin32, lowSid: Buffer): Buffer {
-  const payload = Buffer.alloc(8 + lowSid.length)
-  putU64(payload, 0, addressOf(bound, lowSid))
-  payload.writeUInt32LE(SE_GROUP_INTEGRITY, 8)
-  return payload
 }
 
 /** 单条 EXPLICIT_ACCESS_W（48 字节，偏移见 abi.EA_OFFSETS；SID 形式的 trustee）。 */
@@ -191,7 +185,6 @@ export function buildRestrictedToken(bound: BoundWin32, input: RestrictedTokenIn
   // 2. 保活组与能力组（顺序照 dsh：保活组在前）
   const logon = logonSidBuffer(bound, token)
   const everyone = wellKnownSidBuffer(bound, WinWorldSid)
-  const low = wellKnownSidBuffer(bound, WinLowLabelSid)
   const capabilityBuffers: Buffer[] = []
   if (input.mode === 'workspace-write') {
     for (const sid of input.rootSids) capabilityBuffers.push(sidStringToBuffer(bound, sid))
@@ -211,13 +204,7 @@ export function buildRestrictedToken(bound: BoundWin32, input: RestrictedTokenIn
   if (created === 0) throwLastError(bound, 'CreateRestrictedToken')
   const restricted = newTokenSlot.get()
 
-  // 4. 完整性 → Low
-  const labelPayload = packIntegrityLabel(bound, low)
-  if (Number(bound.setTokenInformation(restricted, TokenIntegrityLevel, labelPayload, labelPayload.length)) === 0) {
-    throwLastError(bound, 'SetTokenInformation(TokenIntegrityLevel)')
-  }
-
-  // 5. 默认 DACL 补一条能力 SID 全权 ACE（没有能力 SID 就用 Everyone：至少让管道建得出来）
+  // 4. 默认 DACL 补一条能力 SID 全权 ACE（没有能力 SID 就用 Everyone：至少让管道建得出来）
   patchDefaultDacl(bound, restricted, capabilityBuffers[0] ?? everyone)
 
   return {

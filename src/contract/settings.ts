@@ -103,6 +103,31 @@ export type SettingsField =
       mono?: boolean
       advanced?: boolean
       group?: string
+      /**
+       * 路径选择方式：'file' = 选择文件，'directory' = 选择目录。
+       * 声明后设置界面在输入框旁画「选择文件 / 选择目录」按钮，打开系统对话框选中后提交；
+       * 输入框本身仍保留，可手动修改路径。
+       */
+      pick?: 'file' | 'directory'
+    }
+  /**
+   * 密钥字段（密码框）：外观与 `text` 相同，但**密钥原文永不经 `values()` 回传**。
+   *
+   * 安全契约：
+   *   - `values()` 不返回这个 `key` 的值，只返回 `<key>Configured: boolean` 表示是否已设置；
+   *   - 界面渲染成密码框，不回显旧值：留空表示不修改（失焦不提交），输入非空才保存新值；
+   *   - 已设置时界面提供显式「清除」（提交空串），宿主 `save(key, '')` 清空。
+   * 其它渲染器（TUI / 插件中心）遇到 `type: 'secret'` 也必须按同一口径处理，不得展示原文。
+   */
+  | {
+      type: 'secret'
+      key: string
+      label: string
+      placeholder?: string
+      help?: string
+      mono?: boolean
+      advanced?: boolean
+      group?: string
     }
   | {
       type: 'number'
@@ -317,7 +342,7 @@ export interface LinkShareData {
  * 界面据此在行内给一颗「立即更新」。
  *
  * 与 {@link LinkShareData} 的分工：挑得出安装器就就地更新（下载与启动安装程序由桌面主进程做，
- * 见原生桥的 `installUpdate`）；挑不出安装器才退回打开发布页。
+ * 见原生桥的 `downloadUpdate` / `applyUpdate`）；挑不出安装器才退回打开发布页。
  */
 export interface UpdateShareData {
   kind: 'update'

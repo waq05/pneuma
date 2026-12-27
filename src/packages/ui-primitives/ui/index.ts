@@ -63,6 +63,10 @@ export * from './file-type-classify'
 export * from './file-type-icon'
 export * from './file-icons'
 export * from './highlight'
+// html-viz 围栏：模型写的单文件 HTML 关进沙箱跑起来（Blob URL + sandbox iframe）。
+export * from './html-block'
+// 子文档包装与 CSP（零依赖纯函数，探针直接载入它跑真代码）。
+export * from './html-doc'
 export * from './hover-delay'
 // 浮层锚定（CSS 锚点定位 + 不支持时的回退判定）：`Select` 与「文件已更改」的悬停卡共用。
 export * from './anchored'
@@ -70,10 +74,16 @@ export * from './anchored'
 export * from './image-lightbox'
 export * from './lang-table'
 export * from './markdown'
+export * from './motion'
+export * from './brand-intro'
+// mermaid 围栏视图：懒加载 mermaid 画 SVG，失败退回源码（见文件头三条规矩）。
+export * from './mermaid-view'
 export * from './native'
 export * from './panels'
 export * from './paths'
 export * from './pdf-view'
+export * from './docx-view'
+export * from './pptx-view'
 // 「文件更改预览」通知：宿主那段多行 diff 纯文本的认法与画法（对话流与轨迹页共用一份）。
 export * from './review-notice'
 export * from './review-notice-card'
@@ -88,3 +98,12 @@ export * from './toast'
 export * from './tokens'
 export * from './tool-args'
 export * from './tool-summary'
+// 更新弹窗（检查中 / 已最新 / 可更新 / 下载中 / 就绪 / 安装中 / 失败）：设置页「检查更新」与
+// 侧栏「更新」两个入口共用这一份，各自再抄一份的话进度与「稍后安装」迟早各写各的。
+export * from './update-dialog'
+// 可视化卡：`viz` 围栏与工具卡共用的解析（viz-model）、视图（viz-view）、围栏入口（viz-block）。
+export * from './viz-block'
+export * from './viz-model'
+export * from './viz-view'
+// 卡片视图的类型：工具卡要拿它收窄 `presentation.result`（值面在 viz-view，类型面在这里转出）。
+export type { VizCardView } from '../../../contract.js'

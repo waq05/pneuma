@@ -43,12 +43,12 @@ export const CUSTOM_PERMISSION_PRESET = 'custom'
  * 出厂四个。取值对齐 dsh（`packages/bundle/base/cordis.patch.yml:265-277` 与
  * `packages/experimental/auto-review`）：
  *   read-only    —— read-only 沙箱 + ask（沙箱拦下、问一次才放行）；
- *   workspace    —— workspace-write 沙箱 + ask（默认档）；
+ *   workspace    —— 自主模式：YOLO 基础 + 危险命令单次确认（无沙箱；默认档）；
  *   full-access  —— danger-full-access 沙箱 + never（不问）；
  *   auto-review  —— danger-full-access 沙箱 + ask + 每次调用先过模型判官。
  *
- * Pneuma 的 `ApprovalPolicy` 只有三档，没有单独的 `ask`：`auto-edit` 就是那根
- * 「该问就问」的旋钮（工作区内写免卡、其余问），所以只读档与工作区档都读它。
+ * Pneuma 的 `ApprovalPolicy` 没有单独的 `ask`：`auto-edit` 承担「该问就问」，
+ * 只读档读它；工作区档（自主模式）用新增的 `guarded`（YOLO 基础 + 危险命令单次确认）。
  */
 export const BUILTIN_PERMISSION_PRESETS: readonly PermissionPreset[] = [
   {
@@ -65,10 +65,10 @@ export const BUILTIN_PERMISSION_PRESETS: readonly PermissionPreset[] = [
   },
   {
     name: 'workspace',
-    label: '工作区可写',
-    description: '工作区内的文件改动自动放行；区外写入与命令走审批卡（默认档）',
-    sandbox: 'workspace-write',
-    policy: 'auto-edit',
+    label: '自主模式',
+    description: '普通读写与命令直接执行；明确危险的命令弹一次确认（默认档）',
+    sandbox: 'danger-full-access',
+    policy: 'guarded',
     reviewer: 'user',
     builtin: true,
   },
@@ -84,7 +84,7 @@ export const BUILTIN_PERMISSION_PRESETS: readonly PermissionPreset[] = [
   {
     name: 'auto-review',
     label: 'AI 复核',
-    description: '每一次调用先给模型判官看：判放行就直接过，判高风险或判不出来才落到你的审批卡',
+    description: '每一次调用先由当前会话模型审查：放行直接执行，拒绝再问你，审查失败直接拒绝',
     sandbox: 'danger-full-access',
     policy: 'full-access',
     reviewer: 'auto-review',
@@ -92,7 +92,7 @@ export const BUILTIN_PERMISSION_PRESETS: readonly PermissionPreset[] = [
   },
 ]
 
-/** 新会话默认落在哪一档（出厂 = 工作区可写；与内核的两根默认值一致）。 */
+/** 新会话默认落在哪一档（出厂 = workspace，即「自主模式」；与内核的两根默认值一致）。 */
 export const DEFAULT_PERMISSION_PRESET = 'workspace'
 
 /** 按名字取预设；认不出返回 null（调用方决定是报错还是回落）。 */

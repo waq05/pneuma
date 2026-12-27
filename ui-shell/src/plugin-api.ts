@@ -27,6 +27,7 @@ import type {
   SlotMatchedOf as SlotMatchedOfMap,
   SlotOwnerOf as SlotOwnerOfMap,
   SlotRegistry,
+  ThemeMode,
   UiHostInfo,
   UiPluginApi as CoreUiPluginApi,
   UiPluginModule,
@@ -245,7 +246,7 @@ export function hostStatus(snapshot: HostSnapshot | null): HostStatusView | null
  * 再 `setUiPrefs(patch)` 落盘；写失败就再 `requestAppearance(原值)` 回滚。
  */
 export type AppearancePatch = {
-  themeMode?: 'dark' | 'light' | 'claude' | 'system'
+  themeMode?: ThemeMode
   /**
    * 字号缩放倍数。
    *
@@ -260,6 +261,8 @@ export type AppearancePatch = {
   /** 代码字体列表；空串 = 用内置栈。 */
   codeFontFamily?: string
   density?: 'compact' | 'standard' | 'roomy'
+  /** 动效开关（与 `ui.motion` 同形）；改完即时落到 `data-motion` / `data-starfield`。 */
+  motion?: { animations: boolean; starfield: boolean }
 }
 
 const appearanceListeners = new Set<(patch: AppearancePatch) => void>()
@@ -319,7 +322,7 @@ export type { DockReview, DockTabBodyProps, DockTabKindMeta } from '@dsc/ui-dock
 export { setShellPage, useShellPage } from '@dsc/ui-runtime'
 
 /** 槽名常量表也从这里转出去：插件写 `SLOT.header` 比手打字符串不容易错。 */
-export { SLOT, type ShellSlot } from '@dsc/ui-slots'
+export { SIDEBAR_USER_ACTION_SLOT, SLOT, type ShellSlot } from '@dsc/ui-slots'
 export { subscribePage, shellPage } from '@dsc/ui-runtime'
 
 /**
@@ -434,6 +437,7 @@ export { defineStore } from '@dsc/ui-core'
 export type { ActionsDecl, BakedActions, PropsStoreOf, SeatInstance, SnapshotSelectorHook, StoreHandle } from '@dsc/ui-core'
 export type { ChannelStatus, HostHello } from '@dsc/ui-runtime'
 export type { SlotEntry, SlotKind, UiHostInfo, UiRuntimeApi, UiSlotApi, HostSnapshot }
+export type { MotionPrefsView } from '@dsc/ui-core'
 // 基元库整包转出（E2 拆包后原来是经 `./icons` 转发壳整包转出的，导出面与那时**逐名相同**）：
 // 插件 bundle 里 `import { IconPin } from '@dsc/ui'` 即可，不必各自内联一份 SVG。
 // E6 起插件也可以直接按包名 `@dsc/ui-primitives` 取（平台种子，同一份实例）。
@@ -461,6 +465,28 @@ export {
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '@dsc/ui-core'
+export { DEFAULT_MOTION_PREFS, normalizeMotionPrefs } from '@dsc/ui-core'
+/**
+ * 主题注册表与纯函数（设置页列主题选项、壳归一化与首帧校验共用契约里那一份）。
+ * 加一套主题要改 `contract/theme.ts`、`tokens.css` 与 `ui-shell/public/theme.js`（并按契约补
+ * `labelKey` 对应的界面字典条目），这里不再列白名单。
+ */
+export {
+  DEFAULT_THEME_MODE,
+  SYSTEM_DARK_THEME,
+  SYSTEM_LIGHT_THEME,
+  THEME_DEFINITIONS,
+  THEME_IDS,
+  THEME_MODES,
+  isThemeId,
+  isThemeMode,
+  normalizeThemeMode,
+  resolveThemeId,
+  resolveThemeKind,
+  themeDefinitionOf,
+  themeKindOf,
+} from '@dsc/ui-core'
+export type { ThemeBootPaint, ThemeDefinition, ThemeId, ThemeKind } from '@dsc/ui-core'
 /**
  * 模型能力枚举与中文标签（设置 → 模型页的思考档位 / 档位字段 / 输入模态三组勾选读它）：
  * 与宿主发请求时用的 `core/model-caps.ts` 是**同一份文件**（见 src/packages/ui-core/index.ts 的说明），
@@ -484,11 +510,23 @@ export { DiffRows } from '@dsc/ui-primitives'
 export { CodeView } from '@dsc/ui-primitives'
 export { MarkdownView, type FsRead } from '@dsc/ui-primitives'
 export { PdfView } from '@dsc/ui-primitives'
+// Word / PowerPoint：与 PDF 同一条平台层（重依赖懒加载，插件 bundle 不自带）。
+export { DocxView } from '@dsc/ui-primitives'
+export { PptxView } from '@dsc/ui-primitives'
 export { CsvView, XlsxView } from '@dsc/ui-primitives'
 // 一次性反馈与确认框（桌面端 components/toast.ts / confirm.ts 的同构移植）：
 // 插件的失败不能再「静默什么都没发生」，破坏性动作动手前先过确认框。
 export { toastOk, toastErr } from '@dsc/ui-primitives'
 export { confirmAction, type ConfirmSpec } from '@dsc/ui-primitives'
+// 语音输入的判断函数：页面与宿主必须用同一套阈值（见 ui-core 里那段注释）。
+export {
+  VOICE_MIN_DURATION_MS,
+  VOICE_SILENCE_PEAK,
+  VOICE_WORKLET_PATH,
+  classifyCapture,
+  classifyGetUserMediaError,
+  voiceWaveLevel,
+} from '@dsc/ui-core'
 // 宿主视图类型原样转出去：插件按它们写渲染，宿主改字段时插件这边编不过（而不是线上画空）。
 export type {
   ApprovalAnswer,
@@ -508,13 +546,16 @@ export type {
   CollaborationMode,
   ConnectionTestView,
   ContextSegmentsView,
+  CreateWorktreeSessionInput,
   DiffHunkView,
   DiffLineView,
   EffortLevel,
   EffortMap,
+  ForkSessionOptions,
   GitSurface,
   GoalView,
   LinkShareData,
+  ManagedWorktreeView,
   ModeSurface,
   ModelChoiceView,
   ModelConfigView,
@@ -567,4 +608,17 @@ export type {
   UsageModelView,
   UsageStatsView,
   UserFileAttachment,
+  VizCardView,
+  LocalAsrLanguage,
+  LocalAsrPhase,
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  LocalAsrStep,
+  VoiceSurface,
+  VoiceStreamEvent,
+  VoiceTranscribeInput,
+  VoiceTranscribeView,
+  WorktreeCreationView,
+  WorktreeSurface,
+  WorktreeUsageView,
 } from '@dsc/ui-core'

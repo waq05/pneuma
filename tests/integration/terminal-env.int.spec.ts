@@ -286,13 +286,30 @@ describe('④ 设置落盘与生效', () => {
 })
 
 describe('⑤ 模型看到的东西跟着选中的终端改口', () => {
-  test('bash 工具说明写 Git Bash，不再写着执行 PowerShell', () => {
+  test('选了 Git Bash、沙箱不拦（danger-full-access）：说明写 Git Bash', () => {
     writePluginConfig('tools-default', { bashShell: 'gitbash' })
+    writePluginConfig('sandbox', { mode: 'danger-full-access' })
     env.forgetShellDetection()
     const tool = createBashTool()
     expect(tool.description).toContain('Git Bash')
     // 选了 Git Bash 还写「执行 PowerShell 命令」= 骗模型。
     expect(tool.description.startsWith('执行 PowerShell')).toBe(false)
+  })
+
+  // 沙箱开着时 Git Bash 起不来（MSYS2 在低完整性令牌里建不了命名对象），执行器换成
+  // Windows PowerShell 5.1，说明必须跟着换——否则模型照着「Git Bash」写 POSIX 命令，
+  // 实际交给 PowerShell，一条都读不懂（terminal-env.ts:436-477）。
+  test.skipIf(!IS_WIN)('Windows 上沙箱开着：Git Bash 换成 PowerShell，说明跟着换并讲明原因', () => {
+    writePluginConfig('tools-default', { bashShell: 'gitbash' })
+    writePluginConfig('sandbox', { mode: 'workspace-write' })
+    env.forgetShellDetection()
+    const tool = createBashTool()
+    expect(tool.description.startsWith('执行 PowerShell')).toBe(true)
+    expect(tool.description).not.toContain('Git Bash')
+    // 换了就得说得出为什么：设置页那句话也走同一个判据。
+    const note = env.executorShellNote('gitbash') ?? ''
+    expect(note).toContain('Git Bash')
+    expect(note).toContain('沙箱')
   })
 
   test('切回 PowerShell 说明跟着改，终端工具说明也改口', () => {

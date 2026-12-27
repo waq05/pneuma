@@ -484,15 +484,15 @@ describe('设置分区', () => {
     const mounted = mount()
     const { section } = mounted
 
-    expect(section.save('maxEdge', 'abc')).toContain('要填数字')
+    expect(section.save('maxEdge', 'abc')).toContain('必须为数字')
     expect(section.save('maxEdge', 9999)).toBeUndefined()
     expect(section.values()['maxEdge']).toBe(3840)
 
-    expect(section.save('quality', Number.NaN)).toContain('要填数字')
-    expect(section.save('actionsPerScreenshot', 'x')).toContain('要填数字')
-    expect(section.save('actionDelayMs', 'x')).toContain('要填数字')
+    expect(section.save('quality', Number.NaN)).toContain('必须为数字')
+    expect(section.save('actionsPerScreenshot', 'x')).toContain('必须为数字')
+    expect(section.save('actionDelayMs', 'x')).toContain('必须为数字')
 
-    expect(section.save('disabledActions', 'nope, click')).toContain('不认识的动作')
+    expect(section.save('disabledActions', 'nope, click')).toContain('不支持的操作')
     expect(section.save('disabledActions', 'window_list, click')).toBeUndefined()
     expect(section.values()['disabledActions']).toBe('list_windows,click')
 
@@ -501,7 +501,7 @@ describe('设置分区', () => {
     expect(section.save('allowedApps', '  notepad  ')).toBeUndefined()
     expect(section.values()['allowedApps']).toBe('notepad')
 
-    expect(section.save('nope', 1)).toContain('这个分区没有这项')
+    expect(section.save('nope', 1)).toContain('未知的设置项')
   })
 
   test('save lookWithoutApproval=true：重新注册工具，computer_look 出现', () => {
@@ -530,18 +530,32 @@ describe('设置分区', () => {
     await expect(section.action('nope')).rejects.toThrow(/这个分区没有这个按钮/)
   })
 
-  test('提示词：白名单与动作上限各追加一行，缩放系数现读', () => {
+  test('提示词：白名单与动作上限各追加一行，缩放系数不进系统提示', () => {
     const plain = mount()
     const plainText = plain.prompts.at(-1)!()
     expect(plainText).toContain('computer 一个工具')
     expect(plainText).not.toContain('+ computer_look（截屏')
-    expect(plainText).toContain('当前缩放系数是 1.00')
+    // 缩放系数属于易变内容（每次截图可能变），只放在截图结果里，系统提示逐字稳定。
+    expect(plainText).not.toContain('当前缩放系数是')
+    expect(plainText).toContain('换算系数')
 
     const limited = mount({ allowedApps: 'notepad, code', actionsPerScreenshot: 5, lookWithoutApproval: true })
     const limitedText = limited.prompts.at(-1)!()
     expect(limitedText).toContain('computer（点击/拖拽/输入/粘贴/按键/滚动/元素动作/急停）+ computer_look')
     expect(limitedText).toContain('你被限定只能操作这些应用：notepad、code')
     expect(limitedText).toContain('自上次截屏起最多连做 5 个动作')
+  })
+
+  test('连续截图且缩放系数变化时系统提示逐字不变（前缀缓存稳定）', async () => {
+    const mounted = mount({ lookWithoutApproval: true })
+    const look = toolNamed(mounted, 'computer_look')
+    const prompt = mounted.prompts.at(-1)!
+    const before = prompt()
+    m.s.shotResult = { scale: 2.5, text: 'shot-2', images: [] }
+    await runTool(look, { action: 'screenshot' })
+    const after = prompt()
+    expect(after).toBe(before)
+    expect(after).not.toContain('2.50')
   })
 })
 

@@ -121,6 +121,10 @@ interface HarnessOptions {
   /** 工作区根与文件：`@` 补全用。 */
   roots?: Array<{ path: string; main?: boolean }>
   files?: Record<string, string[]>
+  /** git 读数：默认不是仓库（整行不画）。要测分支钮 / 工作树开关时给一份。 */
+  git?: Record<string, unknown>
+  /** `surfaces.worktree`：不给 = 工作树插件没装，开关一起消失。 */
+  worktree?: Record<string, unknown>
 }
 
 interface Harness {
@@ -151,7 +155,8 @@ function harnessOf(options: HarnessOptions = {}): Harness {
     surfaces: {
       permissionPresets: options.permissionPresets ?? { options: [], current: 'custom' },
       ...(options.preset === undefined ? {} : { preset: options.preset }),
-      git: { repo: false, branch: '', detached: false, dirtyFileCount: 0 },
+      git: options.git ?? { repo: false, branch: '', detached: false, dirtyFileCount: 0 },
+      ...(options.worktree === undefined ? {} : { worktree: options.worktree }),
     },
   } as unknown as HostSnapshot
 
@@ -1031,5 +1036,58 @@ describe('附件的失败边界', () => {
     const submit = harness.calls.find((call) => call.method === 'submit')!
     expect((submit.args[1] as string[])).toHaveLength(20)
     expect(container.querySelector('.shell-composer-fault')?.textContent).toBe('图片最多 20 张，已发送前 20 张（1 张未发送）')
+  })
+})
+
+/**
+ * 工作树开关：仓库里一个提交都没有时的事实与界面。
+ *
+ * 2026-12-14 现场：会话目录是个 clone 半途失败的仓库（HEAD 停在 `refs/heads/.invalid`），
+ * 开关照常可点，点发送才收到「解析不到起点：HEAD」。修法两面：
+ *   - 宿主在 git 读数里报 `headMissing`（`src/packages/git/index.ts`）；
+ *   - 界面据此把钮置灰、tooltip 说清原因，而不是等发送失败（本组用例）。
+ */
+describe('工作树开关与「仓库没有 HEAD」', () => {
+  const READY = { repo: true, branch: 'main', detached: false, dirtyFileCount: 0 }
+  const NO_HEAD = { repo: true, branch: '(无提交)', detached: false, dirtyFileCount: 0, headMissing: true }
+  const WORKTREE = { creations: [] }
+
+  test('正常仓库：开关可点，tooltip 是常规说明，点一下变勾选', async () => {
+    const harness = harnessOf({ git: READY, worktree: WORKTREE })
+    const { container } = mount(harness, ComposerBox)
+    const chip = await waitFor(() => {
+      const node = container.querySelector('.worktree-check') as HTMLButtonElement | null
+      expect(node).not.toBeNull()
+      return node!
+    })
+    expect(chip.disabled).toBe(false)
+    expect(chip.getAttribute('data-tip')).toContain('勾上之后这次发送先建一条 git 工作树')
+    fireEvent.click(chip)
+    await waitFor(() => expect(chip.getAttribute('aria-pressed')).toBe('true'))
+  })
+
+  test('仓库没有 HEAD：开关照样画出来但置灰，tooltip 说清要先提交或换目录', async () => {
+    const harness = harnessOf({ git: NO_HEAD, worktree: WORKTREE })
+    const { container } = mount(harness, ComposerBox)
+    const chip = await waitFor(() => {
+      const node = container.querySelector('.worktree-check') as HTMLButtonElement | null
+      expect(node).not.toBeNull()
+      return node!
+    })
+    expect(chip.disabled, '没有起点就建不出树，钮必须点不动').toBe(true)
+    expect(chip.getAttribute('aria-pressed')).toBe('false')
+    expect(chip.getAttribute('data-tip')).toContain('一个提交都没有')
+    fireEvent.click(chip)
+    await flush()
+    // 点下去既不勾选，也不发请求（宿主那只手根本没被叫到）。
+    expect(chip.getAttribute('aria-pressed')).toBe('false')
+    expect(harness.calls.some((call) => call.method === 'createWorktreeSession')).toBe(false)
+  })
+
+  test('工作树插件没装（宿主没有这一片）：开关不画', async () => {
+    const harness = harnessOf({ git: READY })
+    const { container } = mount(harness, ComposerBox)
+    await flush()
+    expect(container.querySelector('.worktree-check')).toBeNull()
   })
 })

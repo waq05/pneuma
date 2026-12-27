@@ -11,7 +11,7 @@
  *
  * @module dsc/packages/settings/tests/wiring.spec
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DscCoreConfig } from '@pneuma/runtime/core/config.js'
@@ -25,20 +25,34 @@ type SettingsIndex = typeof import('../index.js')
 
 let settingsPlugin: SettingsIndex['settingsPlugin']
 let invalidateActiveConfigFile: typeof import('@pneuma/runtime/core/config-store.js')['invalidateActiveConfigFile']
+let readConfigDoc: typeof import('@pneuma/runtime/core/config-store.js')['readConfigDoc']
+let coreConfig: typeof import('@pneuma/runtime/core/config.js')
 let coreHome: typeof import('@pneuma/runtime/core/path-policy.js')['DSC_HOME']
 let kernelApiVersion: typeof import('@pneuma/runtime/core/plugin-registry.js')['KERNEL_API_VERSION']
+
+const ORIGINAL_ENV = {
+  gate: process.env['DSC_CONTEXT_GATE'],
+  replay: process.env['DSC_REASONING_REPLAY'],
+}
 
 beforeAll(async () => {
   const policy = await import('@pneuma/runtime/core/path-policy.js')
   expect(policy.DSC_HOME).toBe(HOME)
   coreHome = policy.DSC_HOME
-  ;({ invalidateActiveConfigFile } = await import('@pneuma/runtime/core/config-store.js'))
+  const configStore = await import('@pneuma/runtime/core/config-store.js')
+  invalidateActiveConfigFile = configStore.invalidateActiveConfigFile
+  readConfigDoc = configStore.readConfigDoc
+  coreConfig = await import('@pneuma/runtime/core/config.js')
   ;({ KERNEL_API_VERSION: kernelApiVersion } = await import('@pneuma/runtime/core/plugin-registry.js'))
   ;({ settingsPlugin } = await import('../index.js'))
 })
 
 afterAll(() => {
   delete process.env['DSC_HOME']
+  if (ORIGINAL_ENV.gate === undefined) delete process.env['DSC_CONTEXT_GATE']
+  else process.env['DSC_CONTEXT_GATE'] = ORIGINAL_ENV.gate
+  if (ORIGINAL_ENV.replay === undefined) delete process.env['DSC_REASONING_REPLAY']
+  else process.env['DSC_REASONING_REPLAY'] = ORIGINAL_ENV.replay
   try {
     rmSync(HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   } catch {
@@ -48,6 +62,8 @@ afterAll(() => {
 
 beforeEach(() => {
   invalidateActiveConfigFile()
+  delete process.env['DSC_CONTEXT_GATE']
+  delete process.env['DSC_REASONING_REPLAY']
   for (const name of ['settings.json', 'config.yaml', 'config.yaml.bak', 'credentials.yaml']) {
     rmSync(join(HOME, name), { force: true })
   }
@@ -149,7 +165,7 @@ function configYaml(): string {
 }
 
 describe('插件对象与内置分区', () => {
-  test('服务身份、内核版本与八个内置分区的顺序', () => {
+  test('服务身份、内核版本与九个内置分区的顺序', () => {
     const harness = runSettings()
     expect(settingsPlugin.name).toBe('settings')
     expect(settingsPlugin.provide).toBe('settings')
@@ -164,6 +180,7 @@ describe('插件对象与内置分区', () => {
       'usage',
       'archive',
       'tui',
+      'context',
       'about',
     ])
     expect(harness.service.about()).toMatchObject({
@@ -232,7 +249,7 @@ describe('插件对象与内置分区', () => {
       'statusBar.model': true,
       'statusBar.effort': false,
     })
-    await expect(harness.service.values('nope')).rejects.toThrow('没有名为 nope 的设置分区')
+    await expect(harness.service.values('nope')).rejects.toThrow('设置分区不存在：nope')
   })
 })
 
@@ -251,7 +268,7 @@ describe('通用分区写入', () => {
 
     expect(await harness.service.save('general', 'policy', 'yolo')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('未知的权限模式'),
+      error: expect.stringContaining('不支持的权限模式'),
     })
     expect(await harness.service.save('general', 'policy', 'readonly')).toMatchObject({
       ok: true,
@@ -284,7 +301,7 @@ describe('通用分区写入', () => {
     const harness = runSettings()
     expect(await harness.service.save('general', 'permissionPreset', 'safe')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('permission-presets 插件没挂'),
+      error: expect.stringContaining('权限预设服务不可用'),
     })
   })
 
@@ -338,17 +355,17 @@ describe('终端分区与插件分区写入', () => {
     const harness = runSettings()
     expect(await harness.service.save('models', 'x', 1)).toMatchObject({
       ok: false,
-      error: 'models 分区不接受写入',
+      error: '该设置分区不支持保存：models',
     })
     expect(await harness.service.save('nope', 'x', 1)).toMatchObject({
       ok: false,
-      error: '没有名为 nope 的设置分区',
+      error: '设置分区不存在：nope',
     })
 
     harness.service.registerSection({ id: 'plain', title: '纯展示', fields: () => [], values: () => ({}) })
     expect(await harness.service.save('plain', 'x', 1)).toMatchObject({
       ok: false,
-      error: '纯展示 分区没有实现写入',
+      error: '该设置分区不支持保存：纯展示',
     })
 
     harness.service.registerSection({
@@ -377,11 +394,11 @@ describe('关于分区与检查更新', () => {
     const harness = runSettings()
     expect(await harness.service.save('about', 'updateCheck', 'hourly')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('未知的检查时机'),
+      error: expect.stringContaining('不支持的检查时机'),
     })
     expect(await harness.service.save('about', 'updateCheck', 'daily')).toMatchObject({
       ok: true,
-      notice: '已设为每天一次检查',
+      notice: '更新检查已设为：每天一次',
     })
     expect(savedPrefs()['updateCheck']).toBe('daily')
     expect(await harness.service.values('about')).toMatchObject({ updateCheck: 'daily' })
@@ -389,7 +406,7 @@ describe('关于分区与检查更新', () => {
 
     expect(await harness.service.action('about', 'nope')).toMatchObject({
       ok: false,
-      error: expect.stringContaining('没有动作'),
+      error: expect.stringContaining('不支持操作'),
     })
     expect(await harness.service.action('nope', 'x')).toMatchObject({ ok: false })
     expect(await harness.service.action('models', 'x')).toMatchObject({ ok: false })
@@ -414,7 +431,7 @@ describe('关于分区与检查更新', () => {
     const update = await harness.service.action('about', 'check-update')
     expect(update).toMatchObject({
       ok: true,
-      notice: expect.stringContaining('发现新版 v999.0.0'),
+      notice: expect.stringContaining('发现新版本 v999.0.0'),
       data: { kind: 'update', version: 'v999.0.0' },
     })
 
@@ -431,8 +448,8 @@ describe('关于分区与检查更新', () => {
 describe('模型配置服务', () => {
   test('未知端点的三类方法各自抛清；保存/删除端点的错误回执', async () => {
     const harness = runSettings()
-    await expect(harness.service.discoverModels('nope')).rejects.toThrow('没有这个端点：nope')
-    await expect(harness.service.testConnection('nope')).rejects.toThrow('没有这个端点：nope')
+    await expect(harness.service.discoverModels('nope')).rejects.toThrow('端点不存在：nope')
+    await expect(harness.service.testConnection('nope')).rejects.toThrow('端点不存在：nope')
 
     const draft = {
       oldName: null,
@@ -448,11 +465,11 @@ describe('模型配置服务', () => {
     })
     expect(harness.service.removeProvider('nope')).toMatchObject({
       ok: false,
-      error: '没有名为 nope 的端点',
+      error: '端点不存在：nope',
     })
     expect(harness.service.setProviderKey('nope', 'key')).toMatchObject({
       ok: false,
-      error: '没有名为 nope 的端点',
+      error: '端点不存在：nope',
     })
     expect(harness.service.setDefaultModel('nope', 'm')).toMatchObject({ ok: false })
 
@@ -470,8 +487,8 @@ describe('模型配置服务', () => {
         },
       },
     })
-    await expect(harness.service.testConnection('empty')).rejects.toThrow('还没有可用的 API key')
-    await expect(harness.service.testConnection('noModels')).rejects.toThrow('还没有模型')
+    await expect(harness.service.testConnection('empty')).rejects.toThrow('未配置可用的 API key')
+    await expect(harness.service.testConnection('noModels')).rejects.toThrow('暂无模型')
   })
 
   test('setConfigFile：相对路径、不存在、空文件、没有 providers 都拒收', async () => {
@@ -482,27 +499,27 @@ describe('模型配置服务', () => {
     })
     expect(harness.service.setConfigFile(join(HOME, 'missing.yaml'))).toMatchObject({
       ok: false,
-      error: expect.stringContaining('读不了这个文件'),
+      error: expect.stringContaining('无法读取文件'),
     })
 
     const empty = join(HOME, 'empty.yaml')
     writeFileSync(empty, '', 'utf8')
     expect(harness.service.setConfigFile(empty)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('解析不出任何内容'),
+      error: expect.stringContaining('无法解析该文件'),
     })
 
     const noProviders = join(HOME, 'no-providers.yaml')
     writeFileSync(noProviders, 'foo: 1\n', 'utf8')
     expect(harness.service.setConfigFile(noProviders)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('没有 providers 段'),
+      error: expect.stringContaining('缺少 providers 配置'),
     })
 
     // 空串 = 回出厂那份。
     expect(harness.service.setConfigFile('')).toMatchObject({
       ok: true,
-      notice: expect.stringContaining('已改回出厂配置'),
+      notice: expect.stringContaining('已恢复默认配置'),
     })
     expect(savedPrefs()['configFile']).toBe('')
 
@@ -515,9 +532,170 @@ describe('模型配置服务', () => {
     )
     expect(harness.service.setConfigFile(good)).toMatchObject({
       ok: true,
-      notice: `已换成 ${good}`,
+      notice: `已切换配置文件：${good}`,
     })
     expect(savedPrefs()['configFile']).toBe(good)
+  })
+})
+
+describe('上下文分区', () => {
+  test('字段声明：开关 + 三个数字（区间来自 CONTEXT_TUNING_RANGES）+ 思考重放下拉（白名单来自 REASONING_REPLAY_POLICIES）', () => {
+    const harness = runSettings()
+    const section = harness.service.sections().find((entry) => entry.id === 'context')!
+    expect(section).toMatchObject({ id: 'context', title: '上下文', order: 37, builtin: true, custom: false })
+    expect(section.fields.map((field) => ('key' in field ? field.key : ''))).toEqual([
+      'enabled',
+      'pressureRatio',
+      'idleMinutes',
+      'pressureAdvanceChars',
+      'reasoningReplay',
+    ])
+    expect(section.fields.map((field) => field.type)).toEqual(['switch', 'number', 'number', 'number', 'select'])
+    const numbers = section.fields.filter((field) => field.type === 'number')
+    expect(numbers.map((field) => [field.key, field.min, field.max])).toEqual([
+      ['pressureRatio', 0.05, 0.95],
+      ['idleMinutes', 0, 1440],
+      ['pressureAdvanceChars', 0, 1_000_000],
+    ])
+    const select = section.fields.find((field) => field.type === 'select')
+    expect(select?.type === 'select' ? select.options.map((option) => option.value) : []).toEqual([
+      'all',
+      'last-turn',
+      'last-assistant',
+      'none',
+    ])
+  })
+
+  test('values：默认值来自 readContextTuning / readReasoningReplay', async () => {
+    const harness = runSettings()
+    expect(await harness.service.values('context')).toStrictEqual({
+      enabled: true,
+      pressureRatio: 0.5,
+      idleMinutes: 60,
+      pressureAdvanceChars: 32_768,
+      reasoningReplay: 'last-turn',
+    })
+  })
+
+  test('save：写 config.yaml 的 context 与 llm.reasoningReplay，保留其它字段，写后立刻读得到', async () => {
+    const configPath = join(HOME, 'config.yaml')
+    writeFileSync(
+      configPath,
+      [
+        'providers: {}',
+        'temperature: 0.7',
+        'extraTop: keep',
+        'llm:',
+        '  connectTimeoutMs: 120000',
+        '  streamIdleMs: 300000',
+        '  retryAttempts: 8',
+        'context:',
+        '  customKey: keep',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const harness = runSettings()
+    // 先读一遍把 mtime 缓存热起来。
+    expect(coreConfig.readContextTuning().enabled).toBe(true)
+    expect(coreConfig.readReasoningReplay()).toBe('last-turn')
+
+    expect(await harness.service.save('context', 'enabled', false)).toMatchObject({
+      ok: true,
+      notice: '上下文设置已保存',
+    })
+    expect(coreConfig.readContextTuning()).toEqual({
+      enabled: false,
+      pressureRatio: 0.5,
+      idleMinutes: 60,
+      pressureAdvanceChars: 32_768,
+    })
+
+    expect(await harness.service.save('context', 'pressureRatio', 0.3)).toMatchObject({ ok: true })
+    expect(await harness.service.save('context', 'idleMinutes', 15)).toMatchObject({ ok: true })
+    expect(await harness.service.save('context', 'pressureAdvanceChars', 65_536)).toMatchObject({ ok: true })
+    expect(await harness.service.save('context', 'reasoningReplay', 'none')).toMatchObject({ ok: true })
+
+    expect(coreConfig.readContextTuning()).toEqual({
+      enabled: false,
+      pressureRatio: 0.3,
+      idleMinutes: 15,
+      pressureAdvanceChars: 65_536,
+    })
+    expect(coreConfig.readReasoningReplay()).toBe('none')
+    expect(await harness.service.values('context')).toStrictEqual({
+      enabled: false,
+      pressureRatio: 0.3,
+      idleMinutes: 15,
+      pressureAdvanceChars: 65_536,
+      reasoningReplay: 'none',
+    })
+
+    // 其它顶层字段、llm 超时字段、context 里的未知键都原样保留。
+    const doc = readConfigDoc() as unknown as Record<string, unknown>
+    expect(doc['temperature']).toBe(0.7)
+    expect(doc['extraTop']).toBe('keep')
+    expect(doc['llm']).toEqual({
+      connectTimeoutMs: 120_000,
+      streamIdleMs: 300_000,
+      retryAttempts: 8,
+      reasoningReplay: 'none',
+    })
+    expect(doc['context']).toEqual({
+      customKey: 'keep',
+      enabled: false,
+      pressureRatio: 0.3,
+      idleMinutes: 15,
+      pressureAdvanceChars: 65_536,
+    })
+  })
+
+  test('save 后即使文件 mtime 与旧值相同，缓存也已清掉（readContextTuning / readReasoningReplay 读到新值）', async () => {
+    const configPath = join(HOME, 'config.yaml')
+    writeFileSync(configPath, 'providers: {}\ncontext:\n  idleMinutes: 5\nllm:\n  reasoningReplay: all\n', 'utf8')
+    const fixed = 1_700_000_000
+    utimesSync(configPath, fixed, fixed)
+    expect(coreConfig.readContextTuning().idleMinutes).toBe(5)
+    expect(coreConfig.readReasoningReplay()).toBe('all')
+
+    const harness = runSettings()
+    expect(await harness.service.save('context', 'idleMinutes', 90)).toMatchObject({ ok: true })
+    utimesSync(configPath, fixed, fixed)
+    expect(coreConfig.readContextTuning().idleMinutes).toBe(90)
+
+    expect(await harness.service.save('context', 'reasoningReplay', 'last-assistant')).toMatchObject({ ok: true })
+    utimesSync(configPath, fixed, fixed)
+    expect(coreConfig.readReasoningReplay()).toBe('last-assistant')
+  })
+
+  test('save：非法值 / 越界值 / 未知键都拒收且不写盘', async () => {
+    const harness = runSettings()
+    const before = configYaml()
+    expect(await harness.service.save('context', 'pressureRatio', 2)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('超出合法区间'),
+    })
+    expect(await harness.service.save('context', 'idleMinutes', 'abc')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('无效的数值'),
+    })
+    expect(await harness.service.save('context', 'pressureAdvanceChars', -1)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('超出合法区间'),
+    })
+    expect(await harness.service.save('context', 'reasoningReplay', 'weird')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('不支持的思考重放策略'),
+    })
+    expect(await harness.service.save('context', 'enabled', 'maybe')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('无效的开关值'),
+    })
+    expect(await harness.service.save('context', 'nope', 1)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('未知的设置项'),
+    })
+    expect(configYaml()).toBe(before)
   })
 })
 

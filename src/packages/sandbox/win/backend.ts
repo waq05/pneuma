@@ -147,6 +147,11 @@ export interface WindowsTokenRunnerOptions {
   }
   /** 出网白名单现取值（代理用；账号分支且开网时生效）。 */
   networkAllowlist?: () => readonly string[]
+  /** 受管域名策略/规则（代理层统一判定；可选）。 */
+  managed?: () => import('@pneuma/runtime/contract.js').ManagedSecurityRequirements | undefined
+  managedProblems?: () => readonly string[]
+  networkRules?: () => readonly import('@pneuma/runtime/core/security/rules.js').NetworkRuleDef[]
+  rulesProblems?: () => readonly string[]
   /** 降级与回收失败的一句话，交给插件报给用户。 */
   onDetail?: (message: string) => void
 }
@@ -280,7 +285,7 @@ export function createWindowsTokenRunner(options: WindowsTokenRunnerOptions): Wi
   }
   scopeOf(options.cwd)
   // read-only 刻意不做任何 ACL 授权：该档令牌不含能力 SID，写本来就全拒；
-  // 授权只会「永久改用户工作区的 ACL + 强制标签」，是纯副作用零收益，违背最小惊扰
+  // 授权只会「永久改用户工作区的 ACL」，是纯副作用零收益，违背最小惊扰
 
   const entry = runnerEntryPath()
   const grants = new Map<string, GrantOutcome>()
@@ -323,8 +328,8 @@ export function createWindowsTokenRunner(options: WindowsTokenRunnerOptions): Wi
         // （2026-11-17 修 BUG-0001：全新安装后第一次跑命令，沙箱直接失效）。
         //
         // 只建 temp：工作区与附加根**都是既有路径**（工作区是用户打开的目录，附加根是用户配的
-        // 可写目录）。替它们建目录属于多管闲事——配错的路径会被我们悄悄造出来、打成可继承的
-        // 低完整性标签，而 root 侧的授权不回收；配成相对路径时还会按宿主进程的 cwd 落点，
+        // 可写目录）。替它们建目录属于多管闲事——配错的路径会被我们悄悄造出来、打上可继承的
+        // 能力 SID / Deny ACE，而 root 侧的授权不回收；配成相对路径时还会按宿主进程的 cwd 落点，
         // 与策略层按会话 cwd 解析的口径对不上。它们的目录不存在就照旧让这次授权失败并降级，
         // 那是用户配置的问题，得让他看见。
         if (root.side === 'temp') {
@@ -369,6 +374,10 @@ export function createWindowsTokenRunner(options: WindowsTokenRunnerOptions): Wi
         port: options.account.proxyPort,
         online: () => options.networkAccess(),
         allowlist: () => options.networkAllowlist?.() ?? [],
+        ...(options.managed === undefined ? {} : { managed: options.managed }),
+        ...(options.managedProblems === undefined ? {} : { managedProblems: options.managedProblems }),
+        ...(options.networkRules === undefined ? {} : { networkRules: options.networkRules }),
+        ...(options.rulesProblems === undefined ? {} : { rulesProblems: options.rulesProblems }),
       })
       options.onDetail?.(`出网白名单代理已起：${proxy.url}（账号的其余出口已被 WFP 堵死）`)
       return proxyEnvVars(proxy.url)

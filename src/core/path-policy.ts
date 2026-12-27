@@ -67,7 +67,14 @@ const READ_DENIED_DIR_SEGMENTS = ['.ssh', '.aws', '.gnupg', '.docker', 'credenti
  * `hooks-trusted.json` 是钩子配置与脚本批准名单。让模型的文件工具顺手读走、再抄进
  * 对话与日志，等于把可执行配置连同密钥一起交出去；改它们走设置页。
  */
-const DSC_CONTROL_BASENAMES = new Set(['plugins.json', 'hooks.json', 'hooks-trusted.json'])
+const DSC_CONTROL_BASENAMES = new Set([
+  'plugins.json',
+  'hooks.json',
+  'hooks-trusted.json',
+  'lifecycle-hooks.json',
+  'security.json',
+  'managed-security.json',
+])
 
 /** `.env.xxx` 这一族（.env.production、.env.staging…）也拒读，只放行 .env.example。 */
 export function isEnvFamily(name: string): boolean {
@@ -105,6 +112,9 @@ const PROTECTED_INSTRUCTION_BASENAMES = new Set([
   'plugins.json',
   'hooks.json',
   'hooks-trusted.json',
+  'lifecycle-hooks.json',
+  'security.json',
+  'managed-security.json',
 ])
 
 /** 判定结果：null = 允许；字符串 = 拒绝原因（会原样进工具结果，模型看得见）。 */
@@ -244,8 +254,13 @@ function writeHardBlockReasonOne(target: string): PathVerdict {
     if (re.test(candidate) || re.test(candidate.replace(/\\/g, '/'))) return `禁止写入：${why}。`
   }
   const key = normalizeKey(candidate)
+  const home = normalizeKey(DSC_HOME)
   if (key === normalizeKey(joinHomeAbsolute('.dsc', 'credentials.yaml'))) {
     return '禁止写入 dsc 的凭据文件：API key 只能从设置页写入。'
+  }
+  // 受管安全策略是企业/管理员下发的不可放宽约束，模型任何模式都不得改写。
+  if (key === `${home}\\managed-security.json`) {
+    return '禁止写入 dsc 的受管安全策略文件（managed-security.json）：只能由管理员在宿主外维护。'
   }
   return null
 }
@@ -266,10 +281,16 @@ export function isProtectedInstruction(target: string, cwd: string): PathVerdict
 /** 说明书写判定的单路径版本。 */
 function isProtectedInstructionOne(target: string, cwd: string): PathVerdict {
   const name = basename(target).toLowerCase()
+  const key = normalizeKey(target)
+  const home = normalizeKey(DSC_HOME)
+  const underHome = key === home || key.startsWith(`${home}\\`)
+  if (underHome && key.startsWith(`${home}\\rules\\`) && key.endsWith('.rules')) {
+    return '.rules 下的规则文件是 dsc 的控制文件，改动它必须用户当面确认一次。'
+  }
   if (!PROTECTED_INSTRUCTION_BASENAMES.has(name)) return null
   // dsc 自己目录下的控制文件不豁免：它们就是权限体系本身，模型改它们等于自己给自己改权限
   // （2026-09-29 审查发现原来的豁免让 ~/.dsc/settings.json 与 plugins.json 免卡可写）。
-  if (normalizeKey(target).startsWith(normalizeKey(DSC_HOME))) {
+  if (underHome) {
     return `${name} 是 dsc 的控制文件，改动它必须用户当面确认一次。`
   }
   // 工作区外的 settings.json 多半是别的软件的（VS Code 用户设置这类），不归这层管。

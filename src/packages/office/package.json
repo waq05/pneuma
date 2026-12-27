@@ -1,0 +1,41 @@
+{
+  "name": "@pneuma/office",
+  "version": "0.10.0",
+  "description": "生成 Word / Excel / PowerPoint：三个工具在宿主进程里直接写 .docx/.xlsx/.pptx，不依赖 Python 或 LibreOffice",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 3795,
+    "resolution": "overridable",
+    "title": "Office 文档生成",
+    "description": "生成 Word / Excel / PowerPoint：三个工具在宿主进程里直接写 .docx/.xlsx/.pptx，不依赖 Python 或 LibreOffice",
+    "toggleable": true,
+    "experimental": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

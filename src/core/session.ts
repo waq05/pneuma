@@ -10,7 +10,7 @@ import { closeSync, createWriteStream, existsSync, mkdirSync, openSync, readdirS
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { ChatContentPart, ChatMessage, ToolCall } from './llm.js'
+import { isContextMessage, type ChatContentPart, type ChatMessage, type ToolCall } from './llm.js'
 import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, ContextInjectionView, EffortLevel, GoalSnapshot, PlanHistoryItem, PlanView, SandboxMode, SystemPromptView, TodoItemView, ToolPresentationView } from '../contract.js'
 import { sameContextInjections } from '../contract.js'
 import { stripBaseline, type FileChangeSummary } from './tools.js'
@@ -21,8 +21,28 @@ import { acquireLock, withExclusiveLock, type FileLock } from './lockfile.js'
 import { dscPath } from './path-policy.js'
 import { fileHandleText, parseAttachmentUrl, resolveImageForRequest, type UserFileAttachment } from './attachments.js'
 import { REVIEW_FINDINGS_OPEN, TEAMMATE_REPORT_OPEN } from './team-board.js'
+import { formatContextBatch, worldStateEntryViewOf, type WorldStateContextItem, type WorldStateMessageState } from './world-state.js'
 
-/** 会话元数据（jsonl 首行 + 列表投影）。 */
+/**
+ * 会话所在的工作树。
+ *
+ * 只记**出生那一刻的事实**，不记状态：脏不脏、目录还在不在、HEAD 现在指向哪，
+ * 一律现问 git。多存一份快照的唯一结果是它迟早和 git 对不上。
+ */
+export interface SessionWorktree {
+  /** 源仓库根（绝对路径）：删掉工作树之后，只有它能回答「这曾是哪个项目的会话」。 */
+  repo: string
+  /** 工作树根目录（绝对路径）。 */
+  root: string
+  /** 检出起点：分支名 / tag / `null` = 当时的 HEAD。 */
+  ref: string | null
+  /** 起点 commit（完整 SHA）。 */
+  sha: string
+}
+
+/**
+ * 会话元数据（jsonl 首行 + 列表投影）。
+ */
 export interface SessionMeta {
   id: string
   cwd: string
@@ -40,6 +60,35 @@ export interface SessionMeta {
   origin?: 'subagent'
   /** 派出这条队友会话的父会话 id（`meta.id`）；只在 `origin === 'subagent'` 时有值。 */
   parentSession?: string
+  /**
+   * 这条会话跑在 numa 管理的工作树里时才有值（docs/voice-input-and-worktree-design.md §5.6）。
+   *
+   * 为什么要存它、而不是「cwd 长在 worktrees 下就算工作树会话」：
+   *   - **删掉之后还得认得出项目**。目录被删，把 cwd 反推回源仓库这条路就断了；
+   *   - **侧栏要归组**。numa 没有工作区身份，侧栏按 cwd 分桶；不存这一格，
+   *     工作树会话会自己变成一个独立项目，用户看到两个一样的项目名。
+   *
+   * 存储位置不变：会话仍落在 `sessions/<slug(cwd)>/` 下——目录只是文件摆在哪，
+   * 不影响身份。改它会牵动归档、删除、指针、清理一串逻辑，收益为零。
+   */
+  worktree?: SessionWorktree
+}
+
+/**
+ * 把从磁盘读回来的 `worktree` 字段归一：字段不齐（缺 repo / root / sha）就当没有。
+ *
+ * 为什么不直接信：这一格是给人看的、也参与侧栏归组，一个半截值会让会话被归进一个
+ * 不存在的项目里。宁可少认一条工作树会话（当普通会话显示），也不要让它的身份悬空。
+ */
+export function normalizeSessionWorktree(value: unknown): SessionWorktree | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const repo = typeof record.repo === 'string' ? record.repo : ''
+  const root = typeof record.root === 'string' ? record.root : ''
+  const sha = typeof record.sha === 'string' ? record.sha : ''
+  if (repo === '' || root === '' || sha === '') return undefined
+  const ref = typeof record.ref === 'string' && record.ref !== '' ? record.ref : null
+  return { repo, root, ref, sha }
 }
 
 /**
@@ -51,6 +100,8 @@ export interface SessionSeeds {
   id?: string
   origin?: 'subagent'
   parentSession?: string
+  /** 出生就在某个工作树里（工作树模式新建的会话）。 */
+  worktree?: SessionWorktree
 }
 
 /** 一条请求注入备忘（note 记录的内存形状）。 */
@@ -312,6 +363,14 @@ type SessionRecord =
    */
   | { type: 'note'; id: string; text: string; ts?: number }
   /**
+   * 会话状态上下文批次（world-state）：程序附上的、模型可见的状态（指令/技能/模型/环境…）。
+   * 首轮或变化时追加一条；重放为一条带 `contextKind` 标记的 user 消息（发请求前剥掉标记）。
+   * 每项自带比较快照，后续请求从可见的 context 记录派生基线，不另存状态条目。
+   */
+  | { type: 'context'; kind?: 'world-state'; items: WorldStateContextItem[]; ts?: number }
+  /** 上一轮被中断的模型可见提醒（`contextKind: 'turn-aborted'`，不是用户发言）。 */
+  | { type: 'context'; kind: 'turn-aborted'; text: string; ts?: number }
+  /**
    * 回合提示（2026-11-07）：模型重试、这一轮为什么失败。
    *
    * 与 note 的区别在「谁要看」：note 是给模型侧留底、界面不显示；notice 是给**人**看的，
@@ -319,6 +378,8 @@ type SessionRecord =
    * 由转录层按 `ts` 插回消息之间（见 adapter/transcript 的 replayHistory）。
    */
   | { type: 'notice'; notice: TurnNotice; ts?: number; after?: number }
+  /** PTC inner 调用的旁路记录：只供自动审查历史重建，不进协议 messages。 */
+  | { type: 'ptc-call'; callId: string; name: string; arguments: string; parentCallId?: string; afterMessage: number; ts?: number }
   /**
    * 下面四种是早先「一种功能一条记录」的写法，已经不再写入，
    * 只为读得回老会话日志而留着（{@link Session.load} 的兼容分支）。
@@ -327,6 +388,16 @@ type SessionRecord =
   | { type: 'todo'; items: TodoItemView[] }
   | { type: 'plan'; plan: PlanView }
   | { type: 'goal'; goal: GoalSnapshot }
+
+/** PTC inner 调用的旁路记录（`ptc-call` 日志记录的内存形状）。 */
+export interface PtcCallRecord {
+  callId: string
+  name: string
+  arguments: string
+  parentCallId?: string
+  afterMessage: number
+  ts?: number
+}
 
 /**
  * 会话日志里的「状态」条目表：id → 那个功能点存的负载。
@@ -438,6 +509,16 @@ const INTERRUPTED_TOOL_TEXT =
   '副作用（写文件、跑命令、发请求）。先核查实际状态（读文件、查进程、看输出），再决定下一步：' +
   '只读调用可以直接重试；有副作用的调用在核实之前不要盲目重跑。'
 
+/**
+ * 上一轮被中断后的持久提醒（用户停止 / 插话打断；由循环在回合 finally 里追加）。
+ * 对齐 codex 的 `<turn_aborted>`：模型得知道上一轮是有意中断的、后台可能还有进程在跑、
+ * 已发出的工具可能只执行了一部分，下一轮别把未完成的事当成已完成或盲目重跑。
+ */
+export const TURN_ABORTED_TEXT =
+  '（上一轮被中断：这是用户主动停止或打断了那一轮，不是执行失败。仍在后台运行的命令或进程可能还在跑；' +
+  '已经发出的工具调用可能只执行了一部分。继续之前先核查实际状态，别盲目重跑，也别把未完成的事当成已完成。）\n' +
+  '（本条是程序自动附上的，不是用户发言）'
+
 /** 压缩 cwd 为目录名：`C:\Users\waq` → `C-Users-waq`。 */
 export function slugCwd(cwd: string): string {
   return cwd.replace(/[\\/:]+/g, '-')
@@ -545,6 +626,7 @@ function commonDirectory(paths: Iterable<string>): string | null {
  */
 function isHumanUserMessage(message: ChatMessage): boolean {
   if (message.role !== 'user') return false
+  if (isContextMessage(message)) return false
   if (message.origin === 'notice') return false
   const text =
     typeof message.content === 'string'
@@ -578,6 +660,8 @@ export class Session {
   readonly meta: SessionMeta
   /** 协议消息（不含 system prompt；system 由 loop 在请求组装时加头）。 */
   readonly messages: ChatMessage[] = []
+  /** PTC inner 调用旁路（自动审查历史用；不进入协议请求体）。 */
+  readonly ptcCalls: PtcCallRecord[] = []
   private readonly file: string
   /** 写入流。新会话在第一条日志真正落盘之前是 null，所以没发过消息的会话不留文件。 */
   private stream: ReturnType<typeof createWriteStream> | null = null
@@ -692,6 +776,7 @@ export class Session {
       createdAt: Date.now(),
       ...(seeds.origin === undefined ? {} : { origin: seeds.origin }),
       ...(seeds.parentSession === undefined ? {} : { parentSession: seeds.parentSession }),
+      ...(seeds.worktree === undefined ? {} : { worktree: seeds.worktree }),
     }
     const target = file ?? join(sessionsRoot(), slugCwd(cwd), `${meta.id}.jsonl`)
     return new Session(meta, target, [], false, undefined, [], takeWriteLease(target))
@@ -728,6 +813,7 @@ export class Session {
     const state = new Map<string, unknown>()
     const notes: SessionNote[] = []
     const notices: SessionNotice[] = []
+    const ptcCalls: PtcCallRecord[] = []
     /** 转录落位记录：`state` 里的 system-prompt / context-injected 逐条还原（文件顺序即真顺序）。 */
     const marks: SessionTranscriptMark[] = []
     for (const line of lines) {
@@ -738,15 +824,20 @@ export class Session {
         continue
       }
       switch (record.type) {
-        case 'meta':
+        case 'meta': {
+          // 手写坏的工作树字段按「不是工作树会话」读：宁可少认一条，也不要让一条会话
+          // 因为一个字段坏了打不开（删了目录之后它还要能只读查看）。
+          const worktree = normalizeSessionWorktree(record.worktree)
           meta = {
             id: record.id,
             cwd: record.cwd,
             createdAt: record.createdAt,
             ...(record.origin === 'subagent' ? { origin: record.origin } : {}),
             ...(typeof record.parentSession === 'string' ? { parentSession: record.parentSession } : {}),
+            ...(worktree === undefined ? {} : { worktree }),
           }
           break
+        }
         case 'user':
           messages.push({
             role: 'user',
@@ -805,12 +896,53 @@ export class Session {
           if (record.presentation !== undefined) presentations.set(record.callId, record.presentation)
           break
         }
+        case 'context': {
+          if (record.kind === 'turn-aborted') {
+            messages.push({
+              role: 'user',
+              content: String(record.text ?? ''),
+              ...(record.ts === undefined ? {} : { ts: record.ts }),
+              contextKind: 'turn-aborted',
+            })
+            break
+          }
+          // 容错：损坏/手改的 context 记录（items 非数组、元素缺 id/text）跳过坏项，
+          // 不能让一条坏记录把整条会话的 Session.load 炸掉。
+          const items = (Array.isArray(record.items) ? record.items : []).filter(
+            (item): item is WorldStateContextItem =>
+              item !== null &&
+              typeof item === 'object' &&
+              typeof (item as { id?: unknown }).id === 'string' &&
+              typeof (item as { text?: unknown }).text === 'string',
+          )
+          const texts = items.map((item) => item.text).filter((text) => text.trim() !== '')
+          if (texts.length === 0) break
+          const states: WorldStateMessageState = {}
+          for (const item of items) {
+            if (item.text.trim() === '') continue
+            states[item.id] = {
+              version: item.version ?? 1,
+              hash: item.hash ?? '',
+              snapshot: item.snapshot === undefined ? null : item.snapshot,
+            }
+          }
+          messages.push({
+            role: 'user',
+            content: formatContextBatch(texts),
+            ...(record.ts === undefined ? {} : { ts: record.ts }),
+            contextKind: 'world-state',
+            contextStates: states,
+            contextView: worldStateEntryViewOf(items),
+          })
+          break
+        }
         case 'summary': {
           // 摘要之前的原始记录还留在磁盘上（append-only），逐条读回来等于这次压缩白做；
           // 所以这里把已经读到的消息换成「摘要 + 末尾 keep 条」。尾部必须在清空之前取。
           // 老日志没有 keep 字段，按 0 走：结果是「摘要 + 摘要之后的记录」。这是刻意的向后兼容，
           // 比把摘要之前的原文整段读回来（压缩等于没压）好得多。
           const keep = record.keep ?? 0
+          const dropped = Math.max(0, messages.length - keep)
           const tail = keep > 0 ? messages.slice(-keep) : []
           messages.length = 0
           messages.push({
@@ -819,6 +951,15 @@ export class Session {
             ...(record.ts === undefined ? {} : { ts: record.ts }),
           })
           messages.push(...tail)
+          // PTC 旁路记录跟着消息截断重映射：落在被摘要掉的段里的丢弃，尾部里的前移
+          // 并加上摘要这一条消息的偏移。
+          const remappedPtc: PtcCallRecord[] = []
+          for (const call of ptcCalls) {
+            if (call.afterMessage < dropped) continue
+            remappedPtc.push({ ...call, afterMessage: call.afterMessage - dropped + 1 })
+          }
+          ptcCalls.length = 0
+          ptcCalls.push(...remappedPtc)
           break
         }
         case 'state': {
@@ -836,9 +977,25 @@ export class Session {
           // 把正常内容截没。
           const keep = Number.isFinite(record.keep) && record.keep >= 0 ? Math.floor(record.keep) : 0
           const cut = cutIndexBeforeUser(messages, keep)
-          if (cut >= 0) messages.length = cut
+          if (cut >= 0) {
+            messages.length = cut
+            // 被截掉的消息之后的 PTC 调用不再属于当前历史，必须一起丢掉（否则会变成幽灵历史）。
+            const keptPtc = ptcCalls.filter((call) => call.afterMessage <= cut)
+            ptcCalls.length = 0
+            ptcCalls.push(...keptPtc)
+          }
           break
         }
+        case 'ptc-call':
+          ptcCalls.push({
+            callId: record.callId,
+            name: record.name,
+            arguments: record.arguments,
+            ...(record.parentCallId === undefined ? {} : { parentCallId: record.parentCallId }),
+            afterMessage: record.afterMessage,
+            ...(record.ts === undefined ? {} : { ts: record.ts }),
+          })
+          break
         case 'note':
           notes.push({ id: record.id, text: record.text, ts: record.ts })
           break
@@ -881,6 +1038,7 @@ export class Session {
     for (const [callId, error] of toolErrors) session.toolErrors.set(callId, error)
     for (const [callId, change] of fileChanges) session.fileChanges.set(callId, change)
     for (const [callId, presentation] of presentations) session.presentations.set(callId, presentation)
+    session.ptcCalls.push(...ptcCalls)
     // T32：修复只在「我们是写租约持有人」时做——修复要落盘，只读重放（队友记录 peek）不动它。
     if (lease !== null) {
       session.repairInterruptedTurns()
@@ -925,6 +1083,48 @@ export class Session {
   }
 
   /**
+   * 追加一批 world-state 状态上下文（history 通道）。
+   *
+   * 一次 sync 最多一条：多个段的正文合进同一条 user 消息，每段自带标题与替换/撤销说明。
+   * 比较快照挂在消息的隐藏字段 `contextStates` 上（发请求前剥掉）与日志项里，
+   * 后续 sync 从可见消息派生基线——compact/rewind 截掉记录就等于「下次重发全量」。
+   */
+  appendContext(items: readonly WorldStateContextItem[]): void {
+    const texts = items.map((item) => item.text).filter((text) => text.trim() !== '')
+    if (texts.length === 0) return
+    const ts = Date.now()
+    const states: WorldStateMessageState = {}
+    for (const item of items) {
+      if (item.text.trim() === '') continue
+      states[item.id] = {
+        version: item.version ?? 1,
+        hash: item.hash ?? '',
+        snapshot: item.snapshot === undefined ? null : item.snapshot,
+      }
+    }
+    this.messages.push({
+      role: 'user',
+      content: formatContextBatch(texts),
+      ts,
+      contextKind: 'world-state',
+      contextStates: states,
+      contextView: worldStateEntryViewOf(items),
+    })
+    this.write({ type: 'context', kind: 'world-state', items: items.map((item) => ({ ...item })), ts })
+  }
+
+  /**
+   * 追加一条「上一轮被中断」的上下文提醒（用户停止 / 插话后由循环调用）。
+   * 持久落进会话历史（模型下一轮可见），重放时带 `contextKind: 'turn-aborted'`；
+   * {@link isContextMessage} 让轮次统计、标题、压缩等把它当内部上下文而不是用户发言。
+   */
+  appendTurnAborted(text: string = TURN_ABORTED_TEXT): void {
+    const ts = Date.now()
+    this.messages.push({ role: 'user', content: text, ts, contextKind: 'turn-aborted' })
+    this.write({ type: 'context', kind: 'turn-aborted', text, ts })
+  }
+
+  /**
    * 作废第 keep 条用户消息及其之后的一切（「编辑并重发」用，2026-11-03）。
    *
    * 语义：保留前 keep 条人打的用户消息与它们各自的回答，从第 keep 条（0 基）开始整段丢掉，
@@ -954,6 +1154,9 @@ export class Session {
       if (message.role === 'tool' && message.tool_call_id !== undefined && !kept.has(message.tool_call_id)) forget(message.tool_call_id)
       for (const call of message.tool_calls ?? []) if (!kept.has(call.id)) forget(call.id)
     }
+    // PTC 旁路记录同样截断：被丢掉的消息之后的调用不再属于当前历史。
+    const keptPtc = this.ptcCalls.filter((call) => call.afterMessage <= cut)
+    this.ptcCalls.splice(0, this.ptcCalls.length, ...keptPtc)
     this.write({ type: 'rewind', keep, ts: Date.now() })
     return true
   }
@@ -1091,7 +1294,9 @@ export class Session {
         last = index
         break
       }
-      if (message.role === 'user') break // 回到用户消息还没见着带调用的 assistant：没有待修复的尾巴
+      // world-state 状态上下文不是用户发言：跳过它继续往前找（别让一条状态记录
+      // 把扫描提前截断，导致更早的孤儿 tool_calls 漏修）。
+      if (message.role === 'user' && !isContextMessage(message)) break // 回到用户消息还没见着带调用的 assistant：没有待修复的尾巴
     }
     if (last < 0) return
     for (const call of this.messages[last]!.tool_calls!) {
@@ -1114,11 +1319,21 @@ export class Session {
     // （不然压缩会把历史消息的时间全刷成「现在」）。
     const ts = Date.now()
     for (const message of kept) if (message.ts === undefined) message.ts = ts
+    const oldLength = this.messages.length
+    const keep = Math.max(kept.length - 1, 0)
+    const dropped = Math.max(0, oldLength - keep)
     this.messages.length = 0
     this.messages.push(...kept)
+    // PTC 旁路记录跟着消息截断重映射：被摘要掉的段丢弃，尾部里的前移并加上摘要消息偏移。
+    const remappedPtc: PtcCallRecord[] = []
+    for (const call of this.ptcCalls) {
+      if (call.afterMessage < dropped) continue
+      remappedPtc.push({ ...call, afterMessage: call.afterMessage - dropped + 1 })
+    }
+    this.ptcCalls.splice(0, this.ptcCalls.length, ...remappedPtc)
     // 尾部不重新写盘：那得把 tool 记录的 name 字段反推回来，得不偿失。
     // kept[0] 是摘要本身，所以减一才是尾部条数。
-    this.write({ type: 'summary', text: summaryText, keep: Math.max(kept.length - 1, 0), ts })
+    this.write({ type: 'summary', text: summaryText, keep, ts })
   }
 
   /**
@@ -1130,6 +1345,17 @@ export class Session {
     // 负载从磁盘 JSON 里来，读的时候不重新校验（各功能点自己负责读懂自己存的东西，
     // 例如 GoalStore.restore 会挑坏值），这里只做条目名的查表。
     return this.stateById.get(id as string) as SessionStateMap[K] | undefined
+  }
+
+  /** 追加一条 PTC inner 调用旁路记录（自动审查历史用；不进入协议消息）。 */
+  appendPtcCall(input: { callId: string; name: string; arguments: string; parentCallId?: string }): void {
+    const record: PtcCallRecord = {
+      ...input,
+      afterMessage: this.messages.length,
+      ts: Date.now(),
+    }
+    this.ptcCalls.push(record)
+    this.write({ type: 'ptc-call', ...record })
   }
 
   /**
@@ -1447,6 +1673,11 @@ export interface SessionListItem {
   origin?: 'subagent'
   /** 派出它的父会话 id；配合 {@link origin} 画谱系。 */
   parentSession?: string
+  /**
+   * 工作树归属（只在工作树会话上有值）。侧栏按 `worktree.repo` 把这条会话归回源项目，
+   * 否则它会因为 cwd 不同而变成一个独立的工作区分组。
+   */
+  worktree?: SessionWorktree
 }
 
 /** 归档区与回收站（都在 ~/.dsc 下，点开头的名字让正常列表自然跳过）。 */
@@ -1525,6 +1756,14 @@ function hasConversation(lines: string[]): boolean {
  */
 const sessionRowCache = new Map<string, { mtimeMs: number; size: number; item: SessionListItem | null }>()
 
+/**
+ * 行缓存上限：514 条会话不该因为「刚好多出两条」就把整张缓存清空——旧写法超过 512
+ * 就 `clear()`，清掉之后每一条都要重新读盘，于是会话库越大、热刷新越接近冷刷新。
+ * 这里改为按插入顺序逐条淘汰最旧的（Map 保序），上限留足同时打开多个大工作区的余量；
+ * 单条只是列表投影，几百 KB 级，不会撑爆内存。
+ */
+const SESSION_ROW_CACHE_LIMIT = 4096
+
 /** 读一个会话文件的前几行 + mtime；首行不是 meta（损坏/空文件）时尽量抢救（T31）。 */
 function readSessionFile(filePath: string, sidecar?: SessionMetaRecord): SessionListItem | null {
   let stat: Stats
@@ -1535,16 +1774,31 @@ function readSessionFile(filePath: string, sidecar?: SessionMetaRecord): Session
   }
   const key = `${filePath}\u0000${sidecar?.title ?? ''}\u0000${sidecar?.autoTitle ?? ''}\u0000${String(sidecar?.pinnedAt ?? '')}`
   const cached = sessionRowCache.get(key)
-  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.item
+  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    // 命中即刷新插入顺序（LRU）：长期热点行不该比刚用过一次的冷行先被淘汰。
+    sessionRowCache.delete(key)
+    sessionRowCache.set(key, cached)
+    return cached.item
+  }
   const item = readSessionFileUncached(filePath, stat.mtimeMs, stat.size, sidecar)
-  // 上限只是防御：正常是一个工作目录几十到几百条会话。
-  if (sessionRowCache.size > 512) sessionRowCache.clear()
+  // 读不出来（正被别的进程占着、写了一半、首段损坏）不记缓存：null 一旦被
+  // 「mtime + 大小」粘住，文件恢复可读之后同一份文件还是返回 null，列表里那一行
+  // 就再也不回来——要等这个文件下次被写、mtime 变了才解套。
+  if (item === null) return null
+  // 上限只是防御：淘汰最旧的一条而不是整表清空（见 SESSION_ROW_CACHE_LIMIT 的说明）。
+  if (sessionRowCache.size >= SESSION_ROW_CACHE_LIMIT) {
+    sessionRowCache.delete(key)
+    while (sessionRowCache.size >= SESSION_ROW_CACHE_LIMIT) {
+      const oldest = sessionRowCache.keys().next().value
+      if (oldest === undefined) break
+      sessionRowCache.delete(oldest)
+    }
+  }
   sessionRowCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, item })
   return item
 }
 
-/** 读尾部找「最后一句话」时的窗口：state 记账一条不到 1KB，512KB 够翻过一大批。 */
-const TAIL_SCAN_CHARS = 512 * 1024
+/** 读尾部找「最后一句话」时的窗口：state 记账一条不到 1KB，512KB 够翻过一大批。 */const TAIL_SCAN_CHARS = 512 * 1024
 
 /**
  * 「最近使用」的时刻 = 最后一条带 `ts` 的记录，不是文件 mtime。
@@ -1649,6 +1903,18 @@ function readSessionText(filePath: string, size: number): { head: string; tail: 
   }
 }
 
+/**
+ * 首条用户消息 → 展示标题：压成一行、截 60 字。
+ *
+ * 压完什么都不剩（首条只有图片 / 正文全是空白）时返回 undefined，而不是空串——侧栏与
+ * 顶栏都按 `title ?? 默认` 取值，空串会短路掉默认值，画出一个没有字的标题。
+ */
+function titleFromUserText(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const collapsed = text.replace(/\s+/g, ' ').trim()
+  return collapsed === '' ? undefined : collapsed.slice(0, 60)
+}
+
 /** {@link readSessionFile} 的真读：mtime 与大小由调用方传进来，省一次 stat。 */
 function readSessionFileUncached(
   filePath: string,
@@ -1680,10 +1946,9 @@ function readSessionFileUncached(
       // T16：展示链 用户改名 → 自动生成 → 首条用户消息截断
       const title = sidecar?.title
         ?? sidecar?.autoTitle
-        ?? (derived !== undefined
-          ? (JSON.parse(derived) as { text: string }).text.replace(/\s+/g, ' ').trim().slice(0, 60)
-          : undefined)
+        ?? (derived === undefined ? undefined : titleFromUserText((JSON.parse(derived) as { text?: unknown }).text))
       const turnAt = lastTurnAt(text.tail)
+      const worktree = normalizeSessionWorktree(record.worktree)
       return {
         id: record.id,
         cwd: record.cwd,
@@ -1694,6 +1959,7 @@ function readSessionFileUncached(
         ...(sidecar?.pinnedAt !== undefined ? { pinnedAt: sidecar.pinnedAt } : {}),
         ...(record.origin === 'subagent' ? { origin: record.origin } : {}),
         ...(typeof record.parentSession === 'string' ? { parentSession: record.parentSession } : {}),
+        ...(worktree === undefined ? {} : { worktree }),
         path: filePath,
       }
     }
@@ -1708,7 +1974,7 @@ function readSessionFileUncached(
       try {
         const parsed = JSON.parse(line) as { type?: string; text?: unknown; changes?: { path?: unknown }[] }
         if (title === undefined && parsed.type === 'user' && typeof parsed.text === 'string' && parsed.text !== '') {
-          title = parsed.text.replace(/\s+/g, ' ').trim().slice(0, 60)
+          title = titleFromUserText(parsed.text)
         }
         if (Array.isArray(parsed.changes)) {
           for (const change of parsed.changes) {
@@ -1946,8 +2212,16 @@ function applyRewinds(lines: readonly string[]): string[] {
  *
  * @param filePath 源会话 jsonl 路径
  * @param beforeUserMessage 以 0 起算的用户消息序号，分叉结果不含这一条及其之后
+ * @param options.cwd - 落到的目录（省略 = 跟源会话同一个目录）。工作树模式下这条用来
+ *   把子会话放进新建的工作树；不传时保持历史行为。
+ * @param options.worktree - 目录对应的工作树归属。省略时**只在目录没变**的情况下
+ *   跟源会话继承——同一个目录却不带归属，子会话会被侧栏归成一个独立项目。
  */
-export function forkSession(filePath: string, beforeUserMessage: number): string {
+export function forkSession(
+  filePath: string,
+  beforeUserMessage: number,
+  options: { cwd?: string; worktree?: SessionWorktree } = {},
+): string {
   const source = assertLiveSessionFile(filePath)
   // 先应用 rewind：被作废的那段既不该出现在分叉菜单里，也不该被复制进新会话
   // （带着 rewind 记录复制的话，新会话重放时又会把自己截空——2026-11-03 审查抓到）。
@@ -1976,8 +2250,16 @@ export function forkSession(filePath: string, beforeUserMessage: number): string
     }
   }
   if (cut <= 1) throw new Error('分叉点之前没有任何消息，新会话会是空的')
-  const meta: SessionMeta = { id: randomUUID(), cwd: first.cwd, createdAt: Date.now() }
-  const target = join(sessionsRoot(), slugCwd(first.cwd), `${meta.id}.jsonl`)
+  const cwd = options.cwd ?? first.cwd
+  const worktree =
+    options.worktree ?? (cwd === first.cwd ? normalizeSessionWorktree(first.worktree) : undefined)
+  const meta: SessionMeta = {
+    id: randomUUID(),
+    cwd,
+    createdAt: Date.now(),
+    ...(worktree === undefined ? {} : { worktree }),
+  }
+  const target = join(sessionsRoot(), slugCwd(cwd), `${meta.id}.jsonl`)
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, `${JSON.stringify({ type: 'meta', ...meta })}\n${lines.slice(1, cut).join('\n')}\n`, 'utf8')
   patchSessionMeta(meta.id, { forkedFrom: first.id })

@@ -33,9 +33,9 @@
  * `shell.main` 的条目渲染在滚动容器里（`.chat-inner`），静态排布会随正文滚走。所以这里
  * 用的是右缘刻度条（`plugins/transcript/jump-rail.tsx`）那一套：**一个 hidden 哨兵**在文档流里
  * 占位，组件把浮层 portal 出去。portal 宿主优先取顶栏页签行（`.topbar .tabs`）：
- * 那一行的右侧本来就是空的，胶囊摆那儿不压正文第一行。手机档（<860px）没有这一行，
- * 回落到正文区右上角（从哨兵往上找 `[data-thread-area]`，见 {@link THREAD_AREA_SELECTOR}）。
- * 收起态的胶囊可以按住拖动，位置存在本机（{@link POS_KEY}），拖不出可见范围。
+ * 那一行的右侧本来就是空的，胶囊默认落顶栏右下角、不压正文第一行，可按住拖动。
+ * 手机档（<860px）没有这一行，回落到正文区右上角（从哨兵往上找
+ * `[data-thread-area]`，见 {@link THREAD_AREA_SELECTOR}）。
  *
  * ## 数据（逐区）
  *
@@ -185,8 +185,8 @@ const AUTO_PANEL_MIN_WIDTH = 1280
  */
 const THREAD_AREA_SELECTOR = '[data-thread-area]'
 /**
- * 默认落点：顶栏页签行（`.topbar .tabs`）的右端。那一行的右侧本来就是空的，胶囊摆那儿
- * 不压正文第一行（2026-11-02 用户截图：胶囊正好盖在消息流第一行的「思考 · 进行中」上）。
+ * 默认落点：顶栏页签行（`.topbar .tabs`）的右端（2026-12 用户反馈：状态胶囊默认放
+ * 右上角 / 顶栏右下角，不再固定输入框上方；可按住拖动并记位置）。
  * 手机档（<860px）没有这一行，回落正文区右上角。
  */
 const TOPBAR_TABS_SELECTOR = '.topbar .tabs'
@@ -679,8 +679,8 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
   })
 
   // 落点与宽度锚一次性解析出来（换会话 / 换视图时重算）：
-  //   落点（portal 目标）：优先顶栏页签行 `.topbar .tabs`——那一行右侧本来就是空的；
-  //   取不到（手机档没有这一行）再回落正文区右上角。
+  //   落点（portal 目标）：优先顶栏页签行的右端（图5 顶栏右下角）；
+  //   手机档没有这一行，回退到正文区 `[data-thread-area]` 右上角。
   //   宽度锚：正文区 `[data-thread-area]`，与落点无关（自动档 1280px 的口径不跟着胶囊走）。
   // **不认 `.chat-wrap`**（右缘刻度条至今认它）：空会话态里它只有内容高、还被居中边距
   // 推着走，认它会把这面板锚到版心——0.6.67 用户报的「更改面板位置不对」就是这一条。
@@ -1280,12 +1280,10 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
               </button>
               {menuOpen ? (
                 <>
-                  <div
-                    className="sp-mask"
-                    onClick={() => {
-                      setMenuOpen(false)
-                    }}
-                  />
+                  {/* 点击遮罩不放在 .sp-host 内：宿主带 translate3d（拖动位移），fixed inset:0
+                      会被困成宿主矩形、点面板外收不起菜单（F-66）。下面把它与面板分开 portal
+                      到同一个宿主容器（.topbar .tabs / 正文区），宿主容器没有 transform，
+                      fixed 相对视口定位；层级在输入区之上、.sp-host 之下。 */}
                   <div className="sp-menu" role="menu" aria-label={t('status.modeMenu.aria')}>
                     {MODE_ORDER.map((item) => (
                       <button
@@ -1426,6 +1424,18 @@ function StatusPanel({ slots }: { slots: UiPluginApi['slots'] }): ReactNode {
       {/* 哨兵：只负责给出定位父级（正文区那一格），自己永远不可见也不占位。 */}
       <div ref={sentinel} hidden />
       {host === null ? null : createPortal(panel, host)}
+      {/* 遮罩单独 portal 到宿主容器：与 .sp-host 平级，脱离其 translate3d 包含块。 */}
+      {host === null || !menuOpen
+        ? null
+        : createPortal(
+            <div
+              className="sp-mask"
+              onClick={() => {
+                setMenuOpen(false)
+              }}
+            />,
+            host,
+          )}
     </>
   )
 }

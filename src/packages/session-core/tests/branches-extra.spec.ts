@@ -383,6 +383,31 @@ describe('modes：闸门分支', () => {
     expect(deniedWrite.action).toBe('deny')
     if (deniedWrite.action === 'deny') expect(deniedWrite.reason).toContain('计划模式不改工程文件')
 
+    // 非路径工具 / 未知工具多塞一个指向计划文件的 target，不能借自动放行过关。
+    expect(gate(modes.MODES.plan, { toolName: 'plugin_manager', risk: 'write', cwd, target: planFile }).action).toBe('deny')
+    expect(gate(modes.MODES.plan, { toolName: 'mcp__x__tool', risk: 'write', cwd, target: planFile }).action).toBe('deny')
+
+    // 多目标（复制/移动的源与目标）：源是工程文件、目标是计划文件时不能只按目标放行。
+    const otherPlan = join(cwd, '.dsc', 'plans', 'y.md')
+    expect(
+      gate(modes.MODES.plan, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: planFile,
+        targets: [join(cwd, 'src', 'x.ts'), planFile],
+      }).action,
+    ).toBe('deny')
+    expect(
+      gate(modes.MODES.plan, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: otherPlan,
+        targets: [planFile, otherPlan],
+      }),
+    ).toEqual({ action: 'pass' })
+
     expect(gate(modes.MODES.plan, { toolName: 'bash', risk: 'exec', cwd, command: 'ls -la' })).toEqual({
       action: 'pass',
     })
@@ -418,6 +443,34 @@ describe('modes：闸门分支', () => {
     })
     expect(outside.action).toBe('deny')
     if (outside.action === 'deny') expect(outside.reason).toContain('工作目录内')
+
+    // 非路径工具 / 未知工具多塞工作区内 target 也不能在免打扰档自动放行。
+    expect(
+      gate(modes.MODES.quiet, { toolName: 'plugin_manager', risk: 'write', cwd, target: join(cwd, 'a.ts') }).action,
+    ).toBe('deny')
+    expect(
+      gate(modes.MODES.quiet, { toolName: 'mcp__x__tool', risk: 'write', cwd, target: join(cwd, 'a.ts') }).action,
+    ).toBe('deny')
+
+    // 多目标：源在工作区外、目标在工作区内时不能按目标自动放行；两侧都在区内才放行。
+    expect(
+      gate(modes.MODES.quiet, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: join(cwd, 'a.ts'),
+        targets: [join(tmpdir(), 'outside-branches', 'a.ts'), join(cwd, 'a.ts')],
+      }).action,
+    ).toBe('deny')
+    expect(
+      gate(modes.MODES.quiet, {
+        toolName: 'ops_move',
+        risk: 'write',
+        cwd,
+        target: join(cwd, 'b.ts'),
+        targets: [join(cwd, 'a.ts'), join(cwd, 'b.ts')],
+      }),
+    ).toEqual({ action: 'pass' })
 
     expect(gate(modes.MODES.quiet, { toolName: 'bash', risk: 'exec', cwd, command: 'ls -la' })).toEqual({
       action: 'pass',
@@ -553,6 +606,13 @@ describe('prompt：环境事实', () => {
     const repo = prompt.environmentText(process.cwd())
     expect(repo).toContain('git 分支')
     expect(prompt.subagentEnvironmentText('C:\\w', 'model-x')).toContain('你用的模型：model-x')
+    expect(prompt.todayDateOf()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  test('gitDirtyText：非仓库空串；真实仓库区分干净与脏（空输出不再误判成失败）', () => {
+    expect(prompt.gitDirtyText(workDir())).toBe('')
+    // 当前工作区通常有未提交改动；无论干净还是脏都必须是明确读数，不能是空串。
+    expect(prompt.gitDirtyText(process.cwd())).toMatch(/^工作区(干净|有未提交改动)/)
   })
 })
 
@@ -580,6 +640,7 @@ interface HarnessOptions {
   stream: (api: string, request: StreamRequest, handlers: StreamHandlers) => Promise<StreamResult>
   gate?: (input: { toolName: string }) => Promise<ToolGuardVerdict>
   onContextOverflow?: (signal: AbortSignal) => Promise<boolean>
+  beforeRequest?: (signal: AbortSignal) => Promise<void>
   rewrite?: (messages: ChatMessage[]) => ChatMessage[]
   takeContextInjections?: () => Array<{ kind: string; source: string; where: 'system' | 'user-tail'; chars: number; preview?: string }>
   observe?: (name: string, text: string) => string
@@ -605,6 +666,7 @@ function makeHarness(options: HarnessOptions): Harness {
       stream: options.stream,
       notice: (text) => notices.push(text),
       ...(options.onContextOverflow === undefined ? {} : { onContextOverflow: options.onContextOverflow }),
+      ...(options.beforeRequest === undefined ? {} : { beforeRequest: options.beforeRequest }),
       ...(options.rewrite === undefined ? {} : { rewrite: (messages) => options.rewrite!(messages) }),
       ...(options.takeContextInjections === undefined
         ? {}
@@ -624,6 +686,36 @@ const okResult = (text: string, toolCalls: StreamResult['toolCalls'] = []): Stre
 })
 
 describe('loop.runTurn：上下文爆窗与流中断', () => {
+  test('beforeRequest 每一步请求前都跑一次（工具循环里也不例外）', async () => {
+    let beforeRequestCalls = 0
+    let streamCalls = 0
+    const tool: ToolEntry = {
+      name: 'echo',
+      description: '回显',
+      parameters: { type: 'object', properties: {} },
+      risk: 'read',
+      run: async () => '工具结果',
+    }
+    const harness = makeHarness({
+      tools: [tool],
+      beforeRequest: async () => {
+        beforeRequestCalls += 1
+      },
+      stream: async () => {
+        streamCalls += 1
+        if (streamCalls === 1) {
+          return okResult('', [{ id: 'c1', name: 'echo', arguments: '{}' }])
+        }
+        return okResult('好了')
+      },
+    })
+    harness.agent.followup('hi')
+    await settle(harness.agent)
+    expect(streamCalls).toBe(2)
+    expect(beforeRequestCalls).toBe(2)
+    harness.agent.dispose()
+  })
+
   test('400 爆窗：强制压缩一次后重试；重试成功不再抛错', async () => {
     let streamCalls = 0
     let overflowCalls = 0
@@ -707,6 +799,35 @@ describe('loop.runTurn：上下文爆窗与流中断', () => {
     expect(retry?.['delayMs']).toBe(0)
     expect(harness.session.messages.filter((message) => message.role === 'assistant')).toHaveLength(2)
     harness.agent.dispose()
+  })
+
+  test('用户取消：收尾前追加一条 turn-aborted 上下文提醒；正常完成不追加', async () => {
+    const aborted = makeHarness({
+      stream: (_api, request, _handlers) =>
+        new Promise<StreamResult>((_resolve, reject) => {
+          if (request.signal?.aborted === true) {
+            reject(new Error('aborted'))
+            return
+          }
+          request.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        }),
+    })
+    aborted.agent.followup('先做一半')
+    setTimeout(() => aborted.agent.cancel(), 10)
+    await settle(aborted.agent)
+    expect(aborted.events.some((event) => event.type === 'turn/end' && event['reason'] === 'aborted')).toBe(true)
+    const markers = aborted.session.messages.filter((message) => message.contextKind === 'turn-aborted')
+    expect(markers).toHaveLength(1)
+    expect(markers[0]?.role).toBe('user')
+    expect(String(markers[0]?.content)).toContain('上一轮被中断')
+    expect(String(markers[0]?.content)).toContain('不是用户发言')
+    aborted.agent.dispose()
+
+    const normal = makeHarness({ stream: async () => okResult('好了') })
+    normal.agent.followup('正常一问')
+    await settle(normal.agent)
+    expect(normal.session.messages.some((message) => message.contextKind === 'turn-aborted')).toBe(false)
+    normal.agent.dispose()
   })
 })
 

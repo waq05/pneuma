@@ -56,6 +56,7 @@
  */
 import { createT, type TranscriptEntry } from '@dsc/ui'
 import type { RoundInfo } from './timing'
+import { cleanSummaryLine } from './rows/think-summary.js'
 // 本包自己的中英对照：`locale/ui.zh.json` 是语义真源（中文原文），`ui.en.json` 是译本。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
@@ -142,6 +143,14 @@ export interface StepGroup {
    * 审批，不是这一组跑挂了，不该混进同一个读数。
    */
   failures: number
+  /**
+   * 这一组里被中止的调用有几条（F-48 B2-3）。
+   *
+   * 为什么不并进 failures 也不并进 counts：aborted 是用户按了停止 / 这一轮被放弃，
+   * 工具根本没跑完，不是「已执行命令」那一档，也不该染成失败红。单列一档让组头
+   * 既能说出「有过中断」，又不会把 aborted 冒充成完成的活动类别。
+   */
+  aborted?: number
   /**
    * 组里最后一个还在跑的工具属于哪一类；没有运行中的工具就是 undefined。
    *
@@ -262,8 +271,8 @@ export function activityOf(name: string | null | undefined): ProcessActivity {
     || tool.endsWith('_inspect')) return 'search'
   if (tool === 'write') return 'write'
   if (tool === 'edit' || tool === 'apply_patch') return 'edit'
-  if (tool === 'bash' || tool === 'pwsh' || tool === 'exec_command' || tool === 'write_stdin'
-    || tool.startsWith('terminal_')) return 'commands'
+  if (tool === 'bash' || tool === 'shell' || tool === 'pwsh' || tool === 'powershell'
+    || tool === 'exec_command' || tool === 'write_stdin' || tool.startsWith('terminal_')) return 'commands'
   if (tool === 'run_code') return 'code'
   if (tool === 'web_search') return 'webSearch'
   if (tool === 'web_fetch') return 'webFetch'
@@ -285,7 +294,7 @@ export function activityOf(name: string | null | undefined): ProcessActivity {
  */
 const DETAIL_KEYS = [
   'title', 'description', 'objective', 'task', 'task_name', 'name', 'question', 'questions', 'prompt', 'message',
-  'command', 'cmd', 'queries', 'query', 'pattern', 'url', 'uri', 'file_path', 'path', 'target', 'action', 'status',
+  'command', 'cmd', 'code', 'queries', 'query', 'pattern', 'url', 'uri', 'file_path', 'path', 'target', 'action', 'status',
 ] as const
 
 /** 详情一行最多几个字素簇；超出截断并补省略号（对照 dsh 的 LIVE_TOOL_DETAIL_MAX_CHARS）。 */
@@ -377,11 +386,32 @@ function parseArgs(argsText: string): Record<string, unknown> | undefined {
   return args as Record<string, unknown>
 }
 
+/**
+ * 脚本类参数（`run_code` 的 `code`）的第一行：跳过空行、去掉行首 `//` 注释。
+ *
+ * 与 `ui-primitives/ui/tool-summary.ts` 的 firstCodeLine 同口径：组头显示的是
+ * 「这步在干什么」，不是一整段代码；第一行通常是模型自己写的那句说明（F-48 B2-4）。
+ */
+function firstCodeLine(code: string): string {
+  for (const raw of code.split('\n')) {
+    const line = raw.trim().replace(/^\/\/\s*/, '')
+    if (line !== '') return line
+  }
+  return ''
+}
+
+/** 一个字段值压成详情：`questions` 取第一问、`code` 取首行，其余走 normalizeDetail。 */
+function detailOfField(key: string, value: unknown): string {
+  if (key === 'questions') return questionDetail(value)
+  if (key === 'code') return typeof value === 'string' ? normalizeDetail(firstCodeLine(value)) : ''
+  return normalizeDetail(value)
+}
+
 /** 一个参数对象里第一句能当详情用的话（按 {@link DETAIL_KEYS} 的顺序）；取不到返回空串。 */
 function detailOfRecord(record: Record<string, unknown>): string {
   for (const key of DETAIL_KEYS) {
     if (!(key in record)) continue
-    const detail = key === 'questions' ? questionDetail(record[key]) : normalizeDetail(record[key])
+    const detail = detailOfField(key, record[key])
     if (detail !== '') return detail
   }
   return ''
@@ -565,7 +595,7 @@ export function preparingToolDetail(argsText: string): string {
     if (key === 'questions') continue
     const text = topLevelStringField(argsText, key)
     if (text === undefined) continue
-    const detail = normalizeDetail(text)
+    const detail = key === 'code' ? normalizeDetail(firstCodeLine(text)) : normalizeDetail(text)
     if (detail !== '') return detail
   }
   return ''
@@ -585,7 +615,9 @@ export function preparingToolDetail(argsText: string): string {
 export function reasoningDetail(text: string): string {
   const paragraphs = text.split(/\r?\n[\t ]*\r?\n/)
   for (let at = paragraphs.length - 1; at >= 0; at -= 1) {
-    const detail = normalizeDetail((paragraphs[at] ?? '').replaceAll('**', ''))
+    // 与思考行摘要同一套清理（2026-12-20）：行首 `##` / 列表符与 `**` 不带上组头，
+    // 否则组头直播详情会露出「正在分析请求 · ## 先读数」这种原始 markdown。
+    const detail = normalizeDetail(cleanSummaryLine(paragraphs[at] ?? ''))
     if (detail !== '') return detail
   }
   return ''
@@ -801,6 +833,7 @@ export function stepGroupTitle(
   closed: boolean,
   running?: ProcessActivity,
   preparing?: boolean,
+  aborted = 0,
 ): string {
   if (!closed) {
     if (running === undefined) return RUNNING_THINKING
@@ -808,8 +841,9 @@ export function stepGroupTitle(
   }
   const labels = counts.slice(0, TITLE_MAX_KINDS).map((item) => DONE_LABEL[item.kind])
   const first = labels[0]
-  // 一组只思考没调工具：类别表是空的，这时用「已完成分析」
-  if (first === undefined) return DONE_THINKING
+  // 一组只思考没调工具：类别表是空的，这时用「已完成分析」；
+  // 但只有被中止的调用时不能报「已完成」，单走「已中断」那一档（F-48 B2-3）。
+  if (first === undefined) return aborted > 0 ? t('transcript.group.aborted') : DONE_THINKING
   const second = labels[1]
   if (second === undefined) return first
   if (labels.length === 2) {
@@ -889,6 +923,8 @@ function countActivities(
     const entry = entries[index]
     if (entry === undefined || entry.kind !== 'tool') continue
     for (const call of callsOf(entry)) {
+      // 被中止的调用不算「已完成的活动类别」：它们单列进 StepGroup.aborted（F-48 B2-3）。
+      if (call.status === 'aborted') continue
       const kind = activityOf(call.name)
       counts.set(kind, (counts.get(kind) ?? 0) + 1)
     }
@@ -920,6 +956,20 @@ function countFailures(
   return failures
 }
 
+/** 数一数这一组里被中止的调用有几条（口径见 {@link StepGroup.aborted}）。 */
+function countAborted(
+  entries: readonly TranscriptEntry[],
+  indexes: readonly number[],
+): number {
+  let aborted = 0
+  for (const index of indexes) {
+    const entry = entries[index]
+    if (entry === undefined || entry.kind !== 'tool') continue
+    for (const call of callsOf(entry)) if (call.status === 'aborted') aborted += 1
+  }
+  return aborted
+}
+
 /**
  * 把一轮一轮的条目切成阶段组。
  *
@@ -949,6 +999,11 @@ export function groupSteps(
       const first = pending[0]
       const last = pending[pending.length - 1]
       if (first === undefined || last === undefined) return
+      // 封组边界（system / plan / subagent / 正文等）撞上来时，pending 里可能还有工具在跑：
+      // 这时不能把组口成「已…」并丢掉运行中详情（F-48 B2-3）——组头要留着「正在运行命令」
+      // 直到工具落定（groupSteps 每帧重算，落定后同一边界自然收口成 closed）。
+      const live = runningTool(entries, pending)
+      const effectiveClosed = closed && live === undefined
       const group: StepGroup = {
         roundIndex: round.index,
         seq,
@@ -958,12 +1013,12 @@ export function groupSteps(
         members: [...pending],
         counts: countActivities(entries, pending),
         failures: countFailures(entries, pending),
-        closed,
+        aborted: countAborted(entries, pending),
+        closed: effectiveClosed,
       }
       // 已结束的组不带实时类别与详情：dsh 的组收口时会把 running 与 detail 一起清空
       // （conversation-nodes/README.zh.md:310），组头随后改用聚合文案。
-      if (!closed) {
-        const live = runningTool(entries, pending)
+      if (!effectiveClosed) {
         if (live !== undefined) {
           group.running = live.activity
           if (live.preparing) group.preparing = true
@@ -1014,6 +1069,9 @@ export function groupSteps(
         || entry.kind === 'turn-end'
         || entry.kind === 'turn-max-tokens'
         || entry.kind === 'model-retry'
+        // 子代理卡是独立条目（一行可见的队友卡）：它不进组但必须封组，否则阶段组的
+        // members 会跨过它，座位按组头一次铺完时卡片会被排到其后过程行之后（F-46）。
+        || entry.kind === 'subagent'
       ) {
         flush(true)
         continue
@@ -1031,7 +1089,7 @@ export function groupSteps(
       }
       // 系统提示卡与上下文注入卡：**不进组、但封组**，与 system 同一条路
       //（口径与理由见本文件上面那段「在分组器里的待遇」注释）。
-      if (entry.kind === 'system-prompt' || entry.kind === 'context-injection') {
+      if (entry.kind === 'system-prompt' || entry.kind === 'context-injection' || entry.kind === 'world-state') {
         flush(true)
         continue
       }

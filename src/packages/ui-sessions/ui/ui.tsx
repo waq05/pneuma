@@ -34,15 +34,16 @@ import {
   IconClose,
   IconCoins,
   IconCopy,
-  IconCopyColor,
   IconEdit,
   IconFolder,
   IconFolderColor,
+  IconFolderOpen,
   IconFolderOpenColor,
-  IconTerminalColor,
-  IconVSCodeColor,
+  IconCode,
+  IconTerminal,
   IconGear,
   IconFlatList,
+  IconLayers,
   IconMore,
   IconNewChat,
   IconPin,
@@ -60,6 +61,7 @@ import {
 } from '@dsc/ui'
 import {
   ACTIONS_SERVICE,
+  SIDEBAR_USER_ACTION_SLOT,
   confirmAction,
   createT,
   defineUiPlugin,
@@ -75,8 +77,10 @@ import {
   useShellPage,
   type ActionsHandle,
   type HostSnapshot,
+  type ManagedWorktreeView,
   type SessionRunState,
   type SessionSummary,
+  type SlotComponentProps,
   useTodayUsage,
 } from '@dsc/ui'
 import { formatCostCny, formatTokens, humanErrorLine, readCwd, readSessions } from '@dsc/ui-primitives'
@@ -93,13 +97,30 @@ const t = createT({ zh, en })
 /** 每组默认露几条（旧界面同款），「展开剩余」按这个数加量。 */
 const PREVIEW_COUNT = 5
 
+/**
+ * 工作树重操作的客户端超时（F-29）：后端 `git worktree add` 预算 10 分钟、remove 5 分钟，
+ * 默认 30 秒会先判失败而后端仍在执行（界面再点一次会重复建树 / 删树）。
+ */
+const WORKTREE_FORK_TIMEOUT_MS = 15 * 60_000
+const WORKTREE_LIST_TIMEOUT_MS = 120_000
+const WORKTREE_REMOVE_TIMEOUT_MS = 6 * 60_000
+
 export default defineUiPlugin({
   name: t('plugin.name'),
   apply(ui) {
     // 顶栏的工作区打开组（旧界面同款：主钮开资源管理器，下拉里还有终端 / VS Code / 复制路径）。
     ui.slots.register('shell.header', { id: 'sessions.workspace-open', order: 10 }, WorkspaceOpenGroup)
     // order 1：这一栏的主体，别的贡献排在它下面。
-    ui.slots.register('shell.sidebar', { id: 'sessions.list', order: 1 }, SessionList)
+    // 底部用户条右侧的动作槽开成子槽：实时看屏 / Super Agent 这些常驻快捷入口由各自插件登记。
+    ui.slots.register(
+      'shell.sidebar',
+      {
+        id: 'sessions.list',
+        order: 1,
+        children: { [SIDEBAR_USER_ACTION_SLOT]: 'list' },
+      },
+      SessionList,
+    )
   },
 })
 
@@ -125,6 +146,7 @@ const DOT_CLASS: Readonly<Record<SessionRunState, string>> = {
   working: 'working',
   'awaiting-approval': 'awaiting-approval',
   'just-finished': 'just-finished',
+  error: 'error',
 }
 
 /** 运行状态 → 悬浮说明（旧界面同一套说法）。 */
@@ -132,6 +154,24 @@ const DOT_LABEL: Readonly<Record<SessionRunState, string>> = {
   working: t('dot.working'),
   'awaiting-approval': t('dot.awaiting'),
   'just-finished': t('dot.finished'),
+  error: t('dot.error'),
+}
+
+/**
+ * 会话行「在跑」的转圈（照 dsh 的 StateDot：14px、轨道 25% 透明、弧 1.5s 伸缩）。
+ *
+ * 为什么不用会呼吸的圆点：四个状态若都是圆点，就只剩颜色一个通道——暗背景和色弱
+ * 下「在跑 / 等审批 / 完成」长得一样，这正是报障说的「区分度不高」。转圈是形状差异，
+ * 不靠颜色也认得出「这个会话还在动」。参数与任务行的 `.sp-lamp` 同源（dsh 的
+ * spinner：r 9.5 / 描边 2 / 弧长 12→24）。
+ */
+function SessionSpoke(): ReactNode {
+  return (
+    <svg className="session-spoke" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <circle className="session-spoke-track" cx="12" cy="12" r="9.5" />
+      <circle className="session-spoke-arc" cx="12" cy="12" r="9.5" />
+    </svg>
+  )
 }
 
 /** 侧栏本地的界面偏好副本（读写都走宿主 `getUiPrefs` / `setUiPrefs`）。 */
@@ -188,7 +228,9 @@ function usePageEntryAvailable(entryId: string): boolean {
   return frame.graph.entries.some((entry) => entry.id === entryId)
 }
 
-function SessionList() {
+function SessionList({
+  renderSlot,
+}: Partial<SlotComponentProps<Record<never, never>, typeof SIDEBAR_USER_ACTION_SLOT>> = {}): ReactNode {
   const channel = useHostChannel()
   const sessions = useHostSelector(readSessions)
   const states = useHostSelector(readStates)
@@ -228,6 +270,25 @@ function SessionList() {
   const [fault, setFault] = useState<string | null>(null)
   /** 正在挑"从哪条消息分叉"（null = 没在挑）。 */
   const [forking, setForking] = useState<{ id: string; messages: string[] } | null>(null)
+  /** 这次分叉是否落到一条新工作树里（勾上时连带把源目录未提交的改动带过去）。 */
+  const [forkWorktree, setForkWorktree] = useState(false)
+  /**
+   * 工作树管理弹窗：`rows === null` 表示还在读，`busy` 是正在删的那条路径。
+   *
+   * 为什么要一个独立弹窗而不是塞进右键菜单：删一棵树要看得到「它有没有未提交改动、
+   * 里面有几条会话」才敢点，菜单里一行字给不了这些。读的是宿主现算的清单
+   * （`listWorktrees`），不是快照——树会在 numa 之外被人改动，读一次算一次更靠得住。
+   */
+  const [worktrees, setWorktrees] = useState<{ repo: string; rows: ManagedWorktreeView[] | null; busy: string | null } | null>(null)
+  /**
+   * 工作树清单请求序号（F-32）：旧请求的迟到回包 / 报错一律丢弃，不能覆盖或关掉新弹窗。
+   * 关闭弹窗也递增，避免关掉后回来的失败再弹一条 Toast。
+   */
+  const worktreeRequestSeq = useRef(0)
+  const closeWorktrees = (): void => {
+    worktreeRequestSeq.current += 1
+    setWorktrees(null)
+  }
   /** 界面偏好（分组/排序/筛选/别名/展开态）：mount 时读宿主，选项改动写回。 */
   const [prefs, setPrefs] = useState<SidebarPrefs>(DEFAULT_PREFS)
   /** 搜索框：开关 + 关键词。 */
@@ -394,11 +455,24 @@ function SessionList() {
     if (prefs.expansion[target] === false) {
       patchPrefs({ expansion: { ...prefs.expansion, [target]: true } })
     }
+    const targetKey = pathKey(target)
+    // 之前没出现在侧栏里的目录才算「新增工作区」：给已有工作区新建会话不该动组序。
+    // 判据覆盖三种来源：会话（含归档）、空工作区占位清单、已保存的手动工作区顺序。
+    const newWorkspace =
+      !recentCwds.some((dir) => pathKey(dir) === targetKey) &&
+      !prefs.order.some((dir) => pathKey(dir) === targetKey) &&
+      !sessions.some((session) => pathKey(session.worktree?.repo ?? session.cwd) === targetKey)
     setShellPage(null)
     void (async () => {
       setFault(null)
       try {
         await channel.invoke('newSessionIn', [target])
+        // 新加的工作区立刻排最上面：manual 档只认 workspaceOrder 的组在前，表外组一律
+        // 排在表内之后——不把它前插进 order，空工作区会先落到底部，等建了会话才跳上去。
+        // 放在宿主确认目录可用之后做，失败时不留下一条指向不存在目录的顺序。
+        if (newWorkspace) {
+          patchPrefs({ order: [target, ...prefs.order.filter((dir) => pathKey(dir) !== targetKey)] })
+        }
         // 侧栏这份「最近工作区」要自己补一行（0.7.1 用户报障「能选目录，选完没显示」）：
         // 它只在挂载时读一次（见本组件上半部的 recentCwds），而空工作区（还没发过消息、
         // 磁盘上没有 jsonl）**只能**经由这份清单进列表（grouping 的 map.set(dir, [])）。
@@ -469,6 +543,106 @@ function SessionList() {
     })()
   }
 
+  /**
+   * 读一次某个仓库下的受管工作树。
+   *
+   * 写回时核对请求序号与仓库名（F-32）：读是异步的，用户完全可能在回包之前关掉弹窗、
+   * 又打开另一个（或同一个）仓库的；旧回包不能覆盖新列表，旧请求失败也不能把新弹窗关掉。
+   */
+  const loadWorktrees = (repo: string): Promise<void> => {
+    const seq = ++worktreeRequestSeq.current
+    return (async () => {
+      try {
+        const rows = await channel.invoke<ManagedWorktreeView[]>('listWorktrees', [{ repo }], {
+          timeoutMs: WORKTREE_LIST_TIMEOUT_MS,
+        })
+        if (seq !== worktreeRequestSeq.current) return
+        setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, rows }))
+      } catch (reason) {
+        if (seq !== worktreeRequestSeq.current) return
+        setWorktrees((current) => (current === null || current.repo !== repo ? current : null))
+        toastErr(t('worktree.listFailed', { message: humanErrorLine(reason) }))
+      }
+    })()
+  }
+
+  const openWorktrees = (repo: string): void => {
+    setWorktrees({ repo, rows: null, busy: null })
+    void loadWorktrees(repo)
+  }
+
+  /**
+   * 删一棵工作树。
+   *
+   * 脏树要 `force` 才放行，所以这里先问一次——但这个问题只是让用户知道自己在删什么，
+   * 不是许可：宿主那边会独立再判一遍（有会话在跑就一律拒），界面说了不算。
+   * 读不到改动（dirty=null）走强制确认（后端要 force 才放行，不留下死路）；归档会话
+   * 不算占用，源仓库已删但还有未归档会话时按钮禁用（F-33/F-37）。
+   */
+  const removeWorktreeRow = (repo: string, row: ManagedWorktreeView): void => {
+    void (async () => {
+      const prune = row.missing && !row.sourceMissing
+      const activeSessions = row.activeSessionCount ?? row.sessions.length
+      if (row.sourceMissing && activeSessions > 0) return
+      const detail = [
+        prune
+          ? t('worktree.removePruneDetail')
+          : row.sourceMissing
+            ? t('worktree.removeSourceDetail')
+            : row.dirty === true
+              ? t('worktree.removeDirtyDetail')
+              : row.dirty === null
+                ? t('worktree.removeDirtyUnknownDetail')
+                : t('worktree.removeDetail', { path: row.path }),
+        !prune && row.sessions.length > 0
+          ? t('worktree.removeSessionsDetail', { count: row.sessions.length })
+          : '',
+        prune ? '' : t('worktree.removeTerminalsDetail'),
+      ]
+        .filter((line) => line !== '')
+        .join('\n')
+      const ok = await confirmAction({
+        title: prune ? t('worktree.removePruneTitle', { name: row.name }) : t('worktree.removeTitle', { name: row.name }),
+        detail,
+        confirmLabel: prune ? t('worktree.removePrune') : t('common.delete'),
+      })
+      if (!ok) return
+      setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, busy: row.path }))
+      try {
+        const force = row.dirty === true || (row.dirty === null && !row.sourceMissing)
+        await channel.invoke(
+          'removeWorktree',
+          [{ path: row.path, repo: row.repo, ...(force ? { force: true } : {}) }],
+          { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
+        )
+        toastOk(t('worktree.removeDone'))
+        // busy 覆盖到清单重读完，避免重读期间连点删除并发重读 / 乱序（F-32）。
+        await loadWorktrees(repo)
+      } catch (reason) {
+        toastErr(t('worktree.removeFailed', { message: humanErrorLine(reason) }))
+      } finally {
+        setWorktrees((current) => (current === null || current.repo !== repo ? current : { ...current, busy: null }))
+      }
+    })()
+  }
+
+  /**
+   * 弹窗开着时按 Esc 收起（点遮罩是另一条路）。
+   *
+   * 捕获阶段并 stopPropagation：设置页、菜单这些浮层也在听 keydown，一次 Esc 只该关
+   * 最上面这一层，而不是连着往下关。
+   */
+  useEffect(() => {
+    if (worktrees === null) return undefined
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      closeWorktrees()
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [worktrees])
+
   /** 窄栏（壳画的 rail）上的「新会话」经事件请这里开：监听器常驻，读最新的 open。 */
   const newRef = useRef<(dir?: string) => void>(() => undefined)
   newRef.current = (dir) => {
@@ -521,6 +695,7 @@ function SessionList() {
           toastErr(t('fork.tooFew'))
           return
         }
+        setForkWorktree(false)
         setForking({ id, messages })
       } catch (reason) {
         setFault(reason instanceof Error ? reason.message : String(reason))
@@ -530,11 +705,17 @@ function SessionList() {
 
   /** 真的分叉：宿主复制到第 index 条用户消息之前，返回新会话路径；分完打开它（旧界面同款回执）。 */
   const doFork = (id: string, index: number): void => {
+    const intoWorktree = forkWorktree
     setForking(null)
+    setForkWorktree(false)
     void (async () => {
       setFault(null)
       try {
-        const result = await channel.invoke<{ ok: boolean; path?: string; error?: string }>('forkSession', [id, index])
+        const result = await channel.invoke<{ ok: boolean; path?: string; error?: string }>(
+          'forkSession',
+          intoWorktree ? [id, index, { worktree: { carryChanges: true } }] : [id, index],
+          intoWorktree ? { timeoutMs: WORKTREE_FORK_TIMEOUT_MS } : undefined,
+        )
         if (result.ok !== true) {
           setFault(result.error ?? t('fork.failed'))
           return
@@ -1076,7 +1257,13 @@ function SessionList() {
                   onDragEnd={endDrag}
                 >
                   <span className="folder-icon">
-                    {expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />}
+                    {group.cwd === activeCwd ? (
+                      expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />
+                    ) : expanded ? (
+                      <IconFolderOpen size={15} />
+                    ) : (
+                      <IconFolder size={15} />
+                    )}
                   </span>
                   <span className="folder-chevron">
                     <IconTriangleRightFill size={14} className={expanded ? 'arrow-open' : undefined} />
@@ -1383,7 +1570,7 @@ function SessionList() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <MenuItem
-                      icon={<IconFolderOpenColor size={15} />}
+                      icon={<IconFolderOpen size={15} />}
                       text={t('menu.openExplorer')}
                       onClick={() => {
                         setMenu(null)
@@ -1395,6 +1582,16 @@ function SessionList() {
                         void native.invoke('openPath', [cwdOf]).catch((reason: unknown) => {
                           toastErr(t('toast.openFailed', { message: humanErrorLine(reason) }))
                         })
+                      }}
+                    />
+                    {/* 工作树管理：跟「打开资源管理器」放一起，都属于「这个目录还能怎么用」。
+                        不判断是不是 git 仓库——不是的话弹窗里会讲清楚，少一条分支少一处漏判。 */}
+                    <MenuItem
+                      icon={<IconLayers size={15} />}
+                      text={t('menu.worktrees')}
+                      onClick={() => {
+                        setMenu(null)
+                        openWorktrees(cwdOf)
                       }}
                     />
                     <MenuItem
@@ -1470,11 +1667,92 @@ function SessionList() {
               ))}
             </div>
             <p className="fork-note">{t('fork.note')}</p>
+            <label className="fork-worktree-toggle">
+              <input
+                type="checkbox"
+                checked={forkWorktree}
+                onChange={(event) => {
+                  setForkWorktree(event.target.checked)
+                }}
+              />
+              <span>{t('fork.worktree')}</span>
+            </label>
+            {forkWorktree ? <p className="fork-note">{t('fork.worktreeNote')}</p> : null}
           </div>
         </>
       )}
 
-      <SidebarFooter />
+      {/* 工作树管理（分组右键 →「工作树…」）：列出这个仓库下 numa 建的树，可跳会话、可删。 */}
+      {worktrees === null ? null : (
+        <>
+          <div className="menu-backdrop" onClick={closeWorktrees} />
+          <div className="worktree-picker" role="dialog" aria-label={t('worktree.title')}>
+            <div className="fork-head">{t('worktree.title')}</div>
+            <div className="worktree-repo" title={worktrees.repo}>
+              {lastSegment(worktrees.repo) || worktrees.repo}
+            </div>
+            {worktrees.rows === null ? (
+              <p className="fork-note">{t('worktree.loading')}</p>
+            ) : worktrees.rows.length === 0 ? (
+              <p className="fork-note">{t('worktree.empty')}</p>
+            ) : (
+              <div className="worktree-list">
+                {worktrees.rows.map((row) => {
+                  const activeSessions = row.activeSessionCount ?? row.sessions.length
+                  const deleteBlocked = row.sourceMissing && activeSessions > 0
+                  return (
+                  <div className="worktree-row" key={row.path}>
+                    <div className="worktree-main">
+                      {/* 主标题给分支名。同一个仓库下的多棵树，目录名永远都等于仓库名（弹窗顶上
+                          已经写了一遍），拿它当标题一眼分不开；分支名才是每棵树真正不同的那一格，
+                          游离 HEAD 时退成「游离 HEAD」，靠下面的短提交号再看细分。 */}
+                      <span className="worktree-name">{row.branch ?? t('worktree.detached')}</span>
+                      <span className="worktree-meta" title={row.path}>
+                        {row.name} · {row.head}
+                        {row.dirty === true ? ` · ${t('worktree.dirty')}` : ''}
+                        {row.dirty === null && !row.missing && !row.sourceMissing
+                          ? ` · ${t('worktree.dirtyUnknown')}`
+                          : ''}
+                        {row.sessions.length > 0 ? ` · ${t('worktree.sessionCount', { count: row.sessions.length })}` : ''}
+                        {row.missing ? ` · ${t('worktree.missing')}` : ''}
+                      </span>
+                    </div>
+                    {row.sessions.length === 0 ? null : (
+                      <button
+                        type="button"
+                        className="worktree-act"
+                        onClick={() => {
+                          const target = row.sessions[0]
+                          closeWorktrees()
+                          if (target !== undefined) open(target)
+                        }}
+                      >
+                        {t('worktree.openSession')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="worktree-act danger"
+                      aria-label={t('worktree.remove')}
+                      title={deleteBlocked ? t('worktree.deleteBlockedSessions') : undefined}
+                      disabled={worktrees.busy !== null || deleteBlocked}
+                      onClick={() => {
+                        removeWorktreeRow(worktrees.repo, row)
+                      }}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  </div>
+                  )
+                })}
+              </div>
+            )}
+            <p className="fork-note">{t('worktree.note')}</p>
+          </div>
+        </>
+      )}
+
+      <SidebarUserBar renderSlot={renderSlot} />
     </>
   )
 }
@@ -1522,42 +1800,125 @@ function MenuItem({
   )
 }
 
-/** 用量行的悬浮说明：壳不渲染 data-tip（悬浮可达的那份走原生 title），两处用同一句防漂。 */
-const FOOTER_USAGE_TIP = t('footer.usageTip')
+/** 用量菜单项的悬浮说明：壳不渲染 data-tip（悬浮可达的那份走原生 title），两处用同一句防漂。 */
+const FOOTER_USAGE_TIP = t('user.usageTip')
+
+/** 用户头部的默认头像（Pneuma 没有登录账号，本地用户用这枚圆形剪影）。 */
+function UserAvatarGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <circle cx="12" cy="8.1" r="3.7" fill="currentColor" />
+      <path d="M4.2 20c.7-4.1 3.8-6.3 7.8-6.3s7.1 2.2 7.8 6.3Z" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** 侧栏底部用户条右侧的动作槽（实时看屏 / Super Agent 等由各自插件登记）。 */
+type UserActionsProps = Partial<SlotComponentProps<Record<never, never>, typeof SIDEBAR_USER_ACTION_SLOT>>
 
 /**
- * 侧栏底部（旧界面同位）：今天所有会话的累计用量 + 设置入口。
- *
- * 目录行 2026-10-15 下岗：它点一下选目录开新会话，这个意图由组头的 ➕「添加工作区」
- * 承担；工作区路径在状态栏一直有显示，页脚不再重复一条可点的目录行。
+ * 侧栏底部的用户条（ZCode 式）：
+ * - 左侧头像 + 名字，点击向上展开用户菜单（使用统计 / 设置）；
+ * - 右侧是插件登记的小图标按钮（`shell.sidebar.user-actions` 子槽）；
+ * - 今日用量读数收进「使用统计」菜单项右侧，仍走共享的 `useTodayUsage`（每 60 秒兜底刷新）。
  */
-function SidebarFooter(): ReactNode {
+function SidebarUserBar({ renderSlot }: UserActionsProps): ReactNode {
   const usage = useHostSelector(readUsageTokens)
-  // 今日总量与金额走共享 hook（状态栏也在读同一份）：取数口径与刷新时机只写一遍，
-  // 两处不会出现"页脚 12.3K / 状态栏 11.9K"这种自相矛盾。
+  // 今日总量与金额走共享 hook（状态栏也在读同一份）：取数口径与刷新时机只写一遍。
   const today = useTodayUsage(usage)
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (event: globalThis.MouseEvent): void => {
+      const root = rootRef.current
+      if (root !== null && event.target instanceof Node && root.contains(event.target)) return
+      setOpen(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const openUsage = (): void => {
+    setOpen(false)
+    window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'usage' } }))
+  }
+
+  const openSettings = (): void => {
+    setOpen(false)
+    window.dispatchEvent(new CustomEvent('shell.settings.open'))
+  }
+
   return (
-    <div className="sidebar-footer">
-      {/* 用量行常显（旧界面同位，2026-10-15 起改今日口径）：今天没用过就是 0 tok，
-          「不知道」与「真是 0」在这里是一回事——这是今天的账，包含其他窗口里跑的会话。 */}
-      <div className="row" data-tip={FOOTER_USAGE_TIP} title={FOOTER_USAGE_TIP}>
-        <IconCoins size={14} />
-        <span>{t('footer.usage')}</span>
-        <span className="num">
-          {formatTokens(today.tokens)} tok
-          {today.cost === null ? null : ` · ${formatCostCny(today.cost)}`}
-        </span>
+    <div className="sidebar-footer sidebar-user" ref={rootRef}>
+      {open ? (
+        <div className="sidebar-user-menu" role="menu" aria-label={t('user.menu')}>
+          <div className="sidebar-user-card">
+            <span className="sidebar-user-avatar" aria-hidden="true">
+              <UserAvatarGlyph />
+            </span>
+            <span className="sidebar-user-meta">
+              <span className="sidebar-user-name">{t('user.name')}</span>
+              <span className="sidebar-user-sub">{t('user.sub')}</span>
+            </span>
+          </div>
+          <div className="sidebar-user-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-user-menu-item"
+            data-tip={FOOTER_USAGE_TIP} title={FOOTER_USAGE_TIP}
+            onClick={openUsage}
+          >
+            <IconCoins size={15} />
+            <span>{t('user.usage')}</span>
+            <span className="sidebar-user-menu-hint">
+              {formatTokens(today.tokens)} tok
+              {today.cost === null ? null : ` · ${formatCostCny(today.cost)}`}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-user-menu-item"
+            data-tip={t('user.settingsTip')}
+            title={t('user.settingsTip')}
+            onClick={openSettings}
+          >
+            <IconGear size={15} />
+            <span>{t('user.settings')}</span>
+          </button>
+        </div>
+      ) : null}
+      <div className="sidebar-user-bar">
+        <button
+          type="button"
+          className={`sidebar-user-trigger${open ? ' on' : ''}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={t('user.triggerAria')}
+          title={t('user.menuTip')}
+          onClick={() => {
+            setOpen((current) => !current)
+          }}
+        >
+          <span className="sidebar-user-avatar" aria-hidden="true">
+            <UserAvatarGlyph />
+          </span>
+          <span className="sidebar-user-name">{t('user.name')}</span>
+        </button>
+        <div className="sidebar-user-actions">
+          {typeof renderSlot === 'function' ? renderSlot(SIDEBAR_USER_ACTION_SLOT) : null}
+        </div>
       </div>
-      {/* 设置行（旧界面左下角同位）：事件请设置面板开门。 */}
-      <button
-        type="button"
-        className="row row-btn"
-        data-tip={t('footer.settingsTip')}
-        onClick={() => window.dispatchEvent(new CustomEvent('shell.settings.open'))}
-      >
-        <IconGear size={14} />
-        <span>{t('footer.settings')}</span>
-      </button>
     </div>
   )
 }
@@ -1588,6 +1949,11 @@ function readRecord(value: unknown): Record<string, boolean> {
     if (typeof item === 'boolean') out[key] = item
   }
   return out
+}
+
+/** 工作区路径比较键：斜杠方向、大小写与结尾分隔符都不算不同目录。 */
+function pathKey(dir: string): string {
+  return dir.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
 /** 从字符串数组字段读一份列表（workspaceOrder）；线上不是数组就给空表。 */
@@ -1816,7 +2182,7 @@ function SessionRow({
         )
       ) : (
         <span className={`row-slot session-dot ${dot}`} data-tip={dotLabel} aria-label={dotLabel}>
-          <span className="dot" />
+          {dot === 'working' ? <SessionSpoke /> : <span className="dot" />}
         </span>
       )}
 
@@ -1871,9 +2237,12 @@ function SessionRow({
       )}
       {/* 行尾时间在「创建时间」档读创建时刻，其余档读最近一轮的开始时刻（归档行读归档
           时刻）——与排序同一把尺子（见 grouping.ts 的 turnKey），否则会出现「排在第 3 条
-          却显示比第 1 条更近」。 */}
+          却显示比第 1 条更近」。等审批时换成「待审批」：状态点之外的第二通道，色弱也认得出
+          （dsh 的 trailingLabel 同款做法）。 */}
       <span className="when">
-        {relativeTime(sort === 'created' ? session.createdAt : (session.archivedAt ?? turnKey(session)))}
+        {dot === 'awaiting-approval'
+          ? t('row.awaiting')
+          : relativeTime(sort === 'created' ? session.createdAt : (session.archivedAt ?? turnKey(session)))}
       </span>
 
       {/* 行尾 hover 钮对齐旧界面：只剩归档/恢复一件事——重命名/分叉/复制都在右键菜单里。
@@ -2069,7 +2438,7 @@ function WorkspaceOpenGroup(): ReactNode {
           open('explorer')
         }}
       >
-        <IconFolderOpenColor size={16} />
+        <IconFolderOpen size={16} />
       </button>
       <button
         type="button"
@@ -2092,7 +2461,7 @@ function WorkspaceOpenGroup(): ReactNode {
               open('terminal')
             }}
           >
-            <IconTerminalColor size={15} /> {t('ws.terminal')}
+            <IconTerminal size={15} /> {t('ws.terminal')}
           </button>
           <button
             type="button"
@@ -2101,7 +2470,7 @@ function WorkspaceOpenGroup(): ReactNode {
               open('explorer')
             }}
           >
-            <IconFolderOpenColor size={15} /> {t('ws.explorer')}
+            <IconFolderOpen size={15} /> {t('ws.explorer')}
           </button>
           <button
             type="button"
@@ -2110,11 +2479,11 @@ function WorkspaceOpenGroup(): ReactNode {
               open('vscode')
             }}
           >
-            <IconVSCodeColor size={15} /> {t('ws.vscode')}
+            <IconCode size={15} /> {t('ws.vscode')}
           </button>
           <div className="menu-sep" />
           <button type="button" className="menu-item" onClick={copyPath}>
-            <IconCopyColor size={15} /> {t('ws.copyPath')}
+            <IconCopy size={15} /> {t('ws.copyPath')}
           </button>
         </div>
       ) : null}

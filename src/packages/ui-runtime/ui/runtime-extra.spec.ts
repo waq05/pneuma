@@ -268,6 +268,7 @@ describe('外观：归一化、DOM 落地与 localStorage 镜像', () => {
       textFontFamily: '',
       codeFontFamily: '',
       density: 'roomy',
+      motion: { animations: true, starfield: true },
       collapseTiming: 'next-input',
       foldedReplies: 'final',
     })
@@ -319,6 +320,22 @@ describe('外观：归一化、DOM 落地与 localStorage 镜像', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(loadCachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     warn.mockRestore()
+  })
+
+  test('地址上的 theme 参数边界：坏百分号编码与原型键按无参数处理（沿用镜像，不抛错）', () => {
+    const cached = { ...DEFAULT_APPEARANCE, themeMode: 'dark' as const, density: 'compact' as const }
+    saveCachedAppearance(cached)
+    for (const search of ['/?theme=%', '/?theme=constructor', '/?theme=__proto__', '/?theme=no-such']) {
+      window.history.replaceState({}, '', search)
+      expect(() => loadCachedAppearance(), search).not.toThrow()
+      expect(loadCachedAppearance(), search).toEqual(cached)
+    }
+    // 正常值仍然生效（system 交给跟随系统偏好）。
+    window.history.replaceState({}, '', '/?theme=system')
+    expect(loadCachedAppearance().themeMode).toBe('system')
+    window.history.replaceState({}, '', '/?theme=claude')
+    expect(loadCachedAppearance().themeMode).toBe('claude')
+    window.history.replaceState({}, '', '/')
   })
 })
 

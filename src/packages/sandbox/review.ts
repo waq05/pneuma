@@ -156,15 +156,15 @@ export function displayPathOf(cwd: string, path: string): string {
 /**
  * 认这次调用要动哪个文件。
  *
- * 路径的绝对化复用 `core/tools.ts:42` 的 `callFacts`（跟循环递进守卫链的是同一份认法，
- * 参数名 file_path / path / target / file 都认），自己再写一份迟早会跟它走岔。
+ * 路径的绝对化复用 `core/tools.ts` 的 `callFacts`（跟循环递进守卫链的是同一份认法；
+ * write / edit 只认 `path`），自己再写一份迟早会跟它走岔。
  * 返回值 null = 这次调用没指名要动哪个文件，那就不预览。
  */
 function targetPathOf(input: ToolGuardInput): string | null {
   // 先确认参数里确实写了 path：工具靠它定位，没写就没什么可预览的
   const raw = input.args.path
   if (typeof raw !== 'string' || raw.trim() === '') return null
-  return callFacts(input.args, input.cwd).target ?? input.target ?? null
+  return callFacts(input.args, input.cwd, input.toolName).target ?? input.target ?? null
 }
 
 /** 前 8KB 里有没有 NUL：有就当二进制，不把整篇当文本 diff。 */

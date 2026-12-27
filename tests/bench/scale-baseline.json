@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "note": "由 tests/bench/run-scale.mjs 首跑写入；数值为本机 7 次中位数，人审后提交。",
+  "recordedAt": "2026-12-23T16:00:30.716Z",
+  "runner": "win32-x64/32c/AMD Ryzen 9 7945HX with Radeon Graphics",
+  "environment": {
+    "node": "v24.19.0",
+    "platform": "win32-x64",
+    "cpu": "AMD Ryzen 9 7945HX with Radeon Graphics        ",
+    "cores": 32
+  },
+  "runs": 7,
+  "regressionRatio": 1.5,
+  "benchmarks": {
+    "s1-session-list": {
+      "label": "S1 千会话列表刷新",
+      "metric": "ms",
+      "median": 27.237,
+      "detail": {
+        "sessions": 1000,
+        "active": 800,
+        "archived": 200,
+        "workspaces": 20,
+        "coldMs": 315.544,
+        "warmMs": 27.237,
+        "activeColdMs": 250.69,
+        "activeWarmMs": 17.15,
+        "archivedColdMs": 64.854,
+        "archivedWarmMs": 10.087
+      }
+    },
+    "s2-usage-scan": {
+      "label": "S2 50MB 用量日志回读",
+      "metric": "ms",
+      "median": 134.237,
+      "detail": {
+        "sizeMb": 50,
+        "bytes": 52478417,
+        "lines": 436500,
+        "targetLines": 2183,
+        "sessionUsageMs": 133.485,
+        "sessionCostMs": 0.752,
+        "combinedMs": 134.237,
+        "requests": 1871,
+        "models": 2
+      }
+    },
+    "s3-startup-phases": {
+      "label": "S3 启动分段",
+      "metric": "ms",
+      "median": 703.741,
+      "detail": {
+        "elapsedMs": 703.741,
+        "profileMs": 732.243,
+        "breakdownMs": {
+          "pluginImport": 351.406,
+          "pluginMeta": 140.235,
+          "other": 62.443,
+          "pluginApply": 55.571,
+          "pluginLoader": 46.561,
+          "moduleLoader": 38.311,
+          "cordis": 17.333,
+          "config": 9.89,
+          "pluginWatch": 6.366,
+          "fs": 4.127
+        },
+        "topFrames": [
+          {
+            "frame": "existsSync",
+            "ms": 94.041
+          },
+          {
+            "frame": "open",
+            "ms": 81.103
+          },
+          {
+            "frame": "compileSourceTextModule @ node:internal/modules/esm/utils:316",
+            "ms": 72.209
+          },
+          {
+            "frame": "getPackageScopeConfig",
+            "ms": 43.766
+          },
+          {
+            "frame": "readFileUtf8",
+            "ms": 39.836
+          },
+          {
+            "frame": "post @ node:inspector:115",
+            "ms": 27.335
+          },
+          {
+            "frame": "stat",
+            "ms": 18.445
+          },
+          {
+            "frame": "lstat",
+            "ms": 16.619
+          },
+          {
+            "frame": "internalModuleStat",
+            "ms": 11.018
+          },
+          {
+            "frame": "mkdir",
+            "ms": 9.889
+          }
+        ]
+      }
+    }
+  }
+}

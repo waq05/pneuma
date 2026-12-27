@@ -9,7 +9,7 @@
  * - 通用分区的声明式控件：选择提交与回执、开关、文本/数字的失焦与回车提交；
  * - 两种只读/脏值态：派生值置灰只读、选项外的值显式标「未识别」；
  * - 信息行的复制、打开路径、换/恢复配置文件（含原生桥缺席时的说明）；
- * - 外观：主题即时写盘、写失败回滚并说明；
+ * - 外观（虚拟页）：主题即时写盘、写失败回滚并说明；
  * - 空分区说明、未搬的结构化分区（远程）的诚实说明、三种关闭路径。
  *
  * @module dsc-ui-settings/ui/ui-extra.spec
@@ -266,12 +266,16 @@ describe('分区清单与字段取不回来时的坏配置提示', () => {
     const { container } = await openPanel(channel)
 
     const navEmpty = container.querySelector('.settings-nav-empty')?.textContent ?? ''
-    expect(navEmpty).toContain('分区加载失败')
+    expect(navEmpty).toContain('读取设置失败')
     expect(navEmpty).toContain('settings.yaml 第 3 行解析失败')
     const bodyEmpty = container.querySelector('.settings-main .settings-empty')?.textContent ?? ''
-    expect(bodyEmpty).toContain('分区加载失败')
+    expect(bodyEmpty).toContain('读取设置失败')
     expect(bodyEmpty).not.toContain('未知分区')
-    expect(container.querySelectorAll('.settings-nav-item')).toHaveLength(0)
+    // 宿主分区表取不回来时，设置页自己的两个虚拟页（外观 / 交互与通知）仍在。
+    expect([...container.querySelectorAll('.settings-nav-item .label')].map((node) => node.textContent)).toEqual([
+      '外观',
+      '交互与通知',
+    ])
   })
 
   test('字段值取不回来：本分区底部给「读取设置失败」的行内说明', async () => {
@@ -516,7 +520,7 @@ describe('信息行的动作', () => {
       fireEvent.click(buttonOf(container, '打开') as HTMLButtonElement)
       await Promise.resolve()
     })
-    expect(container.querySelector('.settings-note.error')?.textContent).toContain('用系统程序打开只在桌面版里有')
+    expect(container.querySelector('.settings-note.error')?.textContent).toContain('仅桌面版支持用系统程序打开')
   })
 
   test('更换 / 恢复默认配置文件：两步原生调用、成功回执，成功后重取分区清单', async () => {
@@ -580,7 +584,162 @@ describe('信息行的动作', () => {
   })
 })
 
+describe('跨页信息行刷新（A1-03）', () => {
+  test('顶层通用分区保存字段后重取分区清单：fields() 现算的信息行跟着更新', async () => {
+    let telemetry = false
+    let sectionReads = 0
+    const { channel } = makeChannel({
+      getSettingsSections: () => {
+        sectionReads += 1
+        return [sectionOf('general', '通用', {
+          fields: [
+            { type: 'switch', key: 'telemetry', label: '匿名统计' },
+            { type: 'info', label: '当前状态', text: telemetry ? '已开启' : '已关闭' },
+          ],
+        })]
+      },
+      getSectionValues: () => ({ telemetry }),
+      setSettingValue: (args) => {
+        if (String(args[1]) === 'telemetry') telemetry = args[2] === true
+        return { ok: true }
+      },
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    const before = sectionReads
+    expect(container.textContent).toContain('已关闭')
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('button[role="switch"][aria-label="匿名统计"]') as HTMLButtonElement)
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(sectionReads).toBeGreaterThan(before)
+    expect(container.textContent).toContain('已开启')
+  })
+
+  test('模型页切换配置文件后重取分区清单：回到通用页看到新路径与新的「恢复默认」按钮', async () => {
+    let activeConfig = 'D:/dsc/config.yaml'
+    const native = fakeNative({
+      pickConfigFile: () => 'D:/other/config.yaml',
+      setConfigFile: (args) => {
+        activeConfig = String(args[0] ?? '')
+        return { ok: true, notice: '已切换配置文件' }
+      },
+    })
+    const { channel } = makeChannel({
+      getSettingsSections: () => [
+        sectionOf('general', '通用', {
+          order: 0,
+          fields: [
+            {
+              type: 'info',
+              label: '配置文件',
+              text: activeConfig === '' ? 'D:/dsc/config.yaml' : activeConfig,
+              copyable: true,
+              actions: activeConfig === '' ? [] : [{ id: 'reset-config-file', label: '恢复默认' }],
+            },
+          ],
+        }),
+        sectionOf('models', '模型', { order: 10, custom: true }),
+      ],
+      getSectionValues: () => ({}),
+      getModelConfig: () => modelConfig(),
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    await flush()
+    expect(container.textContent).toContain('D:/dsc/config.yaml')
+
+    await act(async () => {
+      fireEvent.click(navItem(container, '模型'))
+      for (let round = 0; round < 4; round += 1) await Promise.resolve()
+    })
+    const choose = container.querySelector('[data-models-choose-config="1"]') as HTMLButtonElement | null
+    expect(choose).not.toBeNull()
+    await act(async () => {
+      fireEvent.click(choose as HTMLButtonElement)
+      for (let round = 0; round < 8; round += 1) await Promise.resolve()
+    })
+    expect(native.calls.map((call) => call.op)).toEqual(['pickConfigFile', 'setConfigFile'])
+
+    await act(async () => {
+      fireEvent.click(navItem(container, '通用'))
+      for (let round = 0; round < 6; round += 1) await Promise.resolve()
+    })
+    expect(container.textContent).toContain('D:/other/config.yaml')
+    expect(buttonOf(container, '恢复默认')).toBeDefined()
+  })
+
+  test('语音页选择「本地」通道后重取分区清单：本地识别信息行出现', async () => {
+    let channelValue = 'deepseek'
+    let sectionReads = 0
+    const { channel } = makeChannel({
+      getSettingsSections: () => {
+        sectionReads += 1
+        return [sectionOf('voice', '语音输入', {
+          order: 15,
+          fields: [
+            {
+              type: 'select',
+              key: 'channel',
+              label: '识别通道',
+              options: [
+                { value: 'deepseek', label: 'DeepSeek' },
+                { value: 'local', label: '本地' },
+              ],
+            },
+            ...(channelValue === 'local'
+              ? [{ type: 'info' as const, label: '本地模型', text: '模型未就绪', alert: true }]
+              : []),
+          ],
+        })]
+      },
+      getSectionValues: () => ({ channel: channelValue }),
+      setSettingValue: (args) => {
+        if (String(args[1]) === 'channel') channelValue = String(args[2] ?? '')
+        return { ok: true }
+      },
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    const before = sectionReads
+    expect(container.textContent).not.toContain('模型未就绪')
+
+    await pickOption(triggerOf(container, '识别通道'), '本地')
+    await flush()
+    expect(sectionReads).toBeGreaterThan(before)
+    expect(container.textContent).toContain('模型未就绪')
+  })
+})
+
 describe('外观', () => {
+  test('主题是一个统一选择器：跟随系统 / 浅色 / 深色 / Claude，暂不额外增加配色主题', async () => {
+    const { channel } = makeChannel({
+      getSettingsSections: () => [sectionOf('general', '通用')],
+      getUiPrefs: () => prefsOf(),
+    })
+    const { container } = await openPanel(channel)
+    await flush()
+    await act(async () => {
+      fireEvent.click(navItem(container, '外观'))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const trigger = triggerOf(container, '主题')
+    await act(async () => {
+      fireEvent.click(trigger)
+      await Promise.resolve()
+    })
+    const options = [...document.querySelectorAll('.select-opt')].map((node) => node.textContent)
+    expect(options).toEqual(['跟随系统', '浅色', '深色', 'Claude'])
+    // 选当前项关掉浮层，别把 portal 留给下一个用例。
+    await act(async () => {
+      fireEvent.click(document.querySelector('.select-opt') as HTMLElement)
+      await Promise.resolve()
+    })
+  })
+
   test('主题即时写盘并广播；写失败回滚到原档并说明原因', async () => {
     let fail = false
     const prefsWrites: unknown[][] = []
@@ -599,9 +758,15 @@ describe('外观', () => {
     const { container } = await openPanel(channel)
     await flush()
 
-    const tile = (label: string): HTMLButtonElement =>
-      ([...container.querySelectorAll('.theme-tile')] as HTMLButtonElement[]).find((node) => node.textContent === label) as HTMLButtonElement
-    expect(tile('Claude').getAttribute('aria-checked')).toBe('true')
+    // 主题选择器在虚拟页「外观」里（不再追加在「通用」页尾）。
+    await act(async () => {
+      fireEvent.click(navItem(container, '外观'))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const themeSelect = (): HTMLButtonElement => triggerOf(container, '主题')
+    expect(themeSelect().textContent).toContain('Claude')
 
     let broadcasts = 0
     const onBroadcast = (): void => {
@@ -609,24 +774,17 @@ describe('外观', () => {
     }
     window.addEventListener('shell.uiprefs', onBroadcast)
     try {
-      await act(async () => {
-        fireEvent.click(tile('深色'))
-        await Promise.resolve()
-        await Promise.resolve()
-      })
+      await pickOption(themeSelect(), '深色')
+      await flush()
       expect(prefsWrites.at(-1)).toEqual([{ themeMode: 'dark' }])
-      expect(tile('深色').getAttribute('aria-checked')).toBe('true')
+      expect(themeSelect().textContent).toContain('深色')
       expect(broadcasts).toBe(1)
 
       fail = true
-      await act(async () => {
-        fireEvent.click(tile('浅色'))
-        await Promise.resolve()
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-      expect(container.querySelector('.settings-note.error')?.textContent).toBe('没写进去：配额满了')
-      expect(tile('深色').getAttribute('aria-checked')).toBe('true')
+      await pickOption(themeSelect(), '浅色')
+      await flush()
+      expect(container.querySelector('.settings-note.error')?.textContent).toBe('保存失败：配额满了')
+      expect(themeSelect().textContent).toContain('深色')
     } finally {
       window.removeEventListener('shell.uiprefs', onBroadcast)
     }
@@ -643,8 +801,8 @@ describe('未搬的结构化分区与关闭路径', () => {
 
     expect(container.querySelector('.settings-main h2')?.textContent).toBe('远程控制')
     const body = container.querySelector('.settings-body')?.textContent ?? ''
-    expect(body).toContain('远程与手机连接的面板还没搬过来')
-    expect(body).toContain('这个分区还没有可用的界面，暂时只能查看。')
+    expect(body).toContain('远程与手机连接设置暂不支持在此界面配置')
+    expect(body).toContain('该分区暂不支持在界面中配置。')
   })
 
   test('关闭按钮、点遮罩都关；点面板内部不关', async () => {
@@ -676,5 +834,23 @@ describe('未搬的结构化分区与关闭路径', () => {
       await Promise.resolve()
     })
     expect(container.querySelector('.settings')).toBeNull()
+  })
+
+  test('有根级浮层挂点时设置遮罩挂到 #dsc-overlay-root（脱离顶栏层叠上下文）', async () => {
+    const host = document.createElement('div')
+    host.id = 'dsc-overlay-root'
+    document.body.appendChild(host)
+    try {
+      const { channel } = makeChannel({
+        getSettingsSections: () => [sectionOf('general', '通用')],
+        getSectionValues: () => ({}),
+        getUiPrefs: () => prefsOf(),
+      })
+      const { container } = await openPanel(channel)
+      expect(container.querySelector('.settings-mask')).toBeNull()
+      expect(host.querySelector('.settings-mask')).not.toBeNull()
+    } finally {
+      host.remove()
+    }
   })
 })

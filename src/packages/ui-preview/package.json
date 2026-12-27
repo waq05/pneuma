@@ -1,7 +1,7 @@
 {
   "name": "@pneuma/ui-preview",
-  "version": "0.9.4",
-  "description": "预览页签：markdown / PDF / 表格 / 代码 / 图片",
+  "version": "0.10.0",
+  "description": "预览页签：markdown / PDF / Word / PPT / 表格 / 代码 / 图片",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -29,10 +29,10 @@
     "order": 357,
     "resolution": "overridable",
     "title": "文件预览（界面）",
-    "description": "预览页签：markdown / PDF / 表格 / 代码 / 图片",
+    "description": "预览页签：markdown / PDF / Word / PPT / 表格 / 代码 / 图片",
     "client": {
       "platform": "pneuma",
-      "api": "^0.9.4"
+      "api": "^0.10.0"
     },
     "toggleable": true
   },

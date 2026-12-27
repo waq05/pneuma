@@ -11,7 +11,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 import { CONTEXT_INJECTION_KINDS } from '@pneuma/runtime/contract.js'
 
 const HOME = mkdtempSync(join(tmpdir(), 'dsc-prompt-wiring-'))
@@ -74,8 +74,16 @@ interface Harness {
   notices: string[]
 }
 
-/** 假 ctx 真 apply。 */
-function fakeCtx(options: { passed?: Record<string, unknown>; modalities?: string[]; session?: FakeSession } = {}): Harness {
+/** 假 ctx 真 apply。worldState=true 时 `ctx.get('worldState')` 有值（走 world-state 的尾部快照口径）。 */
+function fakeCtx(
+  options: {
+    passed?: Record<string, unknown>
+    modalities?: string[]
+    session?: FakeSession
+    worldState?: boolean | { isActive?: (sessionId: string) => boolean }
+    gate?: { usedTokens: number; windowTokens: number }
+  } = {},
+): Harness {
   const notices: string[] = []
   const services = new Map<string, unknown>()
   const session =
@@ -89,6 +97,17 @@ function fakeCtx(options: { passed?: Record<string, unknown>; modalities?: strin
     llm: { model: 'dsc-model', provider: 'deepseek', inputModalities: options.modalities ?? [] },
     skills: { catalogText: () => '<available_skills>demo</available_skills>' },
     session: { current: () => session },
+    get(name: string) {
+      if (name === 'worldState') {
+        if (options.worldState === true) return {}
+        if (typeof options.worldState === 'object') return options.worldState
+        return undefined
+      }
+      if (name === 'compact' && options.gate !== undefined) {
+        return { contextGate: () => options.gate }
+      }
+      return undefined
+    },
     provide(name: string, value: unknown) {
       services.set(name, value)
     },
@@ -417,6 +436,81 @@ describe('环境快照与上报台账', () => {
     expect(second[0]).toMatchObject({ role: 'user', content: '二' })
   })
 
+  test('reasoning-replay 投影：缺省 last-turn 剥掉旧回合思考，环境变量可切回 all', () => {
+    const { session } = recordingSession('sess-reasoning')
+    const h = fakeCtx({ session })
+    const messages: Message[] = [
+      { role: 'user', content: '一' },
+      { role: 'assistant', content: '答一', reasoning_content: '旧思考' },
+      { role: 'user', content: '二' },
+      { role: 'assistant', content: '答二', reasoning_content: '本轮思考' },
+    ]
+    const out = h.service.rewrite(messages, session)
+    expect(out[1]?.['reasoning_content']).toBeUndefined()
+    expect(out[3]?.['reasoning_content']).toBe('本轮思考')
+
+    const previous = process.env['DSC_REASONING_REPLAY']
+    process.env['DSC_REASONING_REPLAY'] = 'all'
+    try {
+      const all = h.service.rewrite(messages, session)
+      expect(all[1]?.['reasoning_content']).toBe('旧思考')
+    } finally {
+      if (previous === undefined) delete process.env['DSC_REASONING_REPLAY']
+      else process.env['DSC_REASONING_REPLAY'] = previous
+    }
+  })
+
+  test('world-state 尾部快照：只有秒级时钟在变时，不重复上报注入卡、不重复写状态条目', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-21T09:00:00Z'))
+      const { session, states } = recordingSession('sess-env-clock')
+      const h = fakeCtx({ session, worldState: true })
+      h.service.registerEnvFacts('mode', () => '当前模式：执行')
+
+      const reports: InjectionReport[] = []
+      const first = h.service.rewrite([{ role: 'user', content: '开始' }], session, (view) => reports.push(view))
+      expect(String(first.at(-1)?.content)).toContain('当前时间：')
+      expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.envFacts)).toHaveLength(1)
+
+      vi.setSystemTime(new Date('2026-12-21T09:00:05Z'))
+      const second = h.service.rewrite([{ role: 'user', content: '继续' }], session, (view) => reports.push(view))
+      const secondSnapshot = String(second.at(-1)?.content)
+      // 注入照发，且带的是最新时钟
+      expect(secondSnapshot).toContain('2026-12-21')
+      expect(secondSnapshot).not.toBe(String(first.at(-1)?.content))
+      // 只有时钟变了：整段快照不再新增上报卡，状态条目也不新增
+      expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.envFacts)).toHaveLength(1)
+      expect(states.filter((entry) => entry.id === 'env-facts')).toHaveLength(1)
+
+      // 真正变化（片段文本变了）仍然上报
+      h.service.registerEnvFacts('mode', () => '当前模式：plan')
+      vi.setSystemTime(new Date('2026-12-21T09:00:10Z'))
+      h.service.rewrite([{ role: 'user', content: '切计划' }], session, (view) => reports.push(view))
+      expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.envFacts)).toHaveLength(2)
+      expect(states.filter((entry) => entry.id === 'env-facts')).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('world-state 尾部快照 + envRefreshMs > 0：只有时钟变化仍按未变跳过注入', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-21T09:00:00Z'))
+      const { session } = recordingSession('sess-env-clock-refresh')
+      const h = fakeCtx({ session, worldState: true, passed: { envRefreshMs: 60_000 } })
+      expect(h.service.rewrite([{ role: 'user', content: '一' }], session)).toHaveLength(2)
+
+      vi.setSystemTime(new Date('2026-12-21T09:00:05Z'))
+      const second = h.service.rewrite([{ role: 'user', content: '二' }], session)
+      expect(second).toHaveLength(1)
+      expect(second[0]).toMatchObject({ role: 'user', content: '二' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('退订片段后快照里不再出现它', () => {
     const { session } = recordingSession('sess-off')
     const h = fakeCtx({ session })
@@ -424,5 +518,104 @@ describe('环境快照与上报台账', () => {
     expect(String(h.service.rewrite([{ role: 'user', content: 'x' }], session).at(-1)?.content)).toContain('当前模式：plan')
     off()
     expect(String(h.service.rewrite([{ role: 'user', content: 'y' }], session).at(-1)?.content)).not.toContain('当前模式：plan')
+  })
+})
+
+describe('world-state 按会话 opt-out', () => {
+  test('isActive=false：系统提示保留模型/技能/指令，env-facts 回落旧环境快照', () => {
+    mkdirSync(join(ROOT, 'optout-proj'), { recursive: true })
+    writeFileSync(join(ROOT, 'optout-proj', 'AGENTS.md'), '# 项目说明\nopt-out 也要读指令\n', 'utf8')
+    const { session } = recordingSession('sess-optout', join(ROOT, 'optout-proj'))
+    const h = fakeCtx({ session, worldState: { isActive: () => false } })
+
+    const parts = h.service.systemPromptParts(join(ROOT, 'optout-proj'), { sessionId: session.meta.id })
+    expect(parts.text).toContain('opt-out 也要读指令')
+    expect(parts.text).toContain('<available_skills>demo</available_skills>')
+    expect(parts.text).toContain('当前模型：dsc-model（provider deepseek）')
+
+    const out = h.service.rewrite([{ role: 'user', content: '你好' }], session)
+    const tail = String(out.at(-1)?.content)
+    expect(tail).toContain('环境事实：')
+    expect(tail).toContain('今天：')
+    expect(tail).not.toContain('当前时间：')
+  })
+
+  test('isActive=true 时系统提示只留稳定段，不含指令/技能/模型', () => {
+    mkdirSync(join(ROOT, 'active-proj'), { recursive: true })
+    writeFileSync(join(ROOT, 'active-proj', 'AGENTS.md'), '# 项目说明\nactive 时指令进 history 段\n', 'utf8')
+    const { session } = recordingSession('sess-active', join(ROOT, 'active-proj'))
+    const h = fakeCtx({ session, worldState: { isActive: () => true } })
+
+    const parts = h.service.systemPromptParts(join(ROOT, 'active-proj'), { sessionId: session.meta.id })
+    expect(parts.text).not.toContain('active 时指令进 history 段')
+    expect(parts.text).not.toContain('<available_skills>demo</available_skills>')
+    expect(parts.text).not.toContain('当前模型：dsc-model')
+  })
+})
+
+describe('context-budget 用量提醒', () => {
+  test('75%/90% 滞回：各报一次、同档不重复、回落重置后可再报，档位变化即使百分比取整相同也重报', () => {
+    expect(CONTEXT_INJECTION_KINDS.contextBudget).toBe('context-budget')
+    const { session } = recordingSession('sess-budget')
+    const gate = { usedTokens: 0, windowTokens: 1000 }
+    const h = fakeCtx({ session, gate })
+    const reports: InjectionReport[] = []
+    const run = (used: number): Message[] => {
+      gate.usedTokens = used
+      return h.service.rewrite([{ role: 'user', content: `步 ${String(used)}` }], session, (view) => reports.push(view))
+    }
+    const budgetMessages = (out: Message[]): Message[] =>
+      out.filter((message) => String(message.content).includes('（提醒：上下文已用约'))
+
+    // 低负载（50%）：不提醒
+    expect(budgetMessages(run(500))).toHaveLength(0)
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(0)
+
+    // 越过 75%：提醒一次并上报一张卡
+    const at76 = budgetMessages(run(760))
+    expect(at76).toHaveLength(1)
+    expect(String(at76[0]?.content)).toContain('约 76%')
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(1)
+    expect(reports.at(-1)).toMatchObject({
+      kind: CONTEXT_INJECTION_KINDS.contextBudget,
+      source: 'context-budget',
+      where: 'user-tail',
+    })
+
+    // 同档（仍 ≥75% 且 <90%）：不重复提醒
+    expect(budgetMessages(run(800))).toHaveLength(0)
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(1)
+
+    // 越过 90%：再提醒一次
+    const at91 = budgetMessages(run(910))
+    expect(at91).toHaveLength(1)
+    expect(String(at91[0]?.content)).toContain('约 91%')
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(2)
+
+    // 回落到阈值以下：重置档位，不提醒
+    expect(budgetMessages(run(600))).toHaveLength(0)
+
+    // 回到 75% 档（与首次 76% 时正文取整相同）：去掉旧台账后应当重新提醒并上报
+    const again = budgetMessages(run(760))
+    expect(again).toHaveLength(1)
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(3)
+
+    // 同一取整百分比（90%）跨档位：先回落重置，band 1（89.6%）→ band 2（90.4%）仍要上报
+    expect(budgetMessages(run(600))).toHaveLength(0)
+    const band1At90 = budgetMessages(run(896))
+    expect(band1At90).toHaveLength(1)
+    expect(String(band1At90[0]?.content)).toContain('约 90%')
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(4)
+    const band2At90 = budgetMessages(run(904))
+    expect(band2At90).toHaveLength(1)
+    expect(String(band2At90[0]?.content)).toContain('约 90%')
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(5)
+
+    // 2→1→2：不从 90% 回落到底、只降到 75% 档，再越回 90% 也要重新提醒（忘掉 90% 台账）
+    expect(budgetMessages(run(800))).toHaveLength(0)
+    const backTo90 = budgetMessages(run(910))
+    expect(backTo90).toHaveLength(1)
+    expect(String(backTo90[0]?.content)).toContain('约 91%')
+    expect(reports.filter((report) => report.kind === CONTEXT_INJECTION_KINDS.contextBudget)).toHaveLength(6)
   })
 })

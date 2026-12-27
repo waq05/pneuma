@@ -10,20 +10,23 @@ import type { ApprovalAnswer } from './approval.js'
 import type { ApprovalPolicy, ApprovalReviewer, CollaborationMode, EffortLevel } from './mode.js'
 import type { MarketBrowseResult, MarketSource, ModelChoiceView, PluginInfoView, SessionForkResult, SkillInfoView, SkillLoadResult, TeammateView, TeamBoardView, UiCommandView, UiTrustView } from './plugin.js'
 import type { PermissionPresetSurface, PresetDraft, PresetFileView, PresetSurface, RuntimeSurfaces, StatusView, ToolEntryView } from './runtime.js'
-import type { ArchivedPage, SessionSummary, UiPrefsView } from './session.js'
+import type { ArchivedPage, SessionRestoreResult, SessionSummary, UiPrefsView } from './session.js'
 import type { ConnectionTestView, ModelConfigView, ProviderDraft, SettingsMutation, SettingsSectionView, SettingsValue, SettingsValues } from './settings.js'
 import type { BackgroundOutputView, PlanDecision } from './task.js'
 import type { TranscriptEntry } from './transcript.js'
 import type { UserFileAttachment } from '../core/attachments.js'
 import type { SideAskView, UsageStatsView } from './usage.js'
+import type { ForkSessionOptions } from './worktree.js'
 
 /**
  * 跨会话运行状态（T21）：侧栏会话行状态点的值域。
  * working = 那个会话正在跑（当前回合进行中，或它是干着活的队友）；
  * awaiting-approval = 挂着等用户批；
- * just-finished = 后台跑完时你没在看（0.6.48 常驻多 agent），点开即熄。
+ * just-finished = 后台跑完时你没在看（0.6.48 常驻多 agent），点开即熄；
+ * error = 后台那一轮是失败收的（turn/end 的 reason 为 error），点开即熄——
+ *   它比 just-finished 多一层信息：不是「跑完了」，是「跑挂了，你得回去看看」。
  */
-export type SessionRunState = 'working' | 'awaiting-approval' | 'just-finished'
+export type SessionRunState = 'working' | 'awaiting-approval' | 'just-finished' | 'error'
 
 /** UI 每帧读取的运行时快照（useSyncExternalStore 的 getSnapshot 返回）。 */
 export interface RuntimeSnapshot {
@@ -37,7 +40,8 @@ export interface RuntimeSnapshot {
   /**
    * 跨会话运行状态面（T21）：会话 jsonl 路径 → 运行状态，侧栏状态点的数据源。
    * 收录当前会话（按 turnState）、后台常驻 agent（dsc/agent-status 事件喂进来的，
-   * 含「已完成未读」徽标）与正干着活的队友会话；不在场/收工已看的会话不出现。
+   * 含「已完成未读」与「后台失败」两个收工徽标）与正干着活的队友会话；
+   * 不在场/收工已看的会话不出现。
    */
   sessionStates: Record<string, SessionRunState>
   /**
@@ -183,8 +187,8 @@ export interface DscRuntime {
   ): Promise<SideAskView>
   /** 取消一次正在进行中的旁问（票据不认识就什么都不做）。 */
   sideAskCancel(requestId: string): Promise<boolean>
-  /** 从归档区恢复一批会话。 */
-  restoreSessions(paths: string[]): Promise<SettingsMutation>
+  /** 从归档区恢复一批会话；成功时带回恢复后的活动区路径。 */
+  restoreSessions(paths: string[]): Promise<SessionRestoreResult>
   /** 永久删除一批会话：移进 `~/.dsc/.trash/`，30 天后自动清。 */
   purgeSessions(paths: string[]): Promise<SettingsMutation>
   /** 改会话显示名（写 meta.json，不动 jsonl 本体）。 */
@@ -193,8 +197,8 @@ export interface DscRuntime {
   setSessionPinned(path: string, pinned: boolean): Promise<SettingsMutation>
   /** 分叉菜单的数据源：这个会话里的用户消息（数组下标就是分叉位置）。 */
   listUserMessages(path: string): Promise<string[]>
-  /** 分叉会话：把日志复制到第 index 条用户消息之前，返回新会话路径。 */
-  forkSession(path: string, index: number): Promise<SessionForkResult>
+  /** 分叉会话：把日志复制到第 index 条用户消息之前，返回新会话路径。带 options.worktree 时先建一条新工作树。 */
+  forkSession(path: string, index: number, options?: ForkSessionOptions): Promise<SessionForkResult>
   /**
    * 作废第 keep 条用户消息及其之后的内容（「编辑并重发」）：留在**当前会话**里截断重来，
    * 日志追加一条 `rewind` 记录（append-only，原文仍在，可回查）。
@@ -328,7 +332,7 @@ export interface DscRuntime {
    * 宿主这边仍按「存在 + 是文件 + 能解析出 providers」三道校验把关。
    */
   setConfigFile(path: string): Promise<SettingsMutation>
-  /** 切换权限模式（readonly / auto-edit / full-access）。 */
+  /** 切换权限模式（readonly / auto-edit / guarded / full-access）。 */
   setPolicy(policy: ApprovalPolicy): void
   /** 切换审阅者（user = 本人点卡 / auto-review = 先给模型判官看一眼）。 */
   setReviewer(reviewer: ApprovalReviewer): void

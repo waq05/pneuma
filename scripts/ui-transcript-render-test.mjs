@@ -179,13 +179,16 @@ console.log('[3] 形态钉（ui.tsx / factory.tsx / status 的催拍）')
   // 「不该出现」的断言先剥注释：修法自己的注释里就引着旧写法，不剥会自己打脸。
   const uiCode = ui.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   // 2026-10-29：「默认展开」改成由 useFoldState 负责（设置一改老行跟着变，手动调过的不动）。
-  // 2026-11-10：直播尾改成**固定收起起步**（对齐 dsh 的 use-disclosure：初值恒收起），
-  // 设置只在定稿后参与——跑动中自动摊开会让内容每口 delta 都重播一次高度动画。
+  // 2026-11-10：直播尾改成**固定收起起步**（对齐 dsh 的 use-disclosure：初值恒收起）。
+  // 2026-12-20：对齐 ZCode 的 Reasoning（defaultOpen=false），桌面端不再消费
+  // reasoningDefaultOpen，定稿行与直播行都固定收起起步（只有手动存档会读回）。
   check(
-    '③ 直播尾不再强制展开（直播收起起步、定稿才认设置档）',
-    uiCode.includes('useFoldState(storeKey, !live && prefs.reasoningOpen)') && !uiCode.includes('readFold(storeKey, live ||'),
+    '③ 思考行固定收起起步（直播与定稿都不再认 reasoningOpen）',
+    uiCode.includes('useFoldState(storeKey, false)')
+      && !uiCode.includes('prefs.reasoningOpen')
+      && !uiCode.includes('readFold(storeKey, live ||'),
   )
-  check('③ 直播的「还活着」由扫光/摘要/小圈承载（三样都在）', ui.includes('data-shimmer={live ? summary : undefined}') && ui.includes('think-status') && ui.includes('think-sr'))
+  check('③ 直播的「还活着」由扫光/摘要/小圈承载（三样都在，摘要逐字显示已接上）', ui.includes('data-shimmer={live ? shownSummary : undefined}') && ui.includes('useStreamReveal(summary, live)') && ui.includes('summaryForRow(entry.text, live)') && ui.includes('think-status') && ui.includes('think-sr'))
 
   check('④ 展开体按「有没有 diff」分流参数', factory.includes('const paramsAsFields = patch !== null && argView.mutating'))
   check('④ 会改文件的工具渲染字段表（.arg-fields）', factory.includes('className="args arg-fields"') && factory.includes('argView.fields.map('))
@@ -256,7 +259,7 @@ console.log('[3b] 行的稳定身份（2026-11-10：直播 → 定稿不换键�
   check('运行中尾组一条也成组（对齐 dsh 首条即建组）', /if \(isRunning\(round\.index\)\) \{\s*flush\(false\)/.test(pgsSrc))
   // 注释里还留着「原来用 @starting-style」的解释，判据前先剥注释，免得自己打脸。
   const viewsCode = views.replace(/\/\*[\s\S]*?\*\//g, '')
-  check('思考展开区不再做高度过渡（grid 0fr/1fr 与 @starting-style 都撤了）', !viewsCode.includes('@starting-style') && !/\.think-body \{[^}]*grid-template-rows/.test(viewsCode))
+  check('思考展开区不用 CSS grid 0fr/1fr 或 @starting-style（改由 fold-body.tsx 的 WAAPI 驱动）', !viewsCode.includes('@starting-style') && !/\.think-body \{[^}]*grid-template-rows/.test(viewsCode))
 }
 
 console.log('[4] 漂移钉：参数表的字段名与宿主工具真定义对得上')
@@ -433,7 +436,7 @@ console.log('[5] 整轮过程区的开合动画（0.6.69 第四轮报障）')
   check('留一格 0 高 flex 项会多算座位 gap，用负 margin 抵掉', /\.turn-process\[data-fold='closed'\] \{[\s\S]{0,200}margin-top: calc\(-1 \* var\(--dsc-stack-gap\)\)/.test(css))
   check('时长取令牌：motion 从 viewport 的 readSlowMs 读，模块里没有写死毫秒', /import \{ readSlowMs/.test(motion) && /const total = readSlowMs\(\)/.test(motion) && !/\b(?:const|let)\s+\w+\s*=\s*(?:180|200)\b/.test(motion))
   check('三段比例照参考实现（淡出 44% / 高度延迟 31% / 高度跑 69%）', motion.includes('70 / 160') && motion.includes('50 / 160'))
-  check('--dsc-dur-slow 两份声明都还在（旧默认值 + 现行设计覆盖，有意保留）', tokens.includes('--dsc-dur-slow: 180ms') && read('src/packages/ui-renderer/ui/styles/styles.css').includes('--dsc-dur-slow: 200ms'))
+  check('--dsc-dur-slow 只有一份真源（tokens.css 200ms，styles.css 不再重复覆盖）', tokens.includes('--dsc-dur-slow: 200ms') && !read('src/packages/ui-renderer/ui/styles/styles.css').includes('--dsc-dur-slow: 180ms'))
 
   // 收起方向要「内容还在、行自己先收」：摘 / 挂 hidden 的时刻归 motion 判，钩子不自己抢先。
   // 工作区按 LF 存，但别写跨行字面量——跨行一律 `\s*\n\s*`，换行风格变了也不会假红。

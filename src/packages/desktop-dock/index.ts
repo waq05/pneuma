@@ -3,7 +3,7 @@
  * （renderer 经 DscRuntime.dock(op, payload) 透传调用）。
  *
  * 安全边界：路径限定在**当前会话的工作目录**内（fs-read 文本 ≤512KB、图片 ≤5MB、
- * PDF/XLSX 整读 ≤10MB、二进制扩展名不读内容、视频 ≤200MB 且落附件仓库只回同源地址）；
+ * PDF/XLSX/DOCX/PPTX 整读 ≤10MB、二进制扩展名不读内容、视频 ≤200MB 且落附件仓库只回同源地址）；
  * git 全部 execFile 固定子命令 +
  * safeArg 参数净化（拒绝选项注入），无 shell。
  *
@@ -13,8 +13,9 @@
  *
  * @module dsc/plugins/desktop-dock
  */
-import { spawn } from 'node:child_process'
-import { closeSync, openSync, readFileSync, readdirSync, readSync, statSync, type Stats } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { closeSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, statSync, type Stats } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Plugin } from '@deepseek-ai/cordis'
 import type { ChildProcess } from 'node:child_process'
@@ -275,6 +276,9 @@ const BYTES_MIME: Record<string, string> = {
   pdf: 'application/pdf',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.ms-excel.sheet.macroenabled.12',
+  // Word / PowerPoint（OOXML）：renderer 侧 docx-preview / pptx-renderer 直接吃整包字节。
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 }
 
 /** 明确的二进制扩展名：不读内容，renderer 画「暂不支持预览」占位。 */
@@ -287,7 +291,8 @@ const BINARY_EXTS = new Set([
   'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv',
   'psd', 'ai', 'sketch', 'blend',
   'db', 'sqlite', 'sqlite3', 'mdb', 'accdb',
-  'doc', 'docx', 'ppt', 'pptx', 'xls', 'odt', 'ods',
+  // 老格式没有纯前端渲染器（OOXML 之外的二进制/容器），仍按不读内容处理；.docx/.pptx 走 BYTES_MIME。
+  'doc', 'ppt', 'xls', 'odt', 'ods',
 ])
 
 /** 文件名的自然序（数字按值、大小写不敏感），移植 dsh orderEntries 的排序器。 */
@@ -307,6 +312,9 @@ const WORKSPACE_ROOTS_SECTION = 'desktop-dock-workspaces'
  *
  * 这里是**宿主侧**的授权入口：写进配置的根，`fs-list` 才能切过去；界面本身
  * 没有任何办法凭空加一个根。分区只渲染一个文本字段（每行一个绝对路径）。
+ *
+ * 它并进「通用」页末尾（`parent`），不单占左栏一格：会话目录永远是第一个根，
+ * 这份清单只在「同时盯着好几个目录」时才要动。
  */
 function workspaceRootsSection(): SettingsSectionSpec {
   const fields: SettingsField[] = [
@@ -324,6 +332,7 @@ function workspaceRootsSection(): SettingsSectionSpec {
     title: t('section.workspaceRoots.title'),
     subtitle: t('section.workspaceRoots.subtitle'),
     order: 42,
+    parent: 'general',
     fields: () => fields,
     values: (): SettingsValues => ({ workspaceRoots: readWorkspaceRootsConfig().raw.join('\n') }),
     save: (key, value): string | void => {
@@ -350,6 +359,93 @@ function spawnShell(shell: string, cwd: string): ChildProcess {
     default:
       return spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', '-'], { cwd, windowsHide: true })
   }
+}
+
+/**
+ * 终端输入里可能改目录的简单 `cd` 行（F-40）：返回更新后的当前 / 上一次目录。
+ *
+ * 只认单条 `cd [路径]`（空 = home、`-` = 上一次目录、`~` / `~/` 前缀、成对引号）；
+ * 含 `&&` / `;` / `|` / 重定向 / 变量 / 反引号的复合命令不猜——误把一个不在树里的终端
+ * 算成占用会挡住删除，漏判只是回到旧行为。路径不存在 / 不是目录也不更新（与 shell 一致）。
+ */
+export function cwdAfterTerminalInput(
+  currentCwd: string,
+  previousCwd: string,
+  data: string,
+  home: string,
+): { cwd: string; prevCwd: string } {
+  let cwd = currentCwd
+  let prevCwd = previousCwd
+  for (const raw of data.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line === '') continue
+    if (/[;&|<>$`]/.test(line)) continue
+    const match = /^cd(?:\s+(.*))?$/i.exec(line)
+    if (match === null) continue
+    let target = (match[1] ?? '').trim()
+    if (target === '') {
+      target = home
+    } else if (target === '-') {
+      target = previousCwd !== '' ? previousCwd : currentCwd
+    } else {
+      if (
+        target.length >= 2 &&
+        ((target.startsWith('"') && target.endsWith('"')) ||
+          (target.startsWith("'") && target.endsWith("'")))
+      ) {
+        target = target.slice(1, -1)
+      }
+      if (target === '~') target = home
+      else if (target.startsWith('~/') || target.startsWith('~\\')) target = join(home, target.slice(2))
+      else if (!isAbsolute(target)) target = resolve(cwd, target)
+    }
+    if (target === '') continue
+    try {
+      if (!statSync(target).isDirectory()) continue
+    } catch {
+      continue
+    }
+    const next = resolve(target)
+    if (next !== resolve(cwd)) {
+      prevCwd = cwd
+      cwd = next
+    }
+  }
+  return { cwd, prevCwd }
+}
+
+/**
+ * 终端子进程的实际当前目录（F-40）。
+ *
+ * Linux 读 `/proc/<pid>/cwd`，macOS 调 `lsof -a -p <pid> -d cwd -Fn`；其它平台（Windows）
+ * 或读不到时回落到按 `cd` 输入追踪的目录。状态面板里的持久终端 / 应用外终端不在这里。
+ */
+function childCwdOf(term: { child: ChildProcess; cwd: string }): string {
+  const pid = term.child.pid
+  if (pid === undefined) return term.cwd
+  if (process.platform === 'linux') {
+    try {
+      const target = readlinkSync(`/proc/${String(pid)}/cwd`)
+      return target.endsWith(' (deleted)') ? target.slice(0, -' (deleted)'.length) : target
+    } catch {
+      return term.cwd
+    }
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+        encoding: 'utf8',
+        timeout: 1500,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      const line = out.split(/\r?\n/).find((item) => item.startsWith('n') && item.length > 1)
+      if (line !== undefined) return line.slice(1)
+    } catch {
+      // lsof 不在 / 读不到：回落追踪值。
+    }
+  }
+  return term.cwd
 }
 
 export const desktopDockPlugin: Plugin.Object = {
@@ -382,7 +478,9 @@ export const desktopDockPlugin: Plugin.Object = {
     }
 
     // ---- 终端会话（管道模式：行缓冲输入由 renderer 负责，这里每行执行） ----
-    const terms = new Map<string, ChildProcess>()
+    // 记下每条终端的当前目录：删工作树前要问「有没有终端开在这棵树里」（ZCode §3.11）。
+    // 起始是 spawn 目录；`term-input` 里的简单 `cd` 跟进更新（F-40），Unix 上还能读实际 cwd。
+    const terms = new Map<string, { child: ChildProcess; cwd: string; prevCwd: string }>()
     let termSeq = 0
 
     /**
@@ -436,7 +534,7 @@ export const desktopDockPlugin: Plugin.Object = {
             ? String(payload.shell)
             : 'powershell'
           const child = spawnShell(shell, dir)
-          terms.set(id, child)
+          terms.set(id, { child, cwd: dir, prevCwd: dir })
           child.stdout?.on('data', (chunk: Buffer) => ctx.emit('dsc/dock-data', id, chunk.toString()))
           child.stderr?.on('data', (chunk: Buffer) => ctx.emit('dsc/dock-data', id, chunk.toString()))
           child.on('exit', (code) => {
@@ -446,16 +544,20 @@ export const desktopDockPlugin: Plugin.Object = {
           return { id, shell }
         }
         case 'term-input': {
-          const child = terms.get(String(payload.id ?? ''))
-          if (child === undefined) throw new Error('终端会话不存在')
-          child.stdin?.write(String(payload.data ?? ''))
+          const term = terms.get(String(payload.id ?? ''))
+          if (term === undefined) throw new Error('终端会话不存在')
+          const data = String(payload.data ?? '')
+          term.child.stdin?.write(data)
+          const next = cwdAfterTerminalInput(term.cwd, term.prevCwd, data, homedir())
+          term.cwd = next.cwd
+          term.prevCwd = next.prevCwd
           return { ok: true }
         }
         case 'term-kill': {
-          const child = terms.get(String(payload.id ?? ''))
-          if (child !== undefined) {
+          const term = terms.get(String(payload.id ?? ''))
+          if (term !== undefined) {
             terms.delete(String(payload.id ?? ''))
-            child.kill()
+            term.child.kill()
           }
           return { ok: true }
         }
@@ -511,7 +613,7 @@ export const desktopDockPlugin: Plugin.Object = {
           }
           const bytesMime = BYTES_MIME[ext]
           if (bytesMime !== undefined) {
-            // PDF / XLSX 整读成 base64，renderer 侧再解析渲染（≤10MB，超限不读）
+            // PDF / XLSX / DOCX / PPTX 整读成 base64，renderer 侧再解析渲染（≤10MB，超限不读）
             if (stat.size > 10 * 1024 * 1024) return { path: file, kind: 'bytes', tooLarge: true, mime: bytesMime, base64: '', size: stat.size }
             return { path: file, kind: 'bytes', tooLarge: false, mime: bytesMime, base64: readFileSync(file).toString('base64'), size: stat.size }
           }
@@ -635,12 +737,23 @@ export const desktopDockPlugin: Plugin.Object = {
             rows.push({ name: current, current: true, at: Number.POSITIVE_INFINITY })
           }
           rows.sort((left, right) => (left.current !== right.current ? (left.current ? -1 : 1) : right.at - left.at))
+          // 远端分支（refs/remotes）：工作树的「从哪个起点检出」也能选远端跟踪分支
+          // （ZCode 同款，不执行 git fetch，只用本地已有的 remote-tracking ref）。
+          const remotes = await git(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes'])
+            .then((out) =>
+              out
+                .split('\n')
+                .map((line) => line.trim())
+                .filter((name) => name !== '' && !name.endsWith('/HEAD')),
+            )
+            .catch(() => [] as string[])
           return {
             current,
             detached,
             // 空仓库时 current 是 git 给的那个默认分支名（如 master），但它还不在清单里
             // 也算「当前」——前端拿 current 判重，所以这里不重复上报。
             branches: rows.map((row) => ({ name: row.name, current: row.current })),
+            remotes,
           }
         }
         case 'git-stage': {
@@ -678,6 +791,26 @@ export const desktopDockPlugin: Plugin.Object = {
           return { ok: true, branch: name }
         }
         case 'git-log': {
+          // `graph: true` = 「Git 图谱」页签要的那一份：`--graph` 画的图线 + 每条提交的读数，
+          // 一次取回，界面不自己推算泳道。
+          //
+          // `%x01` 是**哨兵**：`--graph` 会把纯图线（合并进来的那几行续线）也打成独立行，
+          // 那些行没有提交信息。拿一个不可能出现在 git 默认输出里的控制字符打头，
+          // 解析时「有没有 \x01」就等价于「这行是不是一条提交」，比按 `*` 猜稳。
+          if (payload.graph === true) {
+            const asked = Number(payload.limit)
+            const limit = Number.isFinite(asked) ? Math.min(Math.max(Math.trunc(asked), 1), 200) : 60
+            return {
+              graph: await git(cwd, [
+                'log',
+                '--graph',
+                '--pretty=format:%x01%h%x09%an%x09%ad%x09%s',
+                '--date=short',
+                '-n',
+                String(limit),
+              ]),
+            }
+          }
           return {
             log: await git(cwd, ['log', '--pretty=format:%h%x09%an%x09%ad%x09%s', '--date=short', '-n', '30']),
           }
@@ -751,7 +884,17 @@ export const desktopDockPlugin: Plugin.Object = {
       return out
     }
 
-    ctx.provide('dock', { handle })
+    ctx.provide('dock', {
+      handle,
+      /** 当前目录落在 `root` 之内的终端数量（工作树删除前检查用；Unix 读实际 cwd，别处按 cd 追踪）。 */
+      terminalsUnder(root: string): number {
+        let count = 0
+        for (const term of terms.values()) {
+          if (workspacePathInside(childCwdOf(term), root)) count += 1
+        }
+        return count
+      },
+    })
 
     // 设置分区：dock 不声明 inject（见 README），这里现取；settings 没起来就只是没有这块界面。
     const settings = ctx.get('settings') as
@@ -763,9 +906,9 @@ export const desktopDockPlugin: Plugin.Object = {
     // 热卸载必须收干净（2026-09-29 审查）：终端子进程不杀会继续往 dsc/dock-data 吐输出。
     return () => {
       offWorkspaceRoots?.()
-      for (const child of terms.values()) {
+      for (const term of terms.values()) {
         try {
-          child.kill()
+          term.child.kill()
         } catch {
           // 已退出的进程 kill 会报错：忽略，目的已达到
         }

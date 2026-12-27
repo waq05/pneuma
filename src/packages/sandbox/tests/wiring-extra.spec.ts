@@ -346,7 +346,7 @@ function boot(options: { config?: Record<string, unknown>; approval?: boolean } 
   const fake = fakeCtx(session, options)
   const dispose = (sandboxPlugin.apply as unknown as (ctx: unknown, passed: unknown) => () => void)(
     fake.ctx,
-    options.config ?? {},
+    { mode: 'workspace-write', ...(options.config ?? {}) },
   )
   cleanups.push(dispose)
   const service = fake.provided['sandbox'] as ServiceLike
@@ -423,6 +423,7 @@ describe('装配与收尾', () => {
       'sandbox: settings.registerSection',
       'sandbox: commands.register',
       'sandbox: commands.register（改动前预览）',
+      'sandbox: networkProxy dispose',
     ])
 
     booted.dispose()
@@ -453,7 +454,7 @@ describe('装配与收尾', () => {
 describe('后端选择与降级', () => {
   test('默认 policy + win32 自动升失败：说明里点名原因；非 Windows 说默认策略围栏', () => {
     const booted = boot()
-    const status = fieldText(booted, '后端现状')
+    const status = fieldText(booted, '后端状态')
     if (process.platform === 'win32') {
       expect(status).toContain('自动启用系统级隔离没成')
       expect(status).toContain('runner 入口没有构建产物')
@@ -467,7 +468,7 @@ describe('后端选择与降级', () => {
   test('danger-full-access：enforcement none、后端不参与判定、守卫整档 defer', () => {
     const booted = boot({ config: { mode: 'danger-full-access', backend: 'docker', onUnavailable: 'fail-closed' } })
     expect(booted.service.enforcement).toBe('none')
-    expect(fieldText(booted, '后端现状')).toContain('不设围栏；后端与「建不起来就拒」在这一档不生效')
+    expect(fieldText(booted, '后端状态')).toContain('不设围栏；后端与「建不起来就拒」在这一档不生效')
     const prompt = booted.facts.find((item) => item.id === 'sandbox')!.fn(booted.session)
     expect(prompt).toContain('档位 danger-full-access')
     expect(prompt).not.toContain('可写根')
@@ -477,12 +478,12 @@ describe('后端选择与降级', () => {
     })
 
     const plain = boot({ config: { mode: 'danger-full-access' } })
-    expect(fieldText(plain, '后端现状')).toBe('档位 danger-full-access：不设围栏')
+    expect(fieldText(plain, '后端状态')).toBe('档位 danger-full-access：不设围栏')
   })
 
   test('显式 windows-token 但不可用：降级说明进设置页与会话流', () => {
     const booted = boot({ config: { backend: 'windows-token' } })
-    const status = fieldText(booted, '后端现状')
+    const status = fieldText(booted, '后端状态')
     expect(status).toContain('Windows 受限令牌后端不可用，已降级为策略围栏')
     expect(status).toContain('runner 入口没有构建产物')
     expect(booted.notices).toContain(
@@ -493,7 +494,7 @@ describe('后端选择与降级', () => {
 
   test('windows-token + fail-closed：写与执行一律拒、读照常，提示段带警告', () => {
     const booted = boot({ config: { backend: 'windows-token', onUnavailable: 'fail-closed' } })
-    expect(fieldText(booted, '后端现状')).toContain('写与执行类工具一律拒（读照常）')
+    expect(fieldText(booted, '后端状态')).toContain('写与执行类工具一律拒（读照常）')
 
     const write = booted.guard.decide(guardInput(booted, { target: join(HOME, 'outside', 'x.txt') })) as {
       action: string
@@ -518,8 +519,8 @@ describe('后端选择与降级', () => {
       mockState.probeToken = { available: true, detail: '受限令牌后端可用' }
       const booted = boot()
       expect(booted.service.enforcement).toBe('partial')
-      expect(fieldText(booted, '后端现状')).toContain('已自动启用系统级隔离（可在设置里改回策略围栏）')
-      expect(fieldText(booted, '后端现状')).toContain('受限令牌 + ACL 已就位')
+      expect(fieldText(booted, '后端状态')).toContain('已自动启用系统级隔离（可在设置里改回策略围栏）')
+      expect(fieldText(booted, '后端状态')).toContain('受限令牌 + ACL 已就位')
       expect(commandRunner.commandRunnerIds()).toContain('sandbox-token-fake')
 
       // 执行器入参：档位与网络都按现读配置给。
@@ -546,7 +547,7 @@ describe('后端选择与降级', () => {
       mockState.networkEnforced = true
       const booted = boot()
       expect(booted.service.enforcement).toBe('full')
-      expect(fieldText(booted, '后端现状')).toContain('Windows 受限令牌 + 专用账号（dsc-sandbox-offline）')
+      expect(fieldText(booted, '后端状态')).toContain('Windows 受限令牌 + 专用账号（dsc-sandbox-offline）')
       expect(mockState.tokenOptions?.['account']).toMatchObject({
         name: 'dsc-sandbox-offline',
         sid: 'S-1-5-21-100-200-300-400',
@@ -561,7 +562,7 @@ describe('后端选择与降级', () => {
     const booted = boot({ config: { backend: 'docker', image: 'node:20-alpine' } })
     await flush()
     expect(booted.service.enforcement).toBe('full')
-    expect(fieldText(booted, '后端现状')).toContain('容器后端可用（docker Server 27.0.0），命令在 node:20-alpine 里跑')
+    expect(fieldText(booted, '后端状态')).toContain('容器后端可用（docker Server 27.0.0），命令在 node:20-alpine 里跑')
     expect(commandRunner.commandRunnerIds()).toContain('sandbox-docker')
     booted.dispose()
     expect(commandRunner.commandRunnerIds()).not.toContain('sandbox-docker')
@@ -571,14 +572,14 @@ describe('后端选择与降级', () => {
     const degraded = boot({ config: { backend: 'docker' } })
     await flush()
     expect(degraded.service.enforcement).toBe('partial')
-    expect(fieldText(degraded, '后端现状')).toBe('容器后端不可用，已降级为策略围栏：docker 不在 PATH')
+    expect(fieldText(degraded, '后端状态')).toBe('容器后端不可用，已降级为策略围栏：docker 不在 PATH')
     expect(degraded.notices).toContain(
       '沙箱：选的容器后端用不了，已降级为策略围栏（强制执行 partial，照常执行 + 审批卡兜底）——docker 不在 PATH',
     )
 
     const closed = boot({ config: { backend: 'docker', onUnavailable: 'fail-closed' } })
     await flush()
-    expect(fieldText(closed, '后端现状')).toContain('容器后端不可用，且配置选了「后端建不起来就拒」')
+    expect(fieldText(closed, '后端状态')).toContain('容器后端不可用，且配置选了「后端建不起来就拒」')
     expect(closed.notices).toContain(
       '沙箱：选的容器后端用不了，按配置 fail-closed 处理，写与执行类工具一律拒——docker 不在 PATH',
     )
@@ -642,7 +643,7 @@ describe('设置分区', () => {
       expect(actions).toContain('setup')
       expect(actions).toContain('doctor')
       expect(actions).not.toContain('uninstall')
-      expect(fieldText(booted, '网络第二级（提权布防）')).toContain('partial ——')
+      expect(fieldText(booted, '网络第二级（提权配置）')).toContain('partial ——')
 
       writeSetupState()
       const withLedger = booted.section.fields()
@@ -650,7 +651,7 @@ describe('设置分区', () => {
     }
 
     // 坏档位回落默认值 + 列出问题。
-    expect(fieldText(booted, '配置有问题（已按默认值兜底）')).toContain('档位只能是')
+    expect(fieldText(booted, '配置存在问题（已使用默认值）')).toContain('档位必须是')
   })
 
   test('values：档位、列表格式化、review 三项', () => {
@@ -686,12 +687,12 @@ describe('设置分区', () => {
 
   test('save 档位：非法值回文案，会话档位与默认档位分开落', async () => {
     const booted = boot()
-    expect(await booted.section.save('mode', 'root')).toContain('档位只能是')
+    expect(await booted.section.save('mode', 'root')).toContain('档位必须是')
     await booted.section.save('mode', 'read-only')
     expect(booted.service.mode).toBe('read-only')
     expect(storedConfig()['mode']).toBeUndefined()
 
-    expect(await booted.section.save('defaultMode', 'root')).toContain('档位只能是')
+    expect(await booted.section.save('defaultMode', 'root')).toContain('档位必须是')
     await booted.section.save('defaultMode', 'workspace-write')
     expect(storedConfig()['mode']).toBe('workspace-write')
     // 「新会话默认」不改当前会话已经钉住的档位。
@@ -704,7 +705,7 @@ describe('设置分区', () => {
     expect(booted.service.networkAccess).toBe(true)
     expect(storedConfig()['networkAccess']).toBe(true)
 
-    expect(await booted.section.save('networkAllowlist', 'not a domain; ok.com')).toContain('白名单里有不像域名的项')
+    expect(await booted.section.save('networkAllowlist', 'not a domain; ok.com')).toContain('白名单中存在无效域名项')
     await booted.section.save('networkAllowlist', 'Example.COM; *.foo.com')
     expect(storedConfig()['networkAllowlist']).toEqual(['example.com', '*.foo.com'])
 
@@ -712,12 +713,12 @@ describe('设置分区', () => {
     await booted.section.save('onUnavailable', 'fail-closed')
     expect(storedConfig()['onUnavailable']).toBe('fail-closed')
 
-    expect(await booted.section.save('backend', 'nsjail')).toContain('后端只能是')
+    expect(await booted.section.save('backend', 'nsjail')).toContain('后端必须是')
     await booted.section.save('backend', 'policy')
     expect(storedConfig()['backend']).toBe('policy')
 
-    expect(await booted.section.save('image', '   ')).toContain('空着')
-    expect(await booted.section.save('image', 'node 20')).toContain('不能带空格')
+    expect(await booted.section.save('image', '   ')).toContain('不能为空')
+    expect(await booted.section.save('image', 'node 20')).toContain('不能包含空格')
     await booted.section.save('image', '  node:20  ')
     expect(storedConfig()['image']).toBe('node:20')
 
@@ -738,15 +739,15 @@ describe('设置分区', () => {
     // 预览三项只 emit 一次变更，不重建后端（重建会拆掉执行器并补一条「沙箱已就绪」）。
     expect(booted.events.filter((event) => event === 'dsc/changed').length).toBeGreaterThan(before)
 
-    expect(await booted.section.save('maxLines', 'abc')).toContain('这里要填一个数字')
+    expect(await booted.section.save('maxLines', 'abc')).toContain('请输入数字')
     await booted.section.save('maxLines', 42.6)
     expect(storedConfig()['maxLines']).toBe(43)
 
-    expect(await booted.section.save('contextLines', Number.NaN)).toContain('这里要填一个数字')
+    expect(await booted.section.save('contextLines', Number.NaN)).toContain('请输入数字')
     await booted.section.save('contextLines', 2)
     expect(storedConfig()['contextLines']).toBe(2)
 
-    expect(await booted.section.save('nope', 1)).toContain('这个分区没有这项')
+    expect(await booted.section.save('nope', 1)).toContain('未知的设置项')
   })
 
   test('action：probe 返回后端现状；doctor 成功/异常；未知按钮', async () => {
@@ -760,19 +761,19 @@ describe('设置分区', () => {
       mockState.doctorThrows = true
       expect(String(await booted.section.action('doctor'))).toContain('体检失败：doctor 崩了')
     }
-    expect(await booted.section.action('nope')).toContain('这个分区没有这个按钮')
+    expect(await booted.section.action('nope')).toContain('未知的操作')
   })
 
   test('action：setup / uninstall 的平台闸与结论文案', async () => {
     const booted = boot()
     if (process.platform !== 'win32') {
-      expect(await booted.section.action('setup')).toBe('网络第二级只适用于 Windows')
-      expect(await booted.section.action('uninstall')).toBe('网络第二级只适用于 Windows')
+      expect(await booted.section.action('setup')).toBe('网络第二级仅适用于 Windows')
+      expect(await booted.section.action('uninstall')).toBe('网络第二级仅适用于 Windows')
       return
     }
     mockState.doctor = { tier: 'full', details: ['√ FFI'] }
     const setup = String(await booted.section.action('setup'))
-    expect(setup).toContain('提权 setup 完成')
+    expect(setup).toContain('提权 setup 已完成')
     expect(setup).toContain('账号已启用')
     expect(setup).toContain('√ FFI')
     expect(mockState.setupCalls).toContain(HOME)
@@ -889,7 +890,7 @@ describe('守卫判定补遗', () => {
 
 describe('/sandbox 报告与对外服务', () => {
   test('报告：最近 3 次拒绝只留后三条、会话放宽根单列、配置问题带 ⚠', () => {
-    const booted = boot({ config: { mode: 'yolo' } })
+    const booted = boot({ config: { mode: 'workspace-write', networkAccess: 'yes' } })
     for (const tool of ['tool-a', 'tool-b', 'tool-c', 'tool-d']) {
       booted.guard.decide(guardInput(booted, { toolName: tool, target: join(HOME, 'outside', `${tool}.txt`) }))
     }
@@ -956,7 +957,7 @@ describe('/sandbox 报告与对外服务', () => {
     const booted = boot()
     // 先读一次把默认值钉进本会话（读路径会 pin），再改新会话默认——老会话不许跟着漂。
     expect(booted.service.mode).toBe('workspace-write')
-    expect(() => booted.service.setDefaultMode('root')).toThrow(/只能/)
+    expect(() => booted.service.setDefaultMode('root')).toThrow(/必须/)
     booted.service.setDefaultMode('read-only')
     expect(storedConfig()['mode']).toBe('read-only')
     expect(booted.service.mode).toBe('workspace-write')

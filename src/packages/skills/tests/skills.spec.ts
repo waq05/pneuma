@@ -31,6 +31,7 @@ interface CommandSpec {
   name: string
   args?: string
   description?: string
+  shell?: boolean
 }
 
 /** skills 服务在测试里用得到的面。 */
@@ -164,6 +165,7 @@ test('每个可调用技能再注册一条 /技能名，参数是 [需求]', asy
   const alpha = harness.commands.find((entry) => entry.name === 'alpha')
   expect(alpha, 'alpha 应当有 /alpha 命令').toBeDefined()
   expect(alpha?.args).toBe('[需求]')
+  expect(alpha?.shell).toBe(true)
   // beta 不进模型目录，但人是可调用的：命令必须有。
   expect(harness.commands.find((entry) => entry.name === 'beta')).toBeDefined()
 })
@@ -193,7 +195,7 @@ test('目录形态是 <available_skills>，描述截到 500 字', async () => {
   expect(catalog, 'disable-model-invocation 的技能不该进目录').not.toContain('`beta`')
   // whenToUse 进目录：它是模型挑技能的关键信号。
   expect(catalog).toContain('（何时用：写代码之前）')
-  // 600 字的说明只留前 500 字，后面补省略号——不能整段塞进系统提示。
-  expect(catalog).toContain(`${LONG_DESCRIPTION.slice(0, 500)}…`)
+  // 目录说明截到 180 字（完整说明在 skill 工具取正文时再发），后面补省略号。
+  expect(catalog).toContain(`${LONG_DESCRIPTION.slice(0, 180)}…`)
   expect(catalog).not.toContain(LONG_DESCRIPTION)
 })

@@ -243,6 +243,7 @@ export const logPlugin: Plugin.Object = {
         mono: true,
         placeholder: t('field.dir.placeholder'),
         help: t('field.dir.help'),
+        pick: 'directory',
       },
       {
         type: 'number',

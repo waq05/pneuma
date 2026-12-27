@@ -39,5 +39,12 @@
   "files.diff.allTitle": "全部未提交改动",
   "files.diff.closeTip": "关闭",
   "files.diff.close": "关闭 diff 视图",
-  "files.diff.empty": "没有可显示的改动。"
+  "files.diff.empty": "没有可显示的改动。",
+  "files.graph.tab": "Git 图谱",
+  "files.graph.title": "提交图谱",
+  "files.graph.refresh": "重新读取提交图谱",
+  "files.graph.refreshTip": "重新读取",
+  "files.graph.loading": "正在读取提交图谱…",
+  "files.graph.empty": "这个仓库还没有提交。",
+  "files.graph.failed": "读提交图谱失败：{message}"
 }

@@ -144,7 +144,7 @@ describe('审批卡', () => {
     const harness = harnessOf({ pendingApproval: approval() })
     const { container } = mount(harness)
     await flush()
-    expect(textOf(container.querySelector('.approval'))).toContain('bash')
+    expect(textOf(container.querySelector('.approval'))).toContain('运行命令')
     expect(textOf(container.querySelector('.approval'))).toContain('删除构建产物')
     expect(textOf(container.querySelector('.approval'))).toContain('命中危险命令')
     expect(container.querySelector('.risk-badge')).not.toBeNull()
@@ -162,6 +162,36 @@ describe('审批卡', () => {
     await flush()
     expect(container.querySelector('.risk-badge')).toBeNull()
     expect(container.querySelectorAll('.approval-actions button')).toHaveLength(2)
+  })
+
+  test('电脑操作卡：工具名说人话，兜底风险显示待确认，摘要与含义相同时不重复画', async () => {
+    const harness = harnessOf({
+      pendingApproval: approval({
+        toolName: 'computer',
+        argsSummary: '按键 enter',
+        meaning: '按键 enter',
+        risk: 'medium',
+        riskEstimated: true,
+      }),
+    })
+    const { container } = mount(harness)
+    await flush()
+    const text = textOf(container.querySelector('.approval'))
+    expect(text).toContain('操作电脑')
+    expect(text).not.toContain('computer')
+    expect(text).toContain('按键 enter')
+    expect(text).toContain('风险待确认')
+    expect(text).not.toContain('中风险')
+    expect(container.querySelector('.approval-args')).toBeNull()
+  })
+
+  test('兜底风险即使是 low 也显示风险待确认（不能被低风险不画徽章的规则吞掉）', async () => {
+    const harness = harnessOf({
+      pendingApproval: approval({ risk: 'low', riskEstimated: true, scopes: ['once'] }),
+    })
+    const { container } = mount(harness)
+    await flush()
+    expect(textOf(container.querySelector('.risk-badge'))).toContain('风险待确认')
   })
 
   test('硬地板：一个放行按钮都不给，只留说明', async () => {
@@ -197,14 +227,97 @@ describe('审批卡', () => {
 
     const typing = document.createElement('textarea')
     document.body.append(typing)
-    typing.focus()
-    cleanup()
-    const third = harnessOf({ pendingApproval: approval() })
-    mount(third)
+    try {
+      typing.focus()
+      cleanup()
+      const third = harnessOf({ pendingApproval: approval() })
+      mount(third)
+      await flush()
+      fireEvent.keyDown(window, { key: 'y' })
+      await flush()
+      expect(third.calls.some((call) => call.method === 'answerApproval')).toBe(false)
+    } finally {
+      typing.remove()
+    }
+  })
+
+  test('输入法备选键：数字 1/2/3/4 等价于 y/s/a/n；组合中的按键不触发', async () => {
+    // 上一条用例把 textarea 留在 document 里并聚焦了；先挪开焦点，否则会被当成「正在打字」。
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    const cases = [
+      ['1', 'allow-once'],
+      ['2', 'allow-session'],
+      ['3', 'allow-always'],
+      ['4', 'reject'],
+    ] as const
+    for (const [key, answer] of cases) {
+      cleanup()
+      const harness = harnessOf({ pendingApproval: approval() })
+      const { container } = mount(harness)
+      await flush()
+
+      const composing = new KeyboardEvent('keydown', { key, isComposing: true, cancelable: true })
+      window.dispatchEvent(composing)
+      await flush()
+      expect(harness.calls.some((call) => call.method === 'answerApproval')).toBe(false)
+
+      const event = new KeyboardEvent('keydown', { key, cancelable: true })
+      window.dispatchEvent(event)
+      await flush()
+      expect(harness.calls).toContainEqual({ method: 'answerApproval', args: [answer] })
+      expect(event.defaultPrevented).toBe(true)
+      if (key === '1') {
+        const buttons = [...container.querySelectorAll('.approval-actions button')]
+        expect(buttons.map((button) => button.getAttribute('aria-keyshortcuts'))).toEqual([
+          'y 1',
+          's 2',
+          'a 3',
+          'n 4 Escape',
+        ])
+      }
+    }
+  })
+
+  test('硬地板按放行键无效，只有 n/4/Esc 能拒绝；Ctrl/⌘ 组合与打开的浮层不抢键', async () => {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    const hard = harnessOf({ pendingApproval: approval({ hardline: true, scopes: ['once', 'session', 'always'] }) })
+    mount(hard)
     await flush()
+    for (const key of ['y', '1', 's', '2', 'a', '3']) {
+      fireEvent.keyDown(window, { key })
+    }
+    await flush()
+    expect(hard.calls.some((call) => call.method === 'answerApproval')).toBe(false)
+    fireEvent.keyDown(window, { key: '4' })
+    await flush()
+    expect(hard.calls).toContainEqual({ method: 'answerApproval', args: ['reject'] })
+
+    cleanup()
+    const normal = harnessOf({ pendingApproval: approval() })
+    mount(normal)
+    await flush()
+    // 带修饰键的浏览器/系统快捷键不替用户做决定。
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'a', metaKey: true })
+    fireEvent.keyDown(window, { key: '1', altKey: true })
+    // 设置/命令面板/输入区 popover 等浮层打开时也不越层抢键。
+    const overlay = document.createElement('div')
+    overlay.setAttribute('role', 'dialog')
+    document.body.append(overlay)
+    const popMask = document.createElement('div')
+    popMask.className = 'pop-mask'
+    document.body.append(popMask)
+    try {
+      fireEvent.keyDown(window, { key: 'y' })
+      await flush()
+      expect(normal.calls.some((call) => call.method === 'answerApproval')).toBe(false)
+    } finally {
+      overlay.remove()
+      popMask.remove()
+    }
     fireEvent.keyDown(window, { key: 'y' })
     await flush()
-    expect(third.calls.some((call) => call.method === 'answerApproval')).toBe(false)
+    expect(normal.calls).toContainEqual({ method: 'answerApproval', args: ['allow-once'] })
   })
 
   test('提交失败：按钮放开并把原因写在卡里', async () => {

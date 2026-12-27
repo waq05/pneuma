@@ -31,6 +31,7 @@ import {
   ptcResultBody,
 } from '@pneuma/runtime/core/ptc.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { resolveGuardSession } from '@pneuma/runtime/core/guard-session.js'
 
 /** PTC 的模式名（与 packages/config-core/presets.ts 的 PTC_PRESET 同一个值）。 */
 const PTC_PRESET = 'ptc'
@@ -267,6 +268,7 @@ export const ptcPlugin: Plugin.Object = {
             signal,
             sessionId: session.id,
             sessionPath: session.path,
+            ptcInner: true,
             ...callFacts(gateInput.args, cwd),
           }),
         )
@@ -277,6 +279,20 @@ export const ptcPlugin: Plugin.Object = {
             session.id,
           )
           return `【被拒绝】${verdict.reason}`
+        }
+        // 自动审查历史需要看到 PTC inner 调用：只有真正获准执行的调用才记旁路记录，
+        // 被拒绝的调用不能作为「历史事实」误导后续判官。
+        try {
+          if (typeof (ctx as unknown as { get?: unknown }).get === 'function') {
+            resolveGuardSession(ctx, { sessionId: session.id, sessionPath: session.path })?.appendPtcCall({
+              callId,
+              name: gateInput.name,
+              arguments: JSON.stringify(gateInput.args),
+              ...(parentCallId === undefined ? {} : { parentCallId }),
+            })
+          }
+        } catch {
+          // 审查历史旁路记录失败不影响工具执行
         }
         try {
           // T38：写/执行走独占闸，只读走并发闸（闸的规矩见上面的注释）
@@ -380,6 +396,14 @@ export const ptcPlugin: Plugin.Object = {
           code: {
             type: 'string',
             description: '一段 JavaScript 的函数体。用 sdk.<工具名>(参数) 调工具，return 要交回的内容。',
+          },
+          // 对齐 ZCode 的 node-repl `title`：模型写一句用户可读的短说明，界面收起行直接显示它；
+          // 可选，没写时回退 code 第一行注释（见 ui-primitives/tool-summary.ts）。
+          description: {
+            type: 'string',
+            description:
+              '一句话说明这段脚本要做什么（界面拿它当收起行标题）：用中文动宾短语，' +
+              '不要带实现术语或贴代码原文；也可以把同款说明写在 code 第一行注释里。',
           },
         },
         required: ['code'],

@@ -113,8 +113,8 @@ describe('① 出厂预设表：名字、顺序、三项取值', () => {
     const byName = new Map(BUILTIN_PERMISSION_PRESETS.map((preset) => [preset.name, preset]))
     expect(byName.get('read-only')).toMatchObject({ sandbox: 'read-only', policy: 'auto-edit', reviewer: 'user' })
     expect(byName.get('workspace')).toMatchObject({
-      sandbox: 'workspace-write',
-      policy: 'auto-edit',
+      sandbox: 'danger-full-access',
+      policy: 'guarded',
       reviewer: 'user',
     })
     expect(byName.get('full-access')).toMatchObject({
@@ -146,7 +146,7 @@ describe('① 出厂预设表：名字、顺序、三项取值', () => {
 
 describe('② matchPermissionPreset：三项全等才命中', () => {
   test('三项全等命中 workspace，每档都能被自己那组取值命回原名', () => {
-    expect(matchPermissionPreset('workspace-write', 'auto-edit', 'user')).toBe('workspace')
+    expect(matchPermissionPreset('danger-full-access', 'guarded', 'user')).toBe('workspace')
     for (const preset of BUILTIN_PERMISSION_PRESETS) {
       expect(matchPermissionPreset(preset.sandbox, preset.policy, preset.reviewer)).toBe(preset.name)
     }
@@ -154,8 +154,8 @@ describe('② matchPermissionPreset：三项全等才命中', () => {
 
   test('任意一项不同就落回 custom', () => {
     expect(matchPermissionPreset('read-only', 'readonly', 'user')).toBe(CUSTOM_PERMISSION_PRESET)
-    expect(matchPermissionPreset('workspace-write', 'readonly', 'user')).toBe(CUSTOM_PERMISSION_PRESET)
-    expect(matchPermissionPreset('workspace-write', 'auto-edit', 'auto-review')).toBe(CUSTOM_PERMISSION_PRESET)
+    expect(matchPermissionPreset('workspace-write', 'auto-edit', 'user')).toBe(CUSTOM_PERMISSION_PRESET)
+    expect(matchPermissionPreset('danger-full-access', 'guarded', 'auto-review')).toBe(CUSTOM_PERMISSION_PRESET)
   })
 })
 

@@ -1,0 +1,40 @@
+{
+  "name": "@pneuma/session-ref",
+  "version": "0.10.0",
+  "description": "输入框里的 #会话 提及：按需读取被引用的历史会话（session_read 工具 + 引用提醒投影）",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cordis.patch.yml",
+    "locale/**"
+  ],
+  "pneuma": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "order": 3655,
+    "resolution": "overridable",
+    "title": "会话引用",
+    "description": "输入框里的 #会话 提及：按需读取被引用的历史会话（session_read 工具 + 引用提醒投影）",
+    "toggleable": true
+  },
+  "engines": {
+    "pneuma": ">=1.0.0 <2.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0"
+  }
+}

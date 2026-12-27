@@ -83,9 +83,13 @@ export const SYSTEM_MANDATORY_LABEL_ACE_TYPE = 0x11
 export const OBJECT_INHERIT_ACE = 0x01
 /** ACE 继承：子容器（目录）。 */
 export const CONTAINER_INHERIT_ACE = 0x02
+/** ACE 继承：来自父对象的继承项（不是显式写在对象上的）。 */
+export const INHERITED_ACE = 0x10
 /** 强制标签策略：低完整性不可写上来。 */
 export const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP = 0x01
 
+/** SECURITY_INFORMATION：对象所有者（GetNamedSecurityInfo 请求所有者时必须带上）。 */
+export const OWNER_SECURITY_INFORMATION = 0x00000001
 /** SECURITY_INFORMATION：DACL。 */
 export const DACL_SECURITY_INFORMATION = 0x00000004
 /** SECURITY_INFORMATION：强制标签（SACL 的一部分）。 */

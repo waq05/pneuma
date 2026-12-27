@@ -28,7 +28,7 @@
  *
  * @module dsc/core/dsh-compat/resolve-hook
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { registerHooks, createRequire } from 'node:module'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -163,6 +163,7 @@ export function ensureResolveHook(pluginRoots: readonly string[], appDir?: strin
   // 应用侧的包统一住在 <应用根>/lib/node_modules/ 下（运行时适配包与功能包同一层）。
   const appNodeModules = join(appRoot, 'lib', 'node_modules')
   const runtimeDir = join(appNodeModules, '@pneuma', 'runtime')
+  const appLibUrl = `${pathToFileURL(join(appRoot, 'lib')).href.replace(/\/+$/, '')}/`
   // 库包与应用自带的 @pneuma/* 同住一层；解析基点借用这一层（createRequire 只要目录）。
   const appScopeDir = join(appNodeModules, '@pneuma')
   const appScopeRequire = createRequire(join(appNodeModules, '_.js'))
@@ -182,6 +183,20 @@ export function ensureResolveHook(pluginRoots: readonly string[], appDir?: strin
     resolve(specifier, context, nextResolve) {
       const parent = context.parentURL ?? ''
       const fromPlugin = parent.startsWith('file:') && roots.some((root) => parent.startsWith(root))
+      // 只对应用产物（lib/**）与插件根做运行时短路；源码探针（src/**）自带解析钩子，
+      // 不能被这里抢去指向 lib，否则会加载第二份模块实例。
+      const fromAppLib = parent.startsWith(appLibUrl)
+
+      // 运行时适配包**永远**指向应用内的那一份：profile 里装的插件包即使自带 node_modules，
+      // 也不能变成第二份 lib/core（两份实例会让模块级注册表落空、沙箱 fail-open）。
+      // 应用自带包（`lib/packages/**`）也走这条短路：它们本来也只能解析到同一份运行时，
+      // 提前短路省掉每个 `@pneuma/runtime/*` 说明符的默认包解析（exports/package.json 查找）。
+      // 这条是短路返回、不过 withGeneration：运行时包一个戳都不许有。
+      if (fromPlugin || fromAppLib) {
+        const runtime = runtimeSpecifierUrl(specifier, runtimeDir)
+        if (runtime !== null) return { url: runtime, shortCircuit: true }
+      }
+
       // 不来自插件目录的解析也过一次代数戳：loader 自己 import 再导出桩（绝对文件 URL）
       // 时 parent 是 `lib/core/**`，桩不换 URL 就永远是同一份旧模块。
       if (!fromPlugin) return withGeneration(nextResolve(specifier, context))
@@ -190,12 +205,6 @@ export function ensureResolveHook(pluginRoots: readonly string[], appDir?: strin
       // 关着还放行，等于让 dsh 插件半加载，用户反而看不出「兼容层没开」。
       const shim = compatEnabled ? shimUrls.get(specifier) : undefined
       if (shim !== undefined) return { url: shim, shortCircuit: true }
-
-      // 运行时适配包**永远**指向应用内的那一份：profile 里装的插件包即使自带 node_modules，
-      // 也不能变成第二份 lib/core（两份实例会让模块级注册表落空、沙箱 fail-open）。
-      // 这条是短路返回、不过 withGeneration：运行时包一个戳都不许有。
-      const runtime = runtimeSpecifierUrl(specifier, runtimeDir)
-      if (runtime !== null) return { url: runtime, shortCircuit: true }
 
       // 库包按 pinned 解析：库包跟着应用走，profile 里的覆盖版包 import 它时也要命中
       // 应用内那一份（它自己的 node_modules 里没有）。与运行时包的差别只有一处：
@@ -221,18 +230,70 @@ export function ensureResolveHook(pluginRoots: readonly string[], appDir?: strin
 }
 
 /**
- * `@pneuma/runtime` 说明符 → 应用内运行时包里对应的文件 URL。
+ * `@pneuma/runtime` 说明符 → 应用内运行时包对应的真实模块 URL。
  *
  * 运行时包只导出通配子路径（没有 `.` 聚合模块），所以只处理 `@pneuma/runtime/<子路径>`；
  * 裸说明符交给正常解析去报「没有 . 入口」，这是它本来就该有的错。
+ *
+ * 桩只是 `export * from '<lib 下相对路径>'`：解析时直接指到真实文件（`core/**`、`contract/**`、
+ * `services/**`、`adapter/**` 与三个顶层单文件），少加载一层 179 个桩模块。认不出的子路径
+ * 仍落回运行时包里的桩，行为不变。结果按说明符缓存，同一子路径会被几十个功能包反复 import。
  * @param specifier - 被 import 的说明符
  * @param runtimeDir - 应用内 `lib/node_modules/@pneuma/runtime` 的绝对路径
  * @returns 目标文件 URL；不是运行时包的子路径给 null
  */
-function runtimeSpecifierUrl(specifier: string, runtimeDir: string): string | null {
+const runtimeUrlCache = new Map<string, string>()
+/** 缓存上限：防止异常/动态生成的说明符把进程内 Map 撑大。 */
+const RUNTIME_URL_CACHE_LIMIT = 4096
+
+/** 目标是否仍在根目录内（规范化后按目录边界比较，防 `..`/反斜杠穿越）。 */
+function isInsideDir(root: string, candidate: string): boolean {
+  const rootAbs = resolve(root)
+  const target = resolve(candidate)
+  return target === rootAbs || target.startsWith(rootAbs + sep)
+}
+
+export function runtimeSpecifierUrl(specifier: string, runtimeDir: string): string | null {
   const prefix = '@pneuma/runtime/'
   if (!specifier.startsWith(prefix) || specifier.length === prefix.length) return null
-  return pathToFileURL(join(runtimeDir, specifier.slice(prefix.length))).href
+  // 缓存键带 runtimeDir：同一进程换应用根（多夹具/测试）时不能串到上一份应用的 URL。
+  const cacheKey = `${runtimeDir}\u0000${specifier}`
+  let url = runtimeUrlCache.get(cacheKey)
+  if (url === undefined) {
+    const sub = specifier.slice(prefix.length)
+    // 只接受规整的相对子路径：拒绝空段、`.`/`..`、反斜杠与绝对路径，避免越出运行时包目录。
+    const segments = sub.split('/')
+    if (
+      sub.includes('\\') ||
+      sub.startsWith('/') ||
+      /^[A-Za-z]:/.test(sub) ||
+      segments.some((segment) => segment === '' || segment === '.' || segment === '..')
+    ) {
+      return null
+    }
+    const top = segments[0]
+    const direct =
+      top === 'core' ||
+      top === 'contract' ||
+      top === 'services' ||
+      top === 'adapter' ||
+      sub === 'contract.js' ||
+      sub === 'headless.js' ||
+      sub === 'boot.js'
+    // runtimeDir = <app>/lib/node_modules/@pneuma/runtime；往上三级就是 <app>/lib。
+    // 真实产物里直接指到 lib/<sub>；测试夹具可能只造了运行时包桩，这时退回桩路径。
+    const libDir = resolve(runtimeDir, '../../..')
+    const directFile = join(libDir, sub)
+    const runtimeTarget = join(runtimeDir, sub)
+    let target: string | null = null
+    if (direct && existsSync(directFile) && isInsideDir(libDir, directFile)) target = directFile
+    else if (isInsideDir(runtimeDir, runtimeTarget)) target = runtimeTarget
+    if (target === null) return null
+    url = pathToFileURL(target).href
+    if (runtimeUrlCache.size >= RUNTIME_URL_CACHE_LIMIT) runtimeUrlCache.clear()
+    runtimeUrlCache.set(cacheKey, url)
+  }
+  return url
 }
 
 /**

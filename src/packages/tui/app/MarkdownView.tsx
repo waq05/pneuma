@@ -1,248 +1,270 @@
 /**
- * markdown 渲染组件（0.6.58）：把 markdown.ts 解析出的块画进 ink——对齐 dsh-TUI
- * 的排版规格：H1 强调色粗体下划线 / H2 权限蓝粗体 / H3+ 粗体正文、行内代码权限蓝、
- * 链接强调色下划线（url 退化补注——终端没有可点的超链接，藏掉 url 会丢信息）、
- * 列表符号权限蓝、引用 ▎ 暗淡斜体、代码块两格缩进无闭合围栏、表格 ┌─┬┐ 框线 +
- * 表头粗体居中（超宽降级成 label: value 行）。块与块之间空一行。
+ * markdown 渲染组件（0.6.58；0.7.x 改为语义行模型输出）：把 `markdown.ts` 解析出的块经
+ * `markdown-layout` 铺成物理行，再只负责把带样式的 spans 画进 ink。
  *
- * 解析结果按 source memo（同一条目重渲染不重解析）；流式光标 `▌` 追加在最后一段。
- * 正文行一律自然折行（truncate 会把长回答砍成一行；高度交给聊天视口顶部裁剪）。
+ * 为什么不再在组件里拼块：行数估算（`scroll-model.estimateLines`）必须与真实渲染共用
+ * 一份折行口径（P0-1），链接的 OSC 8 也必须在折行之后合成（不能参与宽度计算）。布局层
+ * 是纯函数，`layoutMarkdown(source, width).length` 既是渲染行数也是估算行数。
+ *
+ * 兼容旧口径：标题/列表/引用/表格/围栏代码块的可见文本不变；围栏仍画一行 ```` ```lang ````；
+ * 表格框线与 CJK 列对齐沿用旧算法；`mermaid` 围栏继续走 `mermaid-ascii.ts`。
  *
  * @module dsc-tui/app/MarkdownView
  */
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createStreamingController } from './streaming-controller.js'
 import { Box, Text, useStdout } from 'ink'
 import type { JSX } from 'react'
-import { parseMarkdown, type MarkdownBlock, type MarkdownSpan } from './markdown.js'
-import { displayWidth } from './display-width.js'
-import { PAD, PALETTE, TEXT } from './theme.js'
+import type { DOMElement } from 'ink'
+import { layoutMarkdown, type MarkdownLine } from './markdown-layout.js'
+import type { StyledSpan } from './line-model.js'
+import { PAD } from './theme.js'
+import { absoluteLeft, useClickRegion, type RegisterClick } from './click.js'
+import { findLinkAt } from './links.js'
+import { useTick } from './ticker.js'
 
-/** 行内片段 → ink Text 序列（链接补注 url）。 */
-function Spans({ spans }: { spans: MarkdownSpan[] }): JSX.Element {
+/** 流式光标颜色与明灭周期（530ms 一档：终端经典光标节奏）。 */
+const CURSOR_COLOR = '#7DA1DE'
+const CURSOR_BLINK_MS = 530
+
+/**
+ * 流式光标：共享节拍器驱动的呼吸明灭；首帧（tick=0）与无动效/非 TTY 恒亮，
+ * 保证静态快照逐字节不变、静默时零计时器。
+ */
+function CursorGlyph({ animations }: { animations: boolean }): JSX.Element {
+  const { stdout } = useStdout()
+  const active = animations && stdout?.isTTY === true
+  const frame = useTick(CURSOR_BLINK_MS, active)
+  const lit = !active || frame % 2 === 0
   return (
-    <>
-      {spans.map((span, index) => {
-        const style = {
-          ...(span.bold === true ? { bold: true } : {}),
-          ...(span.italic === true ? { italic: true } : {}),
-        }
-        if (span.code === true) {
-          return (
-            <Text key={index} {...style} color={PALETTE.permission}>
-              {span.text}
-            </Text>
-          )
-        }
-        if (span.link !== undefined) {
-          return (
-            <Text key={index}>
-              <Text {...style} color={PALETTE.accent} underline>
-                {span.text}
-              </Text>
-              {span.text !== span.link ? <Text {...TEXT.secondary}> ({span.link})</Text> : null}
-            </Text>
-          )
-        }
-        return (
-          <Text key={index} {...TEXT.body} {...style}>
-            {span.text}
-          </Text>
-        )
-      })}
-    </>
-  )
-}
-
-/** 表格：┌─┬┐ 框线 + 表头粗体居中；总宽超限降级成「表头： 首格；次格」行。 */
-function TableView({
-  header,
-  rows,
-  maxWidth,
-}: {
-  header: MarkdownSpan[][]
-  rows: MarkdownSpan[][][]
-  maxWidth: number
-}): JSX.Element {
-  const columnCount = Math.max(header.length, ...rows.map((row) => row.length), 1)
-  const widths: number[] = []
-  for (let c = 0; c < columnCount; c += 1) {
-    let width = 0
-    for (const span of header[c] ?? []) width = Math.max(width, displayWidth(span.text))
-    for (const row of rows) {
-      for (const span of row[c] ?? []) width = Math.max(width, displayWidth(span.text))
-    }
-    widths.push(Math.max(3, Math.min(width, 42)))
-  }
-  const total = widths.reduce((sum, w) => sum + w, 0) + columnCount * 3 + 1
-  if (total > maxWidth) {
-    const label = header.map((spans) => spans.map((span) => span.text).join('')).join('·')
-    return (
-      <Box flexDirection="column">
-        {rows.map((row, index) => {
-          const cells = row.flatMap((cell, c) =>
-            c === 0 ? cell : [{ text: '；' }, ...cell],
-          )
-          return (
-            <Text key={index}>
-              <Text bold>{label}</Text>
-              <Text {...TEXT.secondary}>： </Text>
-              <Spans spans={cells} />
-            </Text>
-          )
-        })}
-      </Box>
-    )
-  }
-  const borderRow = (left: string, mid: string, right: string): string =>
-    left + widths.map((w) => '─'.repeat(w + 2)).join(mid) + right
-  const cellRow = (cells: MarkdownSpan[][], bold: boolean, center: boolean): JSX.Element => (
-    <Text>
-      │
-      {widths.map((width, c) => {
-        const spans = cells[c] ?? []
-        const plain = spans.map((span) => span.text).join('')
-        const pad = Math.max(0, width - displayWidth(plain))
-        const leftPad = center ? Math.floor(pad / 2) : 0
-        // 段宽 = 1空格 + 内容(width) + 1空格 = w+2，与边框段 '─'.repeat(w+2) 对齐
-        return (
-          <Text key={c}>
-            {' '}
-            {' '.repeat(leftPad)}
-            {bold ? <Text bold>{plain}</Text> : <Spans spans={spans} />}
-            {' '.repeat(pad - leftPad)}
-            {' '}
-            │
-          </Text>
-        )
-      })}
+    <Text color={CURSOR_COLOR} dimColor={!lit}>
+      ▌
     </Text>
   )
+}
+
+/**
+ * 链接的 OSC 8 合成：先过控制字符/危险 scheme 过滤（`markdown-layout.safeLink` 已在
+ * 解析时过滤），再在渲染时包住文本，宽度仍按纯文本算。
+ */
+const OSC8_CLOSE = '\x1b]8;;\x07'
+
+function linkText(text: string, url: string | undefined): string {
+  if (url === undefined || url === '') return text
+  return `\x1b]8;;${url}\x07${text}${OSC8_CLOSE}`
+}
+
+function SpanView({ span }: { span: StyledSpan }): JSX.Element {
+  const content = span.link === undefined ? span.text : linkText(span.text, span.link)
   return (
-    <Box flexDirection="column">
-      <Text>{borderRow('┌', '┬', '┐')}</Text>
-      {cellRow(header, true, true)}
-      <Text>{borderRow('├', '┼', '┤')}</Text>
-      {rows.map((row, index) => (
-        <Box key={index}>
-          {cellRow(row, false, false)}
-        </Box>
-      ))}
-      <Text>{borderRow('└', '┴', '┘')}</Text>
-    </Box>
+    <Text
+      {...(span.color === undefined ? {} : { color: span.color })}
+      {...(span.background === undefined ? {} : { backgroundColor: span.background })}
+      {...(span.bold === true ? { bold: true } : {})}
+      {...(span.italic === true ? { italic: true } : {})}
+      {...(span.underline === true ? { underline: true } : {})}
+      {...(span.dim === true ? { dimColor: true } : {})}
+      {...(span.strike === true ? { strikethrough: true } : {})}
+      {...(span.inverse === true ? { inverse: true } : {})}
+    >
+      {content}
+    </Text>
   )
 }
 
-function BlockView({
-  block,
-  maxWidth,
-  isLast,
-  cursor,
-}: {
-  block: MarkdownBlock
-  maxWidth: number
-  isLast: boolean
-  cursor: boolean
-}): JSX.Element {
-  switch (block.kind) {
-    case 'heading': {
-      const text = block.spans.map((span) => span.text).join('')
-      if (block.level === 1) {
-        return (
-          <Text bold color={PALETTE.accent} underline>
-            {text}
-          </Text>
-        )
+/** 把字符区间 [start,end) 的高亮叠加到一行 spans 上（反显；不改变宽度）。 */
+function highlightSpans(
+  spans: StyledSpan[],
+  ranges: readonly { col: number; length: number }[],
+): StyledSpan[] {
+  if (ranges.length === 0) return spans
+  const out: StyledSpan[] = []
+  let offset = 0
+  for (const span of spans) {
+    const start = offset
+    const end = offset + span.text.length
+    offset = end
+    let cursor = start
+    while (cursor < end) {
+      const next = ranges
+        .map((range) => ({ from: Math.max(start, range.col), to: Math.min(end, range.col + range.length) }))
+        .filter((range) => range.to > range.from && range.from >= cursor)
+        .sort((a, b) => a.from - b.from)[0]
+      if (next === undefined) {
+        out.push({ ...span, text: span.text.slice(cursor - start) })
+        break
       }
-      if (block.level === 2) {
-        return (
-          <Text bold color={PALETTE.permission}>
-            {text}
-          </Text>
-        )
-      }
-      return <Text bold>{text}</Text>
+      if (next.from > cursor) out.push({ ...span, text: span.text.slice(cursor - start, next.from - start) })
+      out.push({ ...span, text: span.text.slice(next.from - start, next.to - start), inverse: true })
+      cursor = next.to
     }
-    case 'paragraph':
-      return (
-        <Box flexDirection="column">
-          {block.rows.map((row, index) => {
-            const lastRow = index === block.rows.length - 1
-            return (
-              <Text key={index}>
-                <Spans spans={row} />
-                {cursor && isLast && lastRow ? <Text color={PALETTE.accent}> ▌</Text> : null}
-              </Text>
-            )
-          })}
-        </Box>
-      )
-    case 'list':
-      return (
-        <Box flexDirection="column">
-          {block.items.map((item, index) => (
-            <Text key={index}>
-              {block.ordered ? (
-                <Text color={PALETTE.permission} bold>
-                  {index + 1}.
-                </Text>
-              ) : (
-                <Text color={PALETTE.permission}>-</Text>
-              )}
-              <Text> </Text>
-              <Spans spans={item} />
-            </Text>
-          ))}
-        </Box>
-      )
-    case 'quote':
-      return (
-        <Text>
-          <Text {...TEXT.secondary}>▎ </Text>
-          <Text {...TEXT.body} italic>
-            <Spans spans={block.spans} />
-          </Text>
-        </Text>
-      )
-    case 'code':
-      return (
-        <Box flexDirection="column">
-          {block.lang !== null ? <Text {...TEXT.secondary}>```{block.lang}</Text> : null}
-          {block.lines.map((line, index) => (
-            <Text key={index} {...TEXT.body}>
-              {'  '}
-              {line}
-            </Text>
-          ))}
-        </Box>
-      )
-    case 'table':
-      return <TableView header={block.header} rows={block.rows} maxWidth={maxWidth} />
   }
+  return out.filter((span) => span.text !== '')
+}
+
+/** 画一行（布局层已折好；空行用空格保住 1 行高度）。 */
+function LineView({
+  line,
+  cursor,
+  ranges = [],
+  animations,
+}: {
+  line: MarkdownLine
+  cursor?: boolean
+  ranges?: readonly { col: number; length: number }[]
+  animations: boolean
+}): JSX.Element {
+  if (line.spans.length === 0) {
+    return cursor === true ? (
+      <Text>
+        {' '}
+        <CursorGlyph animations={animations} />
+      </Text>
+    ) : (
+      <Text> </Text>
+    )
+  }
+  const spans = highlightSpans(line.spans, ranges)
+  return (
+    <Text>
+      {spans.map((span, index) => (
+        <SpanView key={index} span={span} />
+      ))}
+      {cursor === true ? (
+        <Text>
+          {' '}
+          <CursorGlyph animations={animations} />
+        </Text>
+      ) : null}
+    </Text>
+  )
 }
 
 export function MarkdownView({
   source,
   cursor = false,
+  streaming = false,
+  tone = 'body',
+  width,
+  links = true,
+  theme,
+  highlights,
+  onOpenLink,
+  registerClick,
+  themeRevision,
+  animations = true,
 }: {
   source: string
-  /** 流式光标（追加在最后一个段落行尾）。 */
+  /** 流式光标（追加在最后一行行尾）。 */
   cursor?: boolean
+  /** 正在流式增长：按 commit tick 提交完整行，未闭合围栏/表格尾 holdback。 */
+  streaming?: boolean
+  /** secondary = 整块压暗（思考块展开正文）。 */
+  tone?: 'body' | 'secondary'
+  /** 布局宽度（列）；省略 = stdout 列数减页边距。 */
+  width?: number
+  /** 是否输出 OSC 8 超链接（终端不支持时关掉，退化为 `(url)` 补注）。 */
+  links?: boolean
+  /** 语法高亮主题名。 */
+  theme?: string
+  /** 搜索/选区高亮：按布局后行号 + 行内 UTF-16 字符区间反显。 */
+  highlights?: ReadonlyArray<{ line: number; col: number; length: number }>
+  /** 点中链接时回调（URL 已过安全过滤）。 */
+  onOpenLink?: (url: string) => void
+  registerClick?: RegisterClick
+  /** 主题切换计数：变化时重新布局（颜色 token 是布局时读取的）。 */
+  themeRevision?: number
+  /** 界面动效总开关（流式光标呼吸；非 TTY / 关闭时恒亮）。 */
+  animations?: boolean
 }): JSX.Element {
   const { stdout } = useStdout()
-  const maxWidth = Math.max(20, (stdout?.columns ?? 100) - PAD.page * 2 - 2)
-  const blocks = useMemo(() => parseMarkdown(source), [source])
+  const maxWidth = Math.max(8, width ?? (stdout?.columns ?? 100) - PAD.page * 2 - 2)
+  const streamRef = useRef<{
+    full: string
+    controller: ReturnType<typeof createStreamingController>
+  } | null>(null)
+  /** 节流 / 单帧字符上限挡住提交时的补刷节拍（只用于触发重算，不改内容）。 */
+  const [flushTick, setFlushTick] = useState(0)
+  const displaySource = useMemo(() => {
+    if (!streaming) {
+      streamRef.current = null
+      return source
+    }
+    const now = Date.now()
+    let current = streamRef.current
+    if (current === null || !source.startsWith(current.full)) {
+      current = {
+        full: '',
+        controller: createStreamingController({ commitIntervalMs: 50, maxCharsPerFrame: 4000 }),
+      }
+      streamRef.current = current
+    }
+    const result = current.controller.push(source, now)
+    current.full = source
+    // 半截行先按预览显示（避免字凭空消失）；未闭合围栏也显示尾部预览（Markdown 解析器
+    // 已能把未闭合围栏当代码块画出来），避免几十行代码流式期间整块空白像卡死；表格头仍压住。
+    const showTail = result.holdback === 'partial-line' || result.holdback === 'fence'
+    return result.committedText + (showTail ? result.tailText : '')
+  }, [source, streaming, flushTick])
+  // 提交被节流或 maxCharsPerFrame 分块挡住时（committed 落后于 source），挂定时器补刷，
+  // 否则流一停顿画面就悬在旧内容上等下一个 token。结构 holdback 不算 pendingCommit。
+  useEffect(() => {
+    if (!streaming) return undefined
+    const current = streamRef.current
+    if (current === null || !current.controller.pendingCommit) return undefined
+    const timer = setTimeout(() => setFlushTick((value) => value + 1), 50)
+    ;(timer as { unref?: () => void }).unref?.()
+    return () => clearTimeout(timer)
+  }, [streaming, source, displaySource, flushTick])
+  const lines = useMemo(
+    () => layoutMarkdown(displaySource, { width: maxWidth, tone, links, ...(theme === undefined ? {} : { theme }) }),
+    [displaySource, maxWidth, tone, links, theme, themeRevision],
+  )
+  const rootRef = useRef<DOMElement | null>(null)
+  useClickRegion(
+    rootRef,
+    registerClick,
+    onOpenLink === undefined || !links
+      ? undefined
+      : (col, row, top) => {
+          const left = absoluteLeft(rootRef.current)
+          if (left === null) return false
+          const line = lines[row - top]
+          if (line === undefined) return false
+          const hit = findLinkAt(
+            line.spans.map((span) => ({
+              text: span.text,
+              ...(span.link === undefined ? {} : { link: { url: span.link, kind: 'link' as const } }),
+            })),
+            col - left,
+          )
+          if (hit === null) return false
+          onOpenLink(hit.url)
+          return true
+        },
+  )
   return (
-    <Box flexDirection="column" gap={1}>
-      {blocks.map((block, index) => (
-        <BlockView
-          key={index}
-          block={block}
-          maxWidth={maxWidth}
-          isLast={index === blocks.length - 1}
-          cursor={cursor}
-        />
-      ))}
-      {blocks.length === 0 && cursor ? <Text color={PALETTE.accent}> ▌</Text> : null}
+    <Box ref={rootRef} flexDirection="column" gap={0}>
+      {lines.map((line, index) => {
+        const ranges = (highlights ?? [])
+          .filter((highlight) => highlight.line === index)
+          .map((highlight) => ({ col: highlight.col, length: highlight.length }))
+        return (
+          <LineView
+            key={index}
+            line={line}
+            cursor={cursor && index === lines.length - 1}
+            animations={animations}
+            {...(ranges.length === 0 ? {} : { ranges })}
+          />
+        )
+      })}
+      {lines.length === 0 && cursor ? (
+        <Text>
+          {' '}
+          <CursorGlyph animations={animations} />
+        </Text>
+      ) : null}
     </Box>
   )
 }

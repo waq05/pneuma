@@ -37,7 +37,10 @@ export default defineConfig({
     },
     build: {
       rollupOptions: {
-        input: { index: resolve('electron/preload/index.ts') },
+        input: {
+          index: resolve('electron/preload/index.ts'),
+          'live-capsule': resolve('electron/preload/live-capsule.ts'),
+        },
       },
     },
   },})

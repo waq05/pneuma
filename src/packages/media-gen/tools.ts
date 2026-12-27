@@ -94,7 +94,7 @@ function pickService(deps: MediaToolDeps, config: MediaGenConfig, kind: MediaKin
   if (wanted !== '') {
     const service = findService(config.services, wanted)
     if (service === undefined) {
-      return { guidance: `服务表里没有「${wanted}」这个服务：设置 → 图像 / 视频生成 → 检查服务名，或改用它已有的服务。` }
+      return { guidance: `未找到服务「${wanted}」：请在「设置 → 图像 / 视频生成」中检查服务名，或改用已有服务。` }
     }
     const adapter = deps.adapters.get(service.protocol)
     if (adapter === undefined) {

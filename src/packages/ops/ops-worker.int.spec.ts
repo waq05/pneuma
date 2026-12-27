@@ -317,9 +317,10 @@ d('ops worker 集成段（真 worker）', () => {
       expect(readFileSync(rwFile(), 'utf8')).toBe('A2\nb\nC\n')
     })
 
-    test('[10] gateAs 把复制目标按 to 过闸；copy/move/remove 不再宣称支持 dryRun', () => {
+    test('[10] gateAs 保留源与目标参数，由 callFacts 按 to 认目标；copy/move/remove 不再宣称支持 dryRun', () => {
       const gated = rec(toolOf('ops_copy')?.gateAs?.({ path: rwFile(), to: 'relative-dest.txt' }, WORK))
-      expect(rec(gated['args'])['path']).toBe(join(WORK, 'relative-dest.txt'))
+      expect(rec(gated['args'])['path']).toBe(rwFile())
+      expect(rec(gated['args'])['to']).toBe('relative-dest.txt')
       const propsOf = (name: string): Record<string, unknown> | undefined =>
         rec(rec(toolOf(name)?.parameters)['properties']) as Record<string, unknown> | undefined
       expect(propsOf('ops_copy')?.['dryRun']).toBeUndefined()

@@ -56,6 +56,7 @@
 import { DOCK_TAB_CLOSE_EVENT, DOCK_TAB_OPEN_EVENT } from './dock-browser.js'
 import { DOCK_TERM_OPS } from './dock-ops.js'
 import { jsonText } from './json-text.js'
+import { THEME_MODES } from '../contract/theme.js'
 import type { ApprovalPolicy, ApprovalReviewer } from '../contract.js'
 
 /**
@@ -76,12 +77,22 @@ export const NATIVE_OPS = [
   'setThemeSource',
   'chooseDirectory',
   'pickDirectory',
+  'pickFile',
   'rememberCwd',
   'switchCwd',
   'recentCwds',
   'removeRecentCwd',
   'openPath',
   'openExternal',
+  /**
+   * 打开操作系统的「声音输入 / 麦克风隐私」设置页（语音输入打不开麦克风时的出口）。
+   *
+   * 为什么加这一条：Windows 上 Chromium 报 `NotReadableError` 有一半不是设备被占用，而是
+   * 「设置 › 隐私和安全性 › 麦克风 › 允许桌面应用访问麦克风」关着——界面里说一百遍，
+   * 不如给一颗能点的按钮。实参是**枚举**而不是 URL：渲染层递不进任意协议地址，主进程按
+   * 平台映射成固定页（与 ZCode 的 `MICROPHONE_SETTINGS_URLS` 同一取向）。
+   */
+  'openOsSettings',
   'openWorkspace',
   'installSkill',
   'installPlugin',
@@ -171,6 +182,9 @@ export const NATIVE_OPS = [
   /**
    * 检查更新：问一次更新源，返回当前状态（形状见 {@link NATIVE_EVENTS} 里的 `update-status`）。
    *
+   * 第一个实参 `force`（可选）：`true` = 不管「自动检查」排到什么档都立刻问一次
+   * （设置页那颗「检查更新」按钮走这条）；省略 = 懒检查（本次运行还没问过才问）。
+   *
    * 为什么整套更新住在桥而不是界面通道：**检查**宿主做得来（`core/update-check`），
    * **装**做不了——下载要落文件、装要起安装程序、装完要退出应用，三件都是 Electron
    * 主进程的事。把「检查」放一边、「安装」放另一边，两边各存一份状态迟早对不上；
@@ -179,12 +193,46 @@ export const NATIVE_OPS = [
    */
   'checkUpdate',
   /**
-   * 就地更新：下载安装器（进度经 `update-progress` 推）→ 启动安装程序 → 退出本应用。
+   * 只下载安装器：进度经 `update-progress` 推，完成后 `update-status` 的 `downloaded` 变真。
    *
-   * 下载地址由主进程从**它自己拉到的发布资产**里挑，页面只说「装」、递不进任何 URL——
-   * 与 `installPlugin` 那几条同一取向：能执行外部代码的入口只认既定动作，不收任意地址。
+   * 为什么不和下面的 `applyUpdate` 合成一条：下载完要让用户自己决定「现在退出装」还是
+   * 「稍后再装」，合成一条就只能下完立刻退，那个「稍后」的选项根本存在不了。
+   *
+   * 下载地址由主进程从**它自己拉到的发布资产**里挑，页面递不进任何 URL——与
+   * `installPlugin` 那几条同一取向：能执行外部代码的入口只认既定动作，不收任意地址。
+   */
+  'downloadUpdate',
+  /**
+   * 启动已经下载好的安装程序，并退出本应用。
+   *
+   * 安装包不在盘上就如实报错（不偷偷替用户再下一遍）：那一刻用户刚看过「还没下载完」
+   * 的提示，界面里出现一次无声的完整下载会让他以为点错了。
+   */
+  'applyUpdate',
+  /**
+   * 就地更新（下载 + 安装一步到位）：保持老调用方的语义，内部就是 `downloadUpdate`
+   * 接着 `applyUpdate`。新界面不用它——它没有「稍后安装」这一步。
    */
   'installUpdate',
+  /**
+   * 实时看屏的透明叠加层：`[action, payload?]`。`action` 钉死在五个枚举上
+   * （show / hide / clear / draw / banner），payload 是绘制指令 / 横幅参数（json，≤ 512KB）。
+   * 叠加层窗口由桌面主进程建（跨虚拟桌面、点击穿透、用 koffi 设 WDA_EXCLUDEFROMCAPTURE
+   * 不让自己被采集到）；这里只允许主窗口的文档发绘制指令，递不进任意窗口操作。
+   */
+  'liveOverlay',
+  /**
+   * 实时看屏的胶囊窗口：`[action, payload?]`。`action` 钉死在 show / hide / update 三档；
+   * `update` 的 payload 是胶囊状态 JSON（≤64KB 按 UTF-8 字节计，界面已翻译好文案）。
+   * 窗口由桌面主进程建（主屏右上角置顶、可拖动、可聚焦、排除采集），一切都只作用于主进程
+   * 自建的胶囊窗口。
+   */
+  'liveCapsule',
+  /**
+   * 显示器信息（无实参）：主屏/全部屏的 DIP bounds、scaleFactor、虚拟桌面并集与
+   * 当前叠加层窗口的局部原点。界面拿它把采集帧的归一化坐标换算成叠加层 canvas 坐标。
+   */
+  'liveDisplayInfo',
 ] as const
 
 /** 桥能推给页面的事件（订阅入口按它白名单，别的名字直接拒）。 */
@@ -204,9 +252,11 @@ export const NATIVE_EVENTS = [
    */
   'browser-open-requested',
   /**
-   * 更新状态：`{ status, version?, pageUrl?, assetName?, size?, error? }`。
+   * 更新状态：`{ status, current?, version?, pageUrl?, assetName?, size?, downloaded?, error? }`。
    *
    * `status` 五档：`idle`（这一档不自动查）/ `checking` / `latest` / `available` / `error`。
+   * `current` 是本地版本（界面画「当前版本 x」用）；`downloaded` 为真表示安装包已经落在
+   * 盘上、`applyUpdate` 能直接起安装程序（「稍后安装」之后再打开弹窗就靠它）。
    * 排期检查与手动 `checkUpdate` 的结果都从这里推；壳挂载时先 `checkUpdate` 取一次当前值
    * （事件是「之后的变化」，错过开机那一次就再也没有了），再订阅这条。
    */
@@ -218,6 +268,22 @@ export const NATIVE_EVENTS = [
    * 订阅方每次进度回调都要重判一遍状态。
    */
   'update-progress',
+  /**
+   * 实时看屏的紧急停止请求：桌面主进程注册全局快捷键（Ctrl+Shift+F12）或叠加层收到停止
+   * 信号时推给主窗口，界面据此停止采集、调 `liveStop` 并收起叠加层。
+   */
+  'live-stop-requested',
+  /**
+   * 实时看屏胶囊里的用户动作：`{ action, text?, ... }`。动作白名单由桌面主进程校验
+   * （submit / observe / stop / confirm / reject / mic-toggle / overlay-toggle / expand /
+   * collapse / settings / clear / context），再转发给主窗口的界面控制器。
+   */
+  'live-capsule-action',
+  /**
+   * 实时看屏胶囊窗口被用户关闭（Alt+F4 等外部关闭；主动 hide 不推）。渲染层据此收尾，
+   * 避免会话在无胶囊可见的情况下继续跑、后续 update 只记在主进程里。
+   */
+  'live-capsule-closed',
   /**
    * 宿主请壳开一张浏览器页签并聚焦：`{ id, url }`。
    *
@@ -289,7 +355,6 @@ const MAX_PROVIDER_DRAFT = 65536
 /** API key 的长度上限（真实 key 几十字符，4KB 富余得多）。 */
 const MAX_PROVIDER_KEY = 4096
 
-const THEME_SOURCES = ['dark', 'light', 'claude', 'system'] as const
 const WORKSPACE_KINDS = ['terminal', 'explorer', 'vscode'] as const
 /**
  * 权限模式的三档（与 `contract.ts` 的 `ApprovalPolicy` 一字不差）。
@@ -297,11 +362,17 @@ const WORKSPACE_KINDS = ['terminal', 'explorer', 'vscode'] as const
  * 写成字面量数组而不是 import 那个类型：桥的校验住不了类型那侧（实参从网络来），
  * 枚举必须落成运行时的值。宿主那侧`satisfies ApprovalPolicy[]` 会让漏一档编不过。
  */
-const POLICIES = ['readonly', 'auto-edit', 'full-access'] as const satisfies readonly ApprovalPolicy[]
+const POLICIES = ['readonly', 'auto-edit', 'guarded', 'full-access'] as const satisfies readonly ApprovalPolicy[]
 /** 审阅者两档（同样与 `contract.ts` 的 `ApprovalReviewer` 一字不差）。 */
 const REVIEWERS = ['user', 'auto-review'] as const satisfies readonly ApprovalReviewer[]
 /** 内嵌浏览器的导航动作（与主进程 `navigateDockBrowser` 认的那几个一字不差）。 */
 const NAV_ACTIONS = ['load', 'back', 'forward', 'reload'] as const
+/**
+ * 系统设置页的去处。两个都只与麦克风有关：
+ *   - `sound`：声音输入设备（选错设备、设备被独占时去这里换）；
+ *   - `privacy-microphone`：麦克风隐私开关（Windows 关掉「允许桌面应用访问麦克风」时去这里）。
+ */
+const OS_SETTINGS_TARGETS = ['sound', 'privacy-microphone'] as const
 /** 页面报上来的矩形上限（窗口再大也到不了；只是挡住存坏的脏值）。 */
 const RECT_MAX = 100_000
 
@@ -313,8 +384,8 @@ const RECT_MAX = 100_000
 export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = {
   /** 原生窗口控件区的底色与图标色，两个都必须压平过的 `#rrggbb`（系统那侧不收 alpha）。 */
   setWindowChrome: [{ shape: { kind: 'hex' } }, { shape: { kind: 'hex' } }],
-  /** 原生弹层（下拉、右键菜单）的深浅；跟随系统时原样透传，让 OS 自己翻面。 */
-  setThemeSource: [{ shape: { kind: 'enum', values: THEME_SOURCES } }],
+  /** 原生弹层（下拉、右键菜单）的深浅；主题模式表来自 contract/theme.ts。 */
+  setThemeSource: [{ shape: { kind: 'enum', values: THEME_MODES } }],
   /** 弹系统目录选择框，选中就切工作目录并重启宿主；取消给 null。 */
   chooseDirectory: [],
   /**
@@ -325,6 +396,13 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
    * 目录是会话自己的数据，不必重启宿主，所以需要这个没有副作用的取路径口。
    */
   pickDirectory: [],
+  /**
+   * 弹系统文件选择框，只返回路径、不碰其他状态（取消给空串）。
+   *
+   * 设置里的文件路径字段（ffmpeg、VAD 模型、浏览器可执行文件等）用它打开资源管理器挑文件，
+   * 挑完仍由对应设置分区自己的 save 校验与落盘。过滤条件由主进程定死，页面递不进来。
+   */
+  pickFile: [],
   /**
    * 记一笔「最近用过的工作区」（写 desktop.json 的 recentCwds / lastCwd）。
    *
@@ -342,6 +420,11 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   openPath: [{ shape: { kind: 'string', max: MAX_PATH } }],
   /** 用系统浏览器打开一个 http/https 链接（协议在主机侧再判一次）。 */
   openExternal: [{ shape: { kind: 'string', max: MAX_PATH } }],
+  /**
+   * 打开系统设置页：一个枚举值（`sound` / `privacy-microphone`）。主进程按平台翻译成固定
+   * 地址，页面递不进 URL——这条口子只放「去哪一类设置」，不放「打开什么地址」。
+   */
+  openOsSettings: [{ shape: { kind: 'enum', values: OS_SETTINGS_TARGETS } }],
   /**
    * 用终端 / 资源管理器 / VS Code 打开一个工作区。
    *
@@ -425,10 +508,26 @@ export const NATIVE_ARG_SPECS: Readonly<Record<NativeOp, readonly ArgSpec[]>> = 
   ],
   /** 关掉一台内嵌浏览器视图：`[id]`（页签关了 / 切会话了就真的销毁，别只藏起来）。 */
   browserClose: [{ shape: { kind: 'string', max: MAX_ID } }],
-  /** 检查更新：无实参。更新源与本地版本都由主进程定，页面无从指定。 */
-  checkUpdate: [],
-  /** 就地更新：无实参（地址由主进程从自己拉到的发布资产里挑）。 */
+  /** 检查更新：`[force?]`。更新源与本地版本都由主进程定，页面无从指定。 */
+  checkUpdate: [{ shape: { kind: 'bool' }, optional: true }],
+  /** 只下载安装器：无实参（地址由主进程从自己拉到的发布资产里挑）。 */
+  downloadUpdate: [],
+  /** 启动已下载的安装程序并退出：无实参（装哪个包由主进程的状态决定）。 */
+  applyUpdate: [],
+  /** 就地更新（下载 + 安装 + 退出）：无实参。 */
   installUpdate: [],
+  /** 实时看屏叠加层：`[action, payload?]`；action 是五个枚举之一（含 banner）。 */
+  liveOverlay: [
+    { shape: { kind: 'enum', values: ['show', 'hide', 'clear', 'draw', 'banner'] } },
+    { shape: { kind: 'json', maxBytes: 512 * 1024 }, optional: true },
+  ],
+  /** 实时看屏胶囊：`[action, payload?]`；action 是三个枚举之一（show / hide / update）。 */
+  liveCapsule: [
+    { shape: { kind: 'enum', values: ['show', 'hide', 'update'] } },
+    { shape: { kind: 'json', maxBytes: 64 * 1024 }, optional: true },
+  ],
+  /** 显示器信息（无实参）：主屏/全部屏的 DIP bounds 与缩放系数。 */
+  liveDisplayInfo: [],
 }
 
 /** 一次桥调用的校验结果：过了就带收窄后的操作名与实参，没过给一句能读的错。 */
@@ -503,6 +602,30 @@ function describeOp(op: unknown): string {
   return Array.isArray(op) ? '数组' : typeof op
 }
 
+/** UTF-8 字节数（纯函数、零 Node 依赖：`@dsc/ui-core` 也会在浏览器侧重导出本模块）。 */
+function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
 /** 校验一个值是不是这个形状；不是就回一句人话。 */
 function checkShape(shape: ArgShape, value: unknown): string | null {
   switch (shape.kind) {
@@ -567,7 +690,8 @@ function checkShape(shape: ArgShape, value: unknown): string | null {
     case 'json': {
       const text = jsonText(value)
       if (text === null) return '不是可序列化的 JSON 值'
-      if (text.length > shape.maxBytes) return `是 JSON 但太长（${String(text.length)} > ${String(shape.maxBytes)} 字符）`
+      const bytes = utf8ByteLength(text)
+      if (bytes > shape.maxBytes) return `是 JSON 但太长（${String(bytes)} 字节 > ${String(shape.maxBytes)} 字节）`
       return null
     }
   }

@@ -7,13 +7,13 @@
  * 2. `writePrefs()` 的深合并、返回值与「写下去的那份」逐字段一致（读写对称）；
  *    JSON 顶层 / `ui` / `remote` 的键集也一并钉住（磁盘格式不许悄悄多键少键）；
  * 3. settings 插件的投影：`sections()` 视图的键集、`values()` 的整对象（general / tui /
- *    五个 custom 分区 / about）。界面通道按这些键名取值，改名就是断链。
+ *    context / 五个 custom 分区 / about）。界面通道按这些键名取值，改名就是断链。
  *
  * ## 与既有 spec 的分工
  *
  * - `prefs.int.spec.ts`：只钉 `remote` 段的逐项校验（非法类型回落、端口夹取、webhook 白名单）。
  * - `prefs-panel-widths.spec.ts`：只钉 `ui.panelWidths` 的读档规则。
- * - `packages/settings/tests/settings.spec.ts`：钉插件对象、八个分区的 id/order、general
+ * - `packages/settings/tests/settings.spec.ts`：钉插件对象、九个分区的 id/order、general
  *   字段的 key 顺序、custom 标记与「检查更新」动作。本文件不重做这些，只补它没钉的两块：
  *   **默认值的整对象**与 **values() 投影的键全集**。
  * - `config-store.spec.ts`：模型配置文件（config.yaml / credentials.yaml），与本文件无关。
@@ -44,6 +44,12 @@ import { tempHome } from '../../tests/harness.js'
 const home = tempHome('dsc-settings-contract-')
 // 继承来的 DSC_HOME 会把隔离击穿（`path-policy` 优先读它）。
 delete process.env['DSC_HOME']
+const ORIGINAL_CONTEXT_ENV = {
+  gate: process.env['DSC_CONTEXT_GATE'],
+  replay: process.env['DSC_REASONING_REPLAY'],
+}
+delete process.env['DSC_CONTEXT_GATE']
+delete process.env['DSC_REASONING_REPLAY']
 
 type PrefsModule = typeof import('./prefs.js')
 let prefs: PrefsModule
@@ -82,6 +88,7 @@ const DEFAULT_PREFS: DscPrefs = {
     codeFontFamily: '',
     buttonScale: 1,
     density: 'standard',
+    motion: { animations: true, starfield: true },
     processFold: 'standard',
     collapseTiming: 'completion',
     foldedReplies: 'final',
@@ -145,6 +152,10 @@ beforeAll(async () => {
 })
 
 afterAll(() => {
+  if (ORIGINAL_CONTEXT_ENV.gate === undefined) delete process.env['DSC_CONTEXT_GATE']
+  else process.env['DSC_CONTEXT_GATE'] = ORIGINAL_CONTEXT_ENV.gate
+  if (ORIGINAL_CONTEXT_ENV.replay === undefined) delete process.env['DSC_REASONING_REPLAY']
+  else process.env['DSC_REASONING_REPLAY'] = ORIGINAL_CONTEXT_ENV.replay
   home.restore()
 })
 
@@ -169,9 +180,16 @@ describe('② settings 插件投影', () => {
       closeToTray: true,
     })
 
-    // tui：一个顶层开关 + 十段状态栏显隐（点号键）。
+    // tui：六个显示/动效偏好 + 两项动效 + 十段状态栏显隐（点号键）。
     expect(await service.values('tui')).toStrictEqual({
       reasoningDefaultOpen: false,
+      toolDefaultOpen: false,
+      processFold: 'standard',
+      collapseTiming: 'completion',
+      foldedReplies: 'final',
+      turnCompleteSound: true,
+      'motion.animations': true,
+      'motion.starfield': true,
       'statusBar.model': true,
       'statusBar.effort': false,
       'statusBar.cache': true,
@@ -182,6 +200,15 @@ describe('② settings 插件投影', () => {
       'statusBar.ctx': true,
       'statusBar.cwd': true,
       'statusBar.session': false,
+    })
+
+    // context：上下文门控默认值与思考重放默认策略（config.yaml 缺段时回落）。
+    expect(await service.values('context')).toStrictEqual({
+      enabled: true,
+      pressureRatio: 0.5,
+      idleMinutes: 60,
+      pressureAdvanceChars: 32_768,
+      reasoningReplay: 'last-turn',
     })
 
     // 五个由桌面端自画的分区：没有表单值，投影必须是空对象。
@@ -201,6 +228,7 @@ describe('② settings 插件投影', () => {
       'usage',
       'archive',
       'tui',
+      'context',
       'about',
     ])
 
@@ -231,11 +259,34 @@ describe('② settings 插件投影', () => {
 
     const tui = sections.find((section) => section.id === 'tui')
     expect(tui).toBeDefined()
-    expect(tui?.fields).toHaveLength(11)
+    expect(tui?.fields).toHaveLength(18)
     expect(Object.keys(tui!.fields[0]!).sort()).toEqual(['help', 'key', 'label', 'type'])
-    expect(tui?.groups).toHaveLength(1)
+    expect(tui?.groups).toHaveLength(2)
     expect(Object.keys(tui!.groups![0]!).sort()).toEqual(['description', 'id', 'title'])
-    expect(tui?.groups?.[0]?.id).toBe('status-bar')
+    expect(tui?.groups?.map((group) => group.id)).toEqual(['status-bar', 'motion'])
+
+    const context = sections.find((section) => section.id === 'context')
+    expect(context).toBeDefined()
+    expect(context?.order).toBe(37)
+    expect(context?.builtin).toBe(true)
+    expect(context?.custom).toBe(false)
+    expect(context?.fields).toHaveLength(5)
+    expect(context?.fields.map((field) => field.type)).toEqual(['switch', 'number', 'number', 'number', 'select'])
+    expect(context?.fields.map((field) => ('key' in field ? field.key : ''))).toEqual([
+      'enabled',
+      'pressureRatio',
+      'idleMinutes',
+      'pressureAdvanceChars',
+      'reasoningReplay',
+    ])
+    expect(Object.keys(context!.fields[0]!).sort()).toEqual(['help', 'key', 'label', 'type'])
+    const select = context?.fields.find((field) => field.type === 'select')
+    expect(select?.type === 'select' ? select.options.map((option) => option.value) : []).toEqual([
+      'all',
+      'last-turn',
+      'last-assistant',
+      'none',
+    ])
   })
 })
 
@@ -247,7 +298,7 @@ describe('③ 写读对称与磁盘格式', () => {
       updateCheck: 'off',
       configFile: 'D:\\cfg\\config.yaml',
       defaultPolicy: 'full-access',
-      defaultReviewer: 'auto-review',
+      defaultReviewer: 'user',
       defaultPermissionPreset: 'trusted',
       defaultEffort: 'high',
       defaultPreset: 'plan',
@@ -303,6 +354,7 @@ describe('③ 写读对称与磁盘格式', () => {
       'density',
       'foldedReplies',
       'fontSize',
+      'motion',
       'panelWidths',
       'processFold',
       'reasoningDefaultOpen',

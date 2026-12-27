@@ -84,11 +84,52 @@ export const modePlugin: Plugin.Object = {
     }
     ctx.provide('mode', service)
 
-    // 这一档的条款挂在**请求末尾的环境快照**里，不进系统提示词（2026-10-30）。
-    // 原来它是一段 order 30 的系统提示段，换一次模式系统提示词就从头不同，服务端前缀
-    // 缓存整段失效——一次 /plan 就能把几十 K 的命中打成未命中。挪到快照之后：
-    // 前缀原样复用，模型每轮照样读到当前模式的规则（plan 的禁令一个字都不少）。
-    ctx.effect(() => ctx.prompt.registerEnvFacts('mode', (session) => modeSpec(modeFor(session?.meta.id)).prompt), 'mode: prompt.registerEnvFacts')
+    // world-state history 段：模式条款从每轮环境快照改为「首轮全量、切换时整段替换」。
+    // 旧的 env-facts 通道始终登记：world-state 在本会话启用时返回空串不重复；插件不在
+    // （最小装配 / 旧测试假 ctx）或会话 opt-out（superagent）时仍拿到模式条款。
+    const wsService = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+      | {
+          register?: (section: unknown) => () => void
+          isActive?: (sessionId: string) => boolean
+        }
+      | undefined
+    const worldStateActive = (sessionId: string): boolean => {
+      if (typeof wsService?.register !== 'function') return false
+      if (typeof wsService.isActive !== 'function') return true
+      try {
+        return wsService.isActive(sessionId)
+      } catch {
+        return false
+      }
+    }
+    if (typeof wsService?.register === 'function') {
+      const offMode = wsService.register!({
+        id: 'mode',
+        order: 140,
+        version: 1,
+        read(scope: { sessionId: string; stateSession?: Session }) {
+          return { mode: modeFor(scope.stateSession?.meta.id ?? scope.sessionId) }
+        },
+        renderFull(scope: { sessionId: string; stateSession?: Session }) {
+          const mode = modeFor(scope.stateSession?.meta.id ?? scope.sessionId)
+          return `## 当前模式：${MODES[mode].label}（${mode}）\n${modeSpec(mode).prompt}`
+        },
+        renderChange(next: { mode: CollaborationMode } | null) {
+          if (next === null) return '## 当前模式（撤销）\n之前的模式条款不再适用。'
+          return `## 当前模式：${MODES[next.mode].label}（${next.mode}）（替换）\n以下条款替换之前的模式条款（之前的不再适用）。\n${modeSpec(next.mode).prompt}`
+        },
+      })
+      ctx.effect(() => offMode, 'mode: worldState.register')
+    }
+    // 旧口径：模式条款挂在请求末尾的环境快照里（不动系统提示前缀）
+    ctx.effect(
+      () =>
+        ctx.prompt.registerEnvFacts('mode', (session) => {
+          const sessionId = session?.meta.id ?? ctx.session.current().meta.id
+          return worldStateActive(sessionId) ? '' : modeSpec(modeFor(session?.meta.id)).prompt
+        }),
+      'mode: prompt.registerEnvFacts',
+    )
 
     // 闸门：执行档一律交给后面的权限模式与审批卡；其余三档照 packages/session-core/modes.ts 的判法说话。
     const modeGuard: ToolGuard = {
@@ -103,11 +144,28 @@ export const modePlugin: Plugin.Object = {
           sessionId: input.sessionId,
           sessionPath: input.sessionPath,
         })
-        const mode = session === null ? 'explore' : modeOf(session)
+        // 归属会话解析不到时按最严的探索档判，但只读 pass 不能短路整条链（那会跳过审批/判官）：
+        // 写与执行当场拒，只读交给后面的审批守卫按「会话已结束」拒绝。
+        if (session === null) {
+          const strict = modeSpec('explore').gate({
+            toolName: input.toolName,
+            risk: input.risk,
+            target: input.target,
+            targets: input.targets,
+            command: input.command,
+            cwd: input.cwd,
+            rules: activeRules(),
+          })
+          return strict.action === 'deny'
+            ? { action: 'deny', reason: `这次调用被模式拦下：${strict.reason}` }
+            : { action: 'defer' }
+        }
+        const mode = modeOf(session)
         const gate = modeSpec(mode).gate({
           toolName: input.toolName,
           risk: input.risk,
           target: input.target,
+          targets: input.targets,
           command: input.command,
           cwd: input.cwd,
           rules: activeRules(),
@@ -116,7 +174,14 @@ export const modePlugin: Plugin.Object = {
           // 这句话原样回给模型：它得知道自己是被哪一档拦下、为什么。
           return { action: 'deny', reason: `这次调用被模式拦下：${gate.reason}` }
         }
-        return gate.action === 'pass' ? { action: 'pass' } : { action: 'defer' }
+        if (gate.action === 'pass') {
+          // 自动审查下每一次受支持调用都要过判官：模式放行不能短路掉审查/审批。
+          if ((ctx.get('approval')?.reviewerFor?.(session) ?? 'user') === 'auto-review') {
+            return { action: 'defer' }
+          }
+          return { action: 'pass' }
+        }
+        return { action: 'defer' }
       },
     }
     ctx.effect(() => ctx.guards.register(modeGuard), 'mode: guards.register')

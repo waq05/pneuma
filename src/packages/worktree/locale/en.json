@@ -1,0 +1,4 @@
+{
+  "title": "Worktrees",
+  "description": "Run a new session in its own git worktree so the main checkout stays untouched"
+}

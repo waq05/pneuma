@@ -28,6 +28,7 @@
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
+import { currentRunPid, registerRunDir } from '../support/run-registry.js'
 
 for (const key of ['TEMP', 'TMP', 'TMPDIR'] as const) {
   const value = process.env[key]
@@ -56,6 +57,10 @@ for (const key of ['TEMP', 'TMP', 'TMPDIR'] as const) {
  *   - 已经指在临时目录里（用例自己隔离好的）也不动，免得把两层临时根叠错。
  *
  * 放在这里是为了赶在所有测试模块 import 之前——`DSC_HOME` 是模块顶层常量，晚了就没用。
+ *
+ * 建出来的目录会登记进本轮清单（`support/run-registry.ts` 的 `registerRunDir`）：正常跑完
+ * 由 teardown 按「创建时间不早于本轮」回收，被强杀则由下一轮开跑时按 pid 清登记表——
+ * 两条都比「等 24 小时过期清扫」快得多。
  */
 const inheritedDscHome = process.env['DSC_HOME']
 if (inheritedDscHome !== undefined && inheritedDscHome.trim() !== '') {
@@ -65,7 +70,13 @@ if (inheritedDscHome !== undefined && inheritedDscHome.trim() !== '') {
     return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
   }
   if (!inTemp(inheritedDscHome)) {
-    const replacement = join(mkdtempSync(join(tmpdir(), 'dsc-spec-home-')), '.dsc')
+    const dir = mkdtempSync(join(tmpdir(), 'dsc-spec-home-'))
+    // 登记进本轮清单（`dsc-run-<pid>.dirs`）。被强杀的测试进程既跑不到 teardown、
+    // 也跑不到 exit 钩子，这个目录就只剩两条回收路径：下一轮开跑时按 pid 清登记表，
+    // 或者等 24 小时过期清扫。不登记的话只剩后面那条——实测一次异常退出会留下一整批
+    // 空目录（2026-12-05 本机 4236 个），而登记表让下一轮开跑当场就收掉。
+    registerRunDir(dir, currentRunPid())
+    const replacement = join(dir, '.dsc')
     process.env['DSC_HOME'] = replacement
     process.stderr.write(
       `[canonical-tmp] DSC_HOME 指向临时目录之外（${inheritedDscHome}），已改指 ${replacement}\n`,

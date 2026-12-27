@@ -25,6 +25,7 @@
  * @module dsc-ui-shell/plugins/composer/effort-slider
  */
 import {
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -74,6 +75,14 @@ export function EffortSlider({
   const unset = index < 0
   /** 动画按哪一档走：拖动中跟着手指，松手后跟着宿主（所以预览也能看见对应的动效）。 */
   const activeLevel = unset ? 'unset' : levels[Math.min(index, levels.length - 1)]
+  /** 切到 max 时的一次性「点火」（codex effort ignition 同口径）：只播一遍、自动停在终态。 */
+  const [ignite, setIgnite] = useState(0)
+  const previousLevel = useRef(activeLevel)
+  useEffect(() => {
+    const previous = previousLevel.current
+    previousLevel.current = activeLevel
+    if (activeLevel === 'max' && previous !== 'max') setIgnite((current) => current + 1)
+  }, [activeLevel])
 
   /** 指针横坐标 → 档位下标（夹到 0..n-1，四舍五入到最近一格）。 */
   const indexAt = (clientX: number): number => {
@@ -160,6 +169,14 @@ export function EffortSlider({
         onPointerCancel={finish}
         onKeyDown={onKeyDown}
       >
+        {ignite === 0 ? null : (
+          <span
+            key={ignite}
+            className="effort-ignition"
+            data-style={String((ignite - 1) % 3)}
+            aria-hidden="true"
+          />
+        )}
         <div className="effort-rail" ref={railRef}>
           <span
             className="effort-rail-fill"

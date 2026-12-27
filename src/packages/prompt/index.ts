@@ -23,8 +23,11 @@ import { createHash } from 'node:crypto'
 import type { Plugin } from '@deepseek-ai/cordis'
 import { errText } from '@pneuma/runtime/adapter/transcript.js'
 import { dropImageParts, foldSystemMessages, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { readReasoningReplay } from '@pneuma/runtime/core/config.js'
+import { applyReasoningReplay } from '@pneuma/runtime/core/reasoning-replay.js'
+import type { ContextGateView } from '@pneuma/runtime/services/types.js'
 import { IMAGE_DIET_BATCH_MIN_IMAGES, pruneImagesBatch, readImageDietConfig } from '@pneuma/runtime/core/image-diet.js'
-import { buildSystemPromptParts, DEFAULT_INSTRUCTION_BUDGET, environmentText, type PromptContribution } from '@pneuma/session-core/prompt.js'
+import { buildSystemPromptParts, clockText, DEFAULT_INSTRUCTION_BUDGET, environmentText, gitDirtyText, type PromptContribution } from '@pneuma/session-core/prompt.js'
 import { InjectionReportLedger } from '@pneuma/runtime/core/context-injection-report.js'
 import { DEFAULT_TOOL_RESULT_PRUNE, pruneToolResultsBatch, TOOL_RESULT_PRUNE_BATCH_SAVED_CHARS } from './tool-result-prune.js'
 import { resolvePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
@@ -229,20 +232,30 @@ export const promptPlugin: Plugin.Object = {
             // 一个片段崩了不该让整份快照消失：跳过它，其余照发
           }
         }
-        const snapshot = environmentSnapshot(
-          session.meta.cwd,
-          fragments.map((fragment) => fragment.text),
-        )
+        const wsActive = worldStateActive(session.meta.id)
+        const parts = fragments.map((fragment) => fragment.text)
+        let snapshot: string
+        let key: string
+        if (wsActive) {
+          const tail = tailFactsSnapshot(session.meta.cwd, parts)
+          snapshot = tail.text
+          key = tail.key
+        } else {
+          snapshot = environmentSnapshot(session.meta.cwd, parts)
+          key = snapshot
+        }
         const now = Date.now()
+        // 上报/刷新比对用构造时排除秒级时钟的 key（不再二次解析字符串）。
         const last = envSent.get(session.meta.id)
-        if (last !== undefined && last.text === snapshot && now - last.at < readEnvRefreshMs(passed)) {
+        if (last !== undefined && last.text === key && now - last.at < readEnvRefreshMs(passed)) {
           return messages
         }
         if (envSent.size > 64) envSent.clear() // 会话多了别让这张表无界长
-        envSent.set(session.meta.id, { text: snapshot, at: now })
-        // 落一条状态（hash 去重，变了才写）：重放会话时最后一条就是模型当时看到的环境
-        //（Model-visible ⟺ logged 的环境半边，与 agent 插件的 system-prompt 条目同套做法）。
-        noteEnvFacts(session, snapshot)
+        envSent.set(session.meta.id, { text: key, at: now })
+        // 落一条状态（hash 去重，变了才写）：去重键排除了秒级时钟，所以无变化时
+        // 状态条目保留的是最后一次「环境有变化」时的完整快照（含当时时钟）；模型每轮
+        // 实际拿到的仍是上面现算的新时钟——审计时别把状态条目里的时钟当成最新时间。
+        noteEnvFacts(session, snapshot, key)
         // 这一跳**新增**了哪些注入，报给转录层：整段快照报一条，每个片段（mode / sandbox …）
         // 各报一条——界面上一眼能看出「这一跳的上下文里多了哪几样」。只报摘要与字符数，
         // 正文就在下面这条 user 消息里，卡片不重复存。
@@ -257,7 +270,7 @@ export const promptPlugin: Plugin.Object = {
         // 台账才会先记下一份其实没上报出去的正文——那一份会在卡上缺席，下一份变化仍如实上报。
         if (report !== undefined) {
           const sessionId = session.meta.id
-          if (envReported.take(sessionId, CONTEXT_INJECTION_KINDS.envFacts, snapshot)) {
+          if (envReported.take(sessionId, CONTEXT_INJECTION_KINDS.envFacts, key)) {
             report({
               kind: CONTEXT_INJECTION_KINDS.envFacts,
               source: 'env-facts',
@@ -301,6 +314,32 @@ export const promptPlugin: Plugin.Object = {
       return { keys, length: typeof stored?.length === 'number' ? stored.length : undefined }
     }
 
+    /**
+     * 统一上下文门控（compact 服务提供；没装 compact 的最小装配/单测退回 undefined =
+     * 旧行为：各层按自己的批量阈值随时推进）。射影层只读判定，不改门控状态。
+     */
+    const gateOf = (owner: Session): ContextGateView | undefined => {
+      try {
+        const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+        if (typeof get !== 'function') return undefined
+        const compact = get.call(ctx, 'compact') as
+          | { contextGate?: (target: Session) => ContextGateView }
+          | undefined
+        return typeof compact?.contextGate === 'function' ? compact.contextGate(owner) : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    // 思考重放策略（order 520，fold-system 之后、image-diet/env-facts 之前）：
+    // 只改发给模型的请求体，会话日志里的 reasoning_content 原样保留（界面/重放要用）。
+    // 排序很关键：必须早于 env-facts（600）追加的合成 user 快照——否则最后一条 user
+    // 消息会变成环境快照，last-turn 会把当前回合的思考也全剥掉。
+    projections.set('reasoning-replay', {
+      order: 520,
+      fn: (messages) => applyReasoningReplay(messages, readReasoningReplay()),
+    })
+
     // 内置投影：历史里超长的工具结果只留头尾（2026-10-30，对标 dsh 的
     // compaction-tool-result-pruner）。PTC 模式下 run_code 常把整份文件原文返回，
     // 那些字留在历史里每轮重发——实测一个会话里工具结果合计 43K token。
@@ -320,11 +359,22 @@ export const promptPlugin: Plugin.Object = {
       fn: (messages, session) => {
         const owner = session ?? requestSession
         const sticky = readSticky(owner, 'tool-result-prune-batch')
+        // 统一门控：缓存仍热时只应用已切过的集合，不再把新候选并进去（避免频繁断前缀）；
+        // 空闲（缓存已冷）一次性清全部候选；压力下按门控的字符阈值批量推进。
+        const gate = gateOf(owner)
+        const minSaved =
+          gate === undefined || gate.reason === 'disabled'
+            ? TOOL_RESULT_PRUNE_BATCH_SAVED_CHARS
+            : !gate.allowPrefixEdits
+              ? Number.POSITIVE_INFINITY
+              : gate.reason === 'idle'
+                ? 0
+                : gate.pressureAdvanceChars
         const batch = pruneToolResultsBatch(
           messages,
           DEFAULT_TOOL_RESULT_PRUNE,
           sticky.keys,
-          TOOL_RESULT_PRUNE_BATCH_SAVED_CHARS,
+          minSaved,
           sticky.length,
         )
         // 推进了要写回；历史变短（集合作废）也要写回，否则下一轮历史又变长就查不回来了。
@@ -355,10 +405,77 @@ export const promptPlugin: Plugin.Object = {
         if (!config.enabled) return messages
         const owner = session ?? requestSession
         const sticky = readSticky(owner, 'image-diet-batch')
-        const batch = pruneImagesBatch(messages, config, sticky.keys, IMAGE_DIET_BATCH_MIN_IMAGES, sticky.length)
+        // 统一门控（与 tool-result-prune / microcompact 同一条闸）：缓存仍热时冻结新卸载，
+        // 空闲时一次卸完候选（缓存已冷），压力下保持原有批量张数。
+        const gate = gateOf(owner)
+        const minImages =
+          gate === undefined || gate.reason === 'disabled'
+            ? IMAGE_DIET_BATCH_MIN_IMAGES
+            : !gate.allowPrefixEdits
+              ? Number.POSITIVE_INFINITY
+              : gate.reason === 'idle'
+                ? 1
+                : IMAGE_DIET_BATCH_MIN_IMAGES
+        const batch = pruneImagesBatch(messages, config, sticky.keys, minImages, sticky.length)
         // 推进了要写回；历史变短（集合作废）也要写回，否则下一轮历史又变长就查不回来了。
         if (batch.added.length > 0 || batch.reset) noteStickyBatch(owner, 'image-diet-batch', batch.kept, messages.length)
         return batch.messages
+      },
+    })
+    // 上下文用量提醒（tail 通道）：越过 75% / 90% 阈值时提醒一次（滞回），接近上限时不至于
+    // 毫无预告。按会话记当前档位；正文带「上下文提醒」尾注，request-invariant 按 marker 放宽。
+    const budgetBands = new Map<string, number>()
+    const budgetReported = new InjectionReportLedger()
+    const budgetLetterKind = (band: number): string => `${CONTEXT_INJECTION_KINDS.contextBudget}:${String(band)}`
+    projections.set('context-budget', {
+      order: 660,
+      fn: (messages, session, report) => {
+        const owner = session ?? requestSession
+        let gate: { usedTokens?: number; windowTokens?: number } | undefined
+        try {
+          const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+          const compact =
+            typeof get === 'function'
+              ? (get.call(ctx, 'compact') as
+                  | { contextGate?: (target: Session) => { usedTokens?: number; windowTokens?: number } }
+                  | undefined)
+              : undefined
+          gate = compact?.contextGate?.(owner)
+        } catch {
+          gate = undefined
+        }
+        const used = gate?.usedTokens ?? 0
+        const win = gate?.windowTokens ?? 0
+        if (!(used > 0 && win > 0)) return messages
+        const ratio = used / win
+        const band = ratio >= 0.9 ? 2 : ratio >= 0.75 ? 1 : 0
+        const id = owner.meta.id
+        const last = budgetBands.get(id) ?? 0
+        if (band < last) {
+          budgetBands.set(id, band)
+          // 降到哪一档就忘掉其上各档的「已报过」：回落后重新越线要再提醒一次
+          //（2→1→2 不能因为 90% 台账还在就静默）。
+          if (band < 2) budgetReported.forget(id, budgetLetterKind(2))
+          if (band < 1) budgetReported.forget(id, budgetLetterKind(1))
+          return messages
+        }
+        if (band === last) return messages
+        if (budgetBands.size > 64) budgetBands.clear()
+        budgetBands.set(id, band)
+        const pct = Math.round(ratio * 100)
+        const text =
+          `（提醒：上下文已用约 ${pct}%（窗口约 ${Math.round(win / 1000)}K tokens）；接近上限时历史会自动压缩，不影响任务继续。）\n` +
+          '（本条是程序自动附上的上下文提醒，不是用户发言）'
+        if (report !== undefined && budgetReported.take(id, budgetLetterKind(band), text)) {
+          report({
+            kind: CONTEXT_INJECTION_KINDS.contextBudget,
+            source: 'context-budget',
+            where: 'user-tail',
+            chars: text.length,
+            preview: contextInjectionPreview(text),
+          })
+        }
+        return [...messages, { role: 'user', content: text }]
       },
     })
     // 内置投影四（永远最后）：模型没勾照片输入时把图像换成一句说明。留着图像会让
@@ -390,6 +507,7 @@ export const promptPlugin: Plugin.Object = {
      */
     const buildParts = (cwd: string, scope?: AgentScope): { text: string; sections: PromptSectionView[] } => {
       budget = readBudget(passed)
+      const wsActive = worldStateActive(scope?.sessionId)
       // 没有过滤器时走 keep=undefined 的那条路：段的清单与顺序与以前完全一样
       const filters = [...skeletonFilters.entries()]
       const keep =
@@ -408,14 +526,37 @@ export const promptPlugin: Plugin.Object = {
               return out
             }
       return buildSystemPromptParts(scope?.cwd ?? cwd, {
-        skills: ctx.skills.catalogText(),
+        // world-state 接管指令/技能/模型后，系统提示只留稳定段（不随文件改动或换模型变前缀）
+        skills: wsActive ? '' : ctx.skills.catalogText(),
+        ...(wsActive ? { includeInstructions: false } : {}),
         instructionBudget: budget,
-        contributions: [
-          ...registeredSections(scope),
-          { id: 'model', order: 890, text: `当前模型：${ctx.llm.model}（provider ${ctx.llm.provider}）` },
-        ],
+        contributions: wsActive
+          ? registeredSections(scope)
+          : [
+              ...registeredSections(scope),
+              { id: 'model', order: 890, text: `当前模型：${ctx.llm.model}（provider ${ctx.llm.provider}）` },
+            ],
         ...(keep === undefined ? {} : { keep }),
       })
+    }
+
+    /**
+     * world-state 插件是否在装配里、且对这条会话启用（停用 / 单测假 ctx / superagent
+     * opt-out 时回落旧系统提示与环境快照）。省略 sessionId 按当前查看的会话算。
+     */
+    const worldStateActive = (sessionId?: string): boolean => {
+      try {
+        const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+        if (typeof get !== 'function') return false
+        const service = get.call(ctx, 'worldState') as
+          | { isActive?: (sessionId: string) => boolean }
+          | undefined
+        if (service === undefined) return false
+        if (typeof service.isActive !== 'function') return true
+        return service.isActive(sessionId ?? ctx.session.current().meta.id)
+      } catch {
+        return false
+      }
     }
 
     const service: PromptService = {
@@ -488,9 +629,36 @@ function environmentSnapshot(cwd: string, parts: readonly string[]): string {
   return `${body}\n（本条是程序在每次请求时自动附上的当前环境快照，不是用户发言）`
 }
 
-/** 环境快照落盘（hash 去重）：变了才写一条状态，恢复会话时最后一条就是当前环境。 */
-function noteEnvFacts(session: Session, text: string): void {
-  const hash = createHash('sha256').update(text).digest('hex').slice(0, 16)
+/** 尾部环境快照末尾的固定句（request-invariant 按它把易变尾段放宽）。 */
+const TAIL_FACTS_NOTE = '（本条是程序在每次请求时自动附上的当前环境快照，不是用户发言）'
+
+/**
+ * world-state 启用后的尾部快照：秒级当前时间 + 工作区脏状态 + 插件片段（模式 / 沙箱…）。
+ * 稳定环境事实（平台 / cwd / git 分支）已由 environment 状态段携带，这里不再重复。
+ *
+ * 同时返回 `key`（构造时直接排除秒级时钟行）：它是「环境变没变」的比对键，供刷新下限与
+ * 注入上报闸使用——不再从正文二次解析字符串（改时钟文案也不会失效）。
+ */
+function tailFactsSnapshot(cwd: string, parts: readonly string[]): { text: string; key: string } {
+  const clock = clockText()
+  const dirty = gitDirtyText(cwd)
+  const extra = parts.filter((part) => part !== '')
+  // `base` 缺省非空（时钟永远有一行）；key 则把时钟排除在外，其余与正文同序。
+  const base = [clock, dirty].filter((line) => line !== '').join('\n')
+  const body = [base, ...extra].filter((line) => line !== '').join('\n\n')
+  const keyBody = [dirty, ...extra].filter((line) => line !== '').join('\n\n')
+  return {
+    text: `${body}\n${TAIL_FACTS_NOTE}`,
+    key: keyBody === '' ? TAIL_FACTS_NOTE : `${keyBody}\n${TAIL_FACTS_NOTE}`,
+  }
+}
+
+/**
+ * 环境快照落盘（hash 去重）：变了才写一条状态，恢复会话时最后一条就是当前环境。
+ * hash 按比对键算（不含秒级时钟），正文存完整快照。
+ */
+function noteEnvFacts(session: Session, text: string, key: string = text): void {
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 16)
   if (session.state('env-facts')?.hash === hash) return
   session.appendState('env-facts', { hash, text })
 }

@@ -118,7 +118,7 @@ describe('① 宿主方法 setConfigFile：四种拒绝都是干净的', () => {
   test('不存在的文件被拒', () => {
     const result = settings.setConfigFile(join(DSC_HOME, '..', 'nope.yaml'))
     expect(result.ok).toBe(false)
-    expect(String(result.error)).toContain('读不了')
+    expect(String(result.error)).toContain('无法读取文件')
   })
 
   test('解析不出内容被拒（不是 YAML / 空文件）', () => {
@@ -126,7 +126,7 @@ describe('① 宿主方法 setConfigFile：四种拒绝都是干净的', () => {
     writeFileSync(notYaml, 'providers: [\n  - 这不是合法 YAML\n', 'utf8')
     const result = settings.setConfigFile(notYaml)
     expect(result.ok).toBe(false)
-    expect(String(result.error)).toContain('解析不出任何内容')
+    expect(String(result.error)).toContain('无法解析该文件')
   })
 
   test('没有 providers 段被拒（看起来不是模型配置文件）', () => {
@@ -134,7 +134,7 @@ describe('① 宿主方法 setConfigFile：四种拒绝都是干净的', () => {
     writeFileSync(noProviders, 'hello: world\n', 'utf8')
     const result = settings.setConfigFile(noProviders)
     expect(result.ok).toBe(false)
-    expect(String(result.error)).toContain('没有 providers 段')
+    expect(String(result.error)).toContain('缺少 providers 配置')
   })
 
   test('被拒之后偏好没动（拒绝是干净的）', () => {

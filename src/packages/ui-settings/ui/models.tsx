@@ -327,7 +327,7 @@ interface ModelDraft {
   model: ProviderModelView
 }
 
-export function ModelsGroup(): ReactNode {
+export function ModelsGroup({ onChanged }: { onChanged?: () => void } = {}): ReactNode {
   const channel = useHostChannel()
   /** 原生桥：三处写操作（保存 / 删除 / 写 key）的唯一通路；不在时整页只读。 */
   const native = getHostNative()
@@ -377,6 +377,8 @@ export function ModelsGroup(): ReactNode {
       .invoke<ModelConfigView>('getModelConfig')
       .then((value) => {
         setConfig(value)
+        // 首屏等别处也在看这份配置：写完后（以及每次重取）广播一次，让「先连接一个模型」引导及时消失。
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dsc.model-config-changed'))
       })
       .catch((error: unknown) => {
         toastErr(t('settings.models.loadFailed', { message: text(error) }))
@@ -659,6 +661,36 @@ export function ModelsGroup(): ReactNode {
     })
   }
 
+  /** 选择配置文件：原生文件对话框选一份 YAML，再交给宿主校验并切换活动配置。 */
+  const chooseConfig = (): void => {
+    if (!native.available) {
+      toastErr(t('settings.models.configNoBridge'))
+      return
+    }
+    void native
+      .invoke<string>('pickConfigFile')
+      .then((picked) => {
+        if (typeof picked !== 'string' || picked === '') return undefined
+        return native.invoke<SettingsMutation>('setConfigFile', [picked]).then((result) => {
+          if (!result.ok) {
+            toastErr(t('settings.models.opFailed', { message: result.error }))
+            return
+          }
+          toastOk(result.notice ?? t('settings.models.configSwitched'))
+          setSelected('')
+          setDraft(null)
+          setModelDraft(null)
+          setBulk(null)
+          reload()
+          // 活动配置文件变了：通用/关于页里的路径与「恢复默认」按钮都随它现算，通知壳重取分区。
+          onChanged?.()
+        })
+      })
+      .catch((error: unknown) => {
+        toastErr(t('settings.models.opFailed', { message: text(error) }))
+      })
+  }
+
   return (
     <div className="settings-fields models models-page">
       <div className="setting-row">
@@ -776,6 +808,17 @@ export function ModelsGroup(): ReactNode {
                 </span>
               </span>
             </div>
+            {editable ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                data-models-choose-config="1"
+                style={{ justifyContent: 'center', width: '100%' }}
+                onClick={chooseConfig}
+              >
+                {t('settings.models.rail.chooseConfig')}
+              </button>
+            ) : null}
           </div>
         </aside>
 

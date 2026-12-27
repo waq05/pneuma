@@ -16,6 +16,15 @@ import { PassThrough } from 'node:stream'
 import { createElement, type ReactElement } from 'react'
 import { render } from 'ink'
 import { describe, expect, test } from 'vitest'
+import type { ModelChoiceView, PresetView, SkillInfoView } from '@pneuma/runtime/contract.js'
+import {
+  absoluteTop,
+  measuredHeight,
+  measuredSpan,
+  type ClickEntry,
+  type RegisterClick,
+} from './click.js'
+import { ModelPicker } from './ModelPicker.js'
 import { PresetPicker } from './PresetPicker.js'
 import { SessionPicker } from './SessionPicker.js'
 import { SkillsPicker } from './SkillsPicker.js'
@@ -162,5 +171,187 @@ describe('③ SessionPicker：两颗层的标题与提示行', () => {
     )
     expect(frame).toContain('恢复会话 › beta')
     expect(frame).toContain('Esc 返回工作区列表')
+  })
+})
+
+// ── 点击回调：筛选后仍映射回传入 items 的原始下标 ─────────────────────────────
+
+interface LiveHarness {
+  unmount: () => void
+}
+
+async function mountLive(element: ReactElement): Promise<LiveHarness> {
+  const stdout = new PassThrough() as PassThrough & { columns: number; rows: number; isTTY: boolean }
+  stdout.columns = COLUMNS
+  stdout.rows = 30
+  stdout.isTTY = false
+  let output = ''
+  stdout.on('data', (chunk: Buffer) => {
+    output += String(chunk)
+  })
+  const instance = render(element, {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    exitOnCtrlC: false,
+    patchConsole: false,
+  })
+  const deadline = Date.now() + FRAME_TIMEOUT_MS
+  let previous = -1
+  while (Date.now() < deadline) {
+    await new Promise((resolveTick) => setTimeout(resolveTick, 40))
+    if (output.length > 0 && output.length === previous) break
+    previous = output.length
+  }
+  return { unmount: () => instance.unmount() }
+}
+
+function clickListRow(entry: ClickEntry, rowOffset: number): boolean {
+  const top = absoluteTop(entry.node.current)
+  const height = measuredHeight(entry.node.current)
+  const span = measuredSpan(entry.node.current)
+  if (top === null || height === null || span === null) throw new Error('列表点击区几何量不出来')
+  return entry.hit(span.left + 1, top + rowOffset, top, height)
+}
+
+function collectRegions(): { regions: ClickEntry[]; registerClick: RegisterClick } {
+  const regions: ClickEntry[] = []
+  const registerClick: RegisterClick = (entry) => {
+    regions.push(entry)
+    return () => {
+      const at = regions.indexOf(entry)
+      if (at >= 0) regions.splice(at, 1)
+    }
+  }
+  return { regions, registerClick }
+}
+
+const modelChoice = (value: string, description: string): ModelChoiceView => ({
+  value,
+  provider: 'p',
+  providerDisplayName: 'P',
+  model: value,
+  description,
+  contextWindow: 1000,
+  thinkingLevels: [],
+  modalities: ['text'],
+})
+
+const presetView = (name: string, label: string, description: string): PresetView => ({
+  name,
+  label,
+  description,
+  tools: null,
+  drop: [],
+  deny: [],
+  replace: false,
+  prompt: '',
+  builtin: false,
+})
+
+const skillView = (name: string, description: string): SkillInfoView => ({
+  name,
+  description,
+  source: 'user-dsc',
+  enabled: true,
+  modelInvocable: true,
+  userInvocable: true,
+  toggleable: true,
+})
+
+describe('④ 三个 picker 的点击回调映射回传入 items 下标', () => {
+  test('ModelPicker：query 过滤后点选中项/未选中项仍回传原始下标', async () => {
+    const models = [
+      modelChoice('a/model-a', 'alpha'),
+      modelChoice('b/model-b', 'beta match'),
+      modelChoice('c/model-c', 'gamma match'),
+    ]
+    const highlighted: number[] = []
+    const selected: number[] = []
+    const { regions, registerClick } = collectRegions()
+    const harness = await mountLive(
+      createElement(ModelPicker, {
+        models,
+        index: 0,
+        query: 'match',
+        width: 100,
+        onHighlight: (index: number) => highlighted.push(index),
+        onSelect: (index: number) => selected.push(index),
+        registerClick,
+      }),
+    )
+    try {
+      expect(regions).toHaveLength(1)
+      // 过滤后行 1 是原下标 2（gamma match）
+      expect(clickListRow(regions[0]!, 1)).toBe(true)
+      expect(highlighted).toEqual([2])
+      // 过滤后行 0 是原下标 1（beta match），且被选中 → 触发 select
+      expect(clickListRow(regions[0]!, 0)).toBe(true)
+      expect(selected).toEqual([1])
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('PresetPicker：query 过滤后点击回调仍回传原始下标', async () => {
+    const presets = [
+      presetView('alpha', '甲', '第一条'),
+      presetView('beta', '乙', '第二条 match'),
+      presetView('gamma', '丙', '第三条 match'),
+    ]
+    const highlighted: number[] = []
+    const selected: number[] = []
+    const { regions, registerClick } = collectRegions()
+    const harness = await mountLive(
+      createElement(PresetPicker, {
+        presets,
+        current: '',
+        defaultName: '',
+        index: 0,
+        query: 'match',
+        width: 100,
+        onHighlight: (index: number) => highlighted.push(index),
+        onSelect: (index: number) => selected.push(index),
+        registerClick,
+      }),
+    )
+    try {
+      expect(regions).toHaveLength(1)
+      expect(clickListRow(regions[0]!, 1)).toBe(true)
+      expect(highlighted).toEqual([2])
+      expect(clickListRow(regions[0]!, 0)).toBe(true)
+      expect(selected).toEqual([1])
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('SkillsPicker：query 过滤后点击回调仍回传原始下标', async () => {
+    const skills = [
+      skillView('alpha', '第一条'),
+      skillView('beta', '第二条 match'),
+      skillView('gamma', '第三条 match'),
+    ]
+    const highlighted: number[] = []
+    const selected: number[] = []
+    const { regions, registerClick } = collectRegions()
+    const harness = await mountLive(
+      createElement(SkillsPicker, {
+        skills,
+        index: 0,
+        query: 'match',
+        width: 100,
+        onHighlight: (index: number) => highlighted.push(index),
+        onSelect: (index: number) => selected.push(index),
+        registerClick,
+      }),
+    )
+    try {
+      expect(regions).toHaveLength(1)
+      expect(clickListRow(regions[0]!, 1)).toBe(true)
+      expect(highlighted).toEqual([2])
+      expect(clickListRow(regions[0]!, 0)).toBe(true)
+      expect(selected).toEqual([1])
+    } finally {
+      harness.unmount()
+    }
   })
 })

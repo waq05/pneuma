@@ -40,6 +40,10 @@ import type * as BackendModule from './backend.js'
 import type { WindowsTokenRunnerHandle } from './backend.js'
 import { DEFAULT_SWEEP_AGE_MS, sweepSandboxTemps } from './sweep.js'
 import { acquireSetupMutex, buildUninstallScript } from './setup.js'
+import { readPathAcl, parseAclAces } from './acl.js'
+import { bindAll, tryLoadFfi } from './ffi.js'
+import { sidStringToBuffer } from './token.js'
+import { INHERITED_ACE, SYSTEM_MANDATORY_LABEL_ACE_TYPE } from './abi.js'
 
 /** 仓库根：本文件在 `src/packages/sandbox/win/` 下四层。 */
 const ROOT = resolve(fileURLToPath(new URL('../../../../', import.meta.url)))
@@ -459,6 +463,52 @@ winDescribe(`受限令牌集成段（${tokenProbe.detail}）`, () => {
           // 收尾失败不该盖住判定结果。
         }
       }
+    }
+  })
+
+  test('P0 回归：令牌保持中等完整性，工作区不再被打上显式 Low 标签', async (ctx) => {
+    const backend = backendLib as typeof BackendModule
+    const workRoot = makeTemp('dsc-win-token-integrity-')
+    const workspace = join(workRoot, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(backend.writeRootsFor(workspace).find((root) => root.side === 'temp')!.path, { recursive: true })
+    const handle = backend.createWindowsTokenRunner({
+      mode: 'workspace-write',
+      cwd: workspace,
+      networkAccess: () => false,
+    })
+    try {
+      const script = [
+        "$line = & \"$env:SystemRoot\\System32\\whoami.exe\" /groups | Select-String 'S-1-16-'",
+        'Write-Output $line',
+      ].join('\n')
+      const planned = await handle.runner.plan(
+        { command: 'whoami /groups', cwd: workspace, timeoutMs: 30_000, signal: new AbortController().signal },
+        { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', script], env: { ...process.env } as Record<string, string | undefined>, cwd: workspace },
+      )
+      if (planned === null) {
+        ctx.skip('执行器拒绝换执行体（已降级）')
+        return
+      }
+      const spawned = await spawnPlan(planned, envOf(planned))
+      expect(spawned.timedOut).toBe(false)
+      // 只要求不是 Low（S-1-16-4096）：管理员/高完整性宿主会是 12288/16384，不能钉死中等 8192。
+      expect(spawned.out).toMatch(/S-1-16-(8192|12288|16384)/)
+      expect(spawned.out).not.toMatch(/S-1-16-4096/)
+
+      const loaded = tryLoadFfi()
+      expect(loaded.ok).toBe(true)
+      if (!loaded.ok) return
+      const bound = bindAll(loaded.ffi)
+      const lowSid = sidStringToBuffer(bound, 'S-1-16-4096')
+      const snapshot = readPathAcl(bound, workspace)
+      const explicitLow = parseAclAces(snapshot.sacl ?? new Uint8Array()).some((ace) =>
+        ace.type === SYSTEM_MANDATORY_LABEL_ACE_TYPE &&
+        (ace.flags & INHERITED_ACE) === 0 &&
+        Buffer.from(ace.sid).equals(lowSid))
+      expect(explicitLow).toBe(false)
+    } finally {
+      handle.dispose()
     }
   })
 

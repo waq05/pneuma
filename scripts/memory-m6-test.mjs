@@ -1583,7 +1583,7 @@ await assertion(22, '只读格整理：/memory prune 写不进格子时回执说
     assert.equal(existsSync(archive), false, '写失败时不该凭空建出 .archive.md')
     // 恢复可写：同一份现场这次必须真整理（证明上面不是「本来就没什么可整理」）。
     const retried = (await runMemoryCommand(mem, ['prune'])).join('\n')
-    assert.equal(retried.includes('移走 2 条'), true, `恢复可写后应真移走 2 条，实际「${retried.slice(0, 260)}」`)
+    assert.equal(retried.includes('移动 2 条'), true, `恢复可写后应真移动 2 条，实际「${retried.slice(0, 260)}」`)
     assert.equal(readFileSync(file, 'utf8').includes(staleA), false, '恢复可写后陈旧条目应从格子里移走')
     assert.equal(String(readFileOrNull(archive)).includes(staleA), true, '恢复可写后陈旧条目应进归档')
     return `只读时回执「有 1 格这次没整理成（写不进磁盘：本工作区），条目原样留着、归档也没动」，不含「没有需要整理的条目」；格子字节不变、没建 .archive.md；恢复可写后回执「移走 2 条」、归档里出现原文`

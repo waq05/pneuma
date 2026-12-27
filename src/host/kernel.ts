@@ -31,6 +31,7 @@ export interface KernelOptions {
   resumeSessionPath?: string | null
   /** 界面形态：决定 `tui` / `host-stdio` 这两行挂不挂（见 loader 的 SURFACE_ROW_SKIPS）。 */
   surface?: ApplicationSurface
+  language?: string
 }
 
 /**
@@ -79,14 +80,13 @@ function reportFailures(root: Context, failures: readonly PluginMountFailure[]):
 export async function createKernel(options: KernelOptions): Promise<Context> {
   const root = new Context()
   initPluginRuntime(root)
-  // 首启铺默认 profile：用户装的包与覆盖版官方包都住这里，解析顺序才有落点。
-  // 已有清单时一个字节都不动。
+  // 首启铺默认 profile：用户装的包与覆盖版官方包都住这里，解析顺序才有落点；已有清单时一个字节都不动。
   ensureDefaultProfile()
-  // 老版本把「团队」拆成两个开关，2026-11-06 又合回一个包：把 team 的开着的状态
-  // 迁到 subagent 上（幂等，team 条目保留不删，回滚读得到）。
+  // 老版本把「团队」拆成两个开关，2026-11-06 又合回一个包：把 team 开着状态迁到 subagent（幂等，team 条目保留不删）。
   migrateTeamMerge()
   const failures = await mountApplicationRows(root, {
     ...(options.surface === undefined ? {} : { surface: options.surface }),
+    ...(options.language === undefined ? {} : { language: options.language }),
     hostConfig: hostConfigOf(options),
   })
   lastApplicationRowFailures = failures

@@ -36,8 +36,9 @@ import {
   type TeammateApproval,
 } from './agent-roles.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
+import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 import { MiniAgent } from '@pneuma/session-core/loop.js'
-import { subagentEnvironmentText } from '@pneuma/session-core/prompt.js'
+import { subagentEnvironmentText, todayDateOf } from '@pneuma/session-core/prompt.js'
 import { activeRules } from '@pneuma/runtime/core/command-policy.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
 import { modeSpec } from '@pneuma/session-core/modes.js'
@@ -1056,7 +1057,11 @@ export const subagentPlugin: Plugin.Object = {
             sessionId: teammate.ownerSession.meta.id,
             sessionPath: teammate.ownerSession.filePath,
             // 原始执行者：写后诊断这类观察者要记回队友会话，不能记到派活会话上。
-            facts: { teammate: teammate.name, teammateSessionId: teammate.session.meta.id },
+            facts: {
+              teammate: teammate.name,
+              teammateSessionId: teammate.session.meta.id,
+              teammateSessionPath: teammate.session.filePath,
+            },
           }
         }
         return undefined
@@ -1095,8 +1100,10 @@ export const subagentPlugin: Plugin.Object = {
           sessionId: owner.meta.id,
           sessionPath: owner.filePath,
           teammate: teammate.name,
-          // 原始执行者（本适配器直接改写、不经解析器，所以这里也要带上）：LSP 诊断按它归属。
+          // 原始执行者（本适配器直接改写、不经解析器，所以这里也要带上）：LSP 诊断按它归属，
+          // 自动审查按它取队友会话的历史与模型。
           teammateSessionId: teammate.session.meta.id,
+          teammateSessionPath: teammate.session.filePath,
         }
         return ctx.guards.gate(marked)
       },
@@ -1125,13 +1132,20 @@ export const subagentPlugin: Plugin.Object = {
           risk: input.risk,
           cwd: input.cwd,
           target: input.target,
+          targets: input.targets,
           command: input.command,
           rules: activeRules(),
         })
         if (gate.action === 'deny') {
           return { action: 'deny', reason: `父会话在「${spec.label}」模式：${gate.reason}` }
         }
-        return gate.action === 'pass' ? { action: 'pass' } : { action: 'defer' }
+        if (gate.action === 'pass') {
+          if ((ctx.approval.reviewerFor?.(ownerSession(teammate)) ?? 'user') === 'auto-review') {
+            return { action: 'defer' }
+          }
+          return { action: 'pass' }
+        }
+        return { action: 'defer' }
       },
     }
     ctx.effect(() => ctx.guards.register(teammateModeGuard), 'subagent: guards.register (teammate-mode)')
@@ -1148,13 +1162,20 @@ export const subagentPlugin: Plugin.Object = {
         const teammate = teammateOf(input)
         // 外层 decide 已经筛过：这里找不到只可能是注册后队友被移出表，按拒处理（fail closed）。
         if (teammate === undefined) return false
-        const rank = Math.min(APPROVAL_RANK[config.approval], APPROVAL_RANK[teammate.badge.approval])
-        const canAsk = rank >= APPROVAL_RANK.foreground && (rank === APPROVAL_RANK.ask || !teammate.background)
-        if (!canAsk) return false
         const owner = ownerSession(teammate)
+        const reviewer = ctx.approval.reviewerFor?.(owner) ?? 'user'
+        // dsh Auto 语义：父会话开了自动审查时，进程内子代理的调用交给判官；
+        // 判官拒绝/失败是最终结果（不弹用户卡），允许则直接执行（仍受沙箱/模式/hooks/工具限制）。
+        if (reviewer !== 'auto-review') {
+          const rank = Math.min(APPROVAL_RANK[config.approval], APPROVAL_RANK[teammate.badge.approval])
+          const canAsk = rank >= APPROVAL_RANK.foreground && (rank === APPROVAL_RANK.ask || !teammate.background)
+          if (!canAsk) return false
+        }
+        let rejectReason: string | undefined
         const decision = await ctx.approval.decide(
           {
             toolName: `队友 ${teammate.name}（${teammate.role}）· ${input.toolName}`,
+            gateToolName: input.toolName,
             argsSummary: argsSummary(input.args),
             args: input.args,
             cwd: input.cwd,
@@ -1162,10 +1183,26 @@ export const subagentPlugin: Plugin.Object = {
             // 否则权限模式会拿错档（2026-10-28 按会话隔离后这条必须显式给）。
             sessionId: owner.meta.id,
             sessionPath: owner.filePath,
+            risk: input.risk,
+            executorSessionId: teammate.session.meta.id,
+            executorSessionPath: teammate.session.filePath,
+            ...(input.ptcInner === true ? { toolMode: 'ptc-inner' as const } : {}),
           },
           input.signal,
+          {
+            ...(reviewer === 'auto-review' ? { reviewDenialIsFinal: true } : {}),
+            onRejectReason: (reason) => { rejectReason = reason },
+          },
         )
-        return decision !== 'reject'
+        if (decision !== 'reject') return true
+        return rejectReason === undefined ? false : { allow: false, reason: rejectReason }
+      },
+      needsApproval: (input) => {
+        if (input.risk !== 'read') return true
+        const teammate = teammateOf(input)
+        if (teammate === undefined) return false
+        const owner = ownerSession(teammate)
+        return (ctx.approval.reviewerFor?.(owner) ?? 'user') === 'auto-review'
       },
       deniedReason: REJECTED_TOOL_TEXT,
     })
@@ -1248,40 +1285,123 @@ export const subagentPlugin: Plugin.Object = {
         agent: undefined as unknown as MiniAgent,
       }
 
+      // 把实际路由写进队友会话的 model 状态：自动审查（routeForSession/usage）与
+      // 任何按会话取模型的路径都按它走，不会落到全局默认端点。
+      const selectionOf = (): { provider: string; model: string; effort: EffortLevel } | null => {
+        if (input.badge.model !== null) {
+          const at = input.badge.model.indexOf('/')
+          return {
+            provider: at > 0 ? input.badge.model.slice(0, at) : input.badge.model,
+            model: at > 0 ? input.badge.model.slice(at + 1) : '',
+            effort: input.badge.effort ?? 'default',
+          }
+        }
+        // 最小假 ctx 没有 providerOf/modelOf：不写状态，仍走 routeForSession。
+        if (typeof ctx.llm.providerOf !== 'function' || typeof ctx.llm.modelOf !== 'function') return null
+        return {
+          provider: ctx.llm.providerOf(input.parentSession),
+          model: ctx.llm.modelOf(input.parentSession),
+          effort:
+            input.badge.effort ??
+            (typeof ctx.llm.effortOf === 'function' ? ctx.llm.effortOf(input.parentSession) : 'default'),
+        }
+      }
+      const selected = selectionOf()
+      if (selected !== null) {
+        const savedModel = input.session.state('model')
+        if (
+          savedModel?.provider !== selected.provider ||
+          savedModel?.model !== selected.model ||
+          savedModel?.effort !== selected.effort
+        ) {
+          input.session.appendState('model', selected)
+        }
+      }
+
       /** 正文按行攒的缓冲（delta 碎片凑整行进瀑布）。 */
       let lineBuffer = ''
+      const routeOf = () => {
+        // 模型：显式指定优先；否则跟着父会话的端点/模型走。
+        // 思考强度要单独覆盖：即使模型跟随会话，spawn/角色文件给的 effort 也得生效，
+        // 所以这里用 routeTo（不改当前选择）而不是直接 routeForSession。
+        if (teammate.badge.model !== null) {
+          const at = teammate.badge.model.indexOf('/')
+          const provider = at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
+          const modelId = at > 0 ? teammate.badge.model.slice(at + 1) : ''
+          // 最后一项传派它的会话：工牌指定模型时也要继承 SDK 设的输出上限
+          // （协议：caps each SDK-created agent and its in-process descendants）。
+          return ctx.llm.routeTo(provider, modelId, teammate.badge.effort ?? 'default', teammate.parentSession)
+        }
+        if (teammate.badge.effort !== null) {
+          return ctx.llm.routeTo(
+            ctx.llm.providerOf(teammate.parentSession),
+            ctx.llm.modelOf(teammate.parentSession),
+            teammate.badge.effort,
+          )
+        }
+        return ctx.llm.routeForSession(teammate.parentSession)
+      }
       teammate.agent = new MiniAgent(
         {
-          route: () => {
-            // 模型：显式指定优先；否则跟着父会话的端点/模型走。
-            // 思考强度要单独覆盖：即使模型跟随会话，spawn/角色文件给的 effort 也得生效，
-            // 所以这里用 routeTo（不改当前选择）而不是直接 routeForSession。
-            if (teammate.badge.model !== null) {
-              const at = teammate.badge.model.indexOf('/')
-              const provider = at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
-              const modelId = at > 0 ? teammate.badge.model.slice(at + 1) : ''
-              // 最后一项传派它的会话：工牌指定模型时也要继承 SDK 设的输出上限
-              // （协议：caps each SDK-created agent and its in-process descendants）。
-              return ctx.llm.routeTo(provider, modelId, teammate.badge.effort ?? 'default', teammate.parentSession)
+          route: routeOf,
+          // 队友也走 world-state（首轮全量、之后只追变化）；state 基线与记录都在队友自己的会话里。
+          // 实际模型身份用 teammate 的 route（工牌模型 / 父会话模型），不是全局当前选择。
+          syncWorldState: () => {
+            const ws = (ctx as unknown as { get?: (name: string) => unknown }).get?.('worldState') as
+              | {
+                  sync?: (
+                    session: Session,
+                    options?: { route?: { provider: string; model: string }; stateSession?: Session },
+                  ) => void
+                }
+              | undefined
+            if (typeof ws?.sync !== 'function') return
+            const route = routeOf()
+            const provider =
+              teammate.badge.model !== null
+                ? (() => {
+                    const at = teammate.badge.model.indexOf('/')
+                    return at > 0 ? teammate.badge.model.slice(0, at) : teammate.badge.model
+                  })()
+                : ctx.llm.providerOf(teammate.parentSession)
+            const before = teammate.session.messages.length
+            // 模式/沙箱/权限/目标/角色设定按派它的 owner 会话读（与 teammateGuardChain 同归属），
+            // 记录仍写进队友自己的历史——否则模型看到的状态会和实际守卫判的不一致。
+            ws.sync(teammate.session, {
+              route: { provider, model: route.model },
+              stateSession: ownerSession(teammate),
+            })
+            // 与主 agent 的 syncWorldState 同口径：新追加的 world-state 消息广播成折叠卡事件，
+            // 队友只读浮层实时可见（不广播就只能等重载重放）。
+            if (teammate.session.messages.length > before) {
+              for (const message of teammate.session.messages.slice(before)) {
+                if (message.contextView === undefined) continue
+                ctx.transcript.emit({ type: 'world-state', state: message.contextView }, teammate.session.meta.id)
+              }
             }
-            if (teammate.badge.effort !== null) {
-              return ctx.llm.routeTo(
-                ctx.llm.providerOf(teammate.parentSession),
-                ctx.llm.modelOf(teammate.parentSession),
-                teammate.badge.effort,
-              )
-            }
-            return ctx.llm.routeForSession(teammate.parentSession)
           },
-          // 子代理的 deps 没有 rewrite（主会话的 env-facts 投影对子代理不生效），
-          // 又没有尾部快照那条路，所以环境/模型事实直接写进它自己的系统提示词。
-          // cwd 取派它的那个会话（子代理在父会话的 cwd 下干活），模型取冻结的工牌。
+          // 队友的 deps 没有 rewrite（主会话的 env-facts 投影对子代理不生效）。
+          // world-state 在时环境/模型事实由 history 段携带；不在时回落旧的系统提示写法。
           systemPrompt: () => {
+            let wsOn = false
+            try {
+              const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+              const ws =
+                typeof get === 'function'
+                  ? (get.call(ctx, 'worldState') as { isActive?: (sessionId: string) => boolean } | undefined)
+                  : undefined
+              wsOn = ws !== undefined && (typeof ws.isActive !== 'function' || ws.isActive(teammate.session.meta.id))
+            } catch {
+              wsOn = false
+            }
+            // world-state 启用时平台/cwd/分支/模型由 history 段携带，但日期没有对应段
+            //（主会话的日期在 tail 投影里，队友没有 rewrite）；这里只补当天日期，避免丢「今天」。
+            const environment = wsOn
+              ? `环境事实：\n- 今天：${todayDateOf()}\n\n`
+              : `${subagentEnvironmentText(input.parentSession.meta.cwd, teammate.badge.model ?? ctx.llm.model)}\n\n`
             const text = `${input.prompt}
 
-${subagentEnvironmentText(input.parentSession.meta.cwd, teammate.badge.model ?? ctx.llm.model)}
-
-# 你在团队里的位置
+${environment}# 你在团队里的位置
 你是队友「${teammate.name}」（角色 ${teammate.role}），派你活的是「${teammate.parent}」。
 ${
             teammate.badge.maxTurns > 0
@@ -1359,6 +1479,25 @@ ${teamCollabText()}
               }
             } else if (event.type === 'usage') {
               teammate.tokens += event.inputTokens + event.outputTokens
+              // 队友的模型调用也是真实消耗：记一条辅助用量（k: 'subagent'），
+              // 不计入父/子会话的对话用量卡与费用回填（实时路径没有这一笔）。
+              try {
+                appendUsageRecord({
+                  k: 'subagent',
+                  provider: ctx.llm.providerOf(teammate.session),
+                  model: ctx.llm.modelOf(teammate.session),
+                  i: event.inputTokens,
+                  o: event.outputTokens,
+                  ...(event.cacheHitTokens === undefined ? {} : { ch: event.cacheHitTokens }),
+                  ...(event.cacheMissTokens === undefined ? {} : { cm: event.cacheMissTokens }),
+                  sid: teammate.session.meta.id,
+                  ...(event.llmMs === undefined ? {} : { lm: event.llmMs }),
+                  ...(event.ttftMs === undefined ? {} : { ft: event.ttftMs }),
+                  ...(event.decodeMs === undefined ? {} : { d: event.decodeMs }),
+                })
+              } catch {
+                // 记账失败不影响队友回合
+              }
             } else if (event.type === 'turn/end') {
               if (lineBuffer.trim() !== '') pushLines(teammate.outputLines, lineBuffer)
               lineBuffer = ''
@@ -1667,6 +1806,22 @@ ${body}
     // 队友清单、只读查看与两条管理通道：UI 因此不必知道队友文件放在哪，
     // 插件关着时这个服务也不存在。
     const teamService: TeamService = {
+      liveSession: (sessionId?: string, filePath?: string): Session | null => {
+        if (sessionId === undefined && filePath === undefined) return null
+        for (const teammate of teammates.values()) {
+          if (sessionId !== undefined && teammate.session.meta.id === sessionId) return teammate.session
+          if (filePath !== undefined && teammate.session.filePath === filePath) return teammate.session
+        }
+        return null
+      },
+      ownerOfSession: (sessionId?: string, filePath?: string): Session | null => {
+        if (sessionId === undefined && filePath === undefined) return null
+        for (const teammate of teammates.values()) {
+          if (sessionId !== undefined && teammate.session.meta.id === sessionId) return teammate.ownerSession
+          if (filePath !== undefined && teammate.session.filePath === filePath) return teammate.ownerSession
+        }
+        return null
+      },
       list: (): TeammateView[] => {
         const views: TeammateView[] = []
         for (const record of readRoster()) {

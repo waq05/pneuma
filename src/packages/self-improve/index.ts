@@ -1,5 +1,6 @@
 /**
- * self-improve 插件：自我改进闭环。**默认关**（默认关的理由是它会写技能文件与提示词面）。
+ * self-improve 插件：自我改进闭环。**2026-12-05 起默认开**（数据飞轮要它把候选落成技能；
+ * 它会写技能文件与提示词面，不想要就在插件中心关掉）。
  *
  * 形制照 hermes（回合后复盘 + `skill_manage` + curator 老化 + `read-before-write` +
  * ledger 回滚 + 写入审批门）加 codex（记忆产物的硬格式约束 + 命中计数 + 只归档不删除）。
@@ -48,7 +49,7 @@ import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plu
 import { argsSummary } from '@pneuma/runtime/core/tools.js'
 import type { ToolEntry } from '@pneuma/runtime/core/tools.js'
 import type { ToolGuardInput } from '@pneuma/runtime/core/tool-guards.js'
-import { contentText, type ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import { contextInjectionPreview } from '@pneuma/runtime/contract.js'
 import type { SettingsSectionSpec, ContextInjectionReporter } from '@pneuma/runtime/services/types.js'
@@ -57,6 +58,7 @@ import { createHash } from 'node:crypto'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
 import { formatLedgerEntry, ledgerFile, ledgerSize, readLedger, rollbackEntry } from './ledger.js'
+import { benchVerdict } from './bench-gate.js'
 import {
   candidatesFile,
   DEFAULT_STORE_OPTIONS,
@@ -561,15 +563,39 @@ export const selfImprovePlugin: Plugin.Object = {
       try {
         // 卡片上两段都写：前一段是人话（要动哪个技能、为什么），后一段是参数的机械摘要，
         // 用户想核对「到底写了什么」时不用去翻会话日志。
+        const team = (ctx as unknown as { get?: (name: string) => unknown }).get?.('team') as
+          | {
+              ownerOfSession?: (
+                sessionId?: string,
+                sessionPath?: string,
+              ) => { meta: { id: string }; filePath: string } | null
+            }
+          | undefined
+        const resolvedOwner =
+          owner === undefined ? null : (team?.ownerOfSession?.(owner.sessionId, owner.sessionPath) ?? null)
+        const sessionId = resolvedOwner?.meta.id ?? owner?.sessionId
+        const sessionPath = resolvedOwner?.filePath ?? owner?.sessionPath
         const decision = await ctx.approval.decide(
           {
             toolName: 'skill_write',
             argsSummary: `${summary} · ${argsSummary(args)}`.slice(0, 160),
             args,
             cwd: cwd(),
-            // 卡跟发起调用的会话走（P0-6）：后台会话 / 队友写技能时，卡不该记到
+            risk: 'write',
+            // 卡跟归属会话走（P0-6）：后台会话 / 队友写技能时，卡不该记到
             // 用户正看着的那条会话名下（目标续跑会被挡、审计也会记错会话）。
-            ...(owner === undefined ? {} : { sessionId: owner.sessionId, sessionPath: owner.sessionPath }),
+            ...(sessionId === undefined
+              ? {}
+              : {
+                  sessionId,
+                  ...(sessionPath === undefined ? {} : { sessionPath }),
+                }),
+            ...(owner === undefined
+              ? {}
+              : {
+                  executorSessionId: owner.sessionId,
+                  executorSessionPath: owner.sessionPath,
+                }),
           },
           signal,
         )
@@ -591,7 +617,8 @@ export const selfImprovePlugin: Plugin.Object = {
     function turnMessagesOf(messages: readonly ChatMessage[]): ChatMessage[] {
       let start = 0
       for (let index = messages.length - 1; index >= 0; index -= 1) {
-        if (messages[index]?.role === 'user') {
+        const message = messages[index]
+        if (message?.role === 'user' && !isContextMessage(message)) {
           start = index
           break
         }
@@ -884,27 +911,27 @@ export const selfImprovePlugin: Plugin.Object = {
       name: 'skill_write',
       description: [
         '改技能库：新建、改一处、加附属文件、归档。',
-        '改之前必须在本会话里用 skill 工具读过那个技能（read-before-write，没读过会被拒）；新建不需要先读。',
-        'action：create（name + content，content 是完整 SKILL.md，第一行必须是 --- 开头的 frontmatter，含 name/description/whenToUse）；',
-        'patch（name + old_string + new_string，片段要在 SKILL.md 里唯一命中）；',
-        'write_file（name + file_path + file_content，file_path 必须在 references/ templates/ scripts/ assets/ 之下）；',
+        '改之前必须在本会话用 skill 工具读过那个技能（read-before-write，没读过会被拒）；新建不需要。',
+        'action：create（name + content 为完整 SKILL.md，首行须 --- frontmatter 含 name/description/whenToUse）；',
+        'patch（name + old_string + new_string，片段须在 SKILL.md 唯一命中）；',
+        'write_file（name + file_path + file_content，file_path 须在 references/ templates/ scripts/ assets/ 下）；',
         'archive（name，整目录搬进 ~/.dsc/skills/.archive/，只搬不删）。',
-        `硬校验：description 不超过 ${String(limits.descriptionMax)} 个字符（超了直接拒，不截断——技能目录只显示前 ${String(limits.descriptionMax)} 个字符，砍掉就再也不会被选中）、正文不能空、整份不超过 ${String(limits.bodyMax)} 字符。`,
-        '新建的技能默认停用，用户在 /skills 里启用后才进模型可见目录；每次变更都记进 ~/.dsc/skills/.ledger.jsonl，用户可以用 /skills-ledger rollback <id> 回滚。',
+        `硬校验：description ≤ ${String(limits.descriptionMax)} 字符（超了直接拒、不截断——目录只显示前 ${String(limits.descriptionMax)} 字符）、正文非空、整份 ≤ ${String(limits.bodyMax)} 字符。`,
+        '新建技能默认停用，用户在 /skills 启用后才进可见目录；每次变更记进 .ledger.jsonl，可用 /skills-ledger rollback <id> 回滚。',
       ].join(''),
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', description: 'create | patch | write_file | archive' },
           name: { type: 'string', description: '技能名（kebab-case，例如 git-workflow）' },
-          content: { type: 'string', description: 'create：完整 SKILL.md 全文（含 frontmatter）' },
-          description: { type: 'string', description: 'create：一句话说明（≤60 字符），配合 body 使用时由插件拼 frontmatter' },
+          content: { type: 'string', description: 'create：完整 SKILL.md（含 frontmatter）' },
+          description: { type: 'string', description: 'create：一句话说明（≤60 字符），配合 body 拼 frontmatter' },
           when_to_use: { type: 'string', description: 'create：什么情况下用这个技能' },
-          body: { type: 'string', description: 'create：只给正文（Markdown），frontmatter 由插件拼' },
+          body: { type: 'string', description: 'create：只给正文（Markdown）' },
           old_string: { type: 'string', description: 'patch：要替换的原片段' },
-          new_string: { type: 'string', description: 'patch：替换成什么（空串表示删掉这段）' },
-          replace_all: { type: 'boolean', description: 'patch：片段命中多处时是否全部替换（默认 false，命中多处会拒）' },
-          file_path: { type: 'string', description: 'write_file：相对技能目录的路径，例如 references/example.md' },
+          new_string: { type: 'string', description: 'patch：替换成什么（空串=删掉这段）' },
+          replace_all: { type: 'boolean', description: 'patch：命中多处时全部替换（默认 false，会拒）' },
+          file_path: { type: 'string', description: 'write_file：相对技能目录的路径（例如 references/example.md）' },
           file_content: { type: 'string', description: 'write_file：附属文件全文' },
         },
         required: ['action', 'name'],
@@ -1102,6 +1129,9 @@ export const selfImprovePlugin: Plugin.Object = {
       const candidate = readCandidates(cwd()).find((item) => item.id === id)
       if (candidate === undefined) return `没有 id 为 ${id} 的候选（/learnings list 看清单）`
       if (candidate.state === 'promoted') return `候选 ${id} 已经 promote 过了`
+      // 验证闸：基准跑分掉下来了就先别写盘。放行条件与逃生门见 bench-gate.ts 的文件头。
+      const gate = benchVerdict()
+      if (!gate.ok) return gate.reason
       const mode = as === 'memory' || as === 'skill' ? as : candidate.kind === 'skill-draft' ? 'skill' : 'memory'
       return mode === 'skill' ? promoteToSkill(candidate, actor) : promoteToMemory(candidate, target)
     }

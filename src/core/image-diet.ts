@@ -45,7 +45,7 @@
  * @module dsc/core/image-diet
  */
 import { createHash } from 'node:crypto'
-import type { ChatContentPart, ChatMessage } from './llm.js'
+import { isContextMessage, type ChatContentPart, type ChatMessage } from './llm.js'
 import { clampIntIn as clamp } from './clamp.js'
 
 /** 卸载后留在原位的那句话：模型看得见「这里本来有图」，只是它不再随请求发送。 */
@@ -196,7 +196,8 @@ export function collectImageDietCandidates(
   // 所以同一条链上的 keepRounds 口径比「真人回合数」略保守——宁可多卸一张，不留过期图。
   const userIndexes: number[] = []
   for (let index = 0; index < messages.length; index += 1) {
-    if (messages[index]!.role === 'user') userIndexes.push(index)
+    const message = messages[index]!
+    if (message.role === 'user' && !isContextMessage(message)) userIndexes.push(index)
   }
   const cut =
     keepRounds <= 0

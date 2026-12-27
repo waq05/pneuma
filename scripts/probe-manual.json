@@ -56,6 +56,27 @@
       "owner": "版本口径（包版本对齐工具）",
       "addedAt": "2026-11-18",
       "runBy": "manual"
+    },
+    {
+      "file": "context-replay-report.mjs",
+      "reason": "会话回放观测脚本（2026-12-21，上下文/工具结果优化用）：对指定会话 jsonl 重算历史占位、工具结果分布与前缀缓存命中，输出文本或 --json；需要显式传入会话文件，不自动跑",
+      "owner": "上下文优化观测（回放报告）",
+      "addedAt": "2026-12-22",
+      "runBy": "manual"
+    },
+    {
+      "file": "sandbox-win-acl-cleanup.mjs",
+      "reason": "旧版 Windows 沙箱 ACL 残留清理工具（P0，文件头用法）：手动指定路径跑，支持 --dry-run / --backup / --restore；依赖 pnpm run build 产物与真实 ACL 权限，不进自动门",
+      "owner": "sandbox Windows ACL 清理（P0）",
+      "addedAt": "2026-12-22",
+      "runBy": "manual"
+    },
+    {
+      "file": "security-migrate.mjs",
+      "reason": "旧 policy.rules JSON → codex .rules 迁移工具（P7，文件头用法）：手动指定 --home / --dry-run 运行；依赖 pnpm run build 产物，不自动改用户规则",
+      "owner": "安全配置迁移（P7）",
+      "addedAt": "2026-12-22",
+      "runBy": "manual"
     }
   ]
 }

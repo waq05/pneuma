@@ -8,6 +8,7 @@
 import type { FileChangeSummary, ToolPresentation } from './tools.js'
 import type { RequestSegments } from './token-estimate.js'
 import type { ContextInjectionView, SubagentCardView, SystemPromptView } from '../contract.js'
+import type { WorldStateEntryView } from './world-state.js'
 
 /** MiniAgent 事件。 */
 export type CoreEvent =
@@ -156,6 +157,11 @@ export type CoreEvent =
    * `after`）：投影注入是每轮现算的，不记下来重放就再也说不清「模型当时多看到了什么」。
    */
   | { type: 'context/injected'; parts: ContextInjectionView[] }
+  /**
+   * 一批 world-state 状态更新已写进会话历史（模型可见）。界面折成独立折叠卡
+   * （段 id、全量/替换/撤销、字数），不再用一条系统通知糊过去。
+   */
+  | { type: 'world-state'; state: WorldStateEntryView }
   /**
    * 子代理活动快照（subagent 插件转发，仅当队友的父会话正被查看）：adapter 按
    * 队友名原位更新内联卡。每次都是全量行，没有增量语义。

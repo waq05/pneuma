@@ -671,6 +671,37 @@ const CONTRACT_CHANGE_ALLOWED = new Set([
   // 侧栏排序（2026-12-02）：SessionSummary 加可选 `lastTurnAt`（最近一轮的开始时刻）。
   // 纯加法：老消费方读不到这个字段就按 `updatedAt` 兜底，已有字段一个没动。
   'src/contract/session.ts',
+  // 工作树（2026-12-05）：新建 `contract/worktree.ts`（进度面与三个动作的签名），并在
+  // `contract/runtime.ts` 的 RuntimeSurfaces 加一格可选 `worktree`、在 `contract.ts` 的
+  // 转出口加一行。三处全是加法：老宿主不给这一格时界面按「没有在创建」画。
+  'src/contract/worktree.ts',
+  'src/contract/runtime.ts',
+  'src/contract.ts',
+  // 语音输入（2026-12-05）：新建 `contract/voice.ts`（一次转写 + 一次取消 + 那片界面投影）。
+  // 同样是加法：RuntimeSurfaces 里那一格是可选的，老宿主不给时界面不画麦克风钮。
+  'src/contract/voice.ts',
+  // 会话状态点（2026-12-06）：SessionRunState 加 `'error'`（后台那一轮以失败收尾）。
+  // 纯加法：不认识的消费方读不到映射就当没有状态点（侧栏退回图钉），已有三态一个没动。
+  'src/contract/snapshot.ts',
+  // 主题框架（2026-12-19）：新建 `contract/theme.ts` 集中主题注册表与归一化纯函数，
+  // ThemeMode 从 session.ts 迁到 theme.ts 并由 contract.ts 转出（导出面不变）。
+  'src/contract/theme.ts',
+  'src/contract/theme.spec.ts',
+  // 实时看屏（2026-12-19）：新建 `contract/live.ts`（连续采集帧引用、标注、动作、状态与
+  // RealtimeModelProvider 接口），在 `contract/runtime.ts` 加可选 `liveComputer` 面与五个
+  // 宿主方法签名，`contract.ts` 转出一行。全是加法：老宿主/旧插件缺这格时界面按「未启动」画。
+  'src/contract/live.ts',
+  // 本地离线语音识别（2026-12-19）：新建 `contract/local-asr.ts`（模型准备状态 / 三个宿主方法 /
+  // 服务转写入参），并在 `contract.ts` 转出一行。全是加法：老宿主/缺插件时界面按未准备画。
+  'src/contract/local-asr.ts',
+  // 审批卡可读性（2026-12-22）：ApprovalRequestView 加可选 `riskEstimated`，标记 risk 是
+  // 兜底值而非判官真实判断；ApprovalRequest 加可选 `gateToolName`（队友卡展示名带前缀时
+  // 策略判定仍用真实工具名）。纯加法，老界面/老调用方读不到就按原来的字段画。
+  'src/contract/approval.ts',
+  // 沙箱审批安全对标（2026-12-22）：新建 `contract/security.ts`（两轴安全模型 DTO：
+  // 权限档 / 审批档 / 增量权限 / 受管要求 / Guardian 配置），在 `contract.ts` 转出一行；
+  // 并在 `runtime.ts` 的 PermissionPresetView 加可选 canonical 投影字段。全是加法。
+  'src/contract/security.ts',
 ])
 const contractChangedFiles = contractStatus.stdout
   .split(/\r?\n/)
@@ -685,7 +716,7 @@ const contractChangedFiles = contractStatus.stdout
   })
 const contractOutOfScope = contractChangedFiles.filter((file) => !CONTRACT_CHANGE_ALLOWED.has(file))
 check(
-  '契约改动只落在已声明的文件里（settings.ts 的 checks 控件、plugin.ts 的任务板投影、transcript.ts 的每轮缓存明细；其余契约文件不动）',
+  '契约改动只落在已声明的文件里（settings.ts 的 checks 控件、plugin.ts 的任务板投影、snapshot.ts 的会话状态点；其余契约文件不动）',
   contractOutOfScope.length === 0,
   `越界的契约改动：${contractOutOfScope.join('、') || '（无）'}。本分支只允许 CONTRACT_CHANGE_ALLOWED 里登记的文件做增量改动，其它 src/contract/** 文件不许动。`,
 )

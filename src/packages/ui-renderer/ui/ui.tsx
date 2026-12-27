@@ -23,7 +23,7 @@
  */
 import { StrictMode, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createT, defineUiPlugin, normalizeFontList, normalizeTextSizePx, onAppearanceRequest, textSizePxFromLegacy } from '@dsc/ui'
+import { createT, defineUiPlugin, normalizeFontList, normalizeMotionPrefs, normalizeTextSizePx, onAppearanceRequest, textSizePxFromLegacy } from '@dsc/ui'
 import type { UiPrefsView } from '@dsc/ui-core'
 import { primePanelGeometry, setPanelGeometrySaver } from '@dsc/ui-primitives'
 // 共享运行时（平台种子）：通道工厂、RuntimeProvider、外观落地。它们由 **shell** 提供，
@@ -90,7 +90,13 @@ interface LayoutFailure {
  * @param prefs - 已经发出去的那次 `getUiPrefs`
  */
 async function syncAppearance(prefs: Promise<UiPrefsView | null>): Promise<void> {
-  applyAppearance(loadCachedAppearance())
+  try {
+    applyAppearance(loadCachedAppearance())
+  } catch (error) {
+    // 缓存镜像读不出来（存储不可用 / 恢复出畸形值）就先用默认外观，别让首帧变成未处理 reject。
+    console.warn('[ui-shell] 读取首帧外观失败，先用默认外观', error)
+    applyAppearance(DEFAULT_APPEARANCE)
+  }
   const loaded = await prefs
   if (loaded === null) return
   appearance = appearanceFromPrefs(loaded)
@@ -156,6 +162,7 @@ onAppearanceRequest((patch) => {
   if (patch.codeFontFamily !== undefined) next.codeFontFamily = normalizeFontList(patch.codeFontFamily)
   if (patch.themeMode !== undefined) next.themeMode = patch.themeMode
   if (patch.density !== undefined) next.density = patch.density
+  if (patch.motion !== undefined) next.motion = normalizeMotionPrefs(patch.motion)
   appearance = next
   applyAppearance(appearance)
   saveCachedAppearance(appearance)
@@ -306,7 +313,9 @@ export async function start(api: UiRendererApi): Promise<void> {
     console.warn('[ui-shell] 读界面偏好失败，沿用上次的外观镜像与默认宽度', error)
     return null
   })
-  void syncAppearance(prefs)
+  void syncAppearance(prefs).catch((error: unknown) => {
+    console.warn('[ui-shell] 应用外观失败，沿用当前配色', error)
+  })
 
   // 3. 装**第一批**（early）。第二批（application）不在这里装：画完首帧后由
   //    session.startApplication() 推到空闲时刻。骨架这一行也在第一批里（`phase: early`）——

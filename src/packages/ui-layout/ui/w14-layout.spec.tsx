@@ -313,11 +313,12 @@ describe('审查面板的宽度拖拽', () => {
   })
 })
 
-describe('更新按钮的调用失败', () => {
-  test('installUpdate 本身 reject：按钮退回可点，title 写「更新失败：原因」', async () => {
+describe('更新按钮开的是共享弹窗', () => {
+  test('点下去渲染 .update-card，不直接调 installUpdate / downloadUpdate', async () => {
+    const calls: string[] = []
     installBridge((op) => {
-      if (op === 'checkUpdate') return Promise.resolve({ status: 'available', version: '1.2.3' })
-      if (op === 'installUpdate') return Promise.reject(new Error('通道断了'))
+      calls.push(op)
+      if (op === 'checkUpdate') return Promise.resolve({ status: 'available', current: '1.0.0', version: '1.2.3' })
       return Promise.resolve(undefined)
     })
     const { container } = render(<UpdateButton />)
@@ -327,9 +328,9 @@ describe('更新按钮的调用失败', () => {
       fireEvent.click(button)
       await Promise.resolve()
     })
-    expect(button.disabled).toBe(false)
-    expect(button.getAttribute('title')).toBe('更新失败：通道断了')
-    expect(button.textContent).toBe('更新')
+    expect(document.querySelector('.update-card')).toBeTruthy()
+    expect(calls).not.toContain('installUpdate')
+    expect(calls).not.toContain('downloadUpdate')
   })
 })
 

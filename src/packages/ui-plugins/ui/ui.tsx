@@ -356,7 +356,7 @@ function PluginsView(): ReactNode {
   if (detail !== null) {
     return (
       <div className="plugins">
-        <div className="plugins-inner">
+        <div className="plugins-inner dsc-tab-panel-in" key="detail">
           <PluginDetail plugin={detail} onToggle={toggle} onBack={() => setDetailFile(null)} />
         </div>
       </div>
@@ -365,7 +365,7 @@ function PluginsView(): ReactNode {
 
   return (
     <div className="plugins">
-      <div className="plugins-inner">
+      <div className="plugins-inner dsc-tab-panel-in" key="list">
         <div className="plugins-head">
           <div>
             <h1>{t('plugins.page.title')}</h1>
@@ -1383,15 +1383,42 @@ function ConfigFields({ section, onAction }: { section: SettingsSectionView; onA
     // text / number：失焦或回车才提交，避免边打字边写盘。
     const stored = values[field.key]
     const shown = draft[field.key] ?? (stored === undefined ? '' : String(stored))
+    const pickMode = field.type === 'text' ? field.pick : undefined
+    const pickPath = (mode: 'file' | 'directory'): void => {
+      const native = getHostNative()
+      if (!native.available) {
+        setNote({ tone: 'error', text: t('plugins.err.pickPathNoBridge') })
+        return
+      }
+      const picking =
+        mode === 'directory' ? native.invoke<string>('pickDirectory') : native.invoke<string>('pickFile')
+      void picking
+        .then((picked) => {
+          if (typeof picked !== 'string' || picked === '') return
+          setDraft((current) => {
+            const next = { ...current }
+            delete next[field.key]
+            return next
+          })
+          commit(field.key, picked)
+        })
+        .catch((error: unknown) => {
+          setNote({ tone: 'error', text: t('plugins.err.pickPathFailed', { message: humanErrorText(error).text }) })
+        })
+    }
     return (
       <div className="setting-row" key={field.key}>
         <div className="setting-text">
           <div className="setting-label">{field.label}</div>
           {field.help === undefined ? null : <div className="setting-help">{field.help}</div>}
         </div>
-        <div className="setting-control">
+        <div
+          className="setting-control"
+          style={pickMode === undefined ? undefined : { alignItems: 'center', flexDirection: 'row', gap: 6 }}
+        >
           <input
             className={`setting-input${field.type === 'text' && field.mono === true ? ' mono' : ''}`}
+            style={pickMode === undefined ? undefined : { flex: '1 1 auto', minWidth: 0 }}
             type={field.type === 'number' ? 'number' : 'text'}
             aria-label={field.label}
             value={shown}
@@ -1412,6 +1439,17 @@ function ConfigFields({ section, onAction }: { section: SettingsSectionView; onA
               if (event.key === 'Enter') event.currentTarget.blur()
             }}
           />
+          {pickMode === undefined ? null : (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                pickPath(pickMode)
+              }}
+            >
+              {pickMode === 'directory' ? t('plugins.config.chooseDirectory') : t('plugins.config.chooseFile')}
+            </button>
+          )}
         </div>
       </div>
     )

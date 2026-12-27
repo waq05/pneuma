@@ -42,9 +42,9 @@ const base: policy.PolicyInput = {
   win32,
 }
 
-test('默认配置 workspace-write、网络关；坏档位回落并记一条问题', () => {
+test('默认配置 danger-full-access、网络关；坏档位回落并记一条问题', () => {
   const { config } = policy.resolveSandboxConfig(undefined)
-  expect([config.mode, config.networkAccess]).toEqual(['workspace-write', false])
+  expect([config.mode, config.networkAccess]).toEqual(['danger-full-access', false])
   const bad = policy.resolveSandboxConfig({ mode: 'yolo' })
   expect(bad.config.mode).toBe('workspace-write')
   expect(bad.problems).toHaveLength(1)

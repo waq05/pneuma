@@ -25,6 +25,16 @@ import { activeConfigFile, readConfigDoc, writeConfigDoc } from './config-store.
 import { readModelCaps, type ModelCaps } from './model-caps.js'
 import { DEFAULT_LANGUAGE, languageOfConfig } from './plugin-locale.js'
 import { dscPath, expandHome } from './path-policy.js'
+import {
+  CONTEXT_TUNING_RANGES,
+  DEFAULT_CONTEXT_TUNING,
+  type ContextTuning,
+} from './context-meter.js'
+import {
+  DEFAULT_REASONING_REPLAY,
+  normalizeReasoningReplay,
+  type ReasoningReplayPolicy,
+} from './reasoning-replay.js'
 
 /** 一个可对话的模型（能力声明见 core/model-caps.ts）。 */
 export interface ModelInfo extends ModelCaps {
@@ -64,6 +74,24 @@ export interface DscCoreConfig {
    * 见 core/plugin-locale）：`en` 开头取 `locale/en.json`，其余用清单原文。
    */
   language?: string
+  /**
+   * 语音识别那一段（`config.yaml` 的 `voice:`）。
+   *
+   * 只做「原文搬过来」：字段归一（语言白名单、秒数夹取）在 `packages/voice/config.ts`，
+   * 那边才是这套配置的唯一读者——core 不该为了一个插件把判据也复制一份。
+   */
+  voice?: {
+    channel?: string
+    provider?: string
+    model?: string
+    language?: string
+    maxSeconds?: number
+    device?: string
+    appId?: string
+    accessToken?: string
+    apiKey?: string
+    resourceId?: string
+  }
 }
 
 /**
@@ -83,6 +111,11 @@ export interface LlmTuning {
   streamIdleMs?: number
   /** 一条请求最多发起几次（含首试）。 */
   retryAttempts?: number
+  /**
+   * 历史 assistant `reasoning_content` 的重放策略（缺省 last-turn，见 core/reasoning-replay）。
+   * 写 `all` 可回滚旧行为；环境变量 `DSC_REASONING_REPLAY` 优先于这里。
+   */
+  reasoningReplay?: ReasoningReplayPolicy
 }
 
 /** 三个数的合法区间：写得离谱也不该把端点等死，或让重试瞬时间全失败。 */
@@ -123,10 +156,12 @@ export function readLlmTuning(): LlmTuning {
       const connectTimeoutMs = readTuningNumber(raw['connectTimeoutMs'], TUNING_RANGE.connectTimeoutMs.min, TUNING_RANGE.connectTimeoutMs.max)
       const streamIdleMs = readTuningNumber(raw['streamIdleMs'], TUNING_RANGE.streamIdleMs.min, TUNING_RANGE.streamIdleMs.max)
       const retryAttempts = readTuningNumber(raw['retryAttempts'], TUNING_RANGE.retryAttempts.min, TUNING_RANGE.retryAttempts.max)
+      const reasoningReplay = normalizeReasoningReplay(raw['reasoningReplay'])
       tuning = {
         ...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs }),
         ...(streamIdleMs === undefined ? {} : { streamIdleMs }),
         ...(retryAttempts === undefined ? {} : { retryAttempts }),
+        ...(reasoningReplay === undefined ? {} : { reasoningReplay }),
       }
     }
   } catch {
@@ -134,6 +169,94 @@ export function readLlmTuning(): LlmTuning {
   }
   tuningCache = { file, mtimeMs, tuning }
   return tuning
+}
+
+/**
+ * 当前生效的思考重放策略：环境变量 `DSC_REASONING_REPLAY` → `config.yaml` 的
+ * `llm.reasoningReplay` → 缺省 `last-turn`。认不出的值当没写，不静默变成 `all`
+ * 或 `none`（后者会悄悄丢掉当前回合的思考连贯性）。
+ */
+export function readReasoningReplay(): ReasoningReplayPolicy {
+  const fromEnv = normalizeReasoningReplay(process.env['DSC_REASONING_REPLAY'])
+  if (fromEnv !== undefined) return fromEnv
+  return readLlmTuning().reasoningReplay ?? DEFAULT_REASONING_REPLAY
+}
+
+/** 按「文件 + mtime」缓存上下文门控配置（每次请求读一次时避免反复解析 YAML）。 */
+let contextTuningCache: { file: string; mtimeMs: number; tuning: ContextTuning } | null = null
+
+/**
+ * 配置写入后清掉 `llm:` / `context:` 两段的 mtime 缓存。
+ *
+ * 为什么需要显式清：同一毫秒内先读后写时 mtime 可能不变，只靠 mtime 比较会继续返回
+ * 旧值；设置页保存完立刻回读或下一轮请求要拿到新值，所以在写入口主动清一次。
+ */
+export function invalidateConfigTuningCaches(): void {
+  tuningCache = null
+  contextTuningCache = null
+}
+
+/**
+ * 读 `config.yaml` 的 `context:` 段（统一门控参数）。缺省/写坏一律回落
+ * {@link DEFAULT_CONTEXT_TUNING}；越界值夹进合法区间。
+ */
+export function readContextTuning(): ContextTuning {
+  // 环境变量兜底：`DSC_CONTEXT_GATE=0` 临时关掉门控（自检要跑旧行为、用户回滚不用改配置）。
+  const gateEnv = process.env['DSC_CONTEXT_GATE']
+  if (gateEnv === '0' || gateEnv === 'false') return { ...DEFAULT_CONTEXT_TUNING, enabled: false }
+  const file = activeConfigFile()
+  let mtimeMs: number
+  try {
+    mtimeMs = statSync(file).mtimeMs
+  } catch {
+    return { ...DEFAULT_CONTEXT_TUNING }
+  }
+  if (contextTuningCache !== null && contextTuningCache.file === file && contextTuningCache.mtimeMs === mtimeMs) {
+    return contextTuningCache.tuning
+  }
+  let tuning: ContextTuning = { ...DEFAULT_CONTEXT_TUNING }
+  try {
+    const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as Record<string, unknown>
+    const raw = doc['context'] as Record<string, unknown> | undefined
+    if (raw !== undefined && raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+      const enabled = typeof raw['enabled'] === 'boolean' ? raw['enabled'] : DEFAULT_CONTEXT_TUNING.enabled
+      const pressureRatio = readRangeNumber(
+        raw['pressureRatio'],
+        CONTEXT_TUNING_RANGES.pressureRatio,
+        DEFAULT_CONTEXT_TUNING.pressureRatio,
+      )
+      const idleMinutes = readRangeNumber(
+        raw['idleMinutes'],
+        CONTEXT_TUNING_RANGES.idleMinutes,
+        DEFAULT_CONTEXT_TUNING.idleMinutes,
+        true,
+      )
+      const pressureAdvanceChars = readRangeNumber(
+        raw['pressureAdvanceChars'],
+        CONTEXT_TUNING_RANGES.pressureAdvanceChars,
+        DEFAULT_CONTEXT_TUNING.pressureAdvanceChars,
+        true,
+      )
+      tuning = { enabled, pressureRatio, idleMinutes, pressureAdvanceChars }
+    }
+  } catch {
+    tuning = { ...DEFAULT_CONTEXT_TUNING }
+  }
+  contextTuningCache = { file, mtimeMs, tuning }
+  return tuning
+}
+
+/** 读一个夹在区间内的数；0 是合法值（idleMinutes=0 关闭空闲通道），非数字回落默认。 */
+function readRangeNumber(
+  raw: unknown,
+  range: { min: number; max: number },
+  fallback: number,
+  integer = false,
+): number {
+  const value = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN
+  if (!Number.isFinite(value)) return fallback
+  const clamped = Math.min(Math.max(integer ? Math.round(value) : value, range.min), range.max)
+  return clamped
 }
 
 // ── 工作区根（多工作区 / 异根 @ 补全的安全边界） ────────────────────────────────
@@ -412,29 +535,44 @@ function toProvider(name: string, raw: FileProvider): ProviderConfig | null {
   }
 }
 
+/** 启动路径共用的一次 config.yaml 读取结果（原始文档 + 路径）。 */
+interface LoadedConfigDoc {
+  file: string
+  doc: FileConfig | null
+}
+
 /**
- * 读配置。缺配置时先尝试从 dsh 迁移；provider 全空时返回空表
- * （boot 会把"没有可用端点"报给 UI，而不是崩溃）。
+ * 读一次 config.yaml 的原始文档：迁移/凭据注入的副作用都在这里统一发生。
+ *
+ * 启动路径拿它同时产出 `DscCoreConfig` 与 `plugins` 段（host/launch 只 parse 一次），
+ * 别再让 `readConfig()`、`readUiConfig()`、`languageOfConfigFile()` 各读各的。
  */
-export function readConfig(): DscCoreConfig {
+function loadConfigDoc(): LoadedConfigDoc {
   const file = activeConfigFile()
   // 从 dsh 迁移只往**出厂那份**里写：换过配置文件的人自己选了一份，不该被迁移结果盖掉。
   if (file === DSC_CONFIG_YAML && !existsSync(DSC_CONFIG_YAML)) migrateFromDsh()
   loadCredentials()
+  if (!existsSync(file)) return { file, doc: null }
+  const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as FileConfig
+  return { file, doc }
+}
 
+/** 把已经读出来的原始文档组装成运行时配置（含 config.json 兼容覆盖）。 */
+function coreConfigOf(doc: FileConfig | null): DscCoreConfig {
   const providers: Record<string, ProviderConfig> = {}
   let defaultProvider = ''
   let defaultModel = ''
   let temperature: number | undefined
   // 语言没配就是中文：清单原文（pneuma.title/description）本来就是中文写的。
   let language: string = DEFAULT_LANGUAGE
+  let voice: DscCoreConfig['voice']
 
-  if (existsSync(file)) {
-    const doc = parseTolerantYaml(readFileSync(file, 'utf8')) as unknown as FileConfig
+  if (doc !== null) {
     if (typeof doc.default?.provider === 'string') defaultProvider = doc.default.provider
     if (typeof doc.default?.model === 'string') defaultModel = doc.default.model
     if (typeof doc.temperature === 'number') temperature = doc.temperature
     language = languageOfConfig(doc)
+    voice = voiceSectionOf(doc.voice)
     for (const [name, raw] of Object.entries(doc.providers ?? {})) {
       const provider = toProvider(name, raw)
       if (provider !== null) providers[name] = provider
@@ -470,6 +608,53 @@ export function readConfig(): DscCoreConfig {
     defaultModel = providers[defaultProvider].models[0]?.id ?? ''
   }
 
-  return { providers, defaultProvider, defaultModel, temperature, language }
+  return { providers, defaultProvider, defaultModel, temperature, language, ...(voice === undefined ? {} : { voice }) }
+}
+
+/** config.yaml 的 `plugins` 段（外部插件路径清单）；坏形状按空表处理。 */
+function pluginsOf(doc: FileConfig | null): string[] {
+  if (doc === null) return []
+  const raw = (doc as { plugins?: unknown }).plugins
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : []
+}
+
+/**
+ * 读配置。缺配置时先尝试从 dsh 迁移；provider 全空时返回空表
+ * （boot 会把"没有可用端点"报给 UI，而不是崩溃）。
+ */
+export function readConfig(): DscCoreConfig {
+  return coreConfigOf(loadConfigDoc().doc)
+}
+
+/**
+ * 启动路径专用：一次读盘同时给出运行时配置与外部插件清单。
+ *
+ * `host/launch` 原来先调 `readConfig()` 再调 `readUiConfig()`，随后 `mountApplicationRows`
+ * 又调 `languageOfConfigFile()`——同一份 `config.yaml` 在一次启动里被解析三遍。这里
+ * 解析一次，`language` 随 KernelOptions 传进装配器，不再走第三次读盘。
+ */
+export function readLaunchConfig(): { config: DscCoreConfig; plugins: string[] } {
+  const loaded = loadConfigDoc()
+  return { config: coreConfigOf(loaded.doc), plugins: pluginsOf(loaded.doc) }
+}
+
+/**
+ * `voice:` 段的原文搬运：认得的键逐字搬过来、类型不对就当没写。
+ *
+ * 不做通道白名单、语言白名单与秒数夹取——那是 `packages/voice/config.ts` 的事，
+ * 它才是唯一读者。
+ */
+function voiceSectionOf(raw: unknown): DscCoreConfig['voice'] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  const text = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+  const out: NonNullable<DscCoreConfig['voice']> = {}
+  for (const key of ['channel', 'provider', 'model', 'language', 'device', 'appId', 'accessToken', 'apiKey', 'resourceId'] as const) {
+    const value = text(record[key])
+    if (value !== undefined) out[key] = value
+  }
+  if (typeof record.maxSeconds === 'number' && Number.isFinite(record.maxSeconds)) out.maxSeconds = record.maxSeconds
+  return Object.keys(out).length === 0 ? undefined : out
 }
 

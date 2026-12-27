@@ -7,8 +7,7 @@
  *
  * @module dsc/core/compact-anchors
  */
-import type { ChatMessage } from './llm.js'
-import { contentText } from './llm.js'
+import { contentText, isContextMessage, type ChatMessage } from './llm.js'
 
 /** 摘要消息的开头标记。摘要本身也是一条 `role: 'user'` 的消息，靠它把真用户消息认出来。 */
 export const SUMMARY_BANNER = '[先前对话的交接摘要（原文已压缩）]'
@@ -162,6 +161,7 @@ export function buildAnchorIndex(text: string, budgetChars: number): string {
  */
 export function isRealUserMessage(message: ChatMessage): boolean {
   if (message.role !== 'user') return false
+  if (isContextMessage(message)) return false
   const text = contentText(message.content).trim()
   return text !== '' && !text.startsWith(SUMMARY_BANNER)
 }

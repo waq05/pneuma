@@ -13,13 +13,15 @@
  *   [4] 混色算法：已知值对表 + **预乘**那条（与透明混合不许压暗）
  *   [5] 主题门：浅色块与深色块必须不同（浅色重放要是静默回落到深色，两段会长得一样）
  *   [6] 接线：入口在 styles.css 之后引入它（同特异性靠源码序压过令牌）+ 产物里带这块
- *   [7] 档门：Claude 档在内核枚举、两个渲染层的归一化、设置磁贴三处都接上，
+ *   [7] 主题框架门：契约主题表 / 偏好校验 / 壳归一化 / 设置页选择器 / 原生桥 / 桌面主进程 /
+ *       首帧 theme.js 同源；theme.js 真跑一遍，颜色与契约逐项一致。
  *
  * 运行：node scripts/ui-color-fallback-test.mjs
  *
  * @module dsc/scripts/ui-color-fallback-test
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { readContractSource, resolveUiHalf } from './_check-runner.mjs'
 import { fileURLToPath } from 'node:url'
 
@@ -142,14 +144,19 @@ console.log('[5] 主题门：浅色块必须与深色块不同')
   check('两段不是同一份（浅色重放没静默回落成深色）', darkBlock !== lightBlock)
   check('Claude 段也不与浅色段相同（不是换了个选择器的复制）', claudeBlock !== lightBlock)
   check('Claude 侧栏是暖米白 rgb(240 238 230)', claudeBlock.includes('--dsc-bg-side: rgb(240 238 230);'))
-  check('Claude 正文是 Slate 0.94（不是冷黑）', claudeBlock.includes('--dsc-text-primary: rgb(20 20 19 / 0.94);'))
+  check('Claude 正文是 Slate 不透明（不是冷黑）', claudeBlock.includes('--dsc-text-primary: rgb(20 20 19);'))
+  check('Claude 次级文字是 Slate 76%', claudeBlock.includes('--dsc-text-secondary: rgb(20 20 19 / 0.76);'))
   check('Claude 默认分隔线是 Slate 7%（官方那档发丝线）', claudeBlock.includes('--dsc-stroke-3: rgb(20 20 19 / 0.07);'))
   check('Claude 选中底是陶土色 22%', claudeBlock.includes('--dsc-selection-bg: rgb(217 119 87 / 0.22);'))
   check('深色侧栏底色 rgb(27 27 28)', darkBlock.includes('--dsc-bg-side: rgb(27 27 28);'))
-  check('浅色侧栏底色 rgb(243 247 255)', lightBlock.includes('--dsc-bg-side: rgb(243 247 255);'))
-  check('浅色文字主色带 0.94 alpha（不是深色那支的纯白）', lightBlock.includes('--dsc-text-primary: rgb(23 23 26 / 0.94);'))
+  check('浅色侧栏底色 rgb(246 247 249)', lightBlock.includes('--dsc-bg-side: rgb(246 247 249);'))
+  check('浅色文字主色不透明（不是深色那支的纯白）', lightBlock.includes('--dsc-text-primary: rgb(23 23 26);'))
   // 浅色独有的那几条（只在浅色块里被 color-mix 覆盖）也要在
-  check('浅色独有的 --dsc-composer-fill 也在', lightBlock.includes('--dsc-composer-fill: rgb(253 253 253 / 0.88);'))
+  check('浅色正文底是纯白', lightBlock.includes('--dsc-bg-page: rgb(255 255 255);') && lightBlock.includes('--dsc-bg-card: rgb(255 255 255);'))
+  check('浅色次级文字是 76%', lightBlock.includes('--dsc-text-secondary: rgb(23 23 26 / 0.76);'))
+  check('深色单层玻璃卡兜底 48%', darkBlock.includes('--dsc-glass-card: rgb(35 35 36 / 0.48);'))
+  check('浅色单层玻璃卡兜底 58%', lightBlock.includes('--dsc-glass-card: rgb(255 255 255 / 0.58);'))
+  check('Claude 单层玻璃卡兜底 56%', claudeBlock.includes('--dsc-glass-card: rgb(250 249 245 / 0.56);'))
 }
 
 console.log('[6] 接线：引入次序 + 产物')
@@ -170,23 +177,92 @@ console.log('[6] 接线：引入次序 + 产物')
   }
 }
 
-console.log('[7] 档门：Claude 档在四处开关与两份令牌里都接上')
+console.log('[7] 主题框架门：注册表 / 偏好 / 壳 / 设置页 / 桌面 / 首帧脚本同源')
 {
   const contract = flat(readContractSource())
+  const themeContract = flat(read('/src/contract/theme.ts'))
   const prefs = flat(read('/src/core/prefs.ts'))
+  const nativeBridge = flat(read('/src/core/native-bridge.ts'))
   const shellAppearance = flat(read('/src/packages/ui-runtime/ui/appearance.ts'))
   const settingsUi = flat(read('/' + resolveUiHalf('settings') + '/ui.tsx'))
+  const appearanceUi = flat(read('/' + resolveUiHalf('settings') + '/appearance.tsx'))
+  const pluginApi = flat(read('ui-shell/src/plugin-api.ts'))
   const electronMain = flat(read('/desktop/electron/main/index.ts'))
-  check('内核类型里有 claude', contract.includes("export type ThemeMode = 'dark' | 'light' | 'claude' | 'system'"))
-  check('偏好白名单放行 claude（不然存了也会被读回 dark）', prefs.includes("['dark', 'light', 'claude', 'system']"))
-  // 2026-10-30 出厂默认从 dark 改成 claude：归一化改成四档白名单 + 回落 claude，
-  // 所以这里断的是「白名单里含 claude」与「兜底是 claude」两件事，不再依赖某一句字面量。
-  check('壳的归一化认 claude', shellAppearance.includes("['dark', 'light', 'claude', 'system']"))
-  check('壳的归一化兜底是 claude（与出厂默认一致）', /:\s*'claude'/.test(shellAppearance))
-  check('设置里四个磁贴（浅色 / Claude / 深色 / 跟随系统）', settingsUi.includes("{ value: 'claude', label: 'Claude' }"))
-  check('原生弹层把 claude 报成 light（nativeTheme 只认深浅）', electronMain.includes("mode === 'claude' ? 'light' : mode"))
+  const themeBoot = read('ui-shell/public/theme.js')
   const shellTokens = flat(read('/src/packages/ui-renderer/ui/styles/legacy/tokens.css'))
-  check('两份 fallback 与 Claude 块都认 color-scheme: light', /:root\[data-theme='claude'\] \{\s*color-scheme: light;/.test(shellTokens))
+
+  check('契约有独立主题注册表，且 contract 桶转出它', themeContract.includes('export const THEME_DEFINITIONS') && contract.includes("export * from './contract/theme.js'"))
+  check('契约仍导出 ThemeMode 与 THEME_MODES（旧调用方 import type 不破）', themeContract.includes('export type ThemeMode') && themeContract.includes('export const THEME_MODES'))
+  check('注册表里 Claude 仍是浅色主题（暖米白 + 陶土色）', /id: 'claude'[\s\S]{0,160}?kind: 'light'[\s\S]{0,160}?page: '#faf9f5'[\s\S]{0,160}?accent: '#d97757'/.test(themeContract))
+  check('偏好读档用 isThemeMode（不再本地抄白名单）', prefs.includes('isThemeMode(ui.themeMode)') && !prefs.includes('const THEME_MODES: readonly ThemeMode[]'))
+  check('偏好默认值取 DEFAULT_THEME_MODE（claude）', prefs.includes('themeMode: DEFAULT_THEME_MODE') && themeContract.includes("DEFAULT_THEME_MODE: ThemeMode = 'claude'"))
+  check('壳归一化走契约函数，并写 data-theme-kind', shellAppearance.includes('normalizeThemeMode(prefs?.themeMode)') && shellAppearance.includes('resolveThemeId(requested, prefersLight)') && shellAppearance.includes('root.dataset.themeKind ='))
+  check('原生桥主题枚举来自 THEME_MODES', nativeBridge.includes('THEME_MODES') && !nativeBridge.includes('THEME_SOURCES'))
+  check('UI 插件出口转出主题注册表与纯函数', pluginApi.includes('THEME_DEFINITIONS') && pluginApi.includes('normalizeThemeMode') && pluginApi.includes('themeKindOf'))
+  check('设置页主题选择器来自 THEME_IDS（单下拉，四磁贴已退场）', appearanceUi.includes('THEME_IDS') && appearanceUi.includes("t('settings.ui.theme')") && !settingsUi.includes('theme-tile'))
+  check('桌面主进程按 kind 映射原生弹层、首帧颜色取契约 boot', electronMain.includes('themeDefinitionOf(mode).kind') && electronMain.includes('themeDefinitionOf(theme).boot') && !electronMain.includes('THEME_PAINT'))
+  check('tokens.css 的 Claude 块仍声明 color-scheme: light', /:root\[data-theme='claude'\] \{\s*color-scheme: light;/.test(shellTokens))
+
+  // 从契约主题表读出每个主题的 id / kind / 首帧颜色，再真跑一遍 theme.js 比对。
+  const parsed = {}
+  for (const match of themeContract.matchAll(
+    /id: '([^']+)',\s*kind: '([^']+)',[\s\S]*?boot: \{ page: '([^']+)', accent: '([^']+)', symbol: '([^']+)', ink: '([^']+)' \}/g,
+  )) {
+    parsed[match[1]] = { kind: match[2], page: match[3], accent: match[4], symbol: match[5], ink: match[6] }
+  }
+  check(
+    '从契约解析出 dark / light / claude 三套主题',
+    Object.keys(parsed).sort().join(',') === 'claude,dark,light',
+    JSON.stringify(Object.keys(parsed)),
+  )
+
+  const runThemeBoot = (search) => {
+    const props = {}
+    const sandbox = {
+      window: {
+        location: { search },
+        // prefers-color-scheme: dark → false = 系统当前为浅色。
+        matchMedia: () => ({ matches: false }),
+        setTimeout: () => 0,
+      },
+      document: {
+        documentElement: {
+          dataset: {},
+          style: {
+            backgroundColor: '',
+            setProperty: (name, value) => {
+              props[name] = value
+            },
+          },
+        },
+        getElementById: () => null,
+      },
+      decodeURIComponent,
+    }
+    runInNewContext(themeBoot, sandbox)
+    return { dataset: sandbox.document.documentElement.dataset, backgroundColor: sandbox.document.documentElement.style.backgroundColor, props }
+  }
+
+  for (const [id, expected] of Object.entries(parsed)) {
+    const booted = runThemeBoot(`?theme=${id}`)
+    check(
+      `theme.js：?theme=${id} → data-theme / kind 与契约一致`,
+      booted.dataset.theme === id && booted.dataset.themeKind === expected.kind,
+      JSON.stringify(booted.dataset),
+    )
+    check(
+      `theme.js：${id} 的首帧底色 / 强调色 / 墨色与契约一致`,
+      booted.backgroundColor === expected.page &&
+        booted.props['--boot-page'] === expected.page &&
+        booted.props['--boot-accent'] === expected.accent &&
+        booted.props['--boot-ink'] === expected.ink,
+      JSON.stringify({ bg: booted.backgroundColor, ...booted.props }),
+    )
+  }
+  const systemBoot = runThemeBoot('?theme=system')
+  check('theme.js：?theme=system 按系统浅色落到 light', systemBoot.dataset.theme === 'light' && systemBoot.dataset.themeKind === 'light', JSON.stringify(systemBoot.dataset))
+  const unknownBoot = runThemeBoot('?theme=no-such-theme')
+  check('theme.js：认不出的主题按系统深浅回落（不写脏 id）', unknownBoot.dataset.theme === 'light', JSON.stringify(unknownBoot.dataset))
 }
 console.log('')
 console.log(`通过 ${String(passed)}/${String(passed + failures)}`)

@@ -71,6 +71,7 @@ interface KernelSurface {
   approval: {
     pendingView(): PendingCard | null | undefined
     answer(answer: 'reject' | 'allow-once'): void
+    setPolicy(next: string): void
   }
 }
 
@@ -175,6 +176,8 @@ beforeAll(async () => {
   surface = kernel.ctx as unknown as KernelSurface
   // 装一个「有人在看」的界面信号：没有它，审批插件判定「没人能答」，卡根本不弹（直接按拒）。
   surface.provide('interactive', { kind: 'tui', reachable: () => true })
+  // 这一条测的是审批卡；出厂自主模式会直接放行普通命令，这里显式回到需要审批的自动编辑档。
+  surface.approval.setPolicy('auto-edit')
   // 守卫链上按 order 20 插一条只记账、不表态的守卫（审批是 order 30，所以在它之前看到）。
   surface.guards.register({
     id: 'probe-count',

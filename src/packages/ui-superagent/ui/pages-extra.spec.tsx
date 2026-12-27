@@ -71,8 +71,8 @@ plugin.apply({
 } as unknown as UiPluginApi)
 
 const EntryRow = (() => {
-  const found = registered.find((item) => item.slot === 'shell.sidebar')
-  if (found === undefined) throw new Error('superagent 没有把入口登记进 shell.sidebar')
+  const found = registered.find((item) => item.slot === 'shell.sidebar.user-actions')
+  if (found === undefined) throw new Error('superagent 没有把入口登记进 shell.sidebar.user-actions')
   return found.component
 })()
 
@@ -451,17 +451,18 @@ describe('侧栏入口', () => {
         <SignalProbe />
       </RuntimeProvider>,
     )
-    const entry = buttonByText(page.container, 'Super Agent')
+    const entry = page.container.querySelector('button[aria-label="Super Agent"]') as HTMLButtonElement
     expect(entry.getAttribute('aria-pressed')).toBe('false')
+    expect(entry.className).toContain('sidebar-user-action')
     expect(entry.querySelector('[aria-label="2 张工单需要你处理"]')?.textContent).toBe('2')
 
     fireEvent.click(entry)
     expect(probeText()).toBe('tickets|-|-')
-    expect(buttonByText(page.container, 'Super Agent').getAttribute('aria-pressed')).toBe('true')
+    expect((page.container.querySelector('button[aria-label="Super Agent"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true')
 
-    fireEvent.click(buttonByText(page.container, 'Super Agent'))
+    fireEvent.click(page.container.querySelector('button[aria-label="Super Agent"]') as HTMLButtonElement)
     expect(probeText()).toBe('tickets|-|-')
-    expect(buttonByText(page.container, 'Super Agent').getAttribute('aria-pressed')).toBe('false')
+    expect((page.container.querySelector('button[aria-label="Super Agent"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('false')
   })
 
   test('停在设置页或工单详情时点入口：先回工单列表，不把整页关掉', () => {
@@ -474,11 +475,11 @@ describe('侧栏入口', () => {
         <SignalProbe />
       </RuntimeProvider>,
     )
-    const entry = buttonByText(page.container, 'Super Agent')
-    expect(entry.querySelector('[style*="border-radius"]'), '计数为 0 时不画徽标').toBeNull()
+    const entry = page.container.querySelector('button[aria-label="Super Agent"]') as HTMLButtonElement
+    expect(entry.querySelector('.sidebar-user-action-badge'), '计数为 0 时不画徽标').toBeNull()
     fireEvent.click(entry)
     expect(probeText()).toBe('tickets|-|-')
-    expect(buttonByText(page.container, 'Super Agent').getAttribute('aria-pressed')).toBe('true')
+    expect((page.container.querySelector('button[aria-label="Super Agent"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true')
   })
 })
 

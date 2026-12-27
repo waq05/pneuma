@@ -63,6 +63,12 @@ export interface ToolContext {
    * （dsh 的 run_code 卡就是这么画嵌套调用的）。
    */
   callId?: string
+  /**
+   * 本次请求实际路由的模型上下文窗口（token；来自 `LlmRoute.contextWindow`）。
+   * 工具结果预算按它收紧——必须跟本次真实路由走，不能拿当前查看会话的模型，
+   * 否则队友工牌指定小窗口模型时会被按父会话的大窗口放行。缺省 = 未知。
+   */
+  contextWindow?: number
 }
 
 /**
@@ -165,29 +171,154 @@ export interface ToolEntry {
 }
 
 /**
+ * 会把 `command` / `cmd` 参数真正交给 shell 执行的工具名（小写）。
+ *
+ * 只有这些工具的 `command` 才该进命令策略。别的工具（电脑操作、写文件、MCP 工具……）
+ * 多塞一个 `command` 不是「要跑的命令」——按命令判等于让模型用 `ls` 换一次自动放行。
+ */
+const COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set(['bash', 'shell', 'pwsh', 'powershell', 'cmd'])
+
+/**
+ * 工具真名 → 真正承载文件目标的参数名。
+ *
+ * 必须按工具写死，不能按 `file_path / path / target / file` 的通用顺序猜：给 `write`
+ * 多塞一个 `file_path` 就能让守卫看到工作区内的假目标，而工具实际写的仍是 `path`。
+ */
+const TARGET_ARG_NAMES: Readonly<Record<string, string>> = {
+  write: 'path',
+  edit: 'path',
+  read: 'path',
+  read_image: 'path',
+  glob: 'path',
+  grep: 'path',
+  ocr_image: 'path',
+  lsp: 'file_path',
+  ops_inspect_local_file: 'path',
+  ops_stat: 'path',
+  ops_diff: 'path',
+  ops_read_table: 'path',
+  ops_read_docx: 'path',
+  ops_read_pdf: 'path',
+  ops_write_file: 'path',
+  ops_edit_file: 'path',
+  // 复制 / 移动写的是 to（path 只是源）；守卫链会同时检查源与目标（见 callFacts 的 targets）。
+  ops_copy: 'to',
+  ops_move: 'to',
+  ops_remove: 'path',
+  ops_replace: 'path',
+  office_create_docx: 'path',
+  office_create_xlsx: 'path',
+  office_create_pptx: 'path',
+  office_edit_docx: 'path',
+  office_edit_xlsx: 'path',
+  office_edit_pptx: 'path',
+}
+
+/**
+ * 已知不把参数当文件目标的工具（小写）：模型多塞的 `path` / `file` 不能被当成写目标。
+ * 不在两张表里的未知工具（MCP / dsh 外部插件）仍走目标兜底，但目标不参与模式自动放行
+ * （见 `hasKnownTargetArg`），免得外部工具被一个多塞的 `path` 骗过计划/免打扰闸门。
+ */
+const NO_TARGET_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'computer',
+  'computer_look',
+  'terminal',
+  'run_code',
+  'tool_call',
+  'tool_search',
+  'tool_describe',
+  'browser',
+  'browser_look',
+  'browser_dock',
+  'browser_dock_look',
+  // 网络审批的动作载荷是 HTTP 请求，不是文件目标；path/requestPath 不参与写目标推断。
+  'network_access',
+  'network-access',
+  'ask_user',
+  'exit_plan_mode',
+  'todo_write',
+  // 写 ~/.dsc 内部状态或目标不是文件路径的工具：不能按工作区路径判「工作区内写」。
+  'skill_write',
+  'memory',
+  'memory_recall',
+  'wiki',
+  'learning',
+  'plugin_manager',
+  'schedule',
+  'generate_image',
+  'generate_video',
+  // 参数是 files 数组，不是单个路径。
+  'ops_read_files',
+])
+
+/**
+ * 这个工具的文件目标参数是不是已知映射（不是未知工具的通用兜底）。
+ * 模式闸门的「工作区内写 / 写计划文件」自动放行只认它，避免未知工具靠多塞字段蒙混过关。
+ */
+export function hasKnownTargetArg(toolName: string): boolean {
+  return Object.hasOwn(TARGET_ARG_NAMES, toolName.trim().toLowerCase())
+}
+
+/** 从 args 里按指定键取非空字符串路径并绝对化；与 ops/office 工具一致先 trim，避免空白绕过工作区判断。 */
+function targetFrom(args: Record<string, unknown>, key: string, cwd: string): string | undefined {
+  const value = args[key]
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (text === '') return undefined
+  return isAbsolute(text) ? resolve(text) : resolve(cwd, text)
+}
+
+/**
  * 从工具参数里认出「这次调用要动哪个目标 / 跑哪条命令」。
  *
- * 各工具用的参数名不一样（file_path / path / target / file，command / cmd），
- * 这段兜底原先在循环与审批里各写了一份，现在收在工具层——参数名是工具契约的一部分，
- * 只有这一层该认识它们。路径在这里就绝对化，后面的护栏不必各自再拼一次。
+ * 必须带上工具真名：各工具用的参数名不一样（write/edit 是 `path`，lsp 是 `file_path`，
+ * 命令类是 `command` / `cmd`），按名字取才不会把模型多塞的字段当成事实。
+ * 不传工具名的旧调用点（循环与 PTC 把参数递给守卫链）不再猜参数——链上 `gate()`
+ * 会按 `toolName` 重算；新代码一律传第三个参数。
  *
  * @param args - 模型给的参数（已 JSON.parse）。
  * @param cwd - 会话工作目录（相对路径按它展开）。
+ * @param toolName - 工具真名；缺省时不猜（返回空事实，交给守卫链补齐）。
+ * @returns 认出来的绝对写目标、多目标列表与命令原文。`target` 是主目标（复制/移动为 `to`）；
+ *   `targets` 只在需要同时检查多个路径时出现：`ops_copy` / `ops_move` 的源与目标，以及
+ *   未知工具多候选键冲突时列出的全部候选（此时 `target` 缺省，审批层不得当作「无目标」跳过）。
  */
 export function callFacts(
   args: Record<string, unknown>,
   cwd: string,
-): { target?: string; command?: string } {
-  const out: { target?: string; command?: string } = {}
-  for (const key of ['file_path', 'path', 'target', 'file']) {
-    const value = args[key]
-    if (typeof value === 'string' && value !== '') {
-      out.target = isAbsolute(value) ? resolve(value) : resolve(cwd, value)
-      break
-    }
+  toolName?: string,
+): { target?: string; targets?: string[]; command?: string } {
+  const out: { target?: string; targets?: string[]; command?: string } = {}
+  if (toolName === undefined) return out
+  const name = toolName.trim().toLowerCase()
+  if (name === '') return out
+  if (COMMAND_TOOL_NAMES.has(name)) {
+    const command = args.command ?? args.cmd
+    if (typeof command === 'string' && command.trim() !== '') out.command = command
+    return out
   }
-  const command = args.command ?? args.cmd
-  if (typeof command === 'string' && command.trim() !== '') out.command = command
+  const targetKey = Object.hasOwn(TARGET_ARG_NAMES, name) ? TARGET_ARG_NAMES[name] : undefined
+  if (targetKey !== undefined) {
+    const target = targetFrom(args, targetKey, cwd)
+    if (target !== undefined) out.target = target
+    if (name === 'ops_copy' || name === 'ops_move') {
+      const source = targetFrom(args, 'path', cwd)
+      const all = [...new Set([source, target].filter((item): item is string => item !== undefined))]
+      if (all.length > 0) out.targets = all
+    }
+    return out
+  }
+  if (NO_TARGET_TOOL_NAMES.has(name)) return out
+  // 未知工具（MCP / dsh 外部插件）：保留目标兜底，但 command 一律不猜；
+  // 多个候选键同时出现时判不出真实目标（模型多塞一个就能顶掉），此时不猜主目标，
+  // 但把所有候选交给下游逐一检查，不能因为「不确定」就让硬地板 / 说明书 / 沙箱全部跳过。
+  const candidates = new Set<string>()
+  for (const key of ['file_path', 'path', 'target', 'file']) {
+    const target = targetFrom(args, key, cwd)
+    if (target !== undefined) candidates.add(target)
+  }
+  if (candidates.size === 1) out.target = [...candidates][0]
+  else if (candidates.size > 1) out.targets = [...candidates]
   return out
 }
 

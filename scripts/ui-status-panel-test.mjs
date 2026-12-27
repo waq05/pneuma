@@ -529,6 +529,14 @@ console.log('[9] 面板的落点与宽度锚（落点看页签行，宽度看正
     '宿主解析两段：querySelector(页签行) 优先、closest(正文区) 兜底',
     statusPanel.includes('document.querySelector(TOPBAR_TABS_SELECTOR)') && statusPanel.includes('node?.closest(THREAD_AREA_SELECTOR)'),
   )
+  check(
+    '不再优先 portal 到输入框上方（COMPOSER_STATUS_SELECTOR / data-composer-status-host 都撤掉）',
+    !statusPanel.includes('COMPOSER_STATUS_SELECTOR') &&
+      !statusPanel.includes('composerHost') &&
+      !app.includes('data-composer-status-host') &&
+      !app.includes('composer-status-host') &&
+      !shellCss.includes('.composer-status-host'),
+  )
   // 宽度裁决与落点分开：胶囊挪到页签行之后，自动档的 1280px 仍然量正文区，
   // 否则「挪个位置」顺手把自动档的行为也改了。
   check(
@@ -569,15 +577,25 @@ console.log('[10] 右上角的层序与「更多打开方式」的收起时机')
   check('只在点到组外时收起（组内点击不误关）', groupSrc.includes('groupRef.current?.contains(event.target) === true'))
   check('不再用遮罩接点击（遮罩会吞掉顶栏其他按钮）', !groupSrc.includes('className="menu-backdrop"'))
 
-  // 彩色图标：顶栏主钮 + 菜单四条 + 侧栏工作区行，同一套（icons-workspace.tsx）。
-  for (const name of ['IconTerminalColor', 'IconFolderOpenColor', 'IconVSCodeColor', 'IconCopyColor']) {
-    check(`菜单项用彩色图标 ${name}`, groupSrc.includes(`<${name} size={15} />`))
+  // 视觉收敛：顶栏主钮与菜单四条统一用线性图标；彩色文件夹只留给侧栏当前工作区。
+  for (const name of ['IconTerminal', 'IconFolderOpen', 'IconCode', 'IconCopy']) {
+    check(`菜单项用线性图标 ${name}`, groupSrc.includes(`<${name} size={15} />`))
   }
-  check('主钮换成彩色文件夹（16px）', groupSrc.includes('<IconFolderOpenColor size={16} />'))
-  check('负向：主钮不再用线性文件夹', !groupSrc.includes('<IconFolderOpen size={16} />'))
+  check('主钮用线性文件夹（16px）', groupSrc.includes('<IconFolderOpen size={16} />'))
+  check('负向：主钮不再用彩色文件夹', !groupSrc.includes('<IconFolderOpenColor size={16} />'))
+  const activeIconBlock = sessions.slice(
+    sessions.indexOf('className="folder-icon"'),
+    sessions.indexOf('className="folder-chevron"'),
+  )
   check(
-    '侧栏工作区行同一套（开 / 合两态）',
-    sessions.includes('{expanded ? <IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />}'),
+    '侧栏只给当前工作区上色（group.cwd === activeCwd + 开/合两态）',
+    activeIconBlock.includes('group.cwd === activeCwd ?') &&
+      activeIconBlock.includes('<IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />'),
+  )
+  check(
+    '其余工作区用线性文件夹 IconFolder / IconFolderOpen',
+    activeIconBlock.includes('<IconFolderOpen size={15} />') &&
+      activeIconBlock.includes('<IconFolder size={15} />'),
   )
   check('彩色图标自成一模块并从基元库转出（@dsc/ui 经 export * 拿得到）', barrel.includes("export * from './icons-workspace'") && primitives.includes('export function IconFolderColor'))
   check(
@@ -658,6 +676,15 @@ console.log('[11] 状态胶囊的落点与拖动')
   check('拖动时才抬到菜单层之上（data-dragging 那一档）', /\.sp-host\[data-dragging\] \{[^}]*z-index: calc\(var\(--dsc-z-menu\) \+ 1\)/.test(shellCss))
   check('胶囊的手形：常态 grab、拖动期 grabbing', /\.sp-mini \{[^}]*cursor: grab/.test(shellCss) && /\.sp-host\[data-dragging\] \.sp-mini \{[^}]*cursor: grabbing/.test(shellCss))
   check('触屏能拖（.sp-mini 带 touch-action: none）', /\.sp-mini \{[^}]*touch-action: none/.test(shellCss))
+
+  // 2026-12-20 用户反馈：状态胶囊与展开面板补液体玻璃，档位同浮层菜单
+  // （--dsc-glass-popover + blur 24 + saturate 1.4 + 边缘/阴影/顶部内高光）。
+  const spGlass = /\.sp::before \{([^}]*)\}/.exec(shellCss)?.[1] ?? ''
+  check('胶囊/面板玻璃面在 ::before（popover + blur 24 + saturate 1.4）', spGlass.includes('background: var(--dsc-glass-popover);') && spGlass.includes('backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);') && spGlass.includes('-webkit-backdrop-filter: blur(var(--dsc-glass-blur-pop, 24px)) saturate(1.4);'))
+  check('玻璃面沿用圆角与顶部内高光，压到内容之下（z-index -1）', spGlass.includes('border-radius: inherit;') && spGlass.includes('box-shadow: inset 0 1px 0 var(--dsc-glass-highlight);') && spGlass.includes('z-index: -1;') && spGlass.includes('pointer-events: none;'))
+  check('胶囊壳走玻璃边缘/阴影并 isolation 隔离', /\.sp \{[\s\S]*?background: transparent;[\s\S]*?border: 1px solid var\(--dsc-glass-edge\);[\s\S]*?box-shadow: var\(--dsc-glass-shadow\);[\s\S]*?isolation: isolate;/.test(shellCss))
+  const spShell = /\n\.sp \{([\s\S]*?)\n\}/.exec(shellCss)?.[1] ?? ''
+  check('负向：.sp 不直接挂 backdrop-filter（fixed 的 .sp-mask 不被锁进胶囊）', spShell !== '' && !/backdrop-filter/.test(spShell))
 }
 
 console.log('[13] 面板搬进页签行之后，页签行的样式不许漏进面板')

@@ -27,9 +27,10 @@ const t = createT({ zh, en })
 
 /** 各工具的摘要字段；不在表里的走 {@link DEFAULT_FIELDS}。 */
 export const SUMMARY_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  bash: ['command', 'description'],
-  shell: ['command', 'description'],
-  pwsh: ['command', 'description'],
+  // 命令类：description 是模型写的收起行短说明，没有时才回退命令原文（ZCode 同款）。
+  bash: ['description', 'command'],
+  shell: ['description', 'command'],
+  pwsh: ['description', 'command'],
   read: ['file_path', 'path'],
   read_file: ['file_path', 'path'],
   read_image: ['file_path', 'path'],
@@ -83,6 +84,26 @@ export const SUMMARY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   mcp_resources: ['uri', 'server'],
   mcp_prompts: ['name', 'server'],
   lsp: ['symbol', 'query', 'path'],
+  // 以下 12 个内置工具（F-48 B2-5）：之前不在表里，摘要退成第一个字符串参数或空。
+  // 文档生成 / 编辑：目标是哪一个文件就是这一行最要紧的信息，标题放第二位。
+  office_create_docx: ['path', 'title'],
+  office_create_xlsx: ['path'],
+  office_create_pptx: ['path', 'title'],
+  office_edit_xlsx: ['path'],
+  office_edit_docx: ['path'],
+  office_edit_pptx: ['path'],
+  // 媒体：display_media 的 sources 是字符串数组（toolSummary 会把数组拼成一行），
+  // view_video 抽帧看的是哪个视频。
+  display_media: ['sources'],
+  view_video: ['source'],
+  // 知识库：slug / title 是「哪一页」，action 兜底说明动作。
+  wiki: ['title', 'slug', 'action'],
+  // 队友消息：发给谁 + 说了什么；广播没有 to 时回退 text / action。
+  team_message: ['to', 'text', 'action'],
+  // 运行时只读查询只认 topic。
+  runtime_api: ['topic'],
+  // 读另一条历史会话：uuid 是这一行唯一能定位目标的字段。
+  session_read: ['sessionId'],
 }
 
 /** 不认识的工具：只挑最像「目标」的几个字段。 */
@@ -95,6 +116,14 @@ export const DEFAULT_FIELDS: readonly string[] = [
   'url',
   'description',
 ]
+
+/**
+ * 会带模型写 `description` 的工具：命令类与 `run_code`。
+ *
+ * 口径照 ZCode 的 Bash / node-repl：收起行显示模型写的那句短说明；没写时才回退命令原文
+ * 或 code 第一行注释（见 {@link toolSummary}）。
+ */
+const DESCRIPTION_TOOLS = new Set(['bash', 'shell', 'pwsh', 'run_code'])
 
 /** 换行压成空格，超长截断（按码点算，别把代理对劈成半个字）。 */
 export function oneLine(text: string, max: number): string {
@@ -141,13 +170,30 @@ export function toolSummary(name: string, argsText: string): string {
   }
   if (typeof args !== 'object' || args === null) return ''
   const record = args as Record<string, unknown>
-  const picks = SUMMARY_FIELDS[name] ?? DEFAULT_FIELDS
+  // 工具名查表统一按小写（F-48 B2-5）：模型 / 兼容层偶尔把工具名写成大写，
+  // 之前只有 DESCRIPTION_TOOLS 做了 toLowerCase，SUMMARY_FIELDS 查表会落空。
+  const key = name.toLowerCase()
+  // 命令类与 run_code 的 description 就是收起行那句短说明（ZCode 同款：description ?? 命令原文）；
+  // 有它就不再拼 command，避免「命令原文 · 短说明」两截同时占一行。
+  if (DESCRIPTION_TOOLS.has(key)) {
+    const description = record['description']
+    if (typeof description === 'string') {
+      const text = oneLine(description, 72)
+      if (text !== '') return text
+    }
+  }
+  const picks = SUMMARY_FIELDS[key] ?? (key.startsWith('mcp__') ? ['server', ...DEFAULT_FIELDS] : DEFAULT_FIELDS)
   const parts: string[] = []
   for (const field of picks) {
-    const value = record[field]
+    const raw = record[field]
+    // 数组参数（display_media 的 sources）：把其中的字符串拼成一行，别整段丢掉。
+    const value = Array.isArray(raw)
+      ? raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '').join(', ')
+      : raw
     if (typeof value !== 'string' || value === '') continue
     const text = field === 'url' ? shortUrl(value) : field === 'code' ? firstCodeLine(value) : value
-    if (text === '') continue
+    // 空白字段按没写处理：否则会拼出「· 命令」这种以分隔点开头的半截摘要。
+    if (text.trim() === '') continue
     parts.push(oneLine(text, 48))
     if (parts.length === 2) break
   }
@@ -163,7 +209,21 @@ export function toolSummary(name: string, argsText: string): string {
       break
     }
   }
+  // MCP 工具（mcp__<server>__<tool>）连一个字符串参数都没有时，用工具名里的 server
+  // 兜底（F-48 B2-5）：总比整行只剩「MCP 工具 · 原名」强。
+  if (parts.length === 0 && key.startsWith('mcp__')) {
+    const server = mcpServerOf(name)
+    if (server !== undefined) parts.push(oneLine(server, 48))
+  }
   return oneLine(parts.join(' · '), 72)
+}
+
+/** 从 `mcp__<server>__<tool>` 形状的工具名里取 server（保留原名大小写）；不是 MCP 返回 undefined。 */
+function mcpServerOf(name: string): string | undefined {
+  if (!name.toLowerCase().startsWith('mcp__')) return undefined
+  const parts = name.split('__')
+  const server = parts[1]
+  return server === undefined || server === '' ? undefined : server
 }
 
 /** 工具状态词（旧界面同一套说法）。 */
@@ -307,6 +367,20 @@ export const KNOWN_TOOLS: Readonly<
   cordis_undefine: { verb: t('primitives.tool.cordisRemove'), Icon: IconPuzzle },
   workflow: { verb: t('primitives.tool.workflow'), Icon: IconBranch },
   ralph: { verb: t('primitives.tool.ralph'), Icon: IconBranch },
+  // ── 2026-12 F-48 B2-5：补齐 12 个内置工具（office / 媒体 / 知识库 / 队友 / 运行时 / 会话读取）。
+  //    之前它们全落到齿轮图标 +「工具调用 · 原名」。
+  office_create_docx: { verb: t('primitives.tool.officeCreateDocx'), Icon: IconPackage },
+  office_create_xlsx: { verb: t('primitives.tool.officeCreateXlsx'), Icon: IconPackage },
+  office_create_pptx: { verb: t('primitives.tool.officeCreatePptx'), Icon: IconPackage },
+  office_edit_xlsx: { verb: t('primitives.tool.officeEditXlsx'), Icon: IconEdit },
+  office_edit_docx: { verb: t('primitives.tool.officeEditDocx'), Icon: IconEdit },
+  office_edit_pptx: { verb: t('primitives.tool.officeEditPptx'), Icon: IconEdit },
+  display_media: { verb: t('primitives.tool.displayMedia'), Icon: IconActivity },
+  view_video: { verb: t('primitives.tool.viewVideo'), Icon: IconActivity },
+  wiki: { verb: t('primitives.tool.wiki'), Icon: IconDatabase },
+  team_message: { verb: t('primitives.tool.teamMessage'), Icon: IconTree },
+  runtime_api: { verb: t('primitives.tool.runtimeApi'), Icon: IconInfo },
+  session_read: { verb: t('primitives.tool.sessionRead'), Icon: IconSearch },
 }
 
 /** 认不出的工具的图标。 */
@@ -343,11 +417,13 @@ const TOOL_PREFIXES: Readonly<Record<string, { verb: string; Icon: ComponentType
 
 /** 按工具名配「图标 + 动词」；认不出的回落到通用图标与「工具调用」。 */
 export function matchTool(name: string): ToolMatch {
-  const known = KNOWN_TOOLS[name]
+  // 名册与前缀表查表统一小写（F-48 B2-5）：工具名大小写不该让图标 / 标题退化。
+  const key = name.toLowerCase()
+  const known = KNOWN_TOOLS[key]
   if (known !== undefined) return { Icon: known.Icon, known: true, base: known.verb }
   // 前缀族照旧 known: false：标题是族名，原名得留在后面，否则分不清是读还是删。
   for (const [prefix, entry] of Object.entries(TOOL_PREFIXES)) {
-    if (name.startsWith(prefix)) return { Icon: entry.Icon, known: false, base: entry.verb }
+    if (key.startsWith(prefix)) return { Icon: entry.Icon, known: false, base: entry.verb }
   }
   return { Icon: UNKNOWN_TOOL_ICON, known: false, base: UNKNOWN_TOOL_TITLE }
 }

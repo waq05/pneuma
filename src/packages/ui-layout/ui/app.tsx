@@ -13,7 +13,7 @@
  *
  * @module dsc-ui-shell/app
  */
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ServiceRegistry, UiBootGraph, UiPluginLoadReport } from '@dsc/ui-core'
 // 原生桥的两枚常量与下面那批运行时都从平台种子 `@dsc/ui-runtime` 取：`@dsc/ui-core` 是
 // **故意不下发给插件**的（构建期保成 external，bundle 里当值用会在运行期撞「白名单外的模块」）。
@@ -37,6 +37,7 @@ import {
   IconBolt,
   IconChevronLeft,
   IconChevronRight,
+  IconCoins,
   IconFolder,
   IconGear,
   IconPlus,
@@ -49,8 +50,10 @@ import {
   STORED_MAX,
   THREAD_MIN,
   ThreadResizer,
+  prefersReducedMotion,
   readStoredFlag,
   readStoredPx,
+  readRootPx,
   readSidebarDefaultPx,
   setRootVar,
   useWidthDrag,
@@ -259,6 +262,43 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     openDockTab('guide')
   }, [shotDock, sessionId])
 
+  /**
+   * 浮动输入区的高度：量 `.composer-zone` 写进 `--dsc-composer-h`。
+   *
+   * 为什么由壳来量：非空会话（含轨迹页）的 `.composer-zone` 已 absolute 浮在正文上层，
+   * 正文底部避让、「回到底部」与右缘刻度条只认这一个变量。输入区会随分支行、审批卡、
+   * 队列条与多行输入长高，React 状态里没有它们的尺寸——用 ResizeObserver 盯住那块盒子，
+   * 变化就重写，渲染仍由 CSS 读变量完成（不触发 React 重渲染）。
+   * 空会话不应用绝对定位，写了也无害（不命中浮层规则）。
+   */
+  const threadAreaRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const area = threadAreaRef.current
+    if (area === null) return undefined
+    const zone = area.querySelector<HTMLElement>('.composer-zone')
+    if (zone === null) {
+      area.style.removeProperty('--dsc-composer-h')
+      return undefined
+    }
+    const write = (): void => {
+      const height = Math.ceil(zone.getBoundingClientRect().height)
+      const areaHeight = Math.ceil(area.getBoundingClientRect().height)
+      // 与 CSS 的 max-height 同口径：输入区再高也不能超过正文区（至少留 8px 间隙），
+      // 否则 --dsc-composer-h 会把正文底部留白推到正文区之外。
+      const limit = areaHeight > 8 ? areaHeight - 8 : areaHeight
+      const clamped = limit > 0 ? Math.min(height, limit) : height
+      area.style.setProperty('--dsc-composer-h', `${String(clamped)}px`)
+    }
+    write()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(write)
+    observer?.observe(zone)
+    window.addEventListener('resize', write)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', write)
+    }
+  }, [page, threadView])
+
   // ── 面板几何（对齐桌面端 panels.ts 的三件事：侧栏宽、正文列宽、dock 宽）────────
   // 宽度只写 CSS 变量/行内样式，存档走 localStorage（与桌面渲染层共用同一批键）。
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(() =>
@@ -324,14 +364,20 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
    */
   useEffect(() => {
     const fit = (): void => {
-      const room = window.innerWidth - (sidebarWidth ?? 0) - 480
+      // 与 CSS（--dsc-sidebar-current）和 dock.tsx 的 dragLimit 同源：侧栏折叠时实际只占
+      // --dsc-sidebar-rail（56px），展开时按拖过的宽或样式表默认（--dsc-sidebar-w，264px）；
+      // 扣掉正文保底 480 与布局 B 外沿/gap（左右各 4 + 面板间 4 = 12）得右栏上限。
+      const sidebar = sidebarCollapsed
+        ? readRootPx('--dsc-sidebar-rail', 56)
+        : (sidebarWidth ?? readSidebarDefaultPx())
+      const room = window.innerWidth - sidebar - 480 - 12
       const max = Math.min(DOCK_MAX_WIDTH, Math.max(DOCK_MIN_WIDTH, room))
       setDockWidth((current) => (current > max ? max : current))
     }
     window.addEventListener('resize', fit)
     fit()
     return () => window.removeEventListener('resize', fit)
-  }, [sidebarWidth])
+  }, [sidebarWidth, sidebarCollapsed])
 
   const commitSidebarWidth = (px: number | null): void => {
     setSidebarWidth(px)
@@ -350,8 +396,38 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
     writeStoredPx(PANEL_KEYS.dockWidth, px)
   }
 
+  /** 面板开合期间锁住正文列的当前宽度：动画 200ms 里不让文字逐帧换行（ZCode 同款）。
+   *  用 max-width: min(锁宽, 100%) 落地：容器变窄时仍能收回，不会横向溢出。 */
+  const appRef = useRef<HTMLDivElement | null>(null)
+  const panelLockTimer = useRef<number | null>(null)
+  const lockPanelWidth = (): void => {
+    if (prefersReducedMotion()) return
+    const app = appRef.current
+    const inner = document.querySelector<HTMLElement>('.chat-inner')
+    if (app === null || inner === null) return
+    const width = Math.round(inner.getBoundingClientRect().width)
+    if (width <= 0) return
+    app.style.setProperty('--dsc-panel-lock-w', `${String(width)}px`)
+    app.classList.add('panel-animating')
+    if (panelLockTimer.current !== null) window.clearTimeout(panelLockTimer.current)
+    panelLockTimer.current = window.setTimeout(() => {
+      app.classList.remove('panel-animating')
+      app.style.removeProperty('--dsc-panel-lock-w')
+      panelLockTimer.current = null
+    }, 280)
+  }
+
+  // 右侧栏开合（插件/快捷键都在改 surface.expanded）：跳过首帧，变化时锁一次正文列宽。
+  const prevDockExpanded = useRef(surface.expanded)
+  useEffect(() => {
+    if (prevDockExpanded.current === surface.expanded) return
+    prevDockExpanded.current = surface.expanded
+    lockPanelWidth()
+  }, [surface.expanded])
+
   // 侧栏开合（Ctrl/Cmd+B）：完全收起，展开钮留在顶栏。
   const toggleSidebar = (): void => {
+    lockPanelWidth()
     setSidebarCollapsed((current) => {
       writeStoredFlag(PANEL_KEYS.sidebarCollapsed, !current)
       return !current
@@ -402,7 +478,7 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
 
   return (
     <>
-      <div className="app" data-rail={sidebarCollapsed ? '1' : '0'}>
+      <div className="app" ref={appRef} data-rail={sidebarCollapsed ? '1' : '0'}>
         <aside className={`sidebar${sidebarCollapsed ? ' rail' : ''}`}>
           {/* 品牌行（旧界面同款）：logo + 名字 + 更新钮 + 行尾的收起钮。整行是窗口拖拽区
               （legacy `.sidebar-header`），按钮靠各自的类自带 no-drag——没有
@@ -470,7 +546,10 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
           <div className="sidebar-scrim" onClick={toggleSidebar} aria-hidden="true" />
         ) : null}
 
-        <div className="main">
+        {/* 工作区面板排布（ZCode 式独立面板）：主区（对话）与右侧 dock 各自成框，
+            中间用 gap 分开；窄屏/移动档在 styles.css 里退回原来的无框通栏。 */}
+        <div className="workspace-panels">
+          <div className="main" data-workspace-frame="conversation">
           {/* 窗口控件条占位（旧界面同一行）：最小化/最大化/关闭画在窗口右上，
               顶栏的内容从这行**下面**开始，不会被原生控件盖住。整页模式也保留。 */}
           <div className="caption-bar" aria-hidden="true" />
@@ -604,6 +683,7 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
                   // 那一行时才回落到这一格的右上角。**不是 `.chat-wrap`**：空会话态里它
                   // 只有内容高、还被上下 auto 边距推着居中，认它会飘到版心（见 styles.css）。
                   data-thread-area=""
+                  ref={threadAreaRef}
                   className={
                     // 空会话的垂直居中态只给对话页（旧界面 `tab !== 'trace' && empty` 同款）：
                     // 轨迹页有自己的空态文案，不该跟着输入框居中。
@@ -699,11 +779,12 @@ export function App({ slots, boot, serviceRegistry, session, hmr, bootError, all
               <SlotOutlet slots={slots} slot={SLOT.statusbar} />
             </div>
           )}
-        </div>
+          </div>
 
-        {/* 右侧栏（dock）：**常驻挂载**（对齐旧桌面版「收起=滑出右缘不卸载」——终端进程、
-            文件树滚动位都活着），布局随会话走；新会话在首条消息落盘前没有 id，先不挂。 */}
-        {sessionId !== null ? <Dock width={dockWidth} onResize={commitDockWidth} /> : null}
+          {/* 右侧栏（dock）：**常驻挂载**（对齐旧桌面版「收起=滑出右缘不卸载」——终端进程、
+              文件树滚动位都活着），布局随会话走；新会话在首条消息落盘前没有 id，先不挂。 */}
+          {sessionId !== null ? <Dock width={dockWidth} onResize={commitDockWidth} /> : null}
+        </div>
 
         {/* 播报区用旧界面的浮层容器（`.dsc-toasts`），空着时它自己不可见。 */}
         <div className="dsc-toasts">
@@ -911,6 +992,27 @@ function HostErrorStrip(): ReactNode {
 function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
   const page = useShellPage()
   const cwd = useHostSelector(readRailCwd)
+  const [userMenu, setUserMenu] = useState(false)
+  const footRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!userMenu) return undefined
+    const onDown = (event: globalThis.MouseEvent): void => {
+      const root = footRef.current
+      if (root !== null && event.target instanceof Node && root.contains(event.target)) return
+      setUserMenu(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setUserMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [userMenu])
+
   return (
     <>
       {/* 窄栏里 logo 就代表「点开侧栏」，不再另摆一颗开关（旧界面同款）。 */}
@@ -961,7 +1063,7 @@ function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
           <IconPuzzle size={18} />
         </button>
       </nav>
-      <div className="rail-foot">
+      <div className="rail-foot" ref={footRef}>
         <button
           type="button"
           className="rail-btn"
@@ -971,20 +1073,72 @@ function SidebarRail({ onExpand }: { onExpand: () => void }): ReactNode {
         >
           <IconFolder size={18} />
         </button>
-        {/* 设置收进左下角（对照 dsh 的底部锚位），窄栏里排在目录按钮下面。 */}
+        {/* 用户入口（ZCode 式）：头像按钮点开与展开态相同的菜单（使用统计 / 设置）。 */}
+        {userMenu ? (
+          <div className="sidebar-user-menu" role="menu" aria-label={t('layout.user.menu')}>
+            <div className="sidebar-user-card">
+              <span className="sidebar-user-avatar" aria-hidden="true">
+                <RailUserAvatar />
+              </span>
+              <span className="sidebar-user-meta">
+                <span className="sidebar-user-name">{t('layout.user.name')}</span>
+                <span className="sidebar-user-sub">{t('layout.user.sub')}</span>
+              </span>
+            </div>
+            <div className="sidebar-user-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-user-menu-item"
+              onClick={() => {
+                setUserMenu(false)
+                window.dispatchEvent(new CustomEvent('shell.settings.open', { detail: { section: 'usage' } }))
+              }}
+            >
+              <IconCoins size={15} />
+              <span>{t('layout.user.usage')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-user-menu-item"
+              onClick={() => {
+                setUserMenu(false)
+                window.dispatchEvent(new CustomEvent('shell.settings.open'))
+              }}
+            >
+              <IconGear size={15} />
+              <span>{t('layout.user.settings')}</span>
+            </button>
+          </div>
+        ) : null}
         <button
           type="button"
-          className="rail-btn"
-          data-tip={t('layout.nav.settingsTip')}
-          aria-label={t('layout.nav.settings')}
+          className={`rail-btn rail-user-btn${userMenu ? ' on' : ''}`}
+          data-tip={t('layout.user.menuTip')}
+          aria-label={t('layout.user.triggerAria')}
+          aria-haspopup="menu"
+          aria-expanded={userMenu}
           onClick={() => {
-            window.dispatchEvent(new CustomEvent('shell.settings.open'))
+            setUserMenu((current) => !current)
           }}
         >
-          <IconGear size={18} />
+          <span className="sidebar-user-avatar" aria-hidden="true">
+            <RailUserAvatar />
+          </span>
         </button>
       </div>
     </>
+  )
+}
+
+/** 窄栏用户头像：与展开态用户条同一枚剪影（默认本地用户）。 */
+function RailUserAvatar(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <circle cx="12" cy="8.1" r="3.7" fill="currentColor" />
+      <path d="M4.2 20c.7-4.1 3.8-6.3 7.8-6.3s7.1 2.2 7.8 6.3Z" fill="currentColor" />
+    </svg>
   )
 }
 

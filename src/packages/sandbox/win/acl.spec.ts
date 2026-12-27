@@ -3,7 +3,7 @@
  *
  * ## 为什么整份用假 FFI
  *
- * `acl.ts` 的每一条判断都发生在「调 Win32 前后」：ACL 字节怎么解、三件套是否精确命中、
+ * `acl.ts` 的每一条判断都发生在「调 Win32 前后」：ACL 字节怎么解、二件套是否精确命中、
  * 失败时抛哪个 API、锁文件叫什么、`finally` 里 LocalFree 谁。这些都可以用一个记录参数、
  * 可写回出参槽、按地址登记内存的假 `BoundWin32` 验证，不必真的改本机目录的 ACL
  * （真改会把测试进程自己能写的地方也锁掉）。
@@ -38,25 +38,19 @@ import {
   GENERIC_WRITE,
   GRANT_ACCESS,
   GRANT_MASK,
-  LABEL_SECURITY_INFORMATION,
+  INHERITED_ACE,
   LOCKFILE_EXCLUSIVE_LOCK,
   OBJECT_INHERIT_ACE,
   OPEN_ALWAYS,
   OVERLAPPED_SIZE,
-  REVOKE_ACCESS,
   SE_FILE_OBJECT,
-  SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-  SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-  WinLowLabelSid,
-  WinWorldSid,
 } from './abi.js'
 import { Win32Error } from './ffi.js'
 import type { BoundWin32 } from './ffi.js'
-import { grantAccountAccess, grantWrite, revokeWrite, walkAces } from './acl.js'
+import { grantAccountAccess, grantWrite, parseAclAces, revokeWrite, walkAces } from './acl.js'
 
 const CAP_SID = 'S-1-5-7'
 const EVERYONE = 'S-1-1-0'
-const LOW_LABEL = 'S-1-16-4096'
 const LOCK_DIR = 'C:\\Users\\me\\.dsc\\sandbox\\locks'
 const TARGET = 'C:\\work\\repo'
 
@@ -111,23 +105,11 @@ function makeAcl(aces: readonly Buffer[]): Buffer {
   return acl
 }
 
-/** 精确命中三件套的 DACL：Allow 能力 SID(OI|CI) + Deny Everyone 删子项(仅 CI)。 */
+/** 精确命中二件套的 DACL：Allow 能力 SID(OI|CI) + Deny Everyone 删子项(仅 CI)。 */
 function exactDacl(sid = CAP_SID): Buffer {
   return makeAcl([
     makeAce(ACCESS_ALLOWED_ACE_TYPE, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, GRANT_MASK, sid),
     makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-  ])
-}
-
-/** 精确命中的标签 SACL：Low + NO_WRITE_UP(OI|CI)。 */
-function exactSacl(): Buffer {
-  return makeAcl([
-    makeAce(
-      SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-      OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
-      SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-      LOW_LABEL,
-    ),
   ])
 }
 
@@ -160,9 +142,9 @@ function makeWin32() {
     newDaclPointer: 0x88_0000,
     /** SetNamedSecurityInfoW 的返回码（0 = 成功）。 */
     writeCode: 0,
-    /** InitializeAcl / AddMandatoryAce 的返回（1 = 成功）。 */
+    /** InitializeAcl / AddAce 的返回（1 = 成功）。 */
     initAclCode: 1,
-    addMandatoryAceCode: 1,
+    addAceCode: 1,
     /** CreateFileW 的返回值：0 / -1n / 正常句柄。 */
     createFile: 0x5000 as number | bigint,
     /** LockFileEx 的返回（1 = 成功）。 */
@@ -238,12 +220,12 @@ function makeWin32() {
     return 0
   })
 
-  const createWellKnownSid = vi.fn((kind: number, _domain: number, buffer: Buffer, cbSid: Buffer) => {
+  const createWellKnownSid = vi.fn((_kind: number, _domain: number, buffer: Buffer, cbSid: Buffer) => {
     if (knobs.failWellKnown) {
       lastError = 87
       return 0
     }
-    const encoded = encodeSid(kind === WinWorldSid ? EVERYONE : LOW_LABEL)
+    const encoded = encodeSid(EVERYONE)
     encoded.copy(buffer, 0)
     cbSid.writeUInt32LE(encoded.length, 0)
     return 1
@@ -286,7 +268,7 @@ function makeWin32() {
   })
 
   const initializeAcl = vi.fn(() => knobs.initAclCode)
-  const addMandatoryAce = vi.fn(() => knobs.addMandatoryAceCode)
+  const addAce = vi.fn((_acl: Buffer, _revision: number, _index: number, _ace: Buffer, _length: number) => knobs.addAceCode)
   const setNamedSecurityInfoW = vi.fn(() => knobs.writeCode)
 
   const bound = {
@@ -305,7 +287,7 @@ function makeWin32() {
     getNamedSecurityInfoW,
     setEntriesInAclW,
     initializeAcl,
-    addMandatoryAce,
+    addAce,
     setNamedSecurityInfoW,
   } as unknown as BoundWin32
 
@@ -328,7 +310,7 @@ function makeWin32() {
       getNamedSecurityInfoW,
       setEntriesInAclW,
       initializeAcl,
-      addMandatoryAce,
+      addAce,
       setNamedSecurityInfoW,
     },
   }
@@ -350,32 +332,32 @@ function expectedLockName(path: string): string {
   return join(LOCK_DIR, `${hex}.lock`)
 }
 
-describe('walkAces：ACL 字节解析与非法尺寸', () => {
+describe('walkAces / parseAclAces：ACL 字节解析与非法尺寸', () => {
   test('不足一个 ACL 头（< 8 字节）直接返回空表', () => {
     expect(walkAces(new Uint8Array())).toEqual([])
     expect(walkAces(new Uint8Array(7))).toEqual([])
   })
 
-  test('解出一条 Allow ACE：类型/flags/掩码/内联 SID 全部按字节给出', () => {
+  test('解出一条 Allow ACE：类型/flags/掩码/内联 SID/整条字节全部按字节给出', () => {
     const sid = encodeSid(CAP_SID)
-    const acl = makeAcl([makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, sid)])
+    const ace = makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, sid)
+    const acl = makeAcl([ace])
     const aces = walkAces(acl)
 
     expect(aces).toHaveLength(1)
     expect(aces[0]).toMatchObject({ type: ACCESS_ALLOWED_ACE_TYPE, flags: 0x03, mask: GRANT_MASK })
     expect(Buffer.from(aces[0]!.sid).equals(sid)).toBe(true)
+    expect(Buffer.from(parseAclAces(acl)[0]!.bytes).equals(ace)).toBe(true)
   })
 
   test('按 AceSize 步进：多条 ACE 依次解开', () => {
     const acl = makeAcl([
       makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
       makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-      makeAce(SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0x03, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, LOW_LABEL),
     ])
     expect(walkAces(acl).map((ace) => ace.type)).toEqual([
       ACCESS_ALLOWED_ACE_TYPE,
       ACCESS_DENIED_ACE_TYPE,
-      SYSTEM_MANDATORY_LABEL_ACE_TYPE,
     ])
   })
 
@@ -410,7 +392,6 @@ describe('withPathLock：锁文件、阻塞加锁与收尾（经 grantWrite 触�
   const idempotent = () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(exactDacl(), 0x90_0000)
-    world.knobs.saclPointer = world.place(exactSacl(), 0x91_0000)
     return world
   }
 
@@ -418,7 +399,7 @@ describe('withPathLock：锁文件、阻塞加锁与收尾（经 grantWrite 触�
     const world = idempotent()
     const outcome = grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR)
 
-    expect(outcome).toEqual({ applied: false, detail: '三件套已在（幂等跳过，不重传播）' })
+    expect(outcome).toEqual({ applied: false, detail: '授权已在（幂等跳过，不重传播）' })
     const call = world.mocks.createFileW.mock.calls[0]! as unknown[]
     expect((call[0] as Buffer).toString('utf16le')).toBe(`${expectedLockName(TARGET)}\0`)
     expect(call[1]).toBe((GENERIC_READ | GENERIC_WRITE) >>> 0)
@@ -448,7 +429,6 @@ describe('withPathLock：锁文件、阻塞加锁与收尾（经 grantWrite 触�
   test('CreateFileW 返回 0 → 抛 Win32Error，且不去加锁', () => {
     const world = idempotent()
     world.knobs.createFile = 0
-    world.knobs.localFreeThrowsAt = null
     const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
 
     expect(error).toBeInstanceOf(Win32Error)
@@ -513,33 +493,36 @@ describe('withPathLock：锁文件、阻塞加锁与收尾（经 grantWrite 触�
   })
 })
 
-describe('grantWrite：三件套的精确命中与写入', () => {
-  test('三件套逐字节命中时幂等跳过：不写盘、不碰 EXPLICIT_ACCESS', () => {
+describe('grantWrite：二件套的精确命中与写入', () => {
+  test('二件套逐字节命中时幂等跳过：不写盘、不碰 EXPLICIT_ACCESS', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(exactDacl(), 0x90_0000)
-    world.knobs.saclPointer = world.place(exactSacl(), 0x91_0000)
 
     const outcome = grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR)
 
     expect(outcome.applied).toBe(false)
     expect(world.mocks.setEntriesInAclW).not.toHaveBeenCalled()
     expect(world.mocks.initializeAcl).not.toHaveBeenCalled()
+    expect(world.mocks.addAce).not.toHaveBeenCalled()
     expect(world.mocks.setNamedSecurityInfoW).not.toHaveBeenCalled()
     // 描述符只 LocalFree 一次（SID 那只由 sidStringToBuffer 自己释放）
     expect(world.mocks.localFree.mock.calls.map((call) => call[0])).toContain(0x99_0000)
   })
 
-  test('未命中时一次写齐：两条 EXPLICIT_ACCESS + 空 ACL 上加 Low 标签 + 单次 SetNamedSecurityInfoW', () => {
+  test('未命中时一次写齐：两条 EXPLICIT_ACCESS + 单次 DACL SetNamedSecurityInfoW（不碰标签）', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(makeAcl([]), 0x90_0000)
-    world.knobs.saclPointer = world.place(makeAcl([]), 0x91_0000)
 
     const outcome = grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR)
 
     expect(outcome).toEqual({
       applied: true,
-      detail: '已打三件套（Allow 能力 SID + Deny Everyone 删子项 + Low 标签）',
+      detail: '已打授权（Allow 能力 SID + Deny Everyone 删子项）',
     })
+
+    // 只读 DACL：GetNamedSecurityInfoW 的 info 参数不带标签位
+    const read = world.mocks.getNamedSecurityInfoW.mock.calls[0]! as unknown[]
+    expect(read[2]).toBe(DACL_SECURITY_INFORMATION)
 
     // 两条 EXPLICIT_ACCESS 在同一个 96 字节块里
     const merge = world.mocks.setEntriesInAclW.mock.calls[0]! as unknown[]
@@ -560,173 +543,93 @@ describe('grantWrite：三件套的精确命中与写入', () => {
     expect(deny.readUInt32LE(8)).toBe(CONTAINER_INHERIT_ACE)
     expect(world.heap.get(Number(deny.readBigUInt64LE(40)))!.equals(encodeSid(EVERYONE))).toBe(true)
 
-    // 标签 ACL：InitializeAcl 建的块与 AddMandatoryAce 用的是同一块
-    const init = world.mocks.initializeAcl.mock.calls[0]! as unknown[]
-    const labelBuffer = init[0] as Buffer
-    expect(init[1]).toBe(labelBuffer.length)
-    expect(init[2]).toBe(ACL_REVISION)
-    const label = world.mocks.addMandatoryAce.mock.calls[0]! as unknown[]
-    expect(label[0]).toBe(labelBuffer)
-    expect(label[1]).toBe(ACL_REVISION)
-    expect(label[2]).toBe(OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
-    expect(label[3]).toBe(SYSTEM_MANDATORY_LABEL_NO_WRITE_UP)
-    expect((label[4] as Buffer).equals(encodeSid(LOW_LABEL))).toBe(true)
-
-    // 单次写：DACL 用合并后的新 ACL，SACL 用刚造的标签 ACL 地址
+    // 写盘只带 DACL_SECURITY_INFORMATION，pSacl 必须为 0（不打 Low 标签）
     const write = world.mocks.setNamedSecurityInfoW.mock.calls[0]! as unknown[]
     expect(write[1]).toBe(SE_FILE_OBJECT)
-    expect(write[2]).toBe(DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION)
+    expect(write[2]).toBe(DACL_SECURITY_INFORMATION)
     expect(write[3]).toBe(0)
     expect(write[4]).toBe(0)
     expect(write[5]).toBe(world.knobs.newDaclPointer)
-    expect(write[6]).toBe(Number(world.koffi.address(labelBuffer)))
+    expect(write[6]).toBe(0)
   })
 
-  test('三件套任一不精确（flags/掩码/SID 长度或值/少一条）都按未命中重打', () => {
-    const variants: Array<[string, () => { dacl: Buffer; sacl: Buffer }]> = [
+  test('二件套任一不精确（flags/掩码/SID 长度或值/少一条）都按未命中重打', () => {
+    const variants: Array<[string, () => Buffer]> = [
       [
         'Allow 少 OI',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, CONTAINER_INHERIT_ACE, GRANT_MASK, CAP_SID),
-            makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, CONTAINER_INHERIT_ACE, GRANT_MASK, CAP_SID),
+          makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
       [
         'Allow 掩码不对',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK ^ 0x40, CAP_SID),
-            makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK ^ 0x40, CAP_SID),
+          makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
       [
         'Allow SID 长度不同',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, `${CAP_SID}-1`),
-            makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, `${CAP_SID}-1`),
+          makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
       [
         'Allow SID 同长不同值',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, 'S-1-5-8'),
-            makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, 'S-1-5-8'),
+          makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
       [
         'Deny 带了 OI',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
-            makeAce(ACCESS_DENIED_ACE_TYPE, 0x03, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
+          makeAce(ACCESS_DENIED_ACE_TYPE, 0x03, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
       [
         'Deny 掩码不对',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
-            makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD + 1, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
+          makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD + 1, EVERYONE),
+        ]),
       ],
       [
         '没有 Deny',
-        () => ({
-          dacl: makeAcl([makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID)]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID)]),
       ],
       [
         '能力 SID 那条是 Deny',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_DENIED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
-            makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_DENIED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
+          makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
       [
         'Everyone 那条是 Allow',
-        () => ({
-          dacl: makeAcl([
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
-            makeAce(ACCESS_ALLOWED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
-          ]),
-          sacl: exactSacl(),
-        }),
-      ],
-      [
-        '标签类型不对',
-        () => ({
-          dacl: exactDacl(),
-          sacl: makeAcl([
-            makeAce(0x12, 0x03, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, LOW_LABEL),
-          ]),
-        }),
-      ],
-      [
-        '标签 flags 不对',
-        () => ({
-          dacl: exactDacl(),
-          sacl: makeAcl([
-            makeAce(SYSTEM_MANDATORY_LABEL_ACE_TYPE, CONTAINER_INHERIT_ACE, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, LOW_LABEL),
-          ]),
-        }),
-      ],
-      [
-        '标签掩码不对',
-        () => ({
-          dacl: exactDacl(),
-          sacl: makeAcl([
-            makeAce(SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0x03, 0, LOW_LABEL),
-          ]),
-        }),
-      ],
-      [
-        '标签 SID 不对',
-        () => ({
-          dacl: exactDacl(),
-          sacl: makeAcl([
-            makeAce(SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0x03, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, 'S-1-16-8192'),
-          ]),
-        }),
+        () => makeAcl([
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID),
+          makeAce(ACCESS_ALLOWED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE),
+        ]),
       ],
     ]
 
     for (const [name, build] of variants) {
       const world = makeWin32()
-      const { dacl, sacl } = build()
-      world.knobs.daclPointer = world.place(dacl, 0x90_0000)
-      world.knobs.saclPointer = world.place(sacl, 0x91_0000)
+      world.knobs.daclPointer = world.place(build(), 0x90_0000)
       // 只验「走到了写入」：细节由上一个用例钉住
       expect(grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR).applied, name).toBe(true)
       expect(world.mocks.setNamedSecurityInfoW, name).toHaveBeenCalledTimes(1)
     }
   })
 
-  test('NULL DACL / NULL SACL 都不算命中（不能把「没有 ACL」当成精确命中）', () => {
-    for (const pointer of ['dacl', 'sacl'] as const) {
-      const world = makeWin32()
-      world.knobs.daclPointer = pointer === 'dacl' ? 0 : world.place(exactDacl(), 0x90_0000)
-      world.knobs.saclPointer = pointer === 'sacl' ? 0 : world.place(exactSacl(), 0x91_0000)
-      expect(grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(true)
-    }
+  test('NULL DACL 不算命中（不能把「没有 ACL」当成精确命中）', () => {
+    const world = makeWin32()
+    world.knobs.daclPointer = 0
+    expect(grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(true)
   })
 
   test('GetNamedSecurityInfoW 返回非 0 → 抛 Win32Error，且不进入 finally 的释放', () => {
@@ -735,7 +638,7 @@ describe('grantWrite：三件套的精确命中与写入', () => {
     const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
 
     expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'GetNamedSecurityInfoW(三件套)', win32Code: 5 })
+    expect(error).toMatchObject({ api: 'GetNamedSecurityInfoW(二件套)', win32Code: 5 })
     expect(world.mocks.setEntriesInAclW).not.toHaveBeenCalled()
     // finally 都还没建立：描述符槽没值，不该 LocalFree
     expect(world.mocks.localFree.mock.calls.map((call) => call[0])).not.toContain(0x99_0000)
@@ -744,66 +647,37 @@ describe('grantWrite：三件套的精确命中与写入', () => {
   test('ACL 头的 AclSize 非法 → 明确抛错，不拿坏指针继续 SetEntriesInAclW', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(Buffer.from([2, 0, 1, 0, 0, 0, 0, 0]), 0x90_0000)
-    world.knobs.saclPointer = world.place(exactSacl(), 0x91_0000)
 
     const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
     expect((error as Error).message).toMatch(/AclSize 不合法（1）/)
     expect(world.mocks.setEntriesInAclW).not.toHaveBeenCalled()
   })
 
-  test('SetEntriesInAclW(三件套) 返回非 0 → 抛 Win32Error（api 名带用途）', () => {
+  test('SetEntriesInAclW(二件套) 返回非 0 → 抛 Win32Error（api 名带用途）', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(makeAcl([]), 0x90_0000)
-    world.knobs.saclPointer = world.place(makeAcl([]), 0x91_0000)
     world.knobs.setEntriesCode = 87
     const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
 
     expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'SetEntriesInAclW(三件套)', win32Code: 87 })
-    expect(world.mocks.initializeAcl).not.toHaveBeenCalled()
+    expect(error).toMatchObject({ api: 'SetEntriesInAclW(二件套)', win32Code: 87 })
     expect(world.mocks.localFree.mock.calls.map((call) => call[0])).toContain(0x99_0000)
   })
 
-  test('InitializeAcl 返回 0 → 抛 Win32Error（api 直接点名）', () => {
+  test('SetNamedSecurityInfoW(二件套) 返回非 0 → 抛 Win32Error', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(makeAcl([]), 0x90_0000)
-    world.knobs.saclPointer = world.place(makeAcl([]), 0x91_0000)
-    world.knobs.initAclCode = 0
-    const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
-
-    expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'InitializeAcl' })
-    expect(world.mocks.addMandatoryAce).not.toHaveBeenCalled()
-  })
-
-  test('AddMandatoryAce 返回 0 → 抛 Win32Error，且没写盘', () => {
-    const world = makeWin32()
-    world.knobs.daclPointer = world.place(makeAcl([]), 0x90_0000)
-    world.knobs.saclPointer = world.place(makeAcl([]), 0x91_0000)
-    world.knobs.addMandatoryAceCode = 0
-    const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
-
-    expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'AddMandatoryAce' })
-    expect(world.mocks.setNamedSecurityInfoW).not.toHaveBeenCalled()
-  })
-
-  test('SetNamedSecurityInfoW(三件套) 返回非 0 → 抛 Win32Error', () => {
-    const world = makeWin32()
-    world.knobs.daclPointer = world.place(makeAcl([]), 0x90_0000)
-    world.knobs.saclPointer = world.place(makeAcl([]), 0x91_0000)
     world.knobs.writeCode = 5
     const error = catchError(() => grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
 
     expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'SetNamedSecurityInfoW(三件套)', win32Code: 5 })
+    expect(error).toMatchObject({ api: 'SetNamedSecurityInfoW(二件套)', win32Code: 5 })
     expect(world.mocks.localFree.mock.calls.map((call) => call[0])).toContain(0x99_0000)
   })
 
   test('安全描述符指针为 0 时不调 LocalFree（NULL 不是可释放对象）', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(exactDacl(), 0x90_0000)
-    world.knobs.saclPointer = world.place(exactSacl(), 0x91_0000)
     world.knobs.sdPointer = 0
     expect(grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(false)
     expect(world.mocks.localFree.mock.calls.map((call) => call[0])).not.toContain(0)
@@ -812,7 +686,6 @@ describe('grantWrite：三件套的精确命中与写入', () => {
   test('LocalFree 描述符抛错被吞：授权结果照常返回', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(exactDacl(), 0x90_0000)
-    world.knobs.saclPointer = world.place(exactSacl(), 0x91_0000)
     world.knobs.localFreeThrowsAt = 0x99_0000
     expect(grantWrite(world.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(false)
   })
@@ -915,28 +788,43 @@ describe('grantAccountAccess：账号读写执行 ACE', () => {
   })
 })
 
-describe('revokeWrite：只摘 Allow ACE，保留 Low 标签', () => {
-  const allowAcl = () => makeAcl([makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID)])
+describe('revokeWrite：重建 DACL 摘掉能力 ACE 与配套 Deny ACE', () => {
+  const otherAce = makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, 0x1f01ff, 'S-1-5-32-544')
+  const inheritedDeny = makeAce(ACCESS_DENIED_ACE_TYPE, INHERITED_ACE | CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE)
+  const allowAce = () => makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, 'S-1-5-7')
+  const ownDenyAce = () => makeAce(ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, EVERYONE)
 
-  test('命中能力 SID 时用 REVOKE_ACCESS 单条合并并写回 DACL', () => {
+  test('命中 Allow+Deny 时重建 ACL：只保留其它 ACE，原样 AddAce，并写回 DACL', () => {
     const world = makeWin32()
-    world.knobs.daclPointer = world.place(allowAcl(), 0x90_0000)
+    const acl = makeAcl([otherAce, allowAce(), ownDenyAce(), inheritedDeny])
+    world.knobs.daclPointer = world.place(acl, 0x90_0000)
 
     const outcome = revokeWrite(world.bound, TARGET, CAP_SID, LOCK_DIR)
-    expect(outcome).toEqual({ applied: true, detail: '已摘除能力 ACE（Low 标签保留）' })
+    expect(outcome).toEqual({ applied: true, detail: '已摘除能力 ACE 与配套 Deny' })
 
-    const merge = world.mocks.setEntriesInAclW.mock.calls[0]! as unknown[]
-    expect(merge[0]).toBe(1)
-    expect(merge[2]).toBe(0x90_0000)
-    const entry = merge[1] as Buffer
-    expect(entry.readUInt32LE(0)).toBe(0)
-    expect(entry.readUInt32LE(4)).toBe(REVOKE_ACCESS)
-    expect(entry.readUInt32LE(8)).toBe(0)
+    const init = world.mocks.initializeAcl.mock.calls[0]! as unknown[]
+    const rebuilt = init[0] as Buffer
+    expect(init[2]).toBe(ACL_REVISION)
+    // 保留：otherAce + inheritedDeny（继承项不能动）
+    expect(init[1]).toBe(8 + otherAce.length + inheritedDeny.length)
+    const added = world.mocks.addAce.mock.calls.map((call) => Buffer.from(call[3] as Buffer))
+    expect(added).toHaveLength(2)
+    expect(added[0]!.equals(otherAce)).toBe(true)
+    expect(added[1]!.equals(inheritedDeny)).toBe(true)
+    for (const call of world.mocks.addAce.mock.calls) {
+      expect(call[0]).toBe(rebuilt)
+      expect(call[1]).toBe(ACL_REVISION)
+      expect(call[2]).toBe(0xffffffff)
+    }
 
     const write = world.mocks.setNamedSecurityInfoW.mock.calls[0]! as unknown[]
+    expect(write[1]).toBe(SE_FILE_OBJECT)
     expect(write[2]).toBe(DACL_SECURITY_INFORMATION)
-    expect(write[5]).toBe(world.knobs.newDaclPointer)
+    expect(write[3]).toBe(0)
+    expect(write[4]).toBe(0)
+    expect(write[5]).toBe(Number(world.koffi.address(rebuilt)))
     expect(write[6]).toBe(0)
+    expect(world.mocks.setEntriesInAclW).not.toHaveBeenCalled()
   })
 
   test('SID 不在（同类型但别的 SID）→ 幂等跳过', () => {
@@ -949,10 +837,11 @@ describe('revokeWrite：只摘 Allow ACE，保留 Low 标签', () => {
       applied: false,
       detail: '授权本就不在（幂等跳过）',
     })
-    expect(world.mocks.setEntriesInAclW).not.toHaveBeenCalled()
+    expect(world.mocks.initializeAcl).not.toHaveBeenCalled()
+    expect(world.mocks.setNamedSecurityInfoW).not.toHaveBeenCalled()
   })
 
-  test('同样的 SID 但类型是 Deny → 不算「授权还在」', () => {
+  test('同样的 SID 但类型是 Deny → 不算「授权还在」，也不动 Everyone 的 Deny', () => {
     const world = makeWin32()
     world.knobs.daclPointer = world.place(
       makeAcl([makeAce(ACCESS_DENIED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID)]),
@@ -967,55 +856,55 @@ describe('revokeWrite：只摘 Allow ACE，保留 Low 标签', () => {
     expect(revokeWrite(world.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(false)
   })
 
-  test('GetNamedSecurityInfoW(回收) 失败 → 抛 Win32Error', () => {
+  test('GetNamedSecurityInfoW(读 ACL) 失败 → 抛 Win32Error，不释放描述符', () => {
     const world = makeWin32()
     world.knobs.getCode = 5
     const error = catchError(() => revokeWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
 
     expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'GetNamedSecurityInfoW(回收)', win32Code: 5 })
+    expect(error).toMatchObject({ api: 'GetNamedSecurityInfoW(读 ACL)', win32Code: 5 })
     expect(world.mocks.localFree.mock.calls.map((call) => call[0])).not.toContain(0x99_0000)
   })
 
-  test('SetEntriesInAclW(回收) 失败 → 抛 Win32Error，描述符已释放', () => {
-    const world = makeWin32()
-    world.knobs.daclPointer = world.place(allowAcl(), 0x90_0000)
-    world.knobs.setEntriesCode = 87
-    const error = catchError(() => revokeWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
+  test('InitializeAcl / AddAce 失败 → 抛 Win32Error，且不写盘', () => {
+    const initFail = makeWin32()
+    initFail.knobs.daclPointer = initFail.place(makeAcl([otherAce, allowAce()]), 0x90_0000)
+    initFail.knobs.initAclCode = 0
+    const initError = catchError(() => revokeWrite(initFail.bound, TARGET, CAP_SID, LOCK_DIR))
+    expect(initError).toBeInstanceOf(Win32Error)
+    expect(initError).toMatchObject({ api: 'InitializeAcl' })
+    expect(initFail.mocks.setNamedSecurityInfoW).not.toHaveBeenCalled()
 
-    expect(error).toBeInstanceOf(Win32Error)
-    expect(error).toMatchObject({ api: 'SetEntriesInAclW(回收)', win32Code: 87 })
-    expect(world.mocks.localFree.mock.calls.map((call) => call[0])).toContain(0x99_0000)
+    const addFail = makeWin32()
+    addFail.knobs.daclPointer = addFail.place(makeAcl([otherAce, allowAce()]), 0x90_0000)
+    addFail.knobs.addAceCode = 0
+    const addError = catchError(() => revokeWrite(addFail.bound, TARGET, CAP_SID, LOCK_DIR))
+    expect(addError).toBeInstanceOf(Win32Error)
+    expect(addError).toMatchObject({ api: 'AddAce' })
+    expect(addFail.mocks.setNamedSecurityInfoW).not.toHaveBeenCalled()
   })
 
-  test('SetNamedSecurityInfoW(回收) 失败 → 抛 Win32Error', () => {
+  test('SetNamedSecurityInfoW(回收) 失败 → 抛 Win32Error，描述符已释放', () => {
     const world = makeWin32()
-    world.knobs.daclPointer = world.place(allowAcl(), 0x90_0000)
+    world.knobs.daclPointer = world.place(makeAcl([otherAce, allowAce()]), 0x90_0000)
     world.knobs.writeCode = 5
     const error = catchError(() => revokeWrite(world.bound, TARGET, CAP_SID, LOCK_DIR))
 
     expect(error).toBeInstanceOf(Win32Error)
     expect(error).toMatchObject({ api: 'SetNamedSecurityInfoW(回收)', win32Code: 5 })
+    expect(world.mocks.localFree.mock.calls.map((call) => call[0])).toContain(0x99_0000)
   })
 
   test('描述符指针为 0 时不 LocalFree；LocalFree 抛错被吞', () => {
     const zero = makeWin32()
-    zero.knobs.daclPointer = world0(zero)
+    zero.knobs.daclPointer = zero.place(makeAcl([otherAce, allowAce()]), 0x90_0000)
     zero.knobs.sdPointer = 0
     expect(revokeWrite(zero.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(true)
     expect(zero.mocks.localFree.mock.calls.map((call) => call[0])).not.toContain(0)
 
     const throwing = makeWin32()
-    throwing.knobs.daclPointer = world0(throwing)
+    throwing.knobs.daclPointer = throwing.place(makeAcl([otherAce, allowAce()]), 0x90_0000)
     throwing.knobs.localFreeThrowsAt = 0x99_0000
     expect(revokeWrite(throwing.bound, TARGET, CAP_SID, LOCK_DIR).applied).toBe(true)
   })
 })
-
-/** 把一份可撤销的 ACL 放进给定世界的堆里，返回地址（小工具，避免重复 0x90_0000）。 */
-function world0(world: ReturnType<typeof makeWin32>): number {
-  return world.place(
-    makeAcl([makeAce(ACCESS_ALLOWED_ACE_TYPE, 0x03, GRANT_MASK, CAP_SID)]),
-    0x90_0000,
-  )
-}

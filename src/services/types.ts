@@ -14,21 +14,59 @@
  * @module dsc/services
  */
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from '../contract/approval.js'
+import type {
+  AdditionalPermissionProfile,
+  PermissionGrantScope,
+  ReviewDecision,
+} from '../contract/security.js'
 import type { AuditRecord } from '../core/audit.js'
 import type { HookJudgement, HooksDoc, HookTrust } from '@pneuma/session-core/hooks.js'
 import type { HostBrowserLink } from '../core/host-browser-link.js'
 import type { DreamBrief, DreamRecord, DreamVerdictTally, MemoryCell, MemoryConfig, MemoryOperation, MemoryTarget, MemoryWriteResult, WriteOptions } from '../contract/memory.js'
 import type { ProviderConfig } from '../core/config.js'
-import type { Session, InboxOrigin, SessionNotice, SessionTranscriptMark } from '../core/session.js'
+import type { Session, InboxOrigin, SessionNotice, SessionSeeds, SessionTranscriptMark } from '../core/session.js'
 import type { UserFileAttachment } from '../core/attachments.js'
 import type { ChatMessage, LlmAdapter, LlmRoute, StreamHandlers, StreamRequest, StreamResult } from '../core/llm.js'
+import type { WorldStateSection } from '../core/world-state.js'
 import type { FileChangeSummary, ToolEntry } from '../core/tools.js'
 import type { ReviewScope } from '../core/git-info.js'
+import type {
+  CreateWorktreeSessionInput,
+  ForkWorktreeSessionInput,
+  ManagedWorktreeView,
+  RemoveWorktreeInput,
+  WorktreeUsageView,
+} from '../contract/worktree.js'
+import type { VoiceAudioInput, VoiceStartInput, VoiceStreamEvent, VoiceTranscribeInput, VoiceTranscribeView } from '../contract/voice.js'
+import type {
+  LocalAsrPrepareInput,
+  LocalAsrStatusView,
+  LocalAsrTranscribeRequest,
+  LocalAsrTranscript,
+} from '../contract/local-asr.js'
+import type {
+  LiveConfirmInput,
+  LiveContextInput,
+  LivePlannerHoldInput,
+  LivePreferenceInput,
+  LiveRealtimeAudioInput,
+  LiveRealtimeEvent,
+  LiveRealtimeImageInput,
+  LiveRealtimeStartInput,
+  LiveRealtimeTextInput,
+  LiveStartInput,
+  LiveStatusView,
+  LiveStepInput,
+  LiveStepResult,
+  LiveSurface,
+  RealtimeModelProvider,
+} from '../contract/live.js'
 import type { CoreEvent } from '../core/events.js'
 import type { SkillDefinition, SkillSummary } from '../core/skills.js'
 import type { DscPrefs } from '../core/prefs.js'
 import type { ToolGuard, ToolGuardChain, ToolObserver } from '../core/tool-guards.js'
 import type { PromptContribution } from '@pneuma/session-core/prompt.js'
+import type { ContextGateDecision, ContextUsage } from '../core/context-meter.js'
 import type {
   ApprovalAnswer,
   ApprovalPolicy,
@@ -72,6 +110,7 @@ import type {
   TodoWriteResult,
   TranscriptEntry,
   SessionForkResult,
+  SessionRestoreResult,
   SessionSummary,
   SettingsField,
   SettingsGroupView,
@@ -105,12 +144,53 @@ export interface TurnSignal {
   sessionPath: string
 }
 
+/**
+ * 主循环一次请求的用量旁路（`dsc/usage`）：compact 插件据此记服务端用量锚点，
+ * 媒体/用量插件也可以监听。带会话归属与记锚点需要的两个现场读数。
+ */
+export interface UsageSignal extends TurnSignal {
+  inputTokens: number
+  outputTokens: number
+  cacheHitTokens?: number
+  cacheMissTokens?: number
+  model?: string
+  /** 这次请求回来、assistant 落库之后，会话日志的消息条数。 */
+  messageCount: number
+  /** 发出去的消息正文估算（不含 system / tools；用于反推固定开销）。 */
+  sentEstimatedTokens: number
+  at: number
+}
+
+/** 上下文占用读数（compact 服务的 `contextUsage()` 返回值）。 */
+export interface ContextUsageView extends ContextUsage {
+  /** 当前模型上下文窗口（token）。 */
+  windowTokens: number
+  /** tokens ÷ windowTokens（窗口未知时为 0）。 */
+  ratio: number
+}
+
+/** 上下文门控判定（compact 服务的 `contextGate()` 返回值）。 */
+export interface ContextGateView extends ContextGateDecision {
+  usedTokens: number
+  windowTokens: number
+  /** 压力模式下的批量推进阈值（字符）。 */
+  pressureAdvanceChars: number
+  /** 最近一次模型活动时刻（毫秒；没有记录时省略）。 */
+  lastActivityAt?: number
+}
+
 /** 跨会话运行状态的变化（0.6.48，dsc/agent-status 的负载）。 */
 export interface AgentStatusPayload {
   sessionId: string
   /** 会话 jsonl 路径（侧栏行的 id）。 */
   path: string
   state: 'working' | 'awaiting-approval' | 'idle'
+  /**
+   * `state === 'idle'` 时这一轮是怎么结束的（0.9.x）：转录层据此把后台会话的
+   * 「已完成未读」翻成 error。缺省按 completed 处理——审批 / 提问 / 计划这几个
+   * 插件也会发 idle，它们没有「这一轮」可报，不该被写成失败。
+   */
+  reason?: 'completed' | 'aborted' | 'error'
 }
 
 // ── llm ──────────────────────────────────────────────────────────────────────
@@ -145,6 +225,8 @@ export interface LlmService {
   providerOf(session: Session): string
   /** 某个会话现在生效的模型名（用量记账用；避免把后台请求记到当前会话的模型上）。 */
   modelOf(session: Session): string
+  /** 某个会话现在生效的思考强度档位。 */
+  effortOf?(session: Session): EffortLevel
   /** 某个会话现在生效的上下文窗口（压缩阈值按它算）。 */
   contextWindowOf(session: Session): number
   /**
@@ -214,8 +296,11 @@ export interface SessionService {
    *              不需要重启宿主。给了 `filePath` 时这一项无意义（会话的目录
    *              是它出生时写下的），忽略。
    * @throws 目录不可用（不是绝对路径 / 不存在 / 不是目录）时抛错，界面据此提示。
+   * @param seeds - 出厂身份（id / origin / 工作树归属）。只有新建时有意义：恢复会话时
+   *                身份已经写在 jsonl 里，传了也忽略。工作树模式用它把「这条会话在哪棵树里」
+   *                一起写进 meta 首行——删掉工作树之后，只有这一格还认得出源项目。
    */
-  open(filePath?: string, cwd?: string): Promise<void>
+  open(filePath?: string, cwd?: string, seeds?: SessionSeeds): Promise<void>
   /** refresh() 填充的会话列表缓存。 */
   readonly sessions: SessionSummary[]
   readonly loading: boolean
@@ -229,8 +314,8 @@ export interface SessionService {
   archive(paths: string[]): Promise<SettingsMutation>
   /** 归档页数据（设置 → 归档的数据源）。 */
   archived(): ArchivedPage
-  /** 从归档区恢复一批会话。 */
-  restore(paths: string[]): SettingsMutation
+  /** 从归档区恢复一批会话；成功时带回恢复后的活动区路径（按入参顺序）。 */
+  restore(paths: string[]): SessionRestoreResult
   /**
    * 永久删除一批会话（移进回收站，30 天后清）。
    *
@@ -243,8 +328,17 @@ export interface SessionService {
   setPinned(path: string, pinned: boolean): SettingsMutation
   /** 一个会话里的用户消息清单（数组下标即分叉位置）。 */
   userMessages(path: string): string[]
-  /** 分叉会话：复制到第 index 条用户消息之前，成功时给新会话路径。 */
-  fork(path: string, index: number): SessionForkResult
+  /**
+   * 只读重放一个会话文件（普通会话 / 归档会话；队友文件由 subagent 的 team.peek 负责）。
+   * 不拿写租约、不改文件，供会话选择器预览与后台会话查看使用。
+   */
+  peek(filePath: string): Promise<import('../contract.js').TranscriptEntry[]>
+  /** 分叉会话：复制到第 index 条用户消息之前，成功时给新会话路径。可带 cwd / worktree 覆盖落点。 */
+  fork(
+    path: string,
+    index: number,
+    options?: { cwd?: string; worktree?: { repo: string; root: string; ref: string | null; sha: string } },
+  ): SessionForkResult
   /**
    * 作废第 keep 条用户消息及其之后的内容（「编辑并重发」用）：日志追加一条 `rewind`
    * 记录并让转录层按截断后的历史重建，之后由调用方把改过的文字重新提交。
@@ -266,6 +360,11 @@ export interface ApprovalService extends ApprovalHandler {
   readonly policy: ApprovalPolicy
   /** 当前审阅者（决定「要问的事」先给谁看）。 */
   readonly reviewer: ApprovalReviewer
+  /**
+   * 指定会话当前生效的审阅者（队友/后台会话的守卫按它判断，不读当前视图）。
+   * 传会话对象时直接读；传 id/路径时按名册或日志解析，解析不到返回 undefined（绝不回落当前会话）。
+   */
+  reviewerFor?(session: Session | string, sessionPath?: string): ApprovalReviewer | undefined
   /** 权限投影（当前档 + 可切清单 + 当前审阅者 + 可切清单），界面画按钮的数据源。 */
   surface(): PolicySurface
   /** 切换权限模式（写 system 条目告知模型与用户）。 */
@@ -282,9 +381,31 @@ export interface ApprovalService extends ApprovalHandler {
    *                 `'web'` = 手机浏览器（远程控制）。它只进审计记录。
    */
   answer(answer: ApprovalAnswer, source?: 'app' | 'web'): void
+  /** P3：某会话当前生效的增量权限（session + 当前 turn）。 */
+  grantsFor?(sessionId: string): AdditionalPermissionProfile
+  /** P3：记一次增量权限授权（人工审批通过后调用）。 */
+  grantPermissions?(sessionId: string, permissions: AdditionalPermissionProfile, scope: PermissionGrantScope): void
+  /** P3：`request_permissions` 工具入口——走完整审批（含 granular / 钩子 / 人工卡）后记授权。 */
+  requestPermissions?(input: {
+    sessionId: string
+    sessionPath?: string
+    cwd?: string
+    permissions: AdditionalPermissionProfile
+    scope: PermissionGrantScope
+    reason?: string
+    signal: AbortSignal
+  }): Promise<ReviewDecision>
 }
 
 // ── hooks（安全钩子）───────────────────────────────────────────────────────────
+
+export interface PermissionRequestHookResult {
+  /** allow = 钩子明确放行；deny = 拒绝；ask = 要求人工确认；none = 没钩子/无意见。 */
+  action: 'allow' | 'deny' | 'ask' | 'none'
+  message?: string
+  /** 给出结论的钩子来源（审计用）。 */
+  source?: string
+}
 
 /**
  * 安全钩子服务：规则与脚本的清单、脚本批准状态、命中历史。
@@ -296,9 +417,26 @@ export interface HookService {
   /** 一条脚本的批准状态与「现在到底能不能跑」；找不到这条脚本返回 null。 */
   trustOf(id: string): HookTrust | null
   /** 只看规则会命中什么（不跑脚本），给 `/hooks` 与自检用。 */
-  previewRules(input: { toolName: string; command?: string; target?: string; args?: Record<string, unknown> }): HookJudgement[]
+  previewRules(input: {
+    toolName: string
+    command?: string
+    target?: string
+    targets?: string[]
+    args?: Record<string, unknown>
+  }): HookJudgement[]
   /** 最近若干条钩子命中记录（新的在前，从 `~/.dsc/audit.jsonl` 里挑）。 */
   recent(limit?: number): AuditRecord[]
+  /** P3：审批请求生命周期的外部钩子（codex 的 PermissionRequest 事件）。 */
+  runPermissionRequest?(input: {
+    toolName: string
+    toolInput?: Record<string, unknown>
+    cwd?: string
+    sessionId?: string
+    sessionPath?: string
+    /** 发起请求会话的审批策略（载荷里的 permission_mode，不能拿当前查看会话的）。 */
+    permissionMode?: string
+    signal?: AbortSignal
+  }): Promise<PermissionRequestHookResult>
 }
 
 // ── memory（长期记忆）──────────────────────────────────────────────────────────
@@ -719,8 +857,9 @@ export interface CompletionItem {
   label: string
   description: string
   /**
-   * 中文短名（命令候选才有；模型候选没有）。终端面板拿它当第一列，
-   * `label` 退到第二列——与桌面壳、手机端同一套读法。
+   * 中文短名（命令候选才有；模型候选没有）。桌面壳与手机端拿它当第一列，
+   * `label` 退到第二列；终端面板 2026-11-21 起对齐 dsh 改成两栏（左栏 token、
+   * 右栏中文说明），不再读这一位。
    */
   title?: string
 }
@@ -736,10 +875,10 @@ export interface CommandContext {
    */
   openAgents?(): void
   /**
-   * 打开设置页（/settings）。可选：桌面端映射到自己的设置窗口，暂未接的端
-   * 忽略该回调（命令本身仍注册，/help 里可见）。
+   * 打开设置页（/settings [搜索词]）。可选：桌面端映射到自己的设置窗口，暂未接的端
+   * 忽略该回调（命令本身仍注册，/help 里可见）。搜索词由 TUI 设置页用来过滤字段。
    */
-  openSettings?(): void
+  openSettings?(query?: string): void
   /**
    * 打开模式选择浮层（/preset 无参数时）。可选：暂未接的端忽略——裸命令保持
    * 「notice 当前模式 + 可选清单」的旧行为（桌面端有自己的设置 → 模式页）。
@@ -873,6 +1012,18 @@ export interface CompactService {
    * @returns 退订函数。
    */
   registerCarry(contribute: () => string): () => void
+  /**
+   * 当前会话的上下文占用估算：优先用最近一次请求的服务端用量锚点（+ 之后新增消息），
+   * 拿不到锚点才退回本地估算 + 最近一次请求反推的固定开销。
+   */
+  contextUsage(target?: Session): ContextUsageView
+  /**
+   * 上下文门控判定：压力（占用 ≥ 窗口 × pressureRatio）或空闲（距离上次模型活动
+   * ≥ idleMinutes）才允许投影层推进清理点（改写缓存前缀）。
+   */
+  contextGate(target?: Session): ContextGateView
+  /** 丢掉某条会话的用量锚点（压缩改写历史后调用；固定开销保留）。 */
+  invalidateContext(sessionId: string): void
 }
 
 /**
@@ -1111,6 +1262,45 @@ export interface PromptService {
   rewrite(messages: ChatMessage[], session?: Session, report?: ContextInjectionReporter): ChatMessage[]
 }
 
+// ── world-state ──────────────────────────────────────────────────────────────
+
+/**
+ * World-state 服务：把低/中频变化的模型可见状态做成「首轮全量、之后只发变化」的分段，
+ * 以 `context` 记录追加进会话历史（不另存基线状态；基线从可见 context 记录派生）。
+ */
+export interface WorldStateService {
+  /** 注册一段 history 通道的状态段；同名后注册的顶掉先注册的。返回退订函数。 */
+  register(section: WorldStateSection): () => void
+  /**
+   * 注册一段骨架过滤器（与 prompt 的 skeleton filter 同语义）：拿到全部段 id，返回要留下的。
+   * 极简预设等用它把状态段一起摘掉。
+   */
+  registerFilter(
+    id: string,
+    fn: (ids: readonly string[], scope?: { sessionId: string; cwd: string }) => readonly string[],
+  ): () => void
+  /**
+   * 这条会话是否启用 world-state（缺省 true）。superagent 这类自带完整提示词契约的
+   * 会话显式 opt-out；`prompt` / `memory` / `env-facts` / `sync` 都按它判定。
+   */
+  isActive(sessionId: string): boolean
+  /**
+   * 为一条会话关掉 world-state（其他会话不受影响）；返回恢复函数。
+   * 幂等：同一会话重复调用只保留一次 opt-out。
+   */
+  disableFor(sessionId: string): () => void
+  /**
+   * 请求组装前同步一次：读各段快照、与可见基线比较，把需要发的状态追加成一条 context 消息。
+   * 幂等（重试再调不会重复追加）；单段出错跳过并上报 notice，不拖垮请求。
+   * 会话 opt-out 时直接跳过（不追加任何状态）。
+   * `stateSession`：状态读取归属会话（队友传派它的 owner 会话；记录仍写在 `session` 里）。
+   */
+  sync(
+    session: Session,
+    options?: { route?: { provider: string; model: string }; stateSession?: Session },
+  ): void
+}
+
 // ── team ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -1120,6 +1310,16 @@ export interface PromptService {
 export interface TeamService {
   /** 队友清单，含已经收工的（来自 `~/.dsc/team/roster.json`）。 */
   list(): TeammateView[]
+  /**
+   * 本进程里还活着的队友会话（按会话 id 或 jsonl 路径找）；找不到返回 null。
+   * 自动审查取队友的完整历史时优先用它，避免读盘拿到尚未 flush 的旧日志。
+   */
+  liveSession?(sessionId?: string, filePath?: string): Session | null
+  /**
+   * 队友会话的归属会话（权限/模式/沙箱都记在归属会话上）；不是队友会话返回 null。
+   * 供直接调用 approval.decide 的工具（如 skill_write）把会话身份归到父会话。
+   */
+  ownerOfSession?(sessionId?: string, filePath?: string): Session | null
   /**
    * 一个会话的共享任务板（只读）。
    *
@@ -1387,6 +1587,106 @@ export interface GitService {
   refresh(): void
 }
 
+// ── voice ────────────────────────────────────────────────────────────────────
+
+/**
+ * 语音识别（voice 插件提供）。
+ *
+ * 只做「一段字节 → 一句文本」：麦克风采集在页面里，宿主不碰设备权限。取消按页面生成的
+ * 票据对齐，所以分屏里两个输入框同时录音也各收各的。
+ */
+export interface VoiceService {
+  transcribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeView>
+  /** 开始一次实时流式识别（火山通道）；结果经 `dsc/voice-event` 推回界面。 */
+  startRealtime(input: VoiceStartInput): Promise<void>
+  /** 送一个实时音频块（base64 PCM16LE 16kHz 单声道）；连接未就绪时由实现排队。 */
+  sendRealtime(input: VoiceAudioInput): Promise<void>
+  /** 结束实时识别，等最终结果经 `dsc/voice-event` 的 `final` 回来。 */
+  finishRealtime(requestId: string): Promise<void>
+  /** 撤掉一次正在进行的转写 / 实时识别；票据不认识（已结束）返回 false。 */
+  cancel(requestId: string): boolean
+}
+
+// ── local-asr ────────────────────────────────────────────────────────────────
+
+/**
+ * 本地离线语音识别（local-asr 插件提供）。
+ *
+ * 模型按需下载到 `~/.dsc/models/`，推理在独立子进程里用 sherpa-onnx CPU 完成；
+ * voice 插件的 `local` 通道与 live-computer 的本地唤醒词都走这里。
+ */
+export interface LocalAsrService {
+  /** 当前准备 / 运行状态（同步，面板轮询它看进度）。 */
+  status(): LocalAsrStatusView
+  /** 开始后台准备模型（下载 + 校验）；立即返回状态，进度经 status() 读。 */
+  prepare(input?: LocalAsrPrepareInput): Promise<LocalAsrStatusView>
+  /** 取消正在进行的准备（幂等）。 */
+  cancel(): Promise<LocalAsrStatusView>
+  /** 模型已校验，可以直接转写（worker 可以在空闲后被回收，下次转写自动拉起）。 */
+  ready(): boolean
+  /** 转写一段 16kHz 单声道 16 位 PCM WAV；空文本原样返回，由调用方决定是否报「没听清」。 */
+  transcribe(input: LocalAsrTranscribeRequest, signal?: AbortSignal): Promise<LocalAsrTranscript>
+  /** 收掉 worker 与队列（插件卸载时调）。 */
+  dispose(): Promise<void>
+}
+
+// ── live-computer ────────────────────────────────────────────────────────────
+
+/**
+ * 实时看屏操作（live-computer 插件提供）。
+ *
+ * 界面负责连续采集、叠加层绘制与用户交互；宿主负责模型规划、安全判定与 koffi
+ * 原生输入。`registerProvider` 是真实时模型适配器的接缝：首版注册表为空，走内置
+ * 回退规划器。
+ */
+export interface LiveComputerService {
+  start(input?: LiveStartInput): Promise<LiveStatusView>
+  stop(): Promise<LiveStatusView>
+  status(): LiveStatusView
+  step(input: LiveStepInput): Promise<LiveStepResult>
+  confirm(input: LiveConfirmInput): Promise<LiveStepResult>
+  registerProvider(provider: RealtimeModelProvider): () => void
+  /** 开实时链路（provider 适配器在宿主侧；事件经 `dsc/live-event` 推回界面）。 */
+  realtimeStart(input?: LiveRealtimeStartInput): Promise<LiveStatusView>
+  realtimeAudio(input: LiveRealtimeAudioInput): Promise<void>
+  realtimeImage(input: LiveRealtimeImageInput): Promise<void>
+  realtimeText(input: LiveRealtimeTextInput): Promise<void>
+  setContext(input: LiveContextInput): Promise<LiveStatusView>
+  setPlannerHold(input: LivePlannerHoldInput): Promise<LiveStatusView>
+  setPreference(input: LivePreferenceInput): Promise<LiveStatusView>
+  realtimeStop(): Promise<LiveStatusView>
+  /** 开唤醒词监听（空闲时按 wakeWordAsr 用本地离线 SenseVoice 或 Qwen 实时转写识别口令；命中后广播 wake-detected）。 */
+  wakeStart(): Promise<LiveStatusView>
+  /** 送一块唤醒词监听音频（PCM16 16k 单声道 base64，只送 VAD 判定的人声片段）。 */
+  wakeAudio(input: LiveRealtimeAudioInput): Promise<void>
+  /** 提交当前人声片段，让服务端完成转写并回填转录事件。 */
+  wakeCommit(): Promise<void>
+  /** 停止唤醒词监听（幂等）。 */
+  wakeStop(): Promise<LiveStatusView>
+}
+
+// ── worktree ─────────────────────────────────────────────────────────────────
+
+/**
+ * 受管工作树（worktree 插件提供）。
+ *
+ * 三个动作的语义在 `contract/worktree.ts` 里写死了（界面看着那份），这里只重复一句
+ * 宿主侧的约定：**建树与开会话是一步**——分两步会闪一个空会话，而且失败时界面要自己
+ * 收拾中间状态，那是插件该干的活。
+ */
+export interface WorktreeService {
+  /** 建树 → 在树里开新会话（cwd = 树）→ 发首条消息。任一步失败都清掉残留再抛错。 */
+  createSession(input: CreateWorktreeSessionInput): Promise<{ sessionPath: string }>
+  /** 列出受管工作树：给 repo = 只列那个仓库；不给 = 全部受管工作树（设置页）。 */
+  list(input?: { repo?: string }): Promise<ManagedWorktreeView[]>
+  /** 算一棵受管工作树的占用与最近修改时间；目录缺失返回 null。 */
+  measure(input: { path: string }): Promise<WorktreeUsageView | null>
+  /** 删除一个受管工作树；有会话在用 / 终端开着 / 有改动时抛错。 */
+  remove(input: RemoveWorktreeInput): Promise<void>
+  /** 从源会话分叉到一条新工作树（可带入未提交改动）。 */
+  forkSession(input: ForkWorktreeSessionInput): Promise<{ sessionPath: string }>
+}
+
 // ── desktop-dock ─────────────────────────────────────────────────────────────
 
 /** dock 服务：桌面端面板的工作区文件系统 + git 能力（op/payload 透传协议）。 */
@@ -1396,6 +1696,8 @@ export interface DockService {
    * git-unstage / git-commit / git-checkout / git-branch-create / git-log / git-diff）。
    */
   handle(op: string, payload: Record<string, unknown>): Promise<unknown>
+  /** 初始工作目录落在某棵工作树里的终端数量（删除工作树前检查；旧实现可以没有这一格）。 */
+  terminalsUnder?(root: string): number
 }
 
 /**
@@ -1550,8 +1852,8 @@ export interface ApprovalFloorService {
 /**
  * 沙箱档位（形制照 codex 的 `sandbox_mode`）：
  *   read-only            只读：任何写盘与越界命令都拒；
- *   workspace-write      工作区可写：工作区 + 沙箱私有临时目录可写，越界拒（默认档）；
- *   danger-full-access   不设围栏（等同关掉沙箱）。
+ *   workspace-write      工作区可写：工作区 + 沙箱私有临时目录可写，越界拒；
+ *   danger-full-access   不设围栏（等同关掉沙箱；出厂默认档）。
  *
  * 真源在 `contract.ts`（界面与宿主共用一份词汇），这里只转出去给宿主侧引用。
  */
@@ -1603,6 +1905,10 @@ export interface SandboxVerdict {
 export interface SandboxService {
   /** 当前档位。 */
   readonly mode: SandboxMode
+  /** 按会话 id 查询档位（审批合规模拟后台会话时使用；找不到会话按只读 fail-closed）。 */
+  modeForSession?(sessionId: string): SandboxMode
+  /** 按会话 id 查询该会话生效的网络访问开关。 */
+  networkAccessForSession?(sessionId: string): boolean
   /** 强制执行等级（见 {@link SandboxEnforcement}）。 */
   readonly enforcement: SandboxEnforcement
   /** 本次会话的可写根（绝对路径，已规范化）。 */
@@ -1770,6 +2076,8 @@ declare module '@deepseek-ai/cordis' {
     agent: AgentService
     /** 请求组装扩展点（附加系统提示 + 请求体改写）。 */
     prompt: PromptService
+    /** 会话状态分段（首轮全量、之后 diff，落 context 记录）。 */
+    worldState: WorldStateService
     /** 工具守卫链（内核扩展点：谁想在工具动手前说话就注册一位）。 */
     guards: GuardService
     /** 快照片段注册表（内核扩展点：谁想在界面快照里有一块就登记一片）。 */
@@ -1821,6 +2129,14 @@ declare module '@deepseek-ai/cordis' {
     dock: DockService
     /** git 观测（当前工作区分支与改动读数；写类 op 落盘后调它催一拍）。 */
     git: GitService
+    /** 受管工作树（worktree 插件提供；插件被停用时不存在，读它要用 `ctx.get('worktree')`）。 */
+    worktree?: WorktreeService
+    /** 语音识别（voice 插件提供；插件被停用时不存在，读它要用 `ctx.get('voice')`）。 */
+    voice?: VoiceService
+    /** 本地离线语音识别（local-asr 插件提供；插件被停用时不存在，读它要用 `ctx.get('localAsr')`）。 */
+    localAsr?: LocalAsrService
+    /** 实时看屏操作（live-computer 插件提供；默认关着，读它要用 `ctx.get('liveComputer')`）。 */
+    liveComputer?: LiveComputerService
     /**
      * 后台作业与终端会话的收口（tools-default 提供；它停用时不存在，读它要用 `ctx.get`）。
      */
@@ -1894,6 +2210,11 @@ declare module '@deepseek-ai/cordis' {
      */
     'dsc/turn-end'(reason: 'completed' | 'aborted' | 'error', payload: TurnSignal): void
     /**
+     * 主循环一次请求拿到了用量（agent 发出，带会话归属）：compact 插件据此记
+     * ContextMeter 的服务端用量锚点与最近活动时刻，不经过会话日志重放。
+     */
+    'dsc/usage'(payload: UsageSignal): void
+    /**
      * 某个会话的运行状态变了（agent/审批插件发出，0.6.48）：侧栏跨会话状态点与
      * 「已完成未读」徽标的数据源。state: working = 回合在跑；awaiting-approval =
      * 挂着等审批卡；idle = 完全闲下来（转录层据此把刚收工且没在看的会话标成 just-finished）。
@@ -1936,6 +2257,16 @@ declare module '@deepseek-ai/cordis' {
      * done 为真表示这条旁问的流已经收尾（界面据此收起「正在回答」）。
      */
     'dsc/side-ask-chunk'(payload: { id: string; delta: string; done?: boolean }): void
+    /**
+     * 实时语音识别的中间 / 最终 / 失败事件（voice 插件发出，界面经 SSE `event: voice` 收）。
+     * 按 `requestId` 对齐；`partial` 是完整文本快照、`final` 是最终文本。
+     */
+    'dsc/voice-event'(payload: VoiceStreamEvent): void
+    /**
+     * 实时看屏的统一内部事件（live-computer 插件发出，界面经 SSE `event: live` 收）：
+     * 文本字幕 / 音频块 / 标注 / 确认 / 连接状态。
+     */
+    'dsc/live-event'(payload: LiveRealtimeEvent): void
     'dsc/compacted'(): void
     /**
      * 压缩开始 / 结束（compact 插件发出，0.7.2）：界面据此在消息流尾部画活动行。
@@ -1983,6 +2314,7 @@ export type {
   ProviderView,
   RuntimeSnapshot,
   SessionForkResult,
+  SessionRestoreResult,
   SessionSummary,
   SettingsField,
   SettingsMutation,

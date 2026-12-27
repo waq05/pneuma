@@ -25,6 +25,7 @@ import { Session, isTeammateSessionFile, type InboxOrigin } from '@pneuma/runtim
 import type { UserFileAttachment } from '@pneuma/runtime/core/attachments.js'
 import { MiniAgent } from '@pneuma/session-core/loop.js'
 import { appendToolRecord, appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
+import { estimateMessagesTokens } from '@pneuma/runtime/core/token-estimate.js'
 import { publishDshUsage } from '@pneuma/runtime/core/dsh-compat/llm-usage-event.js'
 import { createDshSessionEventBridge } from '@pneuma/runtime/core/dsh-compat/session-events.js'
 import { clearReadLedger } from '@pneuma/runtime/core/path-policy.js'
@@ -120,6 +121,23 @@ export const agentPlugin: Plugin.Object = {
             // 已被 appendUsageRecord 自己吞掉，不能影响对话轮次。这一步的墙钟读数
             // （lm/ft/d）同一条出账：界面按整个会话累计算输出速度与首字延迟。
             if (event.type === 'usage') {
+              // 主循环请求的服务端用量锚点（ContextMeter 用）：发给 compact 插件，
+              // 供自动压缩/微压缩判断真实占用。锚点记在这次请求发出去的消息上——loop 在
+              // emit usage 之前刚把 assistant 落库，所以最后一条是本步回复，不算进 sent。
+              const sentMessages = session.messages[session.messages.length - 1]?.role === 'assistant'
+                ? session.messages.slice(0, -1)
+                : session.messages
+              ctx.emit('dsc/usage', {
+                ...turnSignal(session),
+                inputTokens: event.inputTokens,
+                outputTokens: event.outputTokens,
+                ...(event.cacheHitTokens === undefined ? {} : { cacheHitTokens: event.cacheHitTokens }),
+                ...(event.cacheMissTokens === undefined ? {} : { cacheMissTokens: event.cacheMissTokens }),
+                model: event.model ?? ctx.llm.modelOf(session),
+                messageCount: session.messages.length,
+                sentEstimatedTokens: estimateMessagesTokens(sentMessages),
+                at: Date.now(),
+              })
               // 这一次请求的前缀断点（探针关着时恒为 undefined，整段零开销）：
               // 与 token 同一行落盘，事后按会话翻 usage.jsonl 就能看到「哪一段变了」。
               const breakPoint = cacheProbe.take(session.meta.id)
@@ -164,7 +182,14 @@ export const agentPlugin: Plugin.Object = {
             }
             if (event.type === 'turn/end') {
               ctx.emit('dsc/turn-end', event.reason, turnSignal(session))
-              ctx.emit('dsc/agent-status', { sessionId: session.meta.id, path: session.filePath, state: 'idle' })
+              // 带上结束原因（0.9.x）：后台跑挂的会话要亮红点，不能和「跑完了」混成同一个
+              // 「已完成未读」。转录层只在 state === 'idle' 时读这个字段。
+              ctx.emit('dsc/agent-status', {
+                sessionId: session.meta.id,
+                path: session.filePath,
+                state: 'idle',
+                reason: event.reason,
+              })
             }
             // 只有当前查看 agent 的事件进转录：后台 agent 的流式增量与工具卡留在
             // 各自会话的 jsonl 里，切回去时由转录插件按日志重放。这正是「切走不打断」
@@ -182,6 +207,28 @@ export const agentPlugin: Plugin.Object = {
           // 压缩的取消信号跟着回合走（T41）：用户打断时压到一半的模型调用跟着停；
           // 压缩目标永远是这个 agent 自己的会话（0.6.48 起显式传入）。
           beforeRequest: (signal) => ctx.compact.check(signal, session),
+          // world-state：请求组装前同步一次（首轮全量、之后只追变化，写成 context 记录）。
+          // 插件没装（最小装配/单测）时 `ctx.get` 拿不到，自动跳过。
+          syncWorldState: () => {
+            const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+            const service =
+              typeof get === 'function'
+                ? (get.call(ctx, 'worldState') as
+                    | { sync?: (session: Session, options?: { route?: { provider: string; model: string } }) => void }
+                    | undefined)
+                : undefined
+            const before = session.messages.length
+            service?.sync?.(session, {
+              route: { provider: ctx.llm.providerOf(session), model: ctx.llm.modelOf(session) },
+            })
+            if (session.messages.length > before) {
+              for (const message of session.messages.slice(before)) {
+                if (message.contextView === undefined) continue
+                // 独立会话状态折叠卡（只给当前查看的会话；后台会话切回去时按日志重放同一张卡）。
+                ctx.transcript.emit({ type: 'world-state', state: message.contextView }, session.meta.id)
+              }
+            }
+          },
           // 请求因爆窗失败时压一次再重试（对齐 dsh 的溢出重试；压不出空间就把原错误抛回去）
           onContextOverflow: (signal) => ctx.compact.forceCompact(signal, session),
           rewrite: (messages) => {

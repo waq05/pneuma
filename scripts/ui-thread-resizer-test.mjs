@@ -99,7 +99,7 @@ console.log('[1] 面板尺寸的纯逻辑（panels.ts）')
   check('轨道宽从样式表现读（tokens.css 改了这里跟着变）', panels.readRightRailPx() === 48, String(panels.readRightRailPx()))
   styleVars = {}
   check('读不到时落回 36 + 5', panels.readRightRailPx() === 41)
-  check('侧栏默认宽读不到时是 237', panels.readSidebarDefaultPx() === 237)
+  check('侧栏默认宽读不到时是 264', panels.readSidebarDefaultPx() === 264)
   styleVars = { '--dsc-sidebar-w': '300px' }
   check('侧栏默认宽读得到时用读到的', panels.readSidebarDefaultPx() === 300)
 

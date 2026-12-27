@@ -1,5 +1,5 @@
 /**
- * 工具卡：一行头 + 展开后的参数/结果/快捷栏，外加子智能体卡（`.shell-subagent`）。
+ * 工具卡：一行头 + 展开后的参数/结果，外加子智能体卡（`.shell-subagent`）。
  *
  * 从 `transcript/ui.tsx` 拆出来（2026-10-28，只搬不改）：模块头仍见那一份。
  * 2026-11-09：工具卡的渲染体收进共享骨架 {@link ToolCardView}（`tool-card/factory`）。

@@ -153,9 +153,9 @@ export const LIFECYCLE_CAPABILITIES: readonly LifecycleCapability[] = [
   },
   {
     event: 'PermissionRequest',
-    tier: 'unwired',
-    extension: '无',
-    note: '审批卡只在 approval 插件内部挂起与应答，waiting 登记表只有查询没有变更通知（plugins/waiting.ts:19-42），外面看不到「有人正等着批」，也就没有可以挂钩的时刻。',
+    tier: 'wired',
+    extension: 'ctx.get("hooks").runPermissionRequest（approval 插件在审批请求落到人工卡之前调用）',
+    note: '审批决定前跑外部命令：block 直接拒、ask 强制转人工卡、其余只留话；结论进审批审计。',
   },
   {
     event: 'PreCompact',
@@ -181,7 +181,12 @@ export const LIFECYCLE_CAPABILITIES: readonly LifecycleCapability[] = [
  * matcher 字段拿什么去比：只有这三个事件在 dsc 里有比对对象。
  * 其余事件的 matcher 会被忽略（配了也会记一条 problems，不静默吞掉）。
  */
-export const LIFECYCLE_MATCHER_EVENTS: readonly LifecycleEvent[] = ['PreToolUse', 'PostToolUse', 'SessionStart']
+export const LIFECYCLE_MATCHER_EVENTS: readonly LifecycleEvent[] = [
+  'PreToolUse',
+  'PostToolUse',
+  'SessionStart',
+  'PermissionRequest',
+]
 
 /** 这个事件支持 matcher 比对（不支持时 matcher 字段被忽略）。 */
 export function matcherSupported(event: LifecycleEvent): boolean {
@@ -536,6 +541,17 @@ export function runLifecycleCommand(
   signal: AbortSignal,
 ): Promise<HookRun> {
   const timeout = Math.min(Math.max(Math.round(timeoutMs), HOOK_TIMEOUT_MIN), HOOK_TIMEOUT_MAX)
+  if (signal.aborted) {
+    return Promise.resolve({
+      exitCode: -1,
+      stdout: '',
+      stderr: '',
+      ms: 0,
+      timedOut: false,
+      spawnError: '已取消（signal 在启动前已中止）',
+      truncated: false,
+    })
+  }
   const shell = shellOf()
   const started = Date.now()
   return new Promise<HookRun>((resolveDone) => {

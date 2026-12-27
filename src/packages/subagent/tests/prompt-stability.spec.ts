@@ -455,6 +455,13 @@ test('用户轮键：数日志里的 user 消息，拿最后一条的落库时�
   expect(
     userTurnKey([{ role: 'user', content: 'a', ts: 100 }, { role: 'user', content: 'b', ts: 200 }]),
   ).toBe('2:200')
+  // world-state 状态上下文不是用户发言：不计入用户轮，也不拿它的时刻当轮尾
+  expect(
+    userTurnKey([
+      { role: 'user', content: 'a', ts: 100 },
+      { role: 'user', content: '世界状态', contextKind: 'world-state', ts: 150 } as never,
+    ]),
+  ).toBe('1:100')
 })
 
 test('水位三个分量：revision / activity 条数 / 最新活动时刻', () => {

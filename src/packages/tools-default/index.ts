@@ -11,7 +11,8 @@
 import type { Plugin } from '@deepseek-ai/cordis'
 import { createBashTool, BASH_DEFAULT_BUDGETS, createJobTools, createJobsService, createTerminalTool, JobTable, stopAllBackgroundChildren, stopBackgroundChild, TerminalTable, type BashBudgets } from './bash.js'
 import { createPersistentShellTool, PERSISTENT_TIMEOUT_MS, PersistentShellTable } from './persistent-shell.js'
-import { createReadTool, editTool, READ_DEFAULT_LINE_LIMIT, writeTool } from '@pneuma/runtime/core/tools/fs-tools.js'
+import { createReadTool, editTool, READ_DEFAULT_LINE_LIMIT, READ_DEFAULT_MAX_CHARS, writeTool } from '@pneuma/runtime/core/tools/fs-tools.js'
+import { toolResultBudgetChars } from '@pneuma/runtime/core/tool-result-budget.js'
 import { readImageTool } from './image-tool.js'
 import { globTool, grepTool } from './search-tools.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
@@ -54,15 +55,22 @@ const TIMEOUT_RANGE = { min: 5_000, max: 600_000 }
 /** 输出与行数的区间：太小截不出有用信息，太大 spill/审批环节看了也白看。 */
 const OUTPUT_RANGE = { min: 1_000, max: 200_000 }
 const LINE_RANGE = { min: 100, max: 10_000 }
+const READ_MAX_CHARS_RANGE = { min: 4_000, max: 20_000 }
+
+interface ToolsBudgets extends BashBudgets {
+  readLineLimit: number
+  readMaxChars: number
+}
 
 /** 从插件配置取预算，区间外的值夹回来（配置写错不至于把工具夹死）。 */
-function readBudgets(passed?: unknown): BashBudgets & { readLineLimit: number } {
+function readBudgets(passed?: unknown): ToolsBudgets {
   const raw = resolvePluginConfig(CONFIG_KEY, passed)
   return {
     timeoutMs: clamp(raw.bashTimeoutMs, TIMEOUT_RANGE.min, TIMEOUT_RANGE.max, BASH_DEFAULT_BUDGETS.timeoutMs),
     maxTimeoutMs: clamp(raw.bashMaxTimeoutMs, TIMEOUT_RANGE.min, TIMEOUT_RANGE.max, BASH_DEFAULT_BUDGETS.maxTimeoutMs),
     outputChars: clamp(raw.bashOutputChars, OUTPUT_RANGE.min, OUTPUT_RANGE.max, BASH_DEFAULT_BUDGETS.outputChars),
     readLineLimit: clamp(raw.readLineLimit, LINE_RANGE.min, LINE_RANGE.max, READ_DEFAULT_LINE_LIMIT),
+    readMaxChars: clamp(raw.readMaxChars, READ_MAX_CHARS_RANGE.min, READ_MAX_CHARS_RANGE.max, READ_DEFAULT_MAX_CHARS),
   }
 }
 
@@ -222,17 +230,52 @@ export const toolsDefaultPlugin: Plugin.Object = {
     }
     ctx.provide('backgroundWorks', backgroundWorks)
 
+    /**
+     * 这条调用所属会话的模型上下文窗口（token）。查不到会话或 llm 服务就返回
+     * undefined，由调用方回落静态配置上限（最小装配 / 单测）。
+     */
+    const contextWindowFor = (sessionId: string): number | undefined => {
+      try {
+        const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+        if (typeof get !== 'function') return undefined
+        const llm = get.call(ctx, 'llm') as { contextWindowOf?: (session: unknown) => number } | undefined
+        if (llm === undefined || typeof llm.contextWindowOf !== 'function') return undefined
+        const session = (ctx.agent as unknown as { sessionById?: (id: string) => unknown } | undefined)?.sessionById?.(
+          sessionId,
+        )
+        return session === undefined ? undefined : llm.contextWindowOf(session)
+      } catch {
+        return undefined
+      }
+    }
+    /** 窗口感知的单条结果预算：按工具类别走统一出口，小窗口收紧、大窗口不超过配置上限。 */
+    const resultBudgetOf =
+      (toolName: string, configuredChars: number) =>
+      (runCtx: { sessionId: string; contextWindow?: number }): number => {
+        // 优先用循环带下来的本次真实路由窗口（队友工牌模型与父会话不同也准），
+        // 缺省再按会话模型查；查不到返回 undefined，由统一出口回落配置上限。
+        const window = runCtx.contextWindow ?? contextWindowFor(runCtx.sessionId)
+        const caps = toolName === 'read' ? { read: configuredChars } : { exec: configuredChars }
+        return toolResultBudgetChars(toolName, window, caps) ?? configuredChars
+      }
+
     const syncTools = (): void => {
       for (const off of disposers) off()
       disposers = [
-        ctx.effect(() => ctx.tools.register(createBashTool(budgets, table)), 'tools-default: tools.register'),
+        ctx.effect(
+          () => ctx.tools.register(createBashTool(budgets, table, resultBudgetOf('bash', budgets.outputChars))),
+          'tools-default: tools.register',
+        ),
         ...createJobTools(table).map((entry) => ctx.effect(() => ctx.tools.register(entry), 'tools-default: tools.register #2')),
         ctx.effect(() => ctx.tools.register(createTerminalTool(terminals)), 'tools-default: tools.register #3'),
         ctx.effect(
           () => ctx.tools.register(createPersistentShellTool(shells, { timeoutMs: PERSISTENT_TIMEOUT_MS }, shellLabel(readShellChoice()))),
           'tools-default: tools.register #10',
         ),
-        ctx.effect(() => ctx.tools.register(createReadTool(budgets.readLineLimit)), 'tools-default: tools.register #4'),
+        ctx.effect(
+          () => ctx.tools.register(createReadTool(budgets.readLineLimit, resultBudgetOf('read', budgets.readMaxChars))),
+          'tools-default: tools.register #4',
+        ),
         ctx.effect(() => ctx.tools.register(readImageTool), 'tools-default: tools.register #5'),
         ctx.effect(() => ctx.tools.register(writeTool), 'tools-default: tools.register #6'),
         ctx.effect(() => ctx.tools.register(editTool), 'tools-default: tools.register #7'),
@@ -287,6 +330,16 @@ export const toolsDefaultPlugin: Plugin.Object = {
         step: 100,
         help: t('field.readLineLimit.help'),
       },
+      {
+        type: 'number',
+        key: 'readMaxChars',
+        advanced: false,
+        label: t('field.readMaxChars.label'),
+        min: READ_MAX_CHARS_RANGE.min,
+        max: READ_MAX_CHARS_RANGE.max,
+        step: 1000,
+        help: t('field.readMaxChars.help'),
+      },
     ]
 
     const section: SettingsSectionSpec = {
@@ -303,6 +356,7 @@ export const toolsDefaultPlugin: Plugin.Object = {
           bashMaxTimeoutMs: budgets.maxTimeoutMs,
           bashOutputChars: budgets.outputChars,
           readLineLimit: budgets.readLineLimit,
+          readMaxChars: budgets.readMaxChars,
         }
       },
       // 契约：save 返回字符串 = 失败原因。
@@ -313,6 +367,7 @@ export const toolsDefaultPlugin: Plugin.Object = {
         else if (key === 'bashMaxTimeoutMs') applyConfig({ bashMaxTimeoutMs: num })
         else if (key === 'bashOutputChars') applyConfig({ bashOutputChars: num })
         else if (key === 'readLineLimit') applyConfig({ readLineLimit: num })
+        else if (key === 'readMaxChars') applyConfig({ readMaxChars: num })
         else return t('save.unknownKey', { key })
       },
     }

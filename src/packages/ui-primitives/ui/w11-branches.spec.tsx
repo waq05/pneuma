@@ -715,6 +715,51 @@ describe('select.tsx：displayLabel、空清单、浮层外点击与键盘边界
     expect(document.querySelector('.select-pop')).toBeNull()
   })
 
+  test('不支持锚点定位时，退场保留最后一次 place、不被 visibility:hidden 抢跑', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }))
+    vi.stubGlobal('CSS', { supports: () => false })
+    try {
+      const onPick = vi.fn()
+      const { container } = render(
+        <Select
+          value="a"
+          options={[
+            { value: 'a', label: '甲' },
+            { value: 'b', label: '乙' },
+          ]}
+          onPick={onPick}
+        />,
+      )
+      const trigger = container.querySelector('.select-trigger') as HTMLElement
+      fireEvent.click(trigger)
+      const pop = document.querySelector('.select-pop') as HTMLElement
+      expect(pop).not.toBeNull()
+      expect(pop.style.visibility).toBe('')
+      const placedLeft = pop.style.left
+      expect(placedLeft).not.toBe('')
+
+      fireEvent.click(trigger)
+      const leaving = document.querySelector('.select-pop') as HTMLElement
+      expect(leaving).not.toBeNull()
+      expect(leaving.getAttribute('data-leaving')).toBe('1')
+      expect(leaving.style.visibility).toBe('')
+      expect(leaving.style.left).toBe(placedLeft)
+      act(() => {
+        vi.advanceTimersByTime(180)
+      })
+      expect(document.querySelector('.select-pop')).toBeNull()
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   test('未打开时的空格/上下键会打开；指针移入候选项跟着高亮', () => {
     const onPick = vi.fn()
     const { container } = render(

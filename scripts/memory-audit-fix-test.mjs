@@ -459,7 +459,7 @@ await assertion(1, 'A1 prune：只 bumpInjected 的条目不移动、盘上还�
     const second = scene.service.prune()
     assert.deepEqual(entriesOf('global'), [], `陈旧条目应被移走，盘上实际 ${JSON.stringify(entriesOf('global'))}`)
     assert.deepEqual(archiveEntriesOf('global'), [entry], `陈旧条目应原样进归档，实际 ${JSON.stringify(archiveEntriesOf('global'))}`)
-    assert.ok(second.includes('移走 1 条'), `第二次 prune 应报移走 1 条，实际「${second}」`)
+    assert.ok(second.includes('移动 1 条'), `第二次 prune 应报移动 1 条，实际「${second}」`)
     return `注入后不动（"${first}"）；61 天前注入才移（"${second.slice(0, 40)}…"），归档含原条目`
   } finally {
     await scene.cleanup()
@@ -495,7 +495,7 @@ await assertion(2, 'A2 删除归档：主回合 remove、设置页删单条都�
     scene.section.save('cell', 'workspace')
     scene.section.save('entry', '0')
     const settingsOut = String(scene.section.action('entryDelete'))
-    assert.ok(settingsOut.includes('已删掉'), `设置页删单条应成功，实际「${settingsOut.slice(0, 100)}」`)
+    assert.ok(settingsOut.includes('已删除'), `设置页删单条应成功，实际「${settingsOut.slice(0, 100)}」`)
     assert.deepEqual(entriesOf('workspace'), [C, D], `设置页删除后盘上应只剩 C/D，实际 ${JSON.stringify(entriesOf('workspace'))}`)
     assert.deepEqual(archiveEntriesOf('workspace'), [A, B], `设置页删除的原条目应进归档，实际 ${JSON.stringify(archiveEntriesOf('workspace'))}`)
 

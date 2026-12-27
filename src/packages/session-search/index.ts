@@ -227,6 +227,7 @@ export const sessionSearchPlugin: Plugin.Object = {
           placeholder: defaultSessionIndexOptions().indexDir,
           mono: true,
           help: t('field.indexDir.help', { file: SESSION_INDEX_FILE }),
+          pick: 'directory',
         },
         {
           type: 'switch',

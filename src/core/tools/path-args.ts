@@ -9,10 +9,12 @@
  */
 import { isAbsolute, resolve } from 'node:path'
 
-/** 把工具收到的 `path` 参数收成绝对路径；空串与非字符串当场报错。 */
+/** 把工具收到的 `path` 参数收成绝对路径；空串、纯空白与非字符串当场报错。首尾空白先 trim，与守卫链认路径的口径一致。 */
 export function absPath(cwd: string, value: unknown): string {
-  if (typeof value !== 'string' || value === '') throw new Error('path 必须是非空字符串')
-  return isAbsolute(value) ? value : resolve(cwd, value)
+  if (typeof value !== 'string') throw new Error('path 必须是非空字符串')
+  const text = value.trim()
+  if (text === '') throw new Error('path 必须是非空字符串')
+  return isAbsolute(text) ? text : resolve(cwd, text)
 }
 
 /** 必填字符串参数；缺了就用调用方给的字段名报错。 */

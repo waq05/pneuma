@@ -42,7 +42,7 @@ import { afterAll, describe, expect, test } from 'vitest'
 import type { ChatMessage } from './llm.js'
 import type { FileChangeSummary } from './tools.js'
 import type { ContextInjectionView, SystemPromptView, TodoItemView, ToolPresentationView } from '../contract.js'
-import { Session } from './session.js'
+import { Session, TURN_ABORTED_TEXT } from './session.js'
 import { readSessionJsonl } from '../../tests/harness.js'
 
 /** 本文件的工作目录；会话文件都显式落在这里，不碰真实 `~/.dsc`。 */
@@ -309,6 +309,27 @@ describe('② 读回侧：重放与写入逐字段对称', () => {
       restored.close()
     }
   })
+
+  test('turn-aborted 提醒：落成 context 记录，读回带 turn-aborted 标记（不算用户发言）', async () => {
+    const file = fileFor('turn-aborted.jsonl')
+    const session = Session.create(WORKSPACE, file)
+    session.appendUser('你好')
+    session.appendTurnAborted()
+    const written = structuredClone(session.messages)
+    session.close()
+
+    const records = await readRecords(file, 3)
+    expect(records.map((record) => record.type)).toEqual(['meta', 'user', 'context'])
+    expect(records[2]).toMatchObject({ type: 'context', kind: 'turn-aborted', text: TURN_ABORTED_TEXT })
+    const restored = Session.load(file, true)
+    try {
+      expect(restored.messages).toStrictEqual(written)
+      expect(restored.messages[1]?.contextKind).toBe('turn-aborted')
+      expect(String(restored.messages[1]?.content)).toContain('上一轮被中断')
+    } finally {
+      restored.close()
+    }
+  })
 })
 
 describe('③ 恢复语义', () => {
@@ -423,6 +444,55 @@ describe('③ 恢复语义', () => {
   })
 })
 
+describe('PTC 旁路记录跟随消息截断', () => {
+  test('summary：被摘要掉的段里的调用丢弃，尾部里的前移并加摘要偏移', async () => {
+    const file = fileFor('ptc-summary.jsonl')
+    const session = Session.create(WORKSPACE, file)
+    session.appendUser('问一')
+    session.appendPtcCall({ callId: 'p1', name: 'read', arguments: '{"path":"a.txt"}' })
+    session.appendUser('问二')
+    session.appendPtcCall({ callId: 'p2', name: 'read', arguments: '{"path":"b.txt"}' })
+    session.replaceWithSummary('摘要', [
+      { role: 'user', content: '摘要' },
+      { role: 'user', content: '问二' },
+    ])
+    expect(session.ptcCalls.map((call) => [call.callId, call.afterMessage])).toEqual([
+      ['p1', 1],
+      ['p2', 2],
+    ])
+    session.close()
+    await readRecords(file, 5)
+    const restored = Session.load(file, true)
+    try {
+      expect(restored.ptcCalls.map((call) => [call.callId, call.afterMessage])).toEqual([
+        ['p1', 1],
+        ['p2', 2],
+      ])
+    } finally {
+      restored.close()
+    }
+  })
+
+  test('rewind：被作废消息之后的调用丢弃，之前的保留', async () => {
+    const file = fileFor('ptc-rewind.jsonl')
+    const session = Session.create(WORKSPACE, file)
+    session.appendUser('问一')
+    session.appendPtcCall({ callId: 'p1', name: 'read', arguments: '{"path":"a.txt"}' })
+    session.appendUser('问二')
+    session.appendPtcCall({ callId: 'p2', name: 'read', arguments: '{"path":"b.txt"}' })
+    expect(session.rewindToUser(1)).toBe(true)
+    expect(session.ptcCalls.map((call) => call.callId)).toEqual(['p1'])
+    session.close()
+    await readRecords(file, 4)
+    const restored = Session.load(file, true)
+    try {
+      expect(restored.ptcCalls.map((call) => call.callId)).toEqual(['p1'])
+    } finally {
+      restored.close()
+    }
+  })
+})
+
 describe('④ 记录类型集合与兼容面', () => {
   test('当前写入方法能产出的记录类型集合（加一种/少一种都会红）', async () => {
     const file = fileFor('types.jsonl')
@@ -496,6 +566,42 @@ describe('④ 记录类型集合与兼容面', () => {
       expect(restored.meta.id).toBe('tolerant')
     } finally {
       restored.close()
+    }
+  })
+
+  test('损坏的 context 记录：items 非数组/坏项跳过，不让整条会话打不开', () => {
+    const file = fileFor('corrupt-context.jsonl')
+    const lines = [
+      JSON.stringify({ type: 'meta', id: 'corrupt-context', cwd: WORKSPACE, createdAt: 1 }),
+      JSON.stringify({ type: 'context', kind: 'world-state', items: 'oops' }),
+      JSON.stringify({
+        type: 'context',
+        kind: 'world-state',
+        items: [
+          null,
+          { id: 'no-text' },
+          { id: 'butter', text: 123 },
+          { id: 'model', text: '## 模型\nx', version: 1, hash: 'h1', snapshot: { provider: 'p', model: 'x' } },
+        ],
+      }),
+      JSON.stringify({ type: 'context', kind: 'turn-aborted', text: 42 }),
+      JSON.stringify({ type: 'user', text: '你好' }),
+    ]
+    writeFileSync(file, `${lines.join('\n')}\n`, 'utf8')
+    try {
+      const restored = Session.load(file, true)
+      try {
+        expect(restored.messages.map((message) => message.role)).toEqual(['user', 'user', 'user'])
+        expect(restored.messages[0]?.contextKind).toBe('world-state')
+        expect(String(restored.messages[0]?.content)).toContain('## 模型\nx')
+        expect(Object.keys(restored.messages[0]?.contextStates ?? {})).toEqual(['model'])
+        expect(restored.messages[1]?.contextKind).toBe('turn-aborted')
+        expect(restored.messages[2]?.content).toBe('你好')
+      } finally {
+        restored.close()
+      }
+    } catch (error) {
+      throw new Error(`损坏的 context 记录不该让 Session.load 失败：${String(error)}`)
     }
   })
 })

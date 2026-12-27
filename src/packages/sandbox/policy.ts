@@ -22,6 +22,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { SandboxMode } from '../../services/types.js'
+import { isIP } from 'node:net'
 import { isEnvFamily } from '../../core/path-policy.js'
 
 /** 条目树里这个插件的键，同时是设置分区 id。 */
@@ -40,7 +41,14 @@ export const SANDBOX_MODES: readonly SandboxMode[] = ['read-only', 'workspace-wr
  * 且 enforcement 与缺口清单如实上报，旧的「半可靠装可靠」顾虑由诚实上报解决。
  * 平台与依赖不可用时它不可选，不会悄悄回落成 policy。
  */
-export const SANDBOX_BACKENDS = ['policy', 'docker', 'windows-token'] as const
+export const SANDBOX_BACKENDS = [
+  'policy',
+  'docker',
+  'windows-token',
+  'linux-bubblewrap',
+  'macos-seatbelt',
+  'windows-mxc',
+] as const
 
 export type SandboxBackend = (typeof SANDBOX_BACKENDS)[number]
 
@@ -91,9 +99,9 @@ export interface SandboxConfig {
   grantCacheRoots: boolean
 }
 
-/** 默认档就是 workspace-write：正常的工作区读写/bash 全部照常。 */
+/** 默认档是 danger-full-access：默认预设「自主模式」不设沙箱，靠危险命令匹配拦截；需要围栏请显式切档。 */
 export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
-  mode: 'workspace-write',
+  mode: 'danger-full-access',
   networkAccess: false,
   networkAllowlist: [],
   extraWritableRoots: [],
@@ -197,7 +205,11 @@ export function resolveSandboxConfig(raw: unknown): SandboxConfigResult {
   if (doc.mode !== undefined) {
     const mode = String(doc.mode)
     if ((SANDBOX_MODES as readonly string[]).includes(mode)) config.mode = mode as SandboxMode
-    else problems.push(`档位只能是 ${SANDBOX_MODES.join(' / ')}，收到「${mode}」，已按默认 workspace-write 走`)
+    else {
+      // 非法配置不能回落成「不设围栏」（那等于 fail-open）：回落到安全档位 workspace-write。
+      config.mode = 'workspace-write'
+      problems.push(`档位必须是 ${SANDBOX_MODES.join(' / ')} 之一，收到「${mode}」，已按安全档位 workspace-write 兜底`)
+    }
   }
   if (doc.networkAccess !== undefined) {
     if (typeof doc.networkAccess === 'boolean') config.networkAccess = doc.networkAccess
@@ -347,10 +359,12 @@ export function formatPathList(paths: readonly string[]): string {
  * 返回归一后的串；不像域名就给拒因。
  */
 export function normalizeAllowlistEntry(raw: string): { ok: true; domain: string } | { ok: false; why: string } {
-  const domain = raw.trim().toLowerCase().replace(/\.+$/, '')
+  const domain = raw.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (domain === '') return { ok: false, why: '空条目' }
   if (/\s/.test(domain)) return { ok: false, why: `「${raw}」带了空格` }
   if (domain.includes('/')) return { ok: false, why: `「${raw}」是路径不是域名（白名单按域匹配，不带路径）` }
+  // IPv6 字面量（不带端口/方括号）原样接受；纯域名走逐段校验。
+  if (isIP(domain) === 6) return { ok: true, domain }
   const host = domain.startsWith('*.') ? domain.slice(2) : domain
   if (host === '' || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
     return { ok: false, why: `「${raw}」域名形状不对` }
@@ -391,12 +405,13 @@ export function parseAllowlistText(text: string): { domains: string[]; bad: stri
  * 精确域不放行子域——`example.com` 不含 `api.example.com`；要连子域一起放就写 `*.example.com`。
  */
 export function allowlistMatches(host: string, list: readonly string[]): boolean {
-  const name = host.trim().toLowerCase().replace(/\.+$/, '')
+  const name = host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (name === '') return false
   for (const entry of list) {
-    if (entry === name) return true
-    if (entry.startsWith('*.')) {
-      const suffix = entry.slice(1) // '.example.com'
+    const clean = entry.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+    if (clean === name) return true
+    if (clean.startsWith('*.')) {
+      const suffix = clean.slice(1) // '.example.com'
       if (name.endsWith(suffix) && name.length > suffix.length && !name.slice(0, -suffix.length).includes('.')) {
         return true
       }
@@ -559,7 +574,19 @@ const CREDENTIAL_BASENAMES = new Set([
 const CREDENTIAL_EXTENSIONS = ['.pem', '.key', '.pfx', '.p12', '.ppk', '.kdbx', '.keystore', '.jks', '.p8']
 
 /** dsc 自己家目录下的控制文件：它们决定沙箱与审批怎么跑，模型不该能写。 */
-const DSC_CONTROL_FILES = new Set(['config.yaml', 'config.yml', 'credentials.yaml', 'credentials.yml', 'policy.rules', 'plugins.json'])
+const DSC_CONTROL_FILES = new Set([
+  'config.yaml',
+  'config.yml',
+  'credentials.yaml',
+  'credentials.yml',
+  'policy.rules',
+  'plugins.json',
+  'hooks.json',
+  'hooks-trusted.json',
+  'lifecycle-hooks.json',
+  'security.json',
+  'managed-security.json',
+])
 
 /** 路径按比较口径归一：Windows 下大小写不敏感，分隔符统一成 `\`。 */
 function compareKey(path: string, win32: boolean): string {
@@ -576,6 +603,21 @@ function compareKey(path: string, win32: boolean): string {
  *   - `~/.dsc` 下的 `plugins.json` 与 `policy.rules`：它们分别是插件配置与命令规则，
  *     能写这两个文件就能把沙箱自己关掉（config.yaml 与 credentials.yaml 在规格里已列）。
  */
+/** dsc 家目录下的控制文件（含 rules/*.rules）：即使 danger-full-access 也拒写。 */
+function dscControlWriteReason(absPath: string, dscHome: string, win32: boolean): string | null {
+  const home = compareKey(stripTrailingSep(dscHome), win32)
+  const key = compareKey(absPath, win32)
+  if (!key.startsWith(`${home}\\`)) return null
+  const lowered = basename(absPath).toLowerCase()
+  if (DSC_CONTROL_FILES.has(lowered)) {
+    return `dsc 自己的配置（${lowered}）：改它等于改沙箱与审批自己的规则`
+  }
+  if (key.startsWith(`${home}\\rules\\`) && lowered.endsWith('.rules')) {
+    return `${lowered} 是 dsc 的命令/网络规则文件：改它等于改沙箱与审批自己的规则`
+  }
+  return null
+}
+
 export function protectedWriteReason(absPath: string, dscHome: string, win32: boolean): string | null {
   const segments = compareKey(absPath, win32).split('\\').filter((segment) => segment !== '')
   const name = basename(absPath)
@@ -593,10 +635,8 @@ export function protectedWriteReason(absPath: string, dscHome: string, win32: bo
   if (lowered === 'credentials.json' || lowered === 'secrets.yaml' || lowered === 'secrets.yml') {
     return `${name} 是凭据文件`
   }
-  const home = compareKey(stripTrailingSep(dscHome), win32)
-  if (compareKey(absPath, win32).startsWith(`${home}\\`) && DSC_CONTROL_FILES.has(lowered)) {
-    return `dsc 自己的配置（${name}）：改它等于改沙箱与审批自己的规则`
-  }
+  const controlWhy = dscControlWriteReason(absPath, dscHome, win32)
+  if (controlWhy !== null) return controlWhy
   return null
 }
 
@@ -775,6 +815,11 @@ export function checkWrite(policy: SandboxPolicy, raw: string): PathCheck {
     }
   }
   const abs = canon.path
+
+  // dsc 控制文件（security.json / managed-security.json / rules 等）在任何档位都拒绝写：
+  // 模型改它们等于直接改沙箱与审批规则。
+  const controlWhy = dscControlWriteReason(abs, policy.dscHome, policy.win32)
+  if (controlWhy !== null) return { allowed: false, rule: 'protected-metadata', reason: controlWhy, resolved: abs }
 
   if (policy.mode === 'danger-full-access') {
     return { allowed: true, rule: 'allowed', reason: `档位 danger-full-access：沙箱不设围栏 → ${abs}`, resolved: abs }

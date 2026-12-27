@@ -12,6 +12,7 @@
  */
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { NATIVE_BRIDGE_VERSION, NATIVE_EVENT_SET } from '@dsc/runtime/core/native-bridge.js'
+import type { ThemeMode } from '@dsc/runtime/contract/theme.js'
 import type { SessionUsageView } from '../main/session-usage.js'
 
 const api = {
@@ -110,7 +111,7 @@ const api = {
   },
 
   /** 主题切换时把模式报给主进程设 nativeTheme.themeSource（原生弹出层的深浅跟它走）。 */
-  setThemeSource(mode: 'dark' | 'light' | 'claude' | 'system'): void {
+  setThemeSource(mode: ThemeMode): void {
     ipcRenderer.send('dsc:theme-source', mode)
   },
 
@@ -120,7 +121,7 @@ const api = {
   },
 
   /** 弹一条系统通知（任务完成提醒；点击通知唤回主窗口）。返回是否真的创建了。 */
-  notify(payload: { title: string; body?: string }): Promise<boolean> {
+  notify(payload: { title: string; body?: string; sessionPath?: string }): Promise<boolean> {
     return ipcRenderer.invoke('dsc:notify', payload) as Promise<boolean>
   },
 

@@ -182,6 +182,25 @@ function evaluate(cssText, tsxText) {
     '[4] 两个图标都还 import 着',
     /IconFolderColor/.test(tsxText) && /IconFolderOpenColor/.test(tsxText),
   )
+  // 视觉收敛：只有当前工作区用琥珀双色，其余工作区用线性图标（开/合两态）。
+  const iconBlock = tsxText.slice(
+    tsxText.indexOf('className="folder-icon"'),
+    tsxText.indexOf('className="folder-chevron"'),
+  )
+  add(
+    '[4] 彩色文件夹只给当前工作区（group.cwd === activeCwd）',
+    iconBlock.includes('group.cwd === activeCwd ?') &&
+      iconBlock.includes('<IconFolderOpenColor size={15} /> : <IconFolderColor size={15} />'),
+    iconBlock.slice(0, 200),
+  )
+  add(
+    '[4] 其余工作区使用线性 IconFolder / IconFolderOpen',
+    iconBlock.includes('<IconFolderOpen size={15} />') &&
+      iconBlock.includes('<IconFolder size={15} />') &&
+      /IconFolderOpen\b/.test(tsxText) &&
+      /\bIconFolder\b/.test(tsxText),
+    iconBlock.slice(0, 200),
+  )
 
   return results
 }

@@ -9,7 +9,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
-import { approvalDiffOf, parseReviewOutput } from '../index.js'
+import { approvalDiffOf } from '../index.js'
+import { parseAutoReviewOutput } from '../../../core/security/auto-review.js'
 
 let dir = ''
 
@@ -28,37 +29,41 @@ function request(toolName: string, args: Record<string, unknown>, cwd = ''): nev
   return { toolName, args, cwd } as never
 }
 
-describe('parseReviewOutput：判官回答的收口', () => {
-  test('allow 只带 risk/decision；high + allow 按否决处理', () => {
-    expect(parseReviewOutput('{"risk":"low","decision":"allow"}')).toEqual({ risk: 'low', decision: 'allow' })
-    expect(parseReviewOutput('前缀 ```json\n{"risk":"high","decision":"allow"}\n```')).toMatchObject({
-      risk: 'high',
-      decision: 'deny',
-    })
-  })
-
-  test('deny 可带 reason；low + deny 抬成 medium 并改写理由', () => {
-    expect(parseReviewOutput('{"risk":"medium","decision":"deny","reason":"会删库"}')).toEqual({
+describe('parseAutoReviewOutput：dsh 严格协议', () => {
+  test('六种合法形状', () => {
+    expect(parseAutoReviewOutput('{"risk":"low","decision":"allow"}')).toEqual({ risk: 'low', decision: 'allow' })
+    expect(parseAutoReviewOutput('{"risk":"medium","decision":"allow"}')).toEqual({ risk: 'medium', decision: 'allow' })
+    expect(parseAutoReviewOutput('{"risk":"medium","decision":"deny"}')).toEqual({ risk: 'medium', decision: 'deny' })
+    expect(parseAutoReviewOutput('{"risk":"medium","decision":"deny","reason":"会删库"}')).toEqual({
       risk: 'medium',
       decision: 'deny',
       reason: '会删库',
     })
-    expect(parseReviewOutput('{"risk":"low","decision":"deny","reason":"x"}')).toMatchObject({
-      risk: 'medium',
+    expect(parseAutoReviewOutput('{"risk":"high","decision":"deny"}')).toEqual({ risk: 'high', decision: 'deny' })
+    expect(parseAutoReviewOutput('{"risk":"high","decision":"deny","reason":"外泄"}')).toEqual({
+      risk: 'high',
       decision: 'deny',
-      reason: expect.stringContaining('按否决处理'),
+      reason: '外泄',
     })
   })
 
-  test('形状不对逐条拒绝：没 JSON / 坏 JSON / 数组 / 重复字段 / 未知档 / 多余字段 / 坏理由', () => {
-    expect(() => parseReviewOutput('没有对象')).toThrow(/没有输出 JSON 对象/)
-    expect(() => parseReviewOutput('{bad}')).toThrow(/不是合法 JSON/)
-    expect(() => parseReviewOutput('[1,2]')).toThrow(/没有输出 JSON 对象/)
-    expect(() => parseReviewOutput('{"risk":"low","risk":"low","decision":"allow"}')).toThrow(/重复字段/)
-    expect(() => parseReviewOutput('{"risk":"weird","decision":"allow"}')).toThrow(/未知风险档/)
-    expect(() => parseReviewOutput('{"risk":"low","decision":"allow","reason":"x"}')).toThrow(/只能有 risk 与 decision/)
-    expect(() => parseReviewOutput('{"risk":"medium","decision":"deny","reason":1}')).toThrow(/理由必须是字符串/)
-    expect(() => parseReviewOutput('{"risk":"medium","decision":"maybe"}')).toThrow(/未知结论/)
+  test('不合规一律失败：prose / allow reason / low deny / high allow / 重复字段 / 多余字段 / 坏类型', () => {
+    for (const bad of [
+      '前缀 ```json\n{"risk":"low","decision":"allow"}\n```',
+      '{"risk":"low","decision":"allow","reason":"x"}',
+      '{"risk":"low","decision":"deny"}',
+      '{"risk":"high","decision":"allow"}',
+      '{"risk":"medium","decision":"deny","reason":1}',
+      '{"risk":"low","risk":"low","decision":"allow"}',
+      '{"risk":"low","decision":"allow","extra":"x"}',
+      '{"risk":"weird","decision":"allow"}',
+      '{"risk":"medium","decision":"maybe"}',
+      '没有对象',
+      '{bad}',
+      '[1,2]',
+    ]) {
+      expect(() => parseAutoReviewOutput(bad), bad).toThrow()
+    }
   })
 })
 

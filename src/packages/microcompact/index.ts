@@ -42,6 +42,7 @@ import {
 import { estimateTokens } from '@pneuma/session-core/compact.js'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
+import type { ContextGateView } from '@pneuma/runtime/services/types.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
 import type { MicrocompactService, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
@@ -156,6 +157,23 @@ export const microcompactPlugin: Plugin.Object = {
      */
     const frozen = new Map<string, FrozenPlan>()
 
+    /**
+     * 统一上下文门控（compact 服务提供；没有 compact 插件时退回旧行为 = 不设门）。
+     * 旧行为：各层按自己的批量阈值随时推进，适合没有服务端用量锚点的最小装配/单测。
+     */
+    const gateOf = (owner: Session): ContextGateView | undefined => {
+      try {
+        const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+        if (typeof get !== 'function') return undefined
+        const compact = get.call(ctx, 'compact') as
+          | { contextGate?: (target: Session) => ContextGateView }
+          | undefined
+        return typeof compact?.contextGate === 'function' ? compact.contextGate(owner) : undefined
+      } catch {
+        return undefined
+      }
+    }
+
     const offProjection = ctx.prompt.registerProjection(
       'microcompact',
       (messages: ChatMessage[], session?: Session): ChatMessage[] => {
@@ -167,12 +185,31 @@ export const microcompactPlugin: Plugin.Object = {
           minSaveTokens: config.minSaveTokens,
           errorCallIds: new Set(owner.toolErrors.keys()),
         }
+        const gate = gateOf(owner)
+        const sid = owner.meta.id
+        const held = frozen.get(sid)
+        // 统一门控：缓存仍热（既没到压力线也没空闲）时冻结清理点，谁都不许推进。
+        // 已生效的旧计划继续应用（前缀不变），新候选攒到压力/空闲出现再一次性处理。
+        if (gate !== undefined && !gate.allowPrefixEdits) {
+          return applyMicrocompactPlan(messages, held?.applied ?? EMPTY_PLAN)
+        }
+        const isIdle = gate?.reason === 'idle'
+        const isPressure = gate?.reason === 'pressure'
+        // 空闲（缓存已冷）：一次性应用全部候选；压力：攒够 pressureAdvanceChars 再推进；
+        // 旧行为/总开关关闭：用模块默认的 8192 字符批量阈值。
+        const advanceChars = isIdle
+          ? 0
+          : isPressure
+            ? gate.pressureAdvanceChars
+            : undefined
+        const minFreePercent = isIdle ? 0 : config.minFreePercent
         /**
          * 门槛：清 1 token 只按 1/10 价省，断一次前缀要按全价重读整段。
          * 所以先算出计划能清多少字符，占整段提示词不够 minFreePercent 就换空计划——
          * 这一轮一条都不清，等下一轮攒多了再动。
          */
-        const worthApplying = (plan: MicrocompactPlan): boolean => planWorthApplying(messages, plan, config.minFreePercent)
+        const worthApplying = (plan: MicrocompactPlan): boolean =>
+          planWorthApplying(messages, plan, minFreePercent)
 
         if (config.refresh === 'request') {
           const planned = planMicrocompact(messages, options)
@@ -180,8 +217,6 @@ export const microcompactPlugin: Plugin.Object = {
         }
 
         const round = roundKeyOf(messages)
-        const sid = owner.meta.id
-        const held = frozen.get(sid)
         // 同一轮、消息没变短：复用上一次的计划（前缀因此逐步稳定，缓存能一直命中）。
         if (held !== undefined && held.round === round && messages.length >= held.length) {
           return applyMicrocompactPlan(messages, held.applied)
@@ -192,7 +227,8 @@ export const microcompactPlugin: Plugin.Object = {
           // budget：已生效的 activePlan 只增不减；新增条目省够预算才推进一次，
           // 否则继续应用旧计划——清理点不动，前缀缓存就能一直命中。
           applied = advanceMicrocompactPlan(messages, held?.active ?? EMPTY_PLAN, planned, {
-            minFreePercent: config.minFreePercent,
+            minFreePercent,
+            ...(advanceChars === undefined ? {} : { advanceChars }),
           }).plan
         } else {
           // round：每轮重算一次（旧默认），门槛不够就整轮用空计划。

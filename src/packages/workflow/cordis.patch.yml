@@ -1,0 +1,4 @@
+# 工作流
+- insert:
+    - id: workflow
+      name: '@pneuma/workflow'

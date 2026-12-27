@@ -20,7 +20,7 @@
  *
  * @module dsc/packages/tui/tests/app-extra.spec
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { createElement } from 'react'
@@ -181,10 +181,13 @@ interface MountOptions {
   presets?: Record<string, unknown> | null
   skills?: Array<Record<string, unknown>>
   archived?: Array<Record<string, unknown>>
+  restore?: { ok: true; notice?: string; restoredPaths?: string[] } | { ok: false; error: string }
   userMessages?: string[]
   fork?: { ok: true; path: string } | { ok: false; error: string }
   usePresetResult?: Record<string, unknown>
-  clipboardReader?: () => Promise<{ kind: 'image'; path: string } | { kind: 'text'; text: string }>
+  clipboardReader?: () => Promise<
+    { kind: 'image'; path: string; temp?: boolean } | { kind: 'text'; text: string }
+  >
   imageRenderer?: () => Promise<string>
   dispatch?: (input: string, runtime: DscRuntime, ui: CommandContext) => boolean
 }
@@ -301,7 +304,7 @@ function makeRuntime(initial: RuntimeSnapshot, options: MountOptions): {
     },
     restoreSessions: (ids: string[]) => {
       calls.restore.push(...ids)
-      return Promise.resolve({ ok: true })
+      return Promise.resolve(options.restore ?? { ok: true })
     },
     purgeSessions: (ids: string[]) => {
       calls.purge.push(...ids)
@@ -543,7 +546,7 @@ describe('审批卡键盘路由（scopes 决定哪些档位生效）', () => {
       }),
     })
     expectFrame(app, '拒绝（命中硬地板，不可放行）')
-    expectNoFrame(app, '[y] 允许一次')
+    expectNoFrame(app, '[y/1] 允许一次')
 
     await app.press('n')
     expect(app.calls.approval).toEqual(['reject'])
@@ -579,6 +582,22 @@ describe('提问卡键盘路由', () => {
     await app.press('hello')
     await app.press('\r')
     expect(app.calls.question).toEqual(['hello'])
+  })
+
+  test('带选项时自由文本空格归文本：打字到空格不触发选定/提交', async () => {
+    const app = await mount({ snapshot: makeSnapshot({ surfaces: { pendingQuestion: ASK_SINGLE } }) })
+
+    await app.press('use')
+    await app.press(' ')
+    await app.press('option')
+    await app.press(' ')
+    await app.press('b')
+    // 空格没把当前高亮项（方案甲）提交掉，也没推进题目。
+    expect(app.calls.question).toEqual([])
+    expectFrame(app, 'use option b')
+
+    await app.press('\r')
+    expect(app.calls.question).toEqual(['use option b'])
   })
 
   test('Esc 跳过；两题各自跳过一次并按题推进', async () => {
@@ -752,6 +771,35 @@ describe('提交时的图片合流', () => {
     expect(app.calls.submit.at(-1)?.text).toBe('hi')
     expect(app.calls.submit.at(-1)?.images).toBeUndefined()
   })
+
+  test('F-01：FileDrop 原图（temp=false）提交后绝不被清理函数删除', async () => {
+    expect(existsSync(pngPath)).toBe(true)
+    const app = await mount({
+      clipboardReader: () => Promise.resolve({ kind: 'image', path: pngPath, temp: false }),
+    })
+    await app.press('\x16')
+    expectFrame(app, '[图#1] pic.png')
+    await app.press('hi')
+    await app.press('\r')
+    expect(app.calls.submit.length).toBe(1)
+    expect(existsSync(pngPath), '用户磁盘上的原图必须保留').toBe(true)
+  })
+
+  test('切会话清空贴图附件芯片', async () => {
+    const app = await mount({
+      clipboardReader: () => Promise.resolve({ kind: 'image', path: pngPath, temp: false }),
+    })
+    await app.press('\x16')
+    expectFrame(app, '[图#1] pic.png')
+
+    await app.setSnapshot(
+      makeSnapshot({
+        status: { ...BASE_STATUS, sessionId: '/w/other-session.jsonl' },
+      }),
+    )
+    expectNoFrame(app, '[图#1]')
+    expect(app.calls.submit).toEqual([])
+  })
 })
 
 // ── 模型 / 模式 / 技能浮层 ────────────────────────────────────────────────────
@@ -837,6 +885,50 @@ describe('模型选择浮层', () => {
     await app.press('b')
     expectFrame(app, 'ark/model-b')
     expectNoFrame(app, 'ark/model-a')
+  })
+
+  test('/model：End / PageDown / PageUp / Home 生效；空列表 Enter 关闭浮层并提示（E-11）', async () => {
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      ...MODELS[0]!,
+      value: `ark/model-${String(index + 1)}`,
+      model: `model-${String(index + 1)}`,
+      description: `端点 ${String(index + 1)}`,
+    }))
+    const app = await mount({ models: many })
+    const open = async (): Promise<void> => {
+      await app.press('/model')
+      await app.press('\r')
+    }
+    await open()
+    expectFrame(app, '模型选择（12 个）')
+    await app.press('\x1b[F') // End
+    await app.press('\r')
+    expect(app.calls.setModel.at(-1)).toBe('ark/model-12')
+
+    await open()
+    await app.press('\x1b[6~') // PageDown -> index 10
+    await app.press('\r')
+    expect(app.calls.setModel.at(-1)).toBe('ark/model-11')
+
+    await open()
+    await app.press('\x1b[F')
+    await app.press('\x1b[5~') // PageUp from last -> index 1
+    await app.press('\r')
+    expect(app.calls.setModel.at(-1)).toBe('ark/model-2')
+
+    await open()
+    await app.press('\x1b[F')
+    await app.press('\x1b[H') // Home
+    await app.press('\r')
+    expect(app.calls.setModel.at(-1)).toBe('ark/model-1')
+
+    const empty = await mount({ models: [] })
+    await empty.press('/model')
+    await empty.press('\r')
+    await empty.press('\r')
+    expect(empty.calls.setModel).toEqual([])
+    expectNoFrame(empty, '模型选择')
+    expectFrame(empty, '没有匹配的模型')
   })
 })
 
@@ -952,6 +1044,66 @@ describe('会话选择器 Ctrl 动作组', () => {
     expectNoFrame(app, '改名：')
   })
 
+  test('活动页过滤归档行；归档页 Enter 恢复后按活动区新路径打开', async () => {
+    const archivedRow = {
+      id: '/w/old.jsonl',
+      cwd: '/w',
+      createdAt: 1,
+      updatedAt: 2,
+      title: '旧会话',
+      archivedAt: 99,
+    }
+    const app = await mount({
+      snapshot: makeSnapshot({ sessions: [...SESSIONS, archivedRow] }),
+      archived: [
+        {
+          path: '/w/old.jsonl',
+          cwd: '/w',
+          title: '旧会话',
+          createdAt: 1,
+          updatedAt: 2,
+          archivedAt: 99,
+        },
+      ],
+      restore: { ok: true, notice: '已恢复 1 个会话', restoredPaths: ['/w/old-active.jsonl'] },
+    })
+    try {
+      await app.press('/resume')
+      await app.press('\r')
+      expectFrame(app, '标题0')
+      expect(app.frame(), '活动页不该出现归档会话').not.toContain('旧会话')
+
+      await app.press('\t')
+      expectFrame(app, '旧会话')
+      await app.press('\r')
+      expect(app.calls.restore).toEqual(['/w/old.jsonl'])
+      expect(app.calls.open).toEqual(['/w/old-active.jsonl'])
+      expect(app.frame(), '打开成功后应关闭选择器').not.toContain('恢复会话')
+    } finally {
+      app.unmount()
+    }
+  })
+
+  test('打开失败时留在选择器并显示失败原因', async () => {
+    const app = await mount({
+      snapshot: makeSnapshot({
+        sessions: SESSIONS,
+        status: { ...BASE_STATUS, sessionPath: '/w/s0.jsonl' },
+      }),
+    })
+    try {
+      await app.press('/resume')
+      await app.press('\r')
+      await app.press('\x1b[B') // 选中 s1（打开后快照仍停在 s0 -> 视为失败）
+      await app.press('\r')
+      expect(app.calls.open).toEqual(['/w/s1.jsonl'])
+      expectFrame(app, '会话没能打开')
+      expectFrame(app, '恢复会话')
+    } finally {
+      app.unmount()
+    }
+  })
+
   test('Tab 切归档页并列出条目，Ctrl+U 恢复，Esc 关闭', async () => {
     const app = await mount({
       snapshot: makeSnapshot({ sessions: SESSIONS }),
@@ -1041,5 +1193,135 @@ describe('图片预览浮层', () => {
 
     await app.press('\x1b')
     expectNoFrame(app, 'BLOCK-CHARS')
+  })
+})
+
+// ── Esc 单一归属 / Vim / 括弧粘贴 / Ctrl+J ─────────────────────────────────────
+
+describe('Esc 单一归属（F-16 第 2 条 / F-53）', () => {
+  test('Vim 空草稿按 Esc 归 Composer：空闲不进入撤回、运行中不打断回合', async () => {
+    const app = await mount()
+    await app.press('/vim on')
+    await app.press('\r')
+    expectFrame(app, 'Vim 模式已开启')
+
+    await app.press('\x1b')
+    expectFrame(app, 'NORMAL')
+    expectNoFrame(app, '再按一次 Esc')
+    await app.press('\x1b')
+    expect(app.calls.fork).toEqual([])
+    expect(app.calls.interrupt).toBe(0)
+
+    await app.setSnapshot(makeSnapshot({ status: { ...BASE_STATUS, turnState: 'running' } }))
+    await app.press('\x1b')
+    expect(app.calls.interrupt).toBe(0)
+    expectNoFrame(app, '再按一次 Esc')
+  })
+
+  test('Ctrl+R 历史搜索里的 Esc 不打断运行中回合、空闲不进入撤回', async () => {
+    const running = await mount({
+      snapshot: makeSnapshot({ status: { ...BASE_STATUS, turnState: 'running' } }),
+    })
+    await running.press('abc')
+    await running.press('\x12')
+    await running.press('\x1b')
+    expect(running.calls.interrupt).toBe(0)
+    expectNoFrame(running, '再按一次 Esc')
+
+    const idle = await mount()
+    await idle.press('\x12')
+    await idle.press('\x1b')
+    expectNoFrame(idle, '再按一次 Esc')
+    expect(idle.calls.fork).toEqual([])
+  })
+
+  test('补全面板打开时 Esc 只关面板，不打断 / 不进入撤回', async () => {
+    const app = await mount({
+      snapshot: makeSnapshot({ status: { ...BASE_STATUS, turnState: 'running' } }),
+    })
+    await app.press('/')
+    await app.press('\x1b')
+    expect(app.calls.interrupt).toBe(0)
+    expectNoFrame(app, '再按一次 Esc')
+  })
+})
+
+describe('终端协议：括弧粘贴 / 焦点序列 / Ctrl+J 换行', () => {
+  test('括弧粘贴整段插入，不把 [200~ / [201~ 打进输入框，也不触发内部的全局键', async () => {
+    const app = await mount()
+    await app.press('\x1b[200~line1\nline2\x1b[201~')
+    expectNoFrame(app, '[200~')
+    expectNoFrame(app, '[201~')
+    expect(app.calls.submit).toEqual([])
+    expectFrame(app, 'line1')
+
+    await app.press('\r')
+    expect(app.calls.submit.at(-1)?.text).toBe('line1\nline2')
+  })
+
+  test('焦点上报序列 [I / [O 被消费，不当文字输入', async () => {
+    const app = await mount()
+    await app.press('\x1b[I')
+    await app.press('\x1b[O')
+    expectNoFrame(app, '[I')
+    expectNoFrame(app, '[O')
+    expect(app.calls.submit).toEqual([])
+  })
+
+  test('Ctrl+J（LF）插入换行而不是提交；Enter（CR）才提交', async () => {
+    const app = await mount()
+    await app.press('a')
+    await app.press('\n')
+    await app.press('b')
+    expect(app.calls.submit).toEqual([])
+    expectFrame(app, 'a')
+    await app.press('\r')
+    expect(app.calls.submit.at(-1)?.text).toBe('a\nb')
+  })
+
+  test('Vim normal 态整块粘贴整段插入，不逐字符当命令执行', async () => {
+    const app = await mount()
+    await app.press('/vim on')
+    await app.press('\r')
+    await app.press('xyz')
+    await app.press('\x1b')
+    expectFrame(app, 'NORMAL')
+    await app.press('dd')
+    // 粘贴内容 'dd' 整段插入，不再删掉整行（xyddz：光标在最后一个字素前插入）。
+    expectFrame(app, 'xyddz')
+    expect(app.calls.submit).toEqual([])
+  })
+})
+
+describe('非 TTY 动效总闸（F-58）', () => {
+  test('stdout 非 TTY 时运行中不空转（渲染输出稳定）', async () => {
+    const app = await mount({
+      snapshot: makeSnapshot({ status: { ...BASE_STATUS, turnState: 'running' } }),
+    })
+    const before = app.raw().length
+    await new Promise((resolve) => setTimeout(resolve, 220))
+    expect(app.raw().length).toBe(before)
+  })
+})
+
+describe('键位表与 /keymap set 诚实回显（F-16 第 3 条）', () => {
+  test('零引用动作 / 聊天动作裸字符绑定都明确失败，不谎称立即生效', async () => {
+    const app = await mount()
+    await app.press('/keymap set chat.search g')
+    await app.press('\r')
+    expectFrame(app, '键位设置失败')
+    expectFrame(app, '裸字符')
+
+    // 失败的覆盖没有留下坏绑定：g 仍是普通输入，Ctrl+F 仍能开搜索。
+    await app.press('g')
+    expectNoFrame(app, '搜索：')
+    await app.press('\x03')
+    await app.press('\x1b')
+    await app.press('\x0f')
+    await app.press('\x1b')
+    await app.press('/keymap set list.up k')
+    await app.press('\r')
+    expectFrame(app, '键位设置失败')
+    expectFrame(app, '未知动作')
   })
 })

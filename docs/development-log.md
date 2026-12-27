@@ -17777,3 +17777,94 @@ plugins 帧里 id 就是 `plugins`/`skills`/`superagent`；`onClick` 从 `__reac
 已于 18:41 用 `pnpm --dir desktop dist:dir` 重打（EXIT=0），产物里的 `terminal-env.js` /
 `bash.js` / `prompt.js` 都带新逻辑，拿真实配置读产物得到 `执行器=powershell`。
 
+
+## 设置页收口：媒体显示与额外工作区根并进「通用」，运行日志从设置里隐藏（2026-12-04）
+
+用户三条：① 问「工作区」是什么、没用就去掉；② 媒体显示合进通用；③ 运行日志设置隐藏掉。
+
+**先查「工作区」是什么**：它不是死代码——`desktop-dock` 注册的设置分区（id
+`desktop-dock-workspaces`，order 42），只渲染一个文本框，写 `config.yaml` 的 `workspaceRoots`。
+读它的有三处：dock 的 fs-list / git / 终端的路径白名单（`packages/desktop-dock/index.ts:495`
+调 `allowedWorkspaceRoots()`，`core/config.ts:302`）、`@` 补全多根（`core/mention.ts:277`、
+`packages/tui/app/App.tsx:342`）。也就是说它是「文件面板与 @ 补全能出会话目录」的唯一界面
+授权入口，删了就只能手改 `config.yaml`。用户选了并进「通用」，保留能力。
+
+**改法**（全部走已有的 `parent` 机制，壳的判定逻辑一行没改）：
+- `packages/media-view/settings.ts`：分区声明加 `parent: 'general'`，order 14 不动。
+- `packages/desktop-dock/index.ts`：额外工作区根加 `parent: 'general'`，order 42 不动。
+- `packages/ui-settings/ui/ui.tsx`：`HIDDEN_SECTIONS` 加 `log`（原来只有 `skills`）。
+  宿主的分区照旧注册着，插件中心「运行日志」卡的配置区与终端 `/settings` 都还能改。
+
+**为什么隐藏而不是删分区**：桌面设置页只列 builtin 分区，TUI 的设置浮层消费同一张表；删注册
+等于顺手把终端那一页也删了，而日志参数排障时还要能改。所以只收桌面导航，不动分区表——与
+`skills` 当年的口径一致。
+
+**门禁跟着改**（不改就会红）：`scripts/settings-sections-check.mjs` 原来断言「除 terminal-env
+外没有分区声明 parent」，改成按名单放行三个并逐个钉 parent；`scripts/ui-settings-nav-test.mjs`
+的源码文本钉同步 `HIDDEN_SECTIONS` 的新内容。新增三处钉子：media-view 装配用例钉
+`{order:14, parent:'general'}`、desktop-dock 装配用例钉 `parent:'general'`、nav 用例把
+「运行日志」放进假分区表断言它被滤掉。
+
+**文案与探针**：`view-video.ts` / `video-frames.ts` 的报错、`media-view/README.md`、根
+`README.md`、`log/README.md`、`docs/development.md` 都改成新位置；`_verify-features-packaged.mjs`
+的第 6 条从「能看到运行日志」反过来断言「看不到」，`_diag-log-section.mjs` 改为断言左栏没有
+运行日志且面板里没有日志字段（带退出码），`_verify-media-packaged.mjs` 的判据说明从「左栏有」
+改成「通用页末尾有」。
+
+**验证**：`pnpm run build` 退出 0；`node scripts/check-core.mjs` 22/22；`node
+scripts/settings-sections-check.mjs` 全部通过（含三条新断言）；`node scripts/ui-settings-nav-test.mjs`
+全部通过；`pnpm run check:plugin` 包测试 51/51（1497 断言）且清单快照一致（84 插件 / 28 设置
+分区 / 22 界面单元）；改动面 `vitest`（media-view / desktop-dock / ui-settings / log）22 个文件
+307 用例全过；`pnpm run typecheck` / `typecheck:spec` / `check:style` / `probe-inventory` /
+`docs-check` 退出 0；`pnpm --dir desktop typecheck` 退出 0。
+
+**真界面证据**（`node scripts/_ui-shell-serve.mjs`，隔离 HOME）：左栏 8 项——通用 / 模型 / 模式 /
+用量统计 / 归档 / 终端界面 / 远程控制 / 关于，没有媒体显示、工作区、运行日志；「通用」页末尾
+依次是终端环境 / 媒体显示 / 工作区三段，字段都在；把「抽帧数量」从 6 改成 8，隔离 HOME 的
+`plugins.json` 里落成 `"config": { "frameCount": 8 }`——并进父页的读写仍按子分区自己的 id 走。
+
+**两条既有红（不是这批引入的，主树同跑同样红）**：`pnpm run check:ui` 的
+`ui-command-menu-test.mjs`「TUI 面板用 title 当第一列」FAIL（50/51 通过）；`pnpm run law`
+的 whitelist 规则 2 条违规。
+
+**诚实边界**：终端 `/settings` 不受影响——TUI 不认 `parent`，「媒体显示」与「工作区」在终端里
+仍是独立页（与「终端环境」当年一样）。打包产物没重打，`desktop/shots/_verify-*-packaged.mjs`
+的断言虽已同步，但这一批只跑到了 dev 界面的实拍，没在 `desktop/dist` 的 exe 上复跑。
+
+## 2026-12-08：思考过程中整屏空白（`.think-sr` 定位逃逸，滚动高度被棘轮锁死）
+
+**报障**：长思考直播期间，消息区整屏空白（连自己刚发的那句也看不见），底部状态栏、
+输入框、侧栏都正常，回合还在跑；有时不操作会自己恢复。
+
+**真因**：思考行里那个 1px 的读屏标签 `.think-sr` 是 `position: absolute` 且**没写 inset**，
+走「静态位置」；而它从 `.think-block` 一路到 `.chat` 的祖先全是 `position: static`，最近的
+定位祖先是**滚动容器外面**的 `.chat-wrap`（`position: relative`）。于是这个 1px 元素的坐标
+跟着 `scrollTop` 走、永远贴在滚动视口底部；它又是 `.chat` 的后代，被算进可滚动溢出，读数严格
+满足 `inner.scrollHeight = 视口底 − inner.top`：
+
+- 第一次抓取：701 − (−3529) = 4230，实测 4230；
+- 第二次抓取：701 − (−8228) = 8929，实测 8929。
+
+滚动高度被它抬住之后，浏览器夹不回内容底部（一夹就塌、一塌又被顶回去），屏幕下方那几千像素
+全是空的，只能等直播结束、标签从 DOM 移除才松开——这就是「不操作一会儿自己好了」。
+
+**证据**（`desktop/shots/_watch-blank.mjs`，CDP 每 400ms 采样，抓坏之前 40 拍 + 坏的那一拍 +
+恢复后第一拍 + 整块 HTML）：抓到一拍之内 `scrollHeight` 737 → 8941、`scrollTop` 145 → 8349，
+而消息只多了一行（+24px）；`bottom` 最深的元素是 `think-sr`（1px），其 bottom 恒等于
+`scrollHeight`。
+
+**修法**：`.think-block { position: relative }`——定位祖先落回这一行内部（通常还在内层
+`overflow: auto` 的 `.step-body` 里、被裁剪），标签再也不会成为外层滚动高度的下界。
+`.think-block` 内部没有别的绝对定位后代；扫光的 `::after` 锚在自身 `position: relative` 的
+`.think-summary-text` 上，不受影响。
+
+**防回归**：`scripts/ui-think-head-cover-test.mjs` 加第 [5] 组钉子——`.think-block` 必须建立
+定位上下文、`.think-sr` 必须是 1px 绝对定位元素、它必须挂在 `.think-block` 里面；另带反向
+自证（把 `position` 删掉，判据必须为假），免得正则写松之后永远绿。
+
+**验证**：`node scripts/ui-think-head-cover-test.mjs` 五组全过；`pnpm run check:style`；
+UI 重建后由看门狗在真实会话里复核（未重打的安装包不含这条修法）。
+
+**诚实边界**：只定位到「滚动高度被这个元素锁死」，没有逐帧复现最初的 `scrollTop` 越界那一跳
+（两次抓取的第一拍都已经是坏掉的稳态）；若后续还有空白且看门狗抓到的 `deepest` 不是
+`think-sr`，说明还有第二个逃逸的绝对定位元素，按同一口径处理。

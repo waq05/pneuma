@@ -291,7 +291,8 @@ $swEval = @'
     const opened = await waitFor(() => (thinkBlock !== null && thinkBlock.querySelector('.think-body') !== null ? thinkBlock.querySelector('.think-body') : null), 3000);
     out.thinkAfterOpen = { hasBody: opened !== null, chars: opened === null ? 0 : (opened.textContent ?? '').trim().length };
     firstThink.click();
-    await wait(300);
+    // 收起动画 300ms 结束后才卸载正文（ZCode 同款延迟卸载）；多等 200ms 再断言。
+    await wait(500);
     out.thinkAfterClose = { hasBody: thinkBlock !== null && thinkBlock.querySelector('.think-body') !== null };
   }
 

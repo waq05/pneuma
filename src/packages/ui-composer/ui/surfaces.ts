@@ -6,7 +6,7 @@
  *
  * @module dsc-ui-shell/plugins/composer/surfaces
  */
-import type { GitSurface, HostSnapshot, NoticeMessageView, PermissionPresetSurface, PresetSurface, PresetView, QueuedMessageView } from '@dsc/ui'
+import type { CollaborationMode, GitSurface, HostSnapshot, NoticeMessageView, PermissionPresetSurface, PresetSurface, PresetView, QueuedMessageView, SessionSummary, VoiceSurface, WorktreeSurface } from '@dsc/ui'
 
 /** 权限预设投影缺席时的兜底（空清单：菜单里会说「清单没取到」，不假装有几个预设）。 */
 export const EMPTY_PERMISSION_PRESETS: PermissionPresetSurface = { current: '', defaultName: '', options: [] }
@@ -95,6 +95,98 @@ export function readSessionUnsaved(snapshot: HostSnapshot | null): boolean {
   const status = snapshot?.['status']
   if (typeof status !== 'object' || status === null) return false
   return (status as Record<string, unknown>)['sessionUnsaved'] === true
+}
+
+/**
+ * 这条会话的工作目录还在不在（2026-12-05）。
+ *
+ * 走了工作树模式之后，这一格有了真实用途：用户在 numa 之外把那条工作树删掉，会话本身
+ * 还是打得开的（历史在 jsonl 里），但发出去的话没有地方落——文件工具、bash、checkpoint
+ * 会当场报 ENOENT。所以这里为真时输入区换成一行说明，而不是让人发一条必失败的消息。
+ *
+ * 缺省（老宿主不给这一项）= 目录还在：不要把「字段缺席」当成只读。
+ */
+export function readCwdMissing(snapshot: HostSnapshot | null): boolean {
+  const status = snapshot?.['status']
+  if (typeof status !== 'object' || status === null) return false
+  return (status as Record<string, unknown>)['cwdMissing'] === true
+}
+
+/**
+ * 语音输入那一片（`surfaces.voice`）：麦克风钮画不画、录到多久自动停、用哪个麦克风。
+ *
+ * 缺席（插件停用 / 老宿主）返回 undefined，界面按「语音不可用」处理。
+ */
+export function readVoice(snapshot: HostSnapshot | null): VoiceSurface | undefined {
+  const surfaces = snapshot?.['surfaces']
+  if (typeof surfaces !== 'object' || surfaces === null) return undefined
+  const value = (surfaces as Record<string, unknown>)['voice']
+  if (typeof value !== 'object' || value === null) return undefined
+  const configured = (value as { configured?: unknown }).configured
+  const maxSeconds = (value as { maxSeconds?: unknown }).maxSeconds
+  const device = (value as { device?: unknown }).device
+  const realtime = (value as { realtime?: unknown }).realtime
+  if (typeof configured !== 'boolean' || typeof maxSeconds !== 'number') return undefined
+  // 老宿主没有 device / realtime：按空串与 false 处理，不因为缺字段就让整片消失。
+  return {
+    configured,
+    maxSeconds,
+    device: typeof device === 'string' ? device : '',
+    realtime: realtime === true,
+  }
+}
+
+/** 相等判断：字段都没变就不重画。 */
+export function sameVoice(left: VoiceSurface | undefined, right: VoiceSurface | undefined): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return (
+    left.configured === right.configured &&
+    left.maxSeconds === right.maxSeconds &&
+    left.device === right.device &&
+    (left.realtime === true) === (right.realtime === true)
+  )
+}
+
+/**
+ * 工作树的创建进度面（`surfaces.worktree`）。
+ *
+ * 缺席（插件被停用、老宿主）时返回 undefined，界面按「没有在创建的任务」画——与
+ * `scheduled` 的缺席约定一致。
+ */
+export function readWorktree(snapshot: HostSnapshot | null): WorktreeSurface | undefined {
+  const surfaces = snapshot?.['surfaces']
+  if (typeof surfaces !== 'object' || surfaces === null) return undefined
+  const value = (surfaces as Record<string, unknown>)['worktree']
+  if (typeof value !== 'object' || value === null) return undefined
+  return Array.isArray((value as { creations?: unknown }).creations)
+    ? (value as WorktreeSurface)
+    : undefined
+}
+
+/**
+ * 创建进度的相等判断：记录数、id、阶段、输出长度都没变就不重画。
+ *
+ * 输出每来一行就变一次（几十毫秒一次），不判等的话整张输入卡片跟着重画——
+ * 而这时用户在等的正是这块卡片，重画会让 git 输出抖。
+ */
+export function sameWorktree(
+  left: WorktreeSurface | undefined,
+  right: WorktreeSurface | undefined,
+): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  if (left.creations.length !== right.creations.length) return false
+  return left.creations.every((record, index) => {
+    const other = right.creations[index]
+    return (
+      other !== undefined &&
+      record.id === other.id &&
+      record.phase === other.phase &&
+      record.worktreePath === other.worktreePath &&
+      record.output.length === other.output.length
+    )
+  })
 }
 
 /**
@@ -231,6 +323,33 @@ export function readNotices(snapshot: HostSnapshot | null): readonly NoticeMessa
 /** 空通知常量：同 EMPTY_QUEUE 的理由。 */
 export const EMPTY_NOTICES: readonly NoticeMessageView[] = Object.freeze([])
 
+/** 空会话清单常量：`+` 添加菜单的「会话」分组读它。 */
+export const EMPTY_SESSIONS: readonly SessionSummary[] = Object.freeze([])
+
+/** 会话清单（快照 `sessions`）：没有就是空表。 */
+export function readSessions(snapshot: HostSnapshot | null): readonly SessionSummary[] {
+  const value = snapshot?.['sessions']
+  return Array.isArray(value) ? (value as SessionSummary[]) : EMPTY_SESSIONS
+}
+
+/** 会话清单是否正在刷新（`refreshSessions` 在途）。 */
+export function readSessionsLoading(snapshot: HostSnapshot | null): boolean {
+  return snapshot?.['sessionsLoading'] === true
+}
+
+/**
+ * 当前协作模式（`surfaces.mode.current`）：空串 = 宿主没有模式投影（老宿主 / 插件没开）。
+ * 只返回字符串，选择器默认按值比较即可，不会因为每帧换对象而重画。
+ */
+export function readModeCurrent(snapshot: HostSnapshot | null): CollaborationMode | '' {
+  const surfaces = snapshot?.['surfaces']
+  if (typeof surfaces !== 'object' || surfaces === null) return ''
+  const mode = (surfaces as Record<string, unknown>)['mode']
+  if (typeof mode !== 'object' || mode === null) return ''
+  const current = (mode as Record<string, unknown>)['current']
+  return current === 'plan' || current === 'explore' || current === 'quiet' || current === 'build' ? current : ''
+}
+
 /**
  * git 读数投影（当前分支 + 改动计数）。宿主那片是**轻读**（一条分支名 + 数一数
  * `git status` 的条数），壳只渲染，不自己拍——两处各拍一遍在大仓里就是拿 CPU 换同一行字。
@@ -246,5 +365,7 @@ export function readGit(snapshot: HostSnapshot | null): GitSurface {
     branch: typeof record['branch'] === 'string' ? record['branch'] : '',
     detached: record['detached'] === true,
     dirtyFileCount: typeof record['dirtyFileCount'] === 'number' ? record['dirtyFileCount'] : 0,
+    // 只在真时给：省略与 false 在界面里是同一件事（老宿主没有这一项）。
+    ...(record['headMissing'] === true ? { headMissing: true } : {}),
   }
 }

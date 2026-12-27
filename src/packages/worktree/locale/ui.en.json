@@ -1,0 +1,4 @@
+{
+  "section.worktrees.subtitle": "Manage session worktrees running in separate git checkouts: inspect size, open sessions, clean up leftovers",
+  "section.worktrees.title": "Worktrees"
+}

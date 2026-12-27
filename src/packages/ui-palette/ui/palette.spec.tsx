@@ -269,6 +269,58 @@ describe('过滤与键盘选择', () => {
     expect(document.querySelector('.palette')).toBeNull()
   })
 
+  test('输入框是 combobox，aria-activedescendant 指向合法行 id；会话路径含空格也不出错', () => {
+    const harness = harnessOf({
+      actions: [action({ id: 'a.one', label: '动作一' })],
+      sessions: [
+        {
+          id: 'C:/My Work/session one.jsonl',
+          title: '带空格的会话',
+          cwd: 'C:/My Work',
+          updatedAt: 10,
+          archivedAt: undefined,
+        } as unknown as SessionSummary,
+      ],
+    })
+    mountWithActions(harness)
+    openPalette()
+    const input = inputOf()
+    expect(input.getAttribute('role')).toBe('combobox')
+    expect(input.getAttribute('aria-controls')).toBe('palette-list')
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    const activeId = input.getAttribute('aria-activedescendant')
+    expect(activeId).toBe('palette-row-0')
+    expect(document.getElementById(activeId ?? '')).not.toBeNull()
+    // 每一行的 id 都不含空白，符合 HTML id / ARIA IDREF。
+    for (const row of rowsOf()) {
+      expect((row.id ?? '').length).toBeGreaterThan(0)
+      expect(/\s/.test(row.id)).toBe(false)
+    }
+    // 输入法组合中按 Esc 取消候选：面板不能被全局监听关掉。
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    expect(document.querySelector('.palette')).not.toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true })
+    expect(document.querySelector('.palette')).not.toBeNull()
+  })
+
+  test('输入法组合中的回车 / 方向键不选命令、不挪高亮；组合结束后正常执行', () => {
+    const harness = harnessOf({
+      actions: [action({ id: 'a.one', label: '动作一' }), action({ id: 'a.two', label: '动作二' })],
+    })
+    mountWithActions(harness)
+    openPalette()
+    const input = inputOf()
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(harness.runs).toEqual([])
+    expect(document.querySelector('.palette')).not.toBeNull()
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+    expect(rowsOf()[0]?.getAttribute('data-active')).toBe('1')
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(harness.runs).toEqual(['a.one'])
+  })
+
   test('最近会话：按更新时间倒序、归档的不进、标题缺省给「新会话」；点一行开会话', async () => {
     const sessions: SessionSummary[] = [
       { id: 'C:/s/old.jsonl', cwd: 'C:/repo', createdAt: 1, updatedAt: 10, title: '旧会话' },
@@ -324,5 +376,20 @@ describe('键位表', () => {
     fireEvent.keyDown(window, { key: 'K', ctrlKey: true, shiftKey: true })
     expect(document.querySelector('.palette')).toBeNull()
     expect(document.querySelector('.shortcut-sheet')).toBeNull()
+  })
+
+  test('有根级浮层挂点时命令面板遮罩挂到 #dsc-overlay-root', () => {
+    const host = document.createElement('div')
+    host.id = 'dsc-overlay-root'
+    document.body.appendChild(host)
+    try {
+      const harness = harnessOf({})
+      const { container } = mountWithActions(harness)
+      openPalette()
+      expect(container.querySelector('.palette-mask')).toBeNull()
+      expect(host.querySelector('.palette-mask')).not.toBeNull()
+    } finally {
+      host.remove()
+    }
   })
 })

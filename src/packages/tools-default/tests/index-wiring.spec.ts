@@ -82,7 +82,10 @@ interface Harness {
 }
 
 /** 假 ctx：apply 用到的面都实现，`effect` 真跑回调（否则注册不会发生）。 */
-function mount(passed?: Record<string, unknown>): Harness {
+function mount(
+  passed?: Record<string, unknown>,
+  overrides: { get?: (name: string) => unknown; agent?: Record<string, unknown> } = {},
+): Harness {
   const tools: ToolEntry[] = []
   const sections: SettingsSectionSpec[] = []
   const services = new Map<string, unknown>()
@@ -138,9 +141,10 @@ function mount(passed?: Record<string, unknown>): Harness {
       followup(text: string, _runtime?: unknown, owner?: string) {
         followups.push({ text, owner })
       },
+      ...(overrides.agent ?? {}),
     },
-    get() {
-      return undefined
+    get(name?: string) {
+      return overrides.get?.(name ?? '')
     },
   }
   const cleanup = toolsDefaultPlugin.apply?.(ctx as never, passed as never)
@@ -178,9 +182,10 @@ const sectionOf = (harness: Harness, id: string): SettingsSectionSpec => {
   return section
 }
 
-const toolCtx = (sessionId = 'sess-1'): { cwd: string; sessionId: string; signal: AbortSignal } => ({
+const toolCtx = (sessionId = 'sess-1'): { cwd: string; sessionId: string; sessionPath: string; signal: AbortSignal } => ({
   cwd: PROJECT,
   sessionId,
+  sessionPath: '',
   signal: new AbortController().signal,
 })
 
@@ -249,6 +254,7 @@ describe('工具预算：装配配置与磁盘配置的夹取', () => {
       bashMaxTimeoutMs: 99_999_999,
       bashOutputChars: 1,
       readLineLimit: 99_999_999,
+      readMaxChars: 1,
     })
     const bash = toolNamed(harness, 'bash')
     expect(numParam(bash, 'timeoutMs')).toContain('默认 5000')
@@ -263,27 +269,29 @@ describe('工具预算：装配配置与磁盘配置的夹取', () => {
       bashMaxTimeoutMs: 'abc',
       bashOutputChars: {},
       readLineLimit: Number.NaN,
+      readMaxChars: 'abc',
     })
     expect(numParam(toolNamed(harness, 'bash'), 'timeoutMs')).toContain('默认 30000')
     expect(numParam(toolNamed(harness, 'bash'), 'timeoutMs')).toContain('上限 120000')
     expect(numParam(toolNamed(harness, 'read'), 'limit')).toContain('默认 2000')
   })
 
-  test('设置分区保存：非数字/未知键给失败文案，四个合法键都落盘并重注册', () => {
+  test('设置分区保存：非数字/未知键给失败文案，五个合法键都落盘并重注册', () => {
     const harness = mount()
     const section = sectionOf(harness, 'tools-default')
     const save = section.save as (key: string, value: unknown) => string | void
 
-    expect(save('bashTimeoutMs', 'abc')).toBe('这里要填一个数字')
-    expect(String(save('nope', 1))).toContain('这个分区没有这项：nope')
+    expect(save('bashTimeoutMs', 'abc')).toBe('请输入数字')
+    expect(String(save('nope', 1))).toContain('未知的设置项：nope')
 
     const toolsBefore = harness.tools.length
     save('bashTimeoutMs', 1)
     save('bashMaxTimeoutMs', 99_999_999)
     save('bashOutputChars', 1)
     save('readLineLimit', 99_999_999)
-    // 每次保存都走 applyConfig → syncTools：四轮重注册。
-    expect(harness.tools.length).toBe(toolsBefore * 5)
+    save('readMaxChars', 99_999_999)
+    // 每次保存都走 applyConfig → syncTools：五轮重注册。
+    expect(harness.tools.length).toBe(toolsBefore * 6)
 
     const values = section.values() as SettingsValues
     expect(values).toMatchObject({
@@ -291,13 +299,51 @@ describe('工具预算：装配配置与磁盘配置的夹取', () => {
       bashMaxTimeoutMs: 600_000,
       bashOutputChars: 1_000,
       readLineLimit: 10_000,
+      readMaxChars: 20_000,
     })
     expect(readPluginEntry()).toMatchObject({
       bashTimeoutMs: 1,
       bashMaxTimeoutMs: 99_999_999,
       bashOutputChars: 1,
       readLineLimit: 99_999_999,
+      readMaxChars: 99_999_999,
     })
+    // 再写一个过小的 readMaxChars：夹回下限 4000
+    save('readMaxChars', 1)
+    expect((section.values() as SettingsValues).readMaxChars).toBe(4_000)
+  })
+
+  test('模型窗口感知：128K 窗口下 read 上限收紧到 6000 字符，大窗口仍按配置上限', async () => {
+    const harness = mount(
+      { readMaxChars: 16_000 },
+      {
+        get: (name) => (name === 'llm' ? { contextWindowOf: () => 128_000 } : undefined),
+        agent: { sessionById: () => ({}) },
+      },
+    )
+    const file = join(PROJECT, 'window-aware.txt')
+    writeFileSync(file, Array.from({ length: 200 }, (_, index) => `${String(index)}-${'x'.repeat(120)}`).join('\n'), 'utf8')
+    const out = String(await toolNamed(harness, 'read').run({ path: file }, toolCtx()))
+    expect(out).toContain('输出达到 6000 字符上限')
+    expect(out).toContain('用 offset 续读')
+    expect(out.length).toBeLessThan(7_000)
+  })
+
+  test('本次路由的 contextWindow 优先于会话模型窗口（队友工牌小窗口不按父会话大窗口放行）', async () => {
+    const harness = mount(
+      { readMaxChars: 16_000 },
+      {
+        get: (name) => (name === 'llm' ? { contextWindowOf: () => 512_000 } : undefined),
+        agent: { sessionById: () => ({}) },
+      },
+    )
+    const file = join(PROJECT, 'window-aware-route.txt')
+    writeFileSync(file, Array.from({ length: 200 }, (_, index) => `${String(index)}-${'y'.repeat(120)}`).join('\n'), 'utf8')
+    const out = String(
+      await toolNamed(harness, 'read').run({ path: file }, { ...toolCtx(), contextWindow: 128_000 }),
+    )
+    expect(out).toContain('输出达到 6000 字符上限')
+    expect(out.length).toBeLessThan(7_000)
   })
 })
 
@@ -316,10 +362,10 @@ describe('终端环境分区', () => {
     expect(section.values()).toEqual({ bashShell: 'auto' })
 
     const save = section.save as (key: string, value: unknown) => string | SettingsMutationOk | void
-    expect(String(save('nope', 'x'))).toContain('这个分区没有这项：nope')
-    expect(String(save('bashShell', 'nope'))).toBe('不认识的终端：nope')
+    expect(String(save('nope', 'x'))).toContain('未知的设置项：nope')
+    expect(String(save('bashShell', 'nope'))).toBe('不支持的终端：nope')
     const ok = save('bashShell', 'auto') as SettingsMutationOk
-    expect(ok.notice).toContain('已切到')
+    expect(ok.notice).toContain('已切换到')
     expect(String(section.action?.('redetect'))).toContain('重新检测完成')
     expect(() => section.action?.('nope')).toThrow('不认识的按钮：nope')
   }, 30_000)
@@ -334,7 +380,7 @@ describe('终端环境分区', () => {
     )
     if (hit === undefined) return
     const save = section.save as (key: string, value: unknown) => string | SettingsMutationOk | void
-    expect(String(save('bashShell', hit.value))).toContain('没检测到')
+    expect(String(save('bashShell', hit.value))).toContain('未在本机检测到')
   }, 30_000)
 })
 

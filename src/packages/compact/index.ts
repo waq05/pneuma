@@ -19,16 +19,20 @@
  */
 import type { Plugin } from '@deepseek-ai/cordis'
 import { compactSession, DEFAULT_KEEP_RECENT, DEFAULT_PRUNE_OPTIONS, estimateTokens } from '@pneuma/session-core/compact.js'
+import { ContextMeter, evaluateContextGate } from '@pneuma/runtime/core/context-meter.js'
+import { readContextTuning, readReasoningReplay } from '@pneuma/runtime/core/config.js'
 import { estimateTextTokens } from '@pneuma/runtime/core/token-estimate.js'
 import type { CompactLimits, PruneOptions } from '@pneuma/session-core/compact.js'
-import type { ToolSchema } from '@pneuma/runtime/core/llm.js'
+import type { LlmStream, ToolSchema } from '@pneuma/runtime/core/llm.js'
+import type { ReasoningReplayPolicy } from '@pneuma/runtime/core/reasoning-replay.js'
+import { appendUsageRecord } from '@pneuma/runtime/core/usage-log.js'
 import { readSpillConfig } from '@pneuma/runtime/core/spill.js'
 import { DEFAULT_ANCHOR_BUDGET_CHARS, DEFAULT_READ_STATE_BUDGET_CHARS, DEFAULT_READ_STATE_FILES, DEFAULT_USER_QUOTE_BUDGET_CHARS } from '@pneuma/runtime/core/compact-anchors.js'
 import { errText } from '@pneuma/runtime/adapter/transcript.js'
 import { resolvePluginConfig, writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type { Session } from '@pneuma/runtime/core/session.js'
 import type { SettingsField, SettingsValues } from '@pneuma/runtime/contract.js'
-import type { CompactService, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
+import type { CompactService, ContextGateView, ContextUsageView, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import { clampInt as clamp } from '@pneuma/runtime/core/clamp.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
 
@@ -156,8 +160,54 @@ export const compactPlugin: Plugin.Object = {
   provide: 'compact',
   apply(ctx) {
     let config = readConfig()
-    /** 经 llm 服务适配器表派发的流式请求（压缩摘要用的模型调用从这条缝走）。 */
-    const stream = ctx.llm.stream.bind(ctx.llm)
+    /**
+     * 摘要模型调用：经 llm 服务适配器表派发，并把这次辅助调用的用量记到
+     * `~/.dsc/usage/usage.jsonl`（`k: 'compact'`，不计入会话对话用量与实时费用回填，
+     * 但设置页总账能看到真实消耗）。
+     */
+    const compactStream = (target: Session): LlmStream => async (api, request, handlers) => {
+      const startedAt = Date.now()
+      const result = await ctx.llm.stream(api, request, handlers)
+      try {
+        if (result.usage !== null) {
+          appendUsageRecord({
+            k: 'compact',
+            provider: ctx.llm.providerOf(target),
+            model: request.model,
+            i: result.usage.inputTokens,
+            o: result.usage.outputTokens,
+            ...(result.usage.cacheHitTokens === undefined ? {} : { ch: result.usage.cacheHitTokens }),
+            ...(result.usage.cacheMissTokens === undefined ? {} : { cm: result.usage.cacheMissTokens }),
+            sid: target.meta.id,
+            lm: Date.now() - startedAt,
+          })
+        }
+      } catch {
+        // 记账失败不打断压缩
+      }
+      return result
+    }
+    /**
+     * 上下文占用计量：服务端用量锚点 + 最近活动时刻 + 固定开销。
+     * 按会话记在进程内，压缩改写历史时丢锚点（见 invalidateContext）。
+     */
+    const meter = new ContextMeter()
+    /**
+     * 某个会话最近一次模型活动时刻：进程内记录优先；重启后从日志里最近的
+     * assistant / tool 消息时间戳推断（**不取最后一条 user**——新回合刚进来的用户
+     * 消息时间是「现在」，会把它误当成刚活动过，空闲门控永远打不开）。
+     */
+    const lastActivityOf = (target: Session): number | undefined => {
+      const stored = meter.lastActivity(target.meta.id)
+      if (stored !== undefined) return stored
+      for (let index = target.messages.length - 1; index >= 0; index -= 1) {
+        const message = target.messages[index]
+        if (message === undefined) continue
+        if (message.role !== 'assistant' && message.role !== 'tool') continue
+        if (typeof message.ts === 'number' && message.ts > 0) return message.ts
+      }
+      return undefined
+    }
     /** 写盘并立刻重读：下一次压缩就用新值，不必重启宿主。 */
     const applyConfig = (patch: Record<string, unknown | null>): void => {
       writePluginConfig(CONFIG_KEY, patch)
@@ -202,13 +252,76 @@ export const compactPlugin: Plugin.Object = {
      * 上一次真实请求的严格前缀扩展，服务端缓存能一直命中到压缩指令前一个字。
      * 0.6.48：按目标会话的 cwd 拼（后台常驻 agent 的压缩不能再看「当前查看的会话」）。
      */
-    const requestContext = (target: Session): { system: string; tools: readonly ToolSchema[] } => ({
+    const requestContext = (target: Session): { system: string; tools: readonly ToolSchema[]; reasoningReplay: ReasoningReplayPolicy } => ({
       system: ctx.prompt.systemPrompt(target.meta.cwd, { sessionId: target.meta.id, cwd: target.meta.cwd }),
       tools: ctx.tools.visible({ sessionId: target.meta.id }).map((tool) => ({
         name: tool.name,
         description: tool.description,
         parameters: tool.parameters,
       })),
+      // 摘要请求按与主请求同一份策略裁剪历史思考（前缀缓存对齐，见 session-core/compact.ts）
+      reasoningReplay: readReasoningReplay(),
+    })
+
+    /**
+     * 当前上下文占用（token）：优先服务端用量锚点（`input + output + 锚点后新增消息`），
+     * 没锚点时退回本地估算 + 最近一次请求反推的固定开销（system + tools）；
+     * 连固定开销都没记过（全新会话/老会话首次压缩）时才现拼一次系统提示与工具目录。
+     */
+    const usedTokensOf = (target: Session): number => {
+      const estimated = meter.estimate(target.meta.id, target.messages)
+      if (estimated.source === 'provider') return estimated.tokens
+      let overhead = meter.overheadOf(target.meta.id)
+      if (overhead === 0) {
+        const { system, tools } = requestContext(target)
+        overhead = Math.ceil(estimateTextTokens(system) + estimateTextTokens(JSON.stringify(tools)))
+      }
+      return Math.ceil(estimateTokens(target.messages) + overhead)
+    }
+    const usageOf = (target: Session): ContextUsageView => {
+      const estimated = meter.estimate(target.meta.id, target.messages)
+      const tokens = estimated.source === 'provider' ? estimated.tokens : usedTokensOf(target)
+      const windowTokens = ctx.llm.contextWindowOf(target)
+      return {
+        ...estimated,
+        tokens,
+        windowTokens,
+        ratio: windowTokens > 0 ? tokens / windowTokens : 0,
+      }
+    }
+    const gateOf = (target: Session): ContextGateView => {
+      const usage = usageOf(target)
+      const tuning = readContextTuning()
+      const lastActivityAt = lastActivityOf(target)
+      const decision = evaluateContextGate(
+        {
+          usedTokens: usage.tokens,
+          windowTokens: usage.windowTokens,
+          ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+          now: Date.now(),
+        },
+        tuning,
+      )
+      return {
+        ...decision,
+        usedTokens: usage.tokens,
+        windowTokens: usage.windowTokens,
+        pressureAdvanceChars: tuning.pressureAdvanceChars,
+        ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+      }
+    }
+
+    // 主循环每次请求的服务端用量（agent 插件发出）：记用量锚点与最近活动时刻。
+    // 判官 / 摘要 / 标题等辅助调用不走主循环，不会进这里。
+    ctx.on('dsc/usage', (payload) => {
+      meter.record({
+        sessionId: payload.sessionId,
+        inputTokens: payload.inputTokens,
+        outputTokens: payload.outputTokens,
+        messageCount: payload.messageCount,
+        sentEstimatedTokens: payload.sentEstimatedTokens,
+        at: payload.at,
+      })
     })
 
     /**
@@ -251,10 +364,7 @@ export const compactPlugin: Plugin.Object = {
      * 口径与请求组装一致：对话消息 + 系统提示词 + 工具目录，下一次真实请求再校正。
      */
     const reportContextUsed = (target: Session): void => {
-      const { system, tools } = requestContext(target)
-      const used =
-        estimateTokens(target.messages) + estimateTextTokens(system) + estimateTextTokens(JSON.stringify(tools))
-      ctx.emit('dsc/context-used', Math.round(used), target.filePath)
+      ctx.emit('dsc/context-used', Math.round(usedTokensOf(target)), target.filePath)
     }
 
     // T41 /compact 运行守卫：回合跑着的时候手动压缩，摘要落库会和进行中的工具
@@ -272,6 +382,8 @@ export const compactPlugin: Plugin.Object = {
       const count = runningTurnsBySid.get(sid) ?? 0
       if (count <= 1) runningTurnsBySid.delete(sid)
       else runningTurnsBySid.set(sid, count - 1)
+      // 回合收尾也算一次活动：下一次回合若隔了 idleMinutes 以上，空闲通道就该打开。
+      meter.touch(sid)
     })
 
     /**
@@ -311,7 +423,9 @@ export const compactPlugin: Plugin.Object = {
       async check(signal, target) {
         const session = target ?? ctx.session.current()
         const threshold = thresholdOf(session)
-        let used = estimateTokens(session.messages)
+        // 占用口径：优先最近一次请求的服务端用量锚点（+ 锚点后新增消息），
+        // 拿不到锚点才退回本地估算 + 固定开销。比只看字符估算准，也包含 system / tools。
+        let used = usedTokensOf(session)
         if (used <= threshold) return
         // 压完复量、还超就再压（对齐 dsh 的 compactionRetries）：一次压缩的收缩率
         // 跟摘要模型当时的输出质量有关，偶尔一次压不到线以下；补压一两次比直接放弃好。
@@ -328,7 +442,7 @@ export const compactPlugin: Plugin.Object = {
               // 摘要请求不叠 SDK 的会话输出上限：那个上限是给对话模型的，
               // 摘要被压到几个 token 会把历史压坏（`session-core/compact.ts:339` 用这份 maxTokens）。
               ctx.llm.routeForSession(session, { withOutputCap: false }),
-              stream,
+              compactStream(session),
               signal ?? new AbortController().signal,
               carry(session),
               limits(session),
@@ -340,8 +454,10 @@ export const compactPlugin: Plugin.Object = {
           // 一轮都没压成（历史太短 / 整段都是工具结果）就别再试：再压还是同一个结果
           if (result.outcome !== 'compacted') break
           attempts += 1
+          // 历史已被摘要改写：旧的用量锚点不再代表新历史，丢锚点后用本地估算 + 固定开销复量。
+          meter.invalidate(session.meta.id)
           // 复量按新历史算：摘要 + 尾巴的实际估算（dsh 在同一处也用 token 计量器重量）
-          used = estimateTokens(session.messages)
+          used = usedTokensOf(session)
           if (used <= threshold) break
         }
         const compacted = attempts > 0
@@ -383,7 +499,7 @@ export const compactPlugin: Plugin.Object = {
             session,
             // 同 check()：摘要请求不叠会话输出上限（理由见那一处注释）。
             ctx.llm.routeForSession(session, { withOutputCap: false }),
-            stream,
+            compactStream(session),
             signal ?? new AbortController().signal,
             carry(session),
             limits(session, false),
@@ -393,6 +509,7 @@ export const compactPlugin: Plugin.Object = {
           ),
         )
         if (result.outcome === 'compacted') {
+          meter.invalidate(session.meta.id)
           // 打上 'compaction' 类别：transcript 据此把这条通知标成压缩落点（轨迹页切区段）
           ctx.emit('dsc/notice', '上下文超出模型窗口：已自动压缩历史并重试', 'compaction', session.filePath)
           ctx.emit('dsc/compacted')
@@ -405,6 +522,18 @@ export const compactPlugin: Plugin.Object = {
       /** 当前压缩口径（/status 的数字与 check() 同源）。 */
       describe() {
         return { autoCompactPercent: config.autoCompactPercent, keepRecent: config.keepRecent }
+      },
+
+      contextUsage(target) {
+        return usageOf(target ?? ctx.session.current())
+      },
+
+      contextGate(target) {
+        return gateOf(target ?? ctx.session.current())
+      },
+
+      invalidateContext(sessionId) {
+        meter.invalidate(sessionId)
       },
 
       async run() {
@@ -423,7 +552,7 @@ export const compactPlugin: Plugin.Object = {
               target,
               // 同 check()：摘要请求不叠会话输出上限（理由见那一处注释）。
               ctx.llm.routeForSession(target, { withOutputCap: false }),
-              stream,
+              compactStream(target),
               new AbortController().signal,
               carry(target),
               limits(target, false),
@@ -440,6 +569,7 @@ export const compactPlugin: Plugin.Object = {
           )
           // 压完等于换了半本历史：加载时冻结的东西该重算了（记忆栏就是这么挂上去的）
           if (compacted) {
+            meter.invalidate(target.meta.id)
             ctx.emit('dsc/compacted')
             reportContextUsed(target)
           }

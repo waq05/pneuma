@@ -58,7 +58,26 @@ export interface FileConfig {
    * 要等上游模型起完才吐响应头）也该写在用户自己那份配置里，而不是要求他改环境变量。
    */
   llm?: FileLlm
+  /**
+   * 语音识别（见 `packages/voice/config.ts`）。
+   *
+   * 为什么也放这一份文件：转写用的是你已配好的 provider（`baseUrl` + `apiKey`），
+   * 用户配端点本来就打开这个文件；再让他去 `plugins.json` 填一遍模型名等于多教一个概念。
+   */
+  voice?: FileVoice
   providers: Record<string, FileProvider>
+}
+
+/** `config.yaml` 的 `voice:` 段：一个端点 + 一个转写模型，其余都可以不写。 */
+export interface FileVoice {
+  /** providers 里的键；不写 = 默认端点。 */
+  provider?: string
+  /** 转写模型名（例如 `whisper-1`）；不写就用内置缺省。 */
+  model?: string
+  /** 识别语言：`auto`（跟随界面）/ `zh` / `en`。 */
+  language?: string
+  /** 单次录音上限（秒，5~600）；到点自动停止，不报错。 */
+  maxSeconds?: number
 }
 
 /** `config.yaml` 的 `llm:` 段：三个数都可以不写，不写就按内置默认。 */

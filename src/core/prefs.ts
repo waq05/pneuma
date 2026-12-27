@@ -11,15 +11,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
+  DEFAULT_MOTION_PREFS,
   DEFAULT_STATUS_BAR_PREFS,
+  DEFAULT_THEME_MODE,
   FONT_SIZE_PX_DEFAULT,
   fontScaleFromTextSizePx,
+  isThemeMode,
   normalizeFontList,
+  normalizeMotionPrefs,
   normalizeStatusBarPrefs,
   normalizeTextSizePx,
   textSizePxFromLegacy,
 } from '../contract.js'
-import type { ApprovalPolicy, ApprovalReviewer, ArchivedFilter, EffortLevel, MarketSource, PanelWidthsView, SessionGroupKey, SessionSortKey, ThemeMode, UiCollapseTiming, UiDensity, UiFoldedReplies, UiPrefsView, UiProcessFold } from '../contract.js'
+import type { ApprovalPolicy, ApprovalReviewer, ArchivedFilter, ComposerDraftView, EffortLevel, MarketSource, PanelWidthsView, SessionGroupKey, SessionSortKey, UiCollapseTiming, UiDensity, UiFoldedReplies, UiPrefsView, UiProcessFold } from '../contract.js'
 import { isHttpUrl } from './remote/notify.js'
 import { dscPath } from './path-policy.js'
 
@@ -71,7 +75,7 @@ function isLegacyDefaultSources(sources: readonly MarketSource[]): boolean {
 export interface DscPrefs {
   defaultPolicy: ApprovalPolicy | null
   /**
-   * 新会话默认的审阅者（`user` / `auto-review`）。null = 用内核默认（本人点卡）。
+   * 新会话默认的审阅者（只允许 `user`；`auto-review` 只能按会话启用）。null = 用内核默认（本人点卡）。
    * 与 defaultPolicy 是两根独立的轴，可以只设其中一根。
    */
   defaultReviewer: ApprovalReviewer | null
@@ -143,19 +147,18 @@ export const REMOTE_PORT_MIN = 1024
 export const REMOTE_PORT_MAX = 65535
 export const REMOTE_PORT_DEFAULT = 17321
 
-const POLICIES: readonly ApprovalPolicy[] = ['readonly', 'auto-edit', 'full-access']
-const REVIEWERS: readonly ApprovalReviewer[] = ['user', 'auto-review']
+const POLICIES: readonly ApprovalPolicy[] = ['readonly', 'auto-edit', 'guarded', 'full-access']
+/** 全局默认审阅者只能是 user；AI 复核（auto-review）只能按会话启用。 */
+const REVIEWERS: readonly ApprovalReviewer[] = ['user']
 /**
- * 旧档名 `ai-review` 的迁移：那一档的真实语义是「每一次调用都先给模型判官」
- * （它既不自动放行工作区内写，也不跳过只读命令），在新模型里等价于
- * 「完全访问 + AI 复核」（审阅者跑在自动放行之前）。这样老用户升级后行为不变。
+ * 旧档名 `ai-review` 的迁移：旧版把它当全局默认档；新模型禁止把 AI 复核设为全局默认，
+ * 因此降级为「自主模式 + 本人审阅」（危险命令仍会弹卡），不再把完整会话发给判官。
  */
 const LEGACY_AI_REVIEW = 'ai-review'
 const EFFORTS: readonly EffortLevel[] = ['default', 'off', 'low', 'high', 'max']
 const SESSION_SORTS: readonly SessionSortKey[] = ['manual', 'recent', 'created']
 const SESSION_GROUPS: readonly SessionGroupKey[] = ['workspace', 'tree', 'flat']
 const ARCHIVED_FILTERS: readonly ArchivedFilter[] = ['hide', 'show', 'only']
-const THEME_MODES: readonly ThemeMode[] = ['dark', 'light', 'claude', 'system']
 const DENSITIES: readonly UiDensity[] = ['compact', 'standard', 'roomy']
 /**
  * 过程折叠程度四档（桌面端「通用 → 过程折叠程度」）。
@@ -337,6 +340,48 @@ function readPanelWidths(value: unknown): PanelWidthsView {
   return widths
 }
 
+/**
+ * 清洗输入区草稿的宿主镜像：只收可恢复的字符串 / 数组形状，坏值丢掉；
+ * 总量按字符预算封顶，避免手改坏档把 settings.json 读爆。
+ *
+ * 导出给 `runtime.setUiPrefs` 用：写入前按同一口径清洗，脏形状不落盘。
+ */
+export function sanitizeComposerDrafts(value: unknown): Record<string, ComposerDraftView> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const entries: Array<{ key: string; draft: ComposerDraftView; size: number }> = []
+  let total = 0
+  const MAX_KEYS = 50
+  const MAX_KEY = 1024
+  const MAX_VALUE = 200_000
+  const MAX_TOTAL = 512 * 1024
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (key === '' || key.length > MAX_KEY) continue
+    // 原型相关键直接拒绝：避免把 `__proto__` 之类的脏键带进偏好对象。
+    if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const record = raw as Record<string, unknown>
+    const text = typeof record['value'] === 'string' ? record['value'].slice(0, MAX_VALUE) : ''
+    // 先截数量再清洗，坏档里几十万条数组不会先被全量遍历/复制。
+    const historyRaw = Array.isArray(record['history']) ? record['history'].slice(-50) : []
+    const history = historyRaw.filter((item): item is string => typeof item === 'string').map((item) => item.slice(0, MAX_VALUE))
+    const attachmentsRaw = Array.isArray(record['attachments']) ? record['attachments'].slice(0, 50) : []
+    const attachments = attachmentsRaw.filter(
+      (item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item),
+    )
+    const draft: ComposerDraftView = { value: text, history, attachments }
+    const size = JSON.stringify(draft).length + key.length
+    // 超预算跳过这一条（而不是 break）：保留后面较新的草稿。
+    if (total + size > MAX_TOTAL) continue
+    total += size
+    entries.push({ key, draft, size })
+    while (entries.length > MAX_KEYS) {
+      const dropped = entries.shift()
+      if (dropped !== undefined) total -= dropped.size
+    }
+  }
+  return Object.fromEntries(entries.map((entry) => [entry.key, entry.draft]))
+}
+
 /** 读偏好（文件缺失或损坏按默认处理，绝不因为偏好坏掉起不来）。 */
 export function readPrefs(): DscPrefs {
   const prefs: DscPrefs = {
@@ -360,7 +405,8 @@ export function readPrefs(): DscPrefs {
       workspaceAliases: {},
       // 出厂主题是 claude（暖米白）。2026-10-30 从 dark 改过来：这是产品默认口径，
       // 不是个人偏好——已经存过 settings.json 的用户不受影响（读档优先）。
-      themeMode: 'claude',
+      // 合法主题集合住在 contract/theme.ts，这里不另抄白名单。
+      themeMode: DEFAULT_THEME_MODE,
       // 字号真源是 px（textSizePx）；fontSize 只是给还没升级的消费方读的派生值，
       // 出厂 14px → 1.0 倍（为什么不继续存倍率见 contract/fonts.ts 的说明）。
       textSizePx: FONT_SIZE_PX_DEFAULT,
@@ -370,6 +416,8 @@ export function readPrefs(): DscPrefs {
       codeFontFamily: '',
       buttonScale: BUTTON_SCALE_DEFAULT,
       density: 'standard',
+      // 动效默认全开；系统减少动态效果时由桌面/CSS 强制降级，见 contract 的 MotionPrefsView。
+      motion: { ...DEFAULT_MOTION_PREFS },
       processFold: PROCESS_FOLD_DEFAULT,
       // 折叠时机与收起后显示的回复：出厂口径对齐参考实现（completion / all）。
       // 注意 all 是**有意**的默认值：折叠后屏幕上会多出阶段性回复，不要为了「保持现状」改成 final。
@@ -429,8 +477,8 @@ export function readPrefs(): DscPrefs {
       }
       // 外观：主题、字号（px 真源 + 派生倍率）、两套字体、按钮倍率、密度。
       // 老 settings.json 里没有后加的这几项，读不到就保持上面的默认值。
-      if (typeof ui.themeMode === 'string' && THEME_MODES.includes(ui.themeMode as ThemeMode)) {
-        prefs.ui.themeMode = ui.themeMode as ThemeMode
+      if (isThemeMode(ui.themeMode)) {
+        prefs.ui.themeMode = ui.themeMode
       }
       // 字号：真源是 px（textSizePx），读档三条路，顺序就是优先级：
       //   1. 有新键 textSizePx → 归一（坏值回落 14，越界夹进 10–22，小数取整）；
@@ -511,18 +559,22 @@ export function readPrefs(): DscPrefs {
       if (typeof ui.turnCompleteNotify === 'boolean') {
         prefs.ui.turnCompleteNotify = ui.turnCompleteNotify
       }
+      // 动效偏好：缺键/坏档回落默认（都开）；只有显式 false 才关（`source.animations !== false`）。
+      prefs.ui.motion = normalizeMotionPrefs(ui.motion)
       // 状态栏段显隐（0.6.62）：逐键白名单归一，缺键/坏键回落出厂默认。
       prefs.ui.statusBar = normalizeStatusBarPrefs(ui.statusBar)
       // 面板几何：桌面壳拖出来的宽度与侧栏收起。写方是世界限内的值（见 ui-shell 的
       // panels.ts），这里再挡一次脏值——手改档、旧版本残留、别的界面写坏了都从这条路进来。
       prefs.ui.panelWidths = readPanelWidths(ui.panelWidths)
+      const drafts = sanitizeComposerDrafts(ui.composerDrafts)
+      if (drafts !== undefined && Object.keys(drafts).length > 0) prefs.ui.composerDrafts = drafts
     }
     // 权限档与审阅者：读两个键，兼容旧档名。旧 `ai-review` 落成
-    // 「完全访问 + AI 复核」（理由见 LEGACY_AI_REVIEW）；显式写了 reviewer 时以它为准。
+    // 「自主模式 + 本人审阅」（AI 复核不能作为全局默认）；显式写了 reviewer 时只认 user。
     const rawReviewer = typeof doc.defaultReviewer === 'string' ? doc.defaultReviewer : ''
     if (doc.defaultPolicy === LEGACY_AI_REVIEW) {
-      prefs.defaultPolicy = 'full-access'
-      prefs.defaultReviewer = 'auto-review'
+      prefs.defaultPolicy = 'guarded'
+      prefs.defaultReviewer = 'user'
     } else {
       if (typeof doc.defaultPolicy === 'string' && POLICIES.includes(doc.defaultPolicy as ApprovalPolicy)) {
         prefs.defaultPolicy = doc.defaultPolicy as ApprovalPolicy
@@ -579,6 +631,8 @@ export function writePrefs(patch: Partial<DscPrefs>): DscPrefs {
     ui: { ...current.ui, ...patch.ui },
     remote: { ...current.remote, ...patch.remote },
   }
+  // AI 复核只能按会话启用：全局默认审阅者永远落回 user。
+  if (next.defaultReviewer === 'auto-review') next.defaultReviewer = 'user'
   mkdirSync(dirname(DSC_SETTINGS_JSON), { recursive: true })
   writeFileSync(DSC_SETTINGS_JSON, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
   return next

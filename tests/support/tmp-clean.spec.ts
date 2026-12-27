@@ -8,11 +8,11 @@
  *
  * @module dsc/tests/support/tmp-clean.spec
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'vitest'
-import { isTempDirName, listDscTempDirs, removeTempDir, sweepStaleTempDirs } from './tmp-clean.js'
+import { isTempDirName, listDscTempDirs, registerRunDir, removeTempDir, runDirsPath, sweepStaleTempDirs } from './tmp-clean.js'
 
 const roots: string[] = []
 
@@ -40,6 +40,30 @@ describe('isTempDirName', () => {
     for (const name of ['dsc', 'other-x', 'x-dsc-a', 'DSC-a']) {
       expect(isTempDirName(name), name).toBe(false)
     }
+  })
+})
+
+describe('registerRunDir', () => {
+  /**
+   * 这条钉的是「被强杀之后还能不能收回来」。
+   *
+   * `canonical-tmp.ts` 用裸 `mkdtempSync` 建 `DSC_HOME`，不登记的话进程一被强杀，
+   * teardown 和 exit 钩子都跑不到，那些目录就只能等 24 小时过期清扫——2026-12-05
+   * 实测一次异常退出留下一整批（本机 4236 个空目录）。登记之后下一轮开跑按 pid 就能清。
+   */
+  test('顶层且可认领的目录才登记，嵌套目录与别的前缀都不写', () => {
+    const root = tempRoot()
+    const good = join(root, 'dsc-good')
+    const nested = join(root, 'dsc-parent', 'dsc-child')
+    const other = join(root, 'other-thing')
+    for (const dir of [good, nested, other]) mkdirSync(dir, { recursive: true })
+
+    registerRunDir(good, 424242, root)
+    registerRunDir(nested, 424242, root) // 不是临时根的直接子目录
+    registerRunDir(other, 424242, root) // 前缀不在认领范围
+
+    const lines = readFileSync(runDirsPath(424242, root), 'utf8').trim().split('\n')
+    expect(lines).toEqual([good])
   })
 })
 

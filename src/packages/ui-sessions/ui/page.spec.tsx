@@ -65,6 +65,7 @@ const SESSIONS: SessionSummary[] = [
 interface Invoke {
   method: string
   args: unknown[]
+  options?: unknown
 }
 
 interface HarnessOptions {
@@ -127,8 +128,8 @@ function harnessOf(options: HarnessOptions = {}): Harness {
     onPlugins: () => () => undefined,
     onAsk: () => () => undefined,
     subscribe: () => () => undefined,
-    invoke: (<T,>(method: string, args: unknown[] = []): Promise<T> => {
-      calls.push({ method, args })
+    invoke: (<T,>(method: string, args: unknown[] = [], invokeOptions?: unknown): Promise<T> => {
+      calls.push({ method, args, ...(invokeOptions === undefined ? {} : { options: invokeOptions }) })
       const reply = replies[method]
       if (reply instanceof Error) return Promise.reject(reply)
       return Promise.resolve(reply ?? { ok: true }) as Promise<T>
@@ -335,6 +336,8 @@ describe('会话行的渲染与行内动作', () => {
     const working = rowWhere(container, '乙会话')
     const dot = working.querySelector('.session-dot.working')
     expect(dot?.getAttribute('aria-label')).toBe(zh['dot.working'])
+    // 在跑画转圈（形状与其它三态的实心点不同），不再是一个会呼吸的圆点。
+    expect(dot?.querySelector('.session-spoke')).not.toBeNull()
     expect(working.querySelector('.lead-pin')).toBeNull()
 
     const idle = rowWhere(container, '甲会话')
@@ -507,6 +510,30 @@ describe('行级菜单（右键）的整批动作', () => {
     expect(toastText()).toContain('第 2 条')
   })
 
+  test('分叉勾上「在新工作树里分叉」：forkSession 第三参带 worktree.carryChanges', async () => {
+    const harness = harnessOf({ replies: { listUserMessages: ['第一句', '第二句'] } })
+    const { container } = mount(harness)
+    await flush()
+    fireEvent.contextMenu(rowWhere(container, '乙会话'), { clientX: 40, clientY: 40 })
+    fireEvent.click(menuItem(container, zh['menu.fork']))
+    await flush()
+    const toggle = container.querySelector('.fork-worktree-toggle input') as HTMLInputElement
+    expect(toggle).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(true)
+    expect(container.textContent).toContain(zh['fork.worktreeNote'])
+    fireEvent.click(container.querySelector('.fork-item') as HTMLElement)
+    await flush()
+    expect(callsOf(harness, 'forkSession')[0]?.args).toEqual([
+      'D:/demo/b.jsonl',
+      0,
+      { worktree: { carryChanges: true } },
+    ])
+    // F-29：建树分叉的 RPC 超时要盖住后端 10 分钟预算。
+    const timeoutMs = (callsOf(harness, 'forkSession')[0]?.options as { timeoutMs?: number } | undefined)?.timeoutMs
+    expect(timeoutMs).toBeGreaterThanOrEqual(10 * 60_000)
+  })
+
   test('用户消息不足两条：给提示、不开选择器', async () => {
     const harness = harnessOf({ replies: { listUserMessages: ['只有一句'] } })
     const { container } = mount(harness)
@@ -532,17 +559,52 @@ describe('工作区新增、改名与删除', () => {
     expect(toastText()).toContain(zh['toast.addWorkspaceNeedsDesktop'])
   })
 
-  test('选到目录：在那个目录开新会话、记进最近工作区，空组立刻出现', async () => {
+  test('选到目录：在那个目录开新会话、记进最近工作区，空组立刻出现并排第一', async () => {
     const harness = harnessOf({ nativeReplies: { pickDirectory: 'D:/brand-new' } })
     const { container } = mount(harness)
     await flush()
+    clearCalls(harness)
     const add = [...container.querySelectorAll('.head-actions .icon-btn')].at(-1) as HTMLElement
     fireEvent.click(add)
     await flush()
     expect(callsOf(harness, 'newSessionIn')[0]?.args).toEqual(['D:/brand-new'])
     expect(harness.nativeCalls.find((call) => call.op === 'rememberCwd')?.args).toEqual(['D:/brand-new'])
-    // 空工作区只能经这份清单进列表：补行之后组头就在了。
+    // 空工作区只能经这份清单进列表：补行之后组头就在了；前插 order 让它立刻排第一。
     expect(groupWhere(container, 'brand-new')).toBeTruthy()
+    expect(callsOf(harness, 'setUiPrefs')[0]?.args).toEqual([{ workspaceOrder: ['D:/brand-new'] }])
+    expect(groups(container)[0]?.querySelector('.dir')?.textContent).toBe('brand-new')
+  })
+
+  test('已有手动工作区顺序时，新加工作区前插到 workspaceOrder 首位', async () => {
+    const harness = harnessOf({
+      prefs: { workspaceOrder: ['D:/demo', 'D:/other'] },
+      nativeReplies: { pickDirectory: 'D:/brand-new' },
+    })
+    const { container } = mount(harness)
+    await flush()
+    clearCalls(harness)
+    fireEvent.click([...container.querySelectorAll('.head-actions .icon-btn')].at(-1) as HTMLElement)
+    await flush()
+    expect(callsOf(harness, 'setUiPrefs')[0]?.args).toEqual([
+      { workspaceOrder: ['D:/brand-new', 'D:/demo', 'D:/other'] },
+    ])
+    expect(groups(container).map((row) => textOf(row.querySelector('.dir')))).toEqual([
+      'brand-new',
+      'demo',
+      'other',
+    ])
+  })
+
+  test('给已有工作区新建会话不改 workspaceOrder', async () => {
+    const harness = harnessOf({ prefs: { workspaceOrder: ['D:/demo', 'D:/other'] } })
+    const { container } = mount(harness)
+    await flush()
+    const other = groupWhere(container, 'other')
+    clearCalls(harness)
+    fireEvent.click(other.querySelector(`[aria-label="${zh['group.newInLabel']}"]`) as HTMLElement)
+    await flush()
+    expect(callsOf(harness, 'newSessionIn')[0]?.args).toEqual(['D:/other'])
+    expect(callsOf(harness, 'setUiPrefs').some((call) => 'workspaceOrder' in (call.args[0] as object))).toBe(false)
   })
 
   test('选目录被取消（空串）：什么都不发', async () => {

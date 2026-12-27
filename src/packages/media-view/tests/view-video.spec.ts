@@ -342,10 +342,10 @@ describe('findFfmpeg', () => {
     expect(calls.map((call) => call.file)).toEqual(['/nope/ffmpeg', 'ffmpeg'])
   })
 
-  test('全失败：错误文案可操作，含「设置 → 媒体显示」', async () => {
+  test('全失败：错误文案可操作，含「设置 → 通用 → 媒体显示」', async () => {
     const { run } = makeRun(() => ({ stdout: '', stderr: 'not found', code: -1 }))
     await expect(findFfmpeg('', { run, env: {} })).rejects.toThrow(/找不到 ffmpeg/)
-    await expect(findFfmpeg('', { run, env: {} })).rejects.toThrow(/设置 → 媒体显示/)
+    await expect(findFfmpeg('', { run, env: {} })).rejects.toThrow(/设置 → 通用 → 媒体显示/)
     await expect(findFfmpeg('', { run, env: {} })).rejects.toThrow(/加进 PATH/)
   })
 })

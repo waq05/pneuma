@@ -101,8 +101,11 @@ for (const name of FORBIDDEN) {
  * `rememberCwd`（记一笔最近用过的工作区）——`pick` / `remember` 都是既定动作
  * （一个弹框取路径、一个写一行记忆），补进来。**注意：加 op 忘了补这里会红**，
  * 探针拦的正是"冒出一个没见过的动词"。
+ * 2026-12-19 新增实时看屏的叠加层与显示器信息（`liveOverlay` / `liveDisplayInfo`）：
+ * `live` 是「实时看屏」这一域的既定动作名词（只作用于主进程自建的叠加层窗口与只读显示器
+ * 信息，递不进任意窗口操作），补进来。
  */
-const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check']
+const ACTION_VERBS = ['set', 'use', 'save', 'choose', 'pick', 'remember', 'switch', 'recent', 'remove', 'open', 'install', 'download', 'apply', 'session', 'notify', 'restart', 'quit', 'terminal', 'dock', 'browser', 'check', 'live']
 const oddVerbs = NATIVE_OPS.filter(
   (op) => !ACTION_VERBS.some((verb) => op.toLowerCase().startsWith(verb)),
 )
@@ -127,11 +130,12 @@ check('browserNav 不带 id 也通过（缺省那一台）', validateNativeCall(
 check('browserNav 的 id 类型不对被拒', rejects('browserNav', ['https://a.example', 'load', 7]))
 check('browserClose 要一个 id', validateNativeCall('browserClose', ['t1']).ok === true && rejects('browserClose', []) && rejects('browserClose', [7]))
 
-console.log('\n── 检查更新两件套（2026-10：检查与安装都归主进程）──')
-check('桥里有 checkUpdate（无实参）', NATIVE_OP_SET.has('checkUpdate') && Array.isArray(NATIVE_ARG_SPECS.checkUpdate) && NATIVE_ARG_SPECS.checkUpdate.length === 0)
-check('桥里有 installUpdate（无实参：地址由主进程定，页面递不进 URL）', NATIVE_OP_SET.has('installUpdate') && NATIVE_ARG_SPECS.installUpdate.length === 0)
-check('checkUpdate 不接受任何实参', validateNativeCall('checkUpdate', []).ok === true && rejects('checkUpdate', ['https://evil.test/x.exe']))
-check('installUpdate 不接受任何实参', validateNativeCall('installUpdate', []).ok === true && rejects('installUpdate', ['https://evil.test/x.exe']))
+console.log('\n── 检查更新四件套（2026-12：检查 / 下载 / 安装 / 一步到位都归主进程）──')
+check('桥里有 checkUpdate（force 可选）', NATIVE_OP_SET.has('checkUpdate') && Array.isArray(NATIVE_ARG_SPECS.checkUpdate) && NATIVE_ARG_SPECS.checkUpdate.length === 1 && NATIVE_ARG_SPECS.checkUpdate[0].optional === true)
+check('桥里有 downloadUpdate / applyUpdate（无实参：地址由主进程定，页面递不进 URL）', ['downloadUpdate', 'applyUpdate'].every((name) => NATIVE_OP_SET.has(name) && NATIVE_ARG_SPECS[name].length === 0))
+check('桥里仍留 installUpdate（一步到位的老语义）', NATIVE_OP_SET.has('installUpdate') && NATIVE_ARG_SPECS.installUpdate.length === 0)
+check('checkUpdate 只收布尔 force，地址递不进来', validateNativeCall('checkUpdate', []).ok === true && validateNativeCall('checkUpdate', [true]).ok === true && rejects('checkUpdate', ['https://evil.test/x.exe']))
+check('downloadUpdate / applyUpdate / installUpdate 都不接受实参', ['downloadUpdate', 'applyUpdate', 'installUpdate'].every((name) => validateNativeCall(name, []).ok === true && rejects(name, ['https://evil.test/x.exe'])))
 check('事件白名单里有 update-status', NATIVE_EVENT_SET.has('update-status'))
 check('事件白名单里有 update-progress', NATIVE_EVENT_SET.has('update-progress'))
 

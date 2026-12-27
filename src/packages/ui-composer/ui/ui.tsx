@@ -53,8 +53,9 @@
  *
  * @module dsc-ui-shell/plugins/composer
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { IconArrowUp, IconCheck, IconChevronDown, IconClose, IconLayers, IconPackage, IconShield, IconStop } from '@dsc/ui'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconClose, IconFile, IconImage, IconLayers, IconMic, IconNewChat, IconPackage, IconPaperclip, IconPlan, IconShield, IconSpark, IconStop, IconTarget, IconWorkflow, classifyCapture, classifyGetUserMediaError, voiceWaveLevel } from '@dsc/ui'
+import type { SessionSummary, UiCommandView } from '@dsc/ui'
 import {
   createT,
   defineUiPlugin,
@@ -68,12 +69,14 @@ import {
 // 构建时 JSON 直接内联进 `client.js`，运行期不需要宿主下发文件。
 import zh from '../locale/ui.zh.json'
 import en from '../locale/ui.en.json'
-import { formatBytes, ImageLightbox, readTurnState, sameGitSurface as sameGit } from '@dsc/ui-primitives'
-import { useMention } from './mention'
+import { formatBytes, ImageLightbox, Presence, readTurnState, sameGitSurface as sameGit } from '@dsc/ui-primitives'
+import { listWorkspaceFiles, useMention } from './mention'
+import { applyAddRow, buildAddSections, flattenAddRows, type AddRow, type AddSkill, type AddTool } from './add-menu'
 import { useCommandMenu } from './command-menu'
 import { blockedNow, commandQuery } from './commands'
 import { commandGlyph } from './command-face'
 import { carryDraft, draftScopeOf, type ComposerDraft } from './draft'
+import { flushComposerDrafts, loadComposerDrafts, mergeHostComposerDrafts, scheduleComposerDraftsSave, setComposerDraftsHostSaver } from './draft-persist'
 import {
   composeSubmit,
   displayNameOf,
@@ -90,7 +93,10 @@ import { BranchMenu } from './branch-menu'
 import { useModelControls } from './model-controls'
 import { NoticeStrip } from './notice-strip'
 import { QueueDock } from './queue-dock'
-import { readAcceptsInput, readDraftCwd, readGit, readHasApproval, readInboxCount, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, samePermissionPresets, samePresetSurface } from './surfaces'
+import { Starfield } from './starfield'
+import { readAcceptsInput, readCwdMissing, readDraftCwd, readGit, readHasApproval, readInboxCount, readModeCurrent, readPermissionPresets, readPresetSurface, readSessionId, readSessionPath, readSessionUnsaved, readSessions, readSessionsLoading, readVoice, readWorktree, samePermissionPresets, samePresetSurface, sameVoice, sameWorktree } from './surfaces'
+import { insertAtCaret, bytesToBase64, startVoiceCapture, uploadPcm, VoiceCaptureError, type VoiceCapture } from './voice'
+import { applyVoiceText, beginVoiceText, removeVoiceText, settleVoiceText, type VoiceTextRegion } from './voice-text'
 
 /** 本包的取词器：语言由启动图的 `host.language` 决定（见 `@dsc/ui` 的 `createT`）。 */
 const t = createT({ zh, en })
@@ -107,6 +113,11 @@ const PROTOCOL_DENIED_MARKS: readonly string[] = [t('error.protocolDenied'), zh[
 const MAX_INPUT_HEIGHT = 200
 /** 本机历史输入留多少条（旧界面用会话历史；壳这边先本地记一份）。 */
 const HISTORY_LIMIT = 50
+/**
+ * 建树 RPC 的客户端超时（F-29）：后端 `git worktree add` 预算 10 分钟（之后还有拷贝
+ * 被忽略文件与开会话），默认 30 秒会先报超时而后端仍在建树 / 发首条消息。
+ */
+const WORKTREE_CREATE_TIMEOUT_MS = 15 * 60_000
 
 /**
  * 「往输入框写一段话」的对外口子：首屏四张能力卡（transcript 插件）经服务表调它。
@@ -118,15 +129,17 @@ const HISTORY_LIMIT = 50
 let insertDraft: ((text: string) => void) | null = null
 
 /**
- * 进程内的草稿存档：切换会话时换入换出（规则见 `./draft`），组件卸载时也留得住。
+ * 进程内的草稿存档 + localStorage 持久化（规则见 `./draft`、`./draft-persist`），组件
+ * 卸载时也留得住；刷新 / 重启界面壳后从 localStorage 恢复正文、历史与已上传附件。
  *
  * 为什么放模块级而不是组件的 `useRef`：输入区会随页面切换被卸载重挂（点侧栏的「技能」
  * 「插件」再回来就是一次），而正文、历史、待发附件都只活在组件 state 里——一卸载就没了。
  * 用户报障「新会话里打了一半的话，去别的页面看一眼回来就空了」就是这条路。
  *
- * 只活在进程里：刷新页面（重新加载 webview）不恢复，用户 2026-10-29 明确说先不做跨重启。
+ * 持久化只保存可恢复的部分（正文 / 历史 / 已完成上传的附件），不保存上传中的 blob 地址；
+ * 存不进（隐私模式 / 配额满）时静默降级回进程内存档。
  */
-const DRAFT_STORE = new Map<string, ComposerDraft>()
+const DRAFT_STORE = loadComposerDrafts()
 
 export default defineUiPlugin({
   name: t('plugin.name'),
@@ -150,6 +163,107 @@ export default defineUiPlugin({
   },
 })
 
+/**
+ * 创建进度卡片上那一行：git 输出的**最后一条非空行**，压到 120 字。
+ *
+ * 为什么只给一行：卡片是单行的（`composer-readonly-body`），整段 git 输出（大仓库能上百行）
+ * 只能给「它还在动」这一个信息。要看全文就去面板里翻——创建结束后会话首条记录里也有。
+ */
+function lastOutputLine(output: string): string {
+  const lines = output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+  const last = lines.at(-1) ?? ''
+  return last.length > 120 ? `${last.slice(0, 120)}…` : last
+}
+
+/**
+ * 采集侧那几个错误码的中文（**字面量取词**）。
+ *
+ * 为什么不用一张「码 → 键」的表再 `t(表[码])`：界面文案闸门（`ui-locale-test`）只认源码里
+ * 字面的 `t('...')`，动态拼出来的键在它眼里就是「没人用的键」，会当场红。
+ *
+ * 只列界面真会遇到的八类；其余（网络、限流、密钥…）由宿主直接回一句能读的话，界面原样显示。
+ */
+function voiceFaultText(code: string): string {
+  switch (code) {
+    case 'audio_too_short':
+      return t('voice.error.tooShort')
+    case 'silent':
+      return t('voice.error.silent')
+    case 'quiet':
+      return t('voice.error.quiet')
+    case 'audio_too_long':
+      return t('voice.error.tooLong')
+    case 'permission_denied':
+      return t('voice.error.permissionDenied')
+    case 'device_missing':
+      return t('voice.error.deviceMissing')
+    case 'device_busy':
+      return t('voice.error.deviceBusy')
+    // 四类「换个通道才管用」的失败：重试没有意义，文案直接说该改哪里。
+    case 'endpoint_missing':
+      return t('voice.error.endpointMissing')
+    case 'quota_exceeded':
+      return t('voice.error.quotaExceeded')
+    case 'invalid_audio':
+      return t('voice.error.invalidAudio')
+    case 'timeout':
+      return t('voice.error.timeout')
+    default:
+      return t('voice.error.failed')
+  }
+}
+
+/** 系统设置里与麦克风有关的那一页（原生桥 `openOsSettings` 的两个枚举值）。 */
+type VoiceSettingsTarget = 'sound' | 'privacy-microphone'
+
+/**
+ * 这条失败该把用户送去哪个系统设置页。
+ *
+ * 分工照着 ZCode 的规格（`docs/chat/composer-voice-input.md` 的失败表）：
+ *   - 没有设备 / 打不开：声音输入页（换设备、看有没有被别的程序独占）；
+ *   - 没权限 / 收到全零采样：麦克风隐私页（Windows 那两个开关就在这里）。
+ *
+ * `silent` 归到隐私页是有讲究的：整段采样全为 0 十有八九是系统没放行，而不是麦克风坏了。
+ * 其余失败（网络、密钥、端点）与设备无关，不给按钮——把人送去系统设置只会更糊涂。
+ */
+function voiceSettingsTarget(code: string): VoiceSettingsTarget | null {
+  switch (code) {
+    case 'device_missing':
+    case 'device_busy':
+      return 'sound'
+    case 'permission_denied':
+    case 'silent':
+      return 'privacy-microphone'
+    default:
+      return null
+  }
+}
+
+/** `+` 菜单每行左侧图标（按条目类别取；图标住在壳的基元库里，与宿主数据分开）。 */
+function addIconOf(kind: AddRow['kind']): (props: { size?: number }) => ReactNode {
+  switch (kind) {
+    case 'attach':
+      return IconPaperclip
+    case 'goal':
+      return IconTarget
+    case 'workflow':
+      return IconWorkflow
+    case 'plan':
+      return IconPlan
+    case 'draw':
+      return IconImage
+    case 'skill':
+      return IconSpark
+    case 'file':
+      return IconFile
+    case 'session':
+      return IconNewChat
+  }
+}
+
 function ComposerBox(): ReactNode {
   const channel = useHostChannel()
   const turnState = useHostSelector(readTurnState)
@@ -164,9 +278,56 @@ function ComposerBox(): ReactNode {
    * 「敲完发现被吞」的输入框。
    */
   const acceptsInput = useHostSelector(readAcceptsInput)
+  /**
+   * 这条会话的工作目录还在不在（2026-12-05）：工作树被删之后，会话仍能打开、历史仍能看，
+   * 但发出去的话没有地方落。为真时整张输入卡换成一行说明。
+   */
+  const cwdMissing = useHostSelector(readCwdMissing)
+  /** 工作树的创建进度（宿主 `surfaces.worktree`）；插件没开 / 老宿主时是 undefined。 */
+  const worktreeSurface = useHostSelector(readWorktree, sameWorktree)
+  /** 语音输入那片：配没配、单次上限多少。缺席 = 插件没开，麦克风钮不画。 */
+  const voice = useHostSelector(readVoice, sameVoice)
+  /** `+` 菜单的「会话」分组：快照里的会话清单与刷新状态。 */
+  const sessions = useHostSelector(readSessions)
+  const sessionsLoading = useHostSelector(readSessionsLoading)
+  /** 当前协作模式（空串 = 宿主没有模式投影）：`+` 菜单据此决定计划模式那一行。 */
+  const modeCurrent = useHostSelector(readModeCurrent)
+  /**
+   * 「这次发送要不要新建一条独立工作树」。
+   *
+   * 只属于这一份草稿、不记住上次的选择：这是「这一条要隔离」的一次性决定，记住它会让人
+   * 在某天莫名发现自己在工作树里改了一整天。
+   */
+  const [worktreeOn, setWorktreeOn] = useState(false)
+  /** 工作树的检出起点（null = 当前 HEAD）；只在 worktreeOn 时有意义。 */
+  const [worktreeRef, setWorktreeRef] = useState<string | null>(null)
+  /** 正在创建的那一条（同一时刻最多一条：一次发送只建一条树）。 */
+  const creating = worktreeSurface?.creations[0] ?? null
 
   const [text, setText] = useState('')
   const [fault, setFault] = useState<string | null>(null)
+  /**
+   * 这条错误能不能一键跳去系统设置（`null` = 与设备无关，不给按钮）。
+   *
+   * 与 `fault` 并排声明，是因为两者必须一起看：那颗「打开系统设置」只属于麦克风那几条
+   * 错误（见 `showFault`）。放在语音那一段声明，会让「新错误要不要撤掉旧按钮」变成一条
+   * 跨半屏的暗约定——2026-12-14 现场就是它挂了整整一轮，工作树报错旁边还站着声音设置入口。
+   */
+  const [voiceFaultTarget, setVoiceFaultTarget] = useState<VoiceSettingsTarget | null>(null)
+  /** 这次失败值不值得给一颗「重试」：与设备无关且可能重试的失败才给（F-31）。 */
+  const [voiceRetryable, setVoiceRetryable] = useState(false)
+  /**
+   * 报错行唯一的口子：除了麦克风自己那几条，任何新报错都先把上一颗「打开系统设置」与
+   * 「重试」撤掉（F-31）。
+   *
+   * 麦克风的三条失败路径直接调 `setFault` 并同时设置 `voiceFaultTarget` / `voiceRetryable`
+   * （它们才该有那两颗钮），顺序在 setFault 之后写回。
+   */
+  const showFault = useCallback((message: string | null) => {
+    setVoiceFaultTarget(null)
+    setVoiceRetryable(false)
+    setFault(message)
+  }, [])
   const [sending, setSending] = useState(false)
   /** 待发附件（上传中带进度，上传完带宿主引用；会话切换时随草稿一起搬运）。 */
   const [attachments, setAttachments] = useState<readonly DraftAttachment[]>([])
@@ -181,14 +342,41 @@ function ComposerBox(): ReactNode {
   const [permOpen, setPermOpen] = useState(false)
   // 分支菜单（输入框上方那一行那颗钮）：与上面两根旋钮的浮层互斥，同一时刻只开一个。
   const [branchOpen, setBranchOpen] = useState(false)
+  /**
+   * `+`「添加」菜单（对照 ZCode 的加号菜单）：一次打开拉齐命令目录、技能、工具目录、
+   * 工作区文件；会话清单从快照读（`refreshSessions` 触发刷新）。互斥规则与其它浮层一致：
+   * 开这一张就把权限 / 分支 / 模型浮层与 `/`、`@` 面板都收掉。
+   */
+  const [addOpen, setAddOpen] = useState(false)
+  /**
+   * 当前高亮的行 key（不是下标）：命令 / 工具 / 技能等分组异步到达、行集合变短变长后，
+   * 存下标会让高亮漂到别的行上（F-10）。渲染与键盘都用 key 找回当前下标。
+   */
+  const [addAtKey, setAddAtKey] = useState<string | null>(null)
+  const addPopRef = useRef<HTMLDivElement | null>(null)
+  const [addCommands, setAddCommands] = useState<readonly UiCommandView[] | null>(null)
+  const [addSkills, setAddSkills] = useState<readonly AddSkill[] | null>(null)
+  const [addSkillsLoading, setAddSkillsLoading] = useState(false)
+  const [addSkillsError, setAddSkillsError] = useState<string | null>(null)
+  const [addTools, setAddTools] = useState<readonly AddTool[] | null>(null)
+  const [addFileList, setAddFileList] = useState<readonly string[] | null>(null)
+  const [addFilesLoading, setAddFilesLoading] = useState(false)
+  const [addFilesError, setAddFilesError] = useState<string | null>(null)
+  /** 打开菜单那一刻输入框的选区：点击按钮会抢焦点，选中后按它把内容插回原位。 */
+  const addSelection = useRef<{ start: number; end: number }>({ start: 0, end: 0 })
+  /** 本机文件选择器：菜单「附件」行点它（与粘贴 / 拖拽共用 addFiles 管线）。 */
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  /** 打开批次号：关掉菜单 / 再打开后，旧请求的迟到回包不写进新菜单。 */
+  const addRequest = useRef(0)
 
   // 模型 / 思考档位（一颗合并 chip + 三层浮层）：状态仍住在这个组件里，代码在 model-controls.tsx。
   const controls = useModelControls({
     channel,
-    onFault: setFault,
+    onFault: showFault,
     onTakeOver: () => {
       setPermOpen(false)
       setBranchOpen(false)
+      setAddOpen(false)
     },
   })
 
@@ -203,6 +391,7 @@ function ComposerBox(): ReactNode {
     closePops.current = (): void => {
       setPermOpen(false)
       setBranchOpen(false)
+      setAddOpen(false)
       controls.close()
     }
   })
@@ -234,6 +423,13 @@ function ComposerBox(): ReactNode {
   const [historyAt, setHistoryAt] = useState<number | null>(null)
   /** 每会话一份草稿（正文 + 本机历史），切会话时整份换入换出；归属规则见 draft.ts。 */
   const drafts = useRef(DRAFT_STORE)
+  /**
+   * 宿主镜像是否已经完成首次合并（getUiPrefs 回来，或读失败/旧宿主降级）。
+   * 水合完成前不能把空正文写进 DRAFT_STORE / 宿主镜像，否则会把 settings.json 里的
+   * 当前会话草稿当成「本地已存在」而跳过，甚至用空表把它覆盖掉。
+   */
+  const [hydrated, setHydrated] = useState(false)
+  const hydratedRef = useRef(false)
   const draftSessionId = useHostSelector(readSessionId)
   const draftCwd = useHostSelector(readDraftCwd)
   const draftUnsaved = useHostSelector(readSessionUnsaved)
@@ -265,6 +461,7 @@ function ComposerBox(): ReactNode {
           : list.map((item) => (item.id === id ? { ...item, ...patch } : item))
       drafts.current.set(key, { ...draft, attachments: next })
     }
+    scheduleComposerDraftsSave(drafts.current)
   }
 
   /** 当前 state 与所有草稿存档一起改（上传进度、元数据回填都走它）。 */
@@ -290,9 +487,41 @@ function ComposerBox(): ReactNode {
     const key = draftScopeRef.current.key
     const saved = drafts.current.get(key)
     if (saved !== undefined) drafts.current.set(key, { ...saved, attachments: [] })
+    scheduleComposerDraftsSave(drafts.current)
   }
 
   const working = turnState !== 'idle'
+  /**
+   * 工作树那颗钮什么时候出现：宿主有这一片（插件装着）+ 当前目录确实是 git 仓库 + 这一轮没在跑。
+   *
+   * 三个条件缺一不可：非 git 项目建不出树；正在跑的时候建树会把当前回合和新建的会话搅在
+   * 一起（首条消息不知道该进哪条）。写在 `working` 之后是必须的——它要用这个值。
+   */
+  const worktreeVisible = worktreeSurface !== undefined && git.repo && !working
+  /**
+   * 钮画出来、但点不动：这个仓库一个提交都没有（`git.headMissing`）。
+   *
+   * 工作树要先解析起点（默认 HEAD）才建得出来。`git init` 之后还没提交，或者 clone / fetch
+   * 半途失败（HEAD 停在 `refs/heads/.invalid`）的仓库，点发送只会换来一句「解析不到起点：
+   * HEAD」。钮藏起来会让人以为功能被砍了，能点又必然失败——所以照画、置灰、tooltip 说清原因。
+   */
+  const worktreeBlocked = git.headMissing === true
+
+  // 换了工作区 / 仓库没了 / 这一轮开跑：工作树开关与起点选择一起撤掉，别留一个看不见的勾选态。
+  useEffect(() => {
+    if (!worktreeVisible && worktreeOn) {
+      setWorktreeOn(false)
+      setWorktreeRef(null)
+    }
+  }, [worktreeVisible, worktreeOn])
+
+  // 仓库没有 HEAD（或换到了这种仓库）：置灰的勾选态点不掉，一并撤掉（F-28）。
+  useEffect(() => {
+    if (worktreeBlocked && (worktreeOn || worktreeRef !== null)) {
+      setWorktreeOn(false)
+      setWorktreeRef(null)
+    }
+  }, [worktreeBlocked, worktreeOn, worktreeRef])
 
   /**
    * 挂回来时先捡回进程存档里那一份（只捡一次）。
@@ -315,6 +544,60 @@ function ComposerBox(): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 关页/失焦/卸载时把防抖里的草稿立即写掉，避免最后 300ms 的输入丢在内存里。
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const flush = (): void => flushComposerDrafts()
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('blur', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('blur', flush)
+      flush()
+    }
+  }, [])
+
+  // 宿主镜像：桌面壳每次启动换随机端口，localStorage 按源隔离；启动时把 settings.json
+  // 里那份合并回来（只补本地没有的 key），写入时同步镜像一份给宿主。
+  useEffect(() => {
+    let lastSent = ''
+    setComposerDraftsHostSaver((drafts) => {
+      // 水合完成前不写宿主：空表/空占位会把 settings.json 里的草稿清掉。
+      if (!hydratedRef.current) return
+      const payload = JSON.stringify(drafts)
+      if (payload === lastSent) return
+      lastSent = payload
+      void channel.invoke('setUiPrefs', [{ composerDrafts: drafts }]).catch(() => undefined)
+    })
+    let disposed = false
+    void channel
+      .invoke<{ composerDrafts?: Record<string, unknown> }>('getUiPrefs')
+      .then((prefs) => {
+        if (disposed) return
+        const added = mergeHostComposerDrafts(DRAFT_STORE, prefs?.composerDrafts)
+        hydratedRef.current = true
+        setHydrated(true)
+        if (added === 0) return
+        const key = draftScopeRef.current.key
+        const saved = key === '' ? undefined : DRAFT_STORE.get(key)
+        if (saved === undefined) return
+        // 只有用户还没开始打字/加附件时才把宿主镜像填进来，避免覆盖正在输入的内容。
+        setText((current) => (current === '' ? saved.value : current))
+        if (history.current.length === 0) history.current = [...saved.history]
+        setAttachments((current) => (current.length === 0 ? [...(saved.attachments ?? [])] : current))
+      })
+      .catch(() => {
+        if (disposed) return
+        // 旧宿主/通道失败也视为水合完成：本地存档照常工作，不能永远不落盘。
+        hydratedRef.current = true
+        setHydrated(true)
+      })
+    return () => {
+      disposed = true
+      setComposerDraftsHostSaver(null)
+    }
+  }, [channel])
+
   /**
    * 随打随存：每次正文或附件变化都往进程存档写一份。
    *
@@ -323,10 +606,14 @@ function ComposerBox(): ReactNode {
    * 旧正文会先被写进新会话那一格。
    */
   useEffect(() => {
+    if (!hydrated) return
     const key = draftScopeRef.current.key
     if (key === '') return
+    // 先删再插：Map 保序，正在编辑的草稿排到表尾，超 50 份时淘汰的是最久没动的那条。
+    DRAFT_STORE.delete(key)
     DRAFT_STORE.set(key, { value: text, history: history.current, attachments })
-  }, [text, attachments])
+    scheduleComposerDraftsSave(DRAFT_STORE)
+  }, [text, attachments, hydrated])
 
   /**
    * 换会话时换草稿（对照旧界面 `Composer.tsx` 的 `draftsRef`）。
@@ -348,11 +635,32 @@ function ComposerBox(): ReactNode {
       attachments,
     })
     draftScopeRef.current = draftScope
+    if (hydratedRef.current) scheduleComposerDraftsSave(drafts.current)
     setText(next.value)
     history.current = [...next.history]
     setAttachments([...(next.attachments ?? [])])
     setHistoryAt(null)
   }, [draftScope.key, draftScope.sessionId, draftScope.unsaved, text, attachments])
+
+  /**
+   * 工作树开关与起点按会话隔离（F-28）：换到另一条会话时撤掉，别把仓库 A 的勾选 /
+   * 起点带到仓库 B。同一条未落盘会话刚发出第一条消息（key 从 `new:<cwd>` 变 sessionPath）
+   * 不算换会话——判据与 carryDraft 的 sameSessionSettled 一致。
+   */
+  const worktreeScopeRef = useRef(draftScope)
+  useEffect(() => {
+    const previous = worktreeScopeRef.current
+    if (previous.key === draftScope.key) return
+    worktreeScopeRef.current = draftScope
+    const sameSessionSettled =
+      previous.unsaved &&
+      !draftScope.unsaved &&
+      previous.sessionId !== '' &&
+      previous.sessionId === draftScope.sessionId
+    if (sameSessionSettled) return
+    setWorktreeOn(false)
+    setWorktreeRef(null)
+  }, [draftScope.key, draftScope.sessionId, draftScope.unsaved])
 
   // 输入框跟着内容长高，封顶 200px（超出在框内滚）。
   useEffect(() => {
@@ -378,14 +686,25 @@ function ComposerBox(): ReactNode {
     const typed = text.trim()
     const picked = command.open && typed !== '/' ? (command.insertText()?.trim() ?? null) : null
     const value = picked ?? typed
+    if (blocked || sending) return
+    // 实时语音还在录 / 识别中：先收尾，等最终文本写进输入框后再按最新内容发（ZCode 的
+    // settle('submit') 同口径）。等待由 voiceState 变回 idle 的 effect 接着走。
+    if (voiceState !== 'idle' && voiceStreamingRef.current) {
+      pendingSendRef.current = { steer }
+      if (voiceState === 'recording') void stopVoice()
+      return
+    }
     // 正文为空但有附件也算能发（只发一张图不写字是常见用法）。
-    if ((value === '' && attachments.length === 0) || blocked || sending) return
+    if (value === '' && attachments.length === 0) return
+    // 正在识别（批量）：这时候发出去的是「还没收到识别结果」的那一版，等它回来再说。
+    // （按钮同时是禁用的；这里再拦一道是因为回车与快捷键也会走到这条路径。）
+    if (voiceState === 'transcribing') return
     // 要收输入的命令（`/review`）：回车只把 `/<名字> ` 补进输入框并给一行提示，**不执行**。
     // 用户接着写要求，再按一次回车才带着要求跑。带附件时不走这条路：命令没有图可带，
     // 用户贴了图就是在发内容（与下面那条规矩一致）。
     const claim = attachments.length === 0 ? command.claim(value) : null
     if (claim !== null) {
-      setFault(null)
+      showFault(null)
       command.adopt(claim.insert)
       return
     }
@@ -398,7 +717,7 @@ function ComposerBox(): ReactNode {
       // 清单上（见宿主 packages/commands-core/commands-completion.ts），清单外的名字由宿主明确报错。
       // 输出（/status、/diff、/usage…）是宿主写进会话的系统条目，与 TUI 同一份。
       const target = value
-      setFault(null)
+      showFault(null)
       void channel
         .invoke<boolean>('runUiCommand', [target])
         .then(() => {
@@ -408,7 +727,7 @@ function ComposerBox(): ReactNode {
         })
         .catch((reason: unknown) => {
           const message = reason instanceof Error ? reason.message : String(reason)
-          setFault(
+          showFault(
             PROTOCOL_DENIED_MARKS.some((mark) => message.includes(mark))
               ? t('error.commandUnsupported')
               : message,
@@ -418,13 +737,63 @@ function ComposerBox(): ReactNode {
     }
     // 还有附件在传：这一刻发出去只能发个半成品，明确拦下。
     if (attachments.some((item) => item.uploading !== null)) {
-      setFault(t('error.uploading'))
+      showFault(t('error.uploading'))
+      return
+    }
+    // 独立工作树：这次发送先建树、在树里开会话、再把首条消息发出去（宿主一步做完）。
+    // 为什么不走 submit 再补建：会话已经切过去了才建树，等于把首条消息发在旧目录里。
+    if (worktreeOn) {
+      // 勾上之后仓库才变坏（换了工作区、仓库被重置）：当场说清楚，别去建一棵必失败的树。
+      if (worktreeBlocked) {
+        showFault(t('worktree.noHead'))
+        return
+      }
+      if (value.startsWith('/')) {
+        // 首条消息是 slash 命令时宿主没法在树里跑它（命令要读的配置属于项目主目录）。
+        showFault(t('worktree.noCommand'))
+        return
+      }
+      const payload = composeSubmit(attachments)
+      setSending(true)
+      showFault(null)
+      void (async () => {
+        try {
+          await channel.invoke(
+            'createWorktreeSession',
+            [
+              {
+                repo: draftCwd,
+                ...(worktreeRef === null ? {} : { ref: worktreeRef }),
+                text: value,
+                ...(payload.images.length > 0 ? { images: payload.images } : {}),
+                ...(payload.files.length > 0 ? { files: payload.files } : {}),
+              },
+            ],
+            { timeoutMs: WORKTREE_CREATE_TIMEOUT_MS },
+          )
+          // 首条消息已经跟着建树一起发出去了：这里只清输入框，会话由宿主切过去。
+          if (value !== '') {
+            history.current = [...history.current.filter((item) => item !== value), value].slice(-HISTORY_LIMIT)
+          }
+          setHistoryAt(null)
+          setText('')
+          clearDraftAttachments()
+          // 开关是一次性的：下一次发送回到「在当前目录」，不偷偷延续上一次的选择。
+          setWorktreeOn(false)
+          setWorktreeRef(null)
+          void channel.invoke('refreshSessions').catch(() => undefined)
+        } catch (reason) {
+          showFault(reason instanceof Error ? reason.message : String(reason))
+        } finally {
+          setSending(false)
+        }
+      })()
       return
     }
     const payload = composeSubmit(attachments)
     const steerIndex = steer && working ? queuedCount : null
     setSending(true)
-    setFault(null)
+    showFault(null)
     void (async () => {
       try {
         // 没有附件时保持老调用形状（只传正文）；有图没文件就省掉第三参。
@@ -444,25 +813,30 @@ function ComposerBox(): ReactNode {
         void channel.invoke('refreshSessions').catch(() => undefined)
         if (steerIndex !== null) {
           const done = await channel.invoke<boolean>('steerQueued', [steerIndex])
-          if (done !== true) setFault(t('error.steerMissed'))
+          if (done !== true) showFault(t('error.steerMissed'))
         }
         setText('')
         clearDraftAttachments()
         if (payload.dropped > 0) {
-          setFault(t('error.imageLimit', { max: MAX_IMAGES, dropped: payload.dropped }))
+          showFault(t('error.imageLimit', { max: MAX_IMAGES, dropped: payload.dropped }))
         }
       } catch (reason) {
-        setFault(reason instanceof Error ? reason.message : String(reason))
+        showFault(reason instanceof Error ? reason.message : String(reason))
       } finally {
         setSending(false)
       }
     })()
   }
 
+  // 待发语音的 effect 调的是最新一版 send（闭包里有最新的 text / attachments / 状态）。
+  useEffect(() => {
+    sendRef.current = send
+  })
+
   const interrupt = (): void => {
-    setFault(null)
+    showFault(null)
     void channel.invoke('interrupt').catch((reason: unknown) => {
-      setFault(reason instanceof Error ? reason.message : String(reason))
+      showFault(reason instanceof Error ? reason.message : String(reason))
     })
   }
 
@@ -474,10 +848,10 @@ function ComposerBox(): ReactNode {
    */
   const choosePermissionPreset = (name: string, label: string): void => {
     setPermOpen(false)
-    setFault(null)
+    showFault(null)
     const native = getHostNative()
     if (!native.available) {
-      setFault(t('error.presetNativeOnly'))
+      showFault(t('error.presetNativeOnly'))
       return
     }
     void native
@@ -486,7 +860,7 @@ function ComposerBox(): ReactNode {
         toastOk(t('toast.presetSwitched', { label }))
       })
       .catch((reason: unknown) => {
-        setFault(t('error.presetFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
+        showFault(t('error.presetFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
       })
   }
 
@@ -522,12 +896,202 @@ function ComposerBox(): ReactNode {
     },
     onUnavailable: () => {
       // 宿主没接这条路（老版本 / 远程档没放行）：说一句，别让「打了 / 什么都没发生」。
-      setFault(t('error.commandChannel'))
+      showFault(t('error.commandChannel'))
     },
   })
 
+  /**
+   * `+` 添加菜单的状态与动作（对照 ZCode 的 ChatPromptActionMenu）：打开一次把
+   * 命令目录 / 技能 / 工具目录 / 工作区文件都问一遍；会话走快照并在后台刷新。
+   * 选中普通条目后把 `value` 插回打开时的选区，焦点与光标落回输入框。
+   */
+  const addSections = addOpen
+    ? buildAddSections({
+        text,
+        commands: addCommands,
+        skills: addSkills,
+        skillsLoading: addSkillsLoading,
+        skillsError: addSkillsError,
+        tools: addTools,
+        files: addFileList,
+        filesLoading: addFilesLoading,
+        filesError: addFilesError,
+        sessions,
+        sessionsLoading,
+        currentSessionPath: draftKey,
+        mode: modeCurrent,
+      })
+    : []
+  const addRows = flattenAddRows(addSections)
+  /** 当前高亮行的下标：按 key 找回，分组异步到达 / 行重排后不会漂到别的行（F-10）。 */
+  const addAtFound = addAtKey === null ? -1 : addRows.findIndex((row) => row.key === addAtKey)
+  const addAt = addAtFound >= 0 ? addAtFound : addRows.length > 0 ? 0 : -1
+
+  /** 收起添加菜单并把焦点还给输入框（F-10：遮罩 / Esc / + 钮 / 选中行都走这里）。 */
+  const closeAddMenu = useCallback((): void => {
+    setAddOpen(false)
+    area.current?.focus()
+  }, [])
+
+  // 高亮行始终滚进可视区：键盘上下移动、异步分组到达让高亮行下标变化时都触发（F-10）。
+  useEffect(() => {
+    if (!addOpen) return
+    const node = addPopRef.current?.querySelector<HTMLElement>('.add-item.on')
+    if (node === null || node === undefined) return
+    const scrollable = node as HTMLElement & { scrollIntoView?: (options?: ScrollIntoViewOptions) => void }
+    scrollable.scrollIntoView?.({ block: 'nearest' })
+  }, [addOpen, addAt, addAtKey])
+
+  const openAddMenu = (): void => {
+    const node = area.current
+    const start = node?.selectionStart ?? text.length
+    const end = node?.selectionEnd ?? start
+    addSelection.current = { start, end }
+    setPermOpen(false)
+    setBranchOpen(false)
+    controls.close()
+    command.hide()
+    mention.close()
+    setAddAtKey(null)
+    setAddOpen(true)
+    const request = ++addRequest.current
+    setAddCommands(null)
+    setAddSkills(null)
+    setAddSkillsLoading(true)
+    setAddSkillsError(null)
+    setAddTools(null)
+    setAddFileList(null)
+    setAddFilesLoading(true)
+    setAddFilesError(null)
+    void channel
+      .invoke<UiCommandView[]>('listUiCommands')
+      .then((list) => {
+        if (request !== addRequest.current) return
+        setAddCommands(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (request === addRequest.current) setAddCommands([])
+      })
+    void channel
+      .invoke<AddSkill[]>('listSkills')
+      .then((list) => {
+        if (request !== addRequest.current) return
+        setAddSkills(Array.isArray(list) ? list : [])
+        setAddSkillsLoading(false)
+      })
+      .catch((reason: unknown) => {
+        if (request !== addRequest.current) return
+        setAddSkills([])
+        setAddSkillsLoading(false)
+        setAddSkillsError(reason instanceof Error ? reason.message : String(reason))
+      })
+    void channel
+      .invoke<AddTool[]>('listTools')
+      .then((list) => {
+        if (request === addRequest.current) setAddTools(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (request === addRequest.current) setAddTools([])
+      })
+    void listWorkspaceFiles(channel)
+      .then((files) => {
+        if (request !== addRequest.current) return
+        setAddFileList(files)
+        setAddFilesLoading(false)
+      })
+      .catch((reason: unknown) => {
+        if (request !== addRequest.current) return
+        setAddFileList([])
+        setAddFilesLoading(false)
+        setAddFilesError(reason instanceof Error ? reason.message : String(reason))
+      })
+    void channel.invoke('refreshSessions').catch(() => undefined)
+    window.requestAnimationFrame(() => {
+      const target = area.current
+      if (target === null) return
+      target.focus()
+      target.setSelectionRange(start, end)
+    })
+  }
+
+  const moveAddMenu = (delta: number): void => {
+    if (addRows.length === 0 || addAt < 0) return
+    let next = addAt
+    for (let step = 0; step < addRows.length; step += 1) {
+      next = (next + delta + addRows.length) % addRows.length
+      const row = addRows[next]
+      if (row !== undefined && row.disabled !== true) {
+        setAddAtKey(row.key)
+        return
+      }
+    }
+  }
+
+  const runAddRow = (row: AddRow): void => {
+    if (row.disabled === true) return
+    if (row.kind === 'attach') {
+      closeAddMenu()
+      fileInputRef.current?.click()
+      return
+    }
+    if (row.kind === 'plan') {
+      closeAddMenu()
+      void channel.invoke('setMode', [row.value]).catch((reason: unknown) => {
+        showFault(t('add.error.mode', { message: reason instanceof Error ? reason.message : String(reason) }))
+      })
+      window.requestAnimationFrame(() => {
+        area.current?.focus()
+      })
+      return
+    }
+    const applied = applyAddRow(row, text, addSelection.current)
+    closeAddMenu()
+    setHistoryAt(null)
+    setText(applied.value)
+    window.requestAnimationFrame(() => {
+      const target = area.current
+      if (target === null) return
+      target.focus()
+      target.setSelectionRange(applied.caret, applied.caret)
+    })
+  }
+
+  // Esc 在任何焦点下都能收起添加菜单（点开按钮后焦点可能在别处）；输入框里那条分支会先拦。
+  useEffect(() => {
+    if (!addOpen) return undefined
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.defaultPrevented || event.key !== 'Escape') return
+      event.preventDefault()
+      closeAddMenu()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [addOpen, closeAddMenu])
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    // `/` 命令菜单开着时，↑↓/Tab/Esc 先归它（Enter 不截：那是「执行」，见 send）。
+    // `+` 添加菜单开着时，↑↓/Tab/Enter/Space/Esc 先归它（不进历史、不发送、不插空格）。
+    if (addOpen) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        moveAddMenu(event.key === 'ArrowDown' ? 1 : -1)
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab' || event.key === ' ') {
+        event.preventDefault()
+        event.stopPropagation()
+        const row = addRows[addAt]
+        if (row !== undefined) runAddRow(row)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeAddMenu()
+        return
+      }
+    }
     // 命令位（行首一个 /）里 @ 提及不会亮，两者同时开的情况只有 `/review @x` 这种
     // 参数阶段的提及——那时菜单自己已经关了。
     if (command.open) {
@@ -605,14 +1169,479 @@ function ComposerBox(): ReactNode {
    * 命令位里不提文件：`/review 关注点` 的参数阶段才有 @，那时菜单自己已经关了。
    */
   const onTextChange = (value: string, caret: number): void => {
+    // 用户开始打字就收尾（与宿主那边的「单写者」口径一致：编辑器只有一个人能写）。
+    // 实时模式还要标记「用户接管」：之后的临时结果不再写回；最终结果只替换未被动过的语音文字。
+    if (voiceState === 'recording' || voiceState === 'transcribing') {
+      voiceUserTookOverRef.current = true
+      if (voiceState === 'recording') void stopVoice()
+    }
+    textRef.current = value
     setText(value)
     setHistoryAt(null)
+    if (addOpen) closeAddMenu()
     command.track(value, caret)
     if (commandQuery(value, caret) === null) mention.track(value, caret)
     else mention.close()
   }
 
   const sendable = text.trim() !== '' || attachments.length > 0
+  // ── 语音输入（2026-12-05；2026-12-19 加实时流式）────────────────────────────
+  // 三档状态（idle / recording / transcribing），两条路：
+  //   - 实时通道（surfaces.voice.realtime）：宿主把 partial 经 `event: voice` 推回来，
+  //     用 `voice-text.ts` 的受管区间整段替换；final 收尾，用户打字接管 / 发送 / Escape 照 ZCode；
+  //   - 批量通道：录完整段一次 voiceTranscribe，结果用 insertAtCaret 插一次（设计稿 §4.1）。
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const voiceCaptureRef = useRef<VoiceCapture | null>(null)
+  const voiceAttemptRef = useRef<string>('')
+  /** 识别结果插在哪：按下麦克风那一刻的光标（说话期间光标或内容都可能被别人挪走）。 */
+  const voiceCaretRef = useRef<number>(0)
+  /** 插入之后要把光标放回哪里：受控 textarea 写入后光标会跳到末尾，靠它拉回来。 */
+  const pendingCaretRef = useRef<number | null>(null)
+  const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 「上次选的麦克风不在」这类中性告知：与错误分开，免得用户以为录音坏了。 */
+  const [voiceHint, setVoiceHint] = useState('')
+  const voiceHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /**
+   * 录音电平的订阅者（波形组件自己订阅、只在自己组件内 setState）。
+   *
+   * 为什么不用一个数组 ref + 整个输入区重渲染：录音时每 100ms 进一格，塞进 ComposerBox 的
+   * state 会让浮层、附件、历史记录跟着重画；照 ZCode 的做法把订阅放到波形组件内部。
+   */
+  const voiceLevelListenersRef = useRef(new Set<(peak: number) => void>())
+  const subscribeVoiceLevel = useCallback((listener: (peak: number) => void) => {
+    voiceLevelListenersRef.current.add(listener)
+    return () => {
+      voiceLevelListenersRef.current.delete(listener)
+    }
+  }, [])
+  /** 语音是否配好（`surfaces.voice.configured`）：没配好不画麦克风钮。 */
+  const voiceAvailable = voice?.configured === true
+  /** 实时流式识别可用吗（宿主 `surfaces.voice.realtime`）：true 走流式，false 走批量。 */
+  const voiceRealtime = voice?.realtime === true
+  /** 当前这次录音走的是实时还是批量（在 startVoice 那一刻定死，录音中配置变了不影响）。 */
+  const voiceStreamingRef = useRef(false)
+  /** 实时识别的受管文字区间；null = 不是流式或已收尾。逻辑在 `./voice-text.ts`。 */
+  const voiceRegionRef = useRef<VoiceTextRegion | null>(null)
+  /** 用户已经开始打字：之后的临时结果不写回，最终结果只替换未被动过的语音文字。 */
+  const voiceUserTookOverRef = useRef(false)
+  /** 音频块必须按顺序到宿主：串行链保证后一块的 invoke 不会先到。 */
+  const voiceSendChainRef = useRef<Promise<void>>(Promise.resolve())
+  /** 录音 / 识别中点了发送：等最终文本写入后再发（ZCode 的 `settle('submit')` 同口径）。 */
+  const pendingSendRef = useRef<{ steer: boolean } | null>(null)
+  /** 最新一版 send 的引用（待发 effect 里调用，避免拿旧闭包）。 */
+  const sendRef = useRef<(steer: boolean) => void>(() => undefined)
+  /** 当前文本的同步读本：语音事件异步到达时，setText 的更新未必已渲染。 */
+  const textRef = useRef(text)
+  textRef.current = text
+  /** 渲染期同步一份 voiceState：事件订阅只注册一次，闭包里要读最新状态。 */
+  const voiceStateRef = useRef(voiceState)
+  voiceStateRef.current = voiceState
+  /** 改状态的同时同步 ref：语音事件可能在 React 下一次渲染前就到达。 */
+  const setVoicePhase = useCallback((next: 'idle' | 'recording' | 'transcribing') => {
+    voiceStateRef.current = next
+    setVoiceState(next)
+  }, [])
+
+  const clearVoiceTimer = (): void => {
+    if (voiceTimerRef.current !== null) {
+      clearTimeout(voiceTimerRef.current)
+      voiceTimerRef.current = null
+    }
+  }
+
+  /** 写入一条实时中间结果：整段替换受管文字（`./voice-text.ts` 的规则）。 */
+  const writeVoicePartial = useCallback((next: string): void => {
+    const region = voiceRegionRef.current
+    if (region === null) return
+    const applied = applyVoiceText(textRef.current, region, next)
+    if (applied.caret === null || applied.value === textRef.current) return
+    textRef.current = applied.value
+    voiceRegionRef.current = applied.region
+    pendingCaretRef.current = applied.caret
+    setText(applied.value)
+  }, [])
+
+  /** 用最终文本收尾（空串 = 删掉临时文字）；用户接管过就不移动光标。 */
+  const commitVoiceText = useCallback((finalText: string): void => {
+    const region = voiceRegionRef.current
+    if (region === null) return
+    voiceRegionRef.current = null
+    const settled = settleVoiceText(textRef.current, region, finalText, {
+      userTookOver: voiceUserTookOverRef.current,
+    })
+    if (settled.value !== textRef.current) {
+      textRef.current = settled.value
+      setText(settled.value)
+      if (settled.caret !== null) pendingCaretRef.current = settled.caret
+    }
+  }, [])
+
+  /** Escape / 取消：删掉语音文字并保留用户后缀（用户改过语音文字中间就不冒险删）。 */
+  const dropVoiceText = useCallback((): void => {
+    const region = voiceRegionRef.current
+    voiceRegionRef.current = null
+    if (region === null) return
+    const removed = removeVoiceText(textRef.current, region)
+    if (removed.value !== textRef.current) {
+      textRef.current = removed.value
+      setText(removed.value)
+      if (removed.caret !== null) pendingCaretRef.current = removed.caret
+    }
+  }, [])
+
+  /**
+   * 实时语音事件（宿主经 SSE `event: voice` 推过来）：按 requestId 只认当前这次录音。
+   *
+   * `partial` 是完整快照；`final` 收尾；`error` 保留已写入的临时文字（变成普通文本）并报错。
+   * 用户已接管输入后，临时结果一律丢弃（只等 final 替换未被动过的语音文字）。
+   */
+  useEffect(() => {
+    const off = channel.onVoice?.((event) => {
+      const requestId = voiceAttemptRef.current
+      if (requestId === '' || event.requestId !== requestId) return
+      if (event.type === 'started') return
+      if (event.type === 'partial') {
+        if (voiceUserTookOverRef.current || voiceStateRef.current !== 'recording') return
+        writeVoicePartial(event.text)
+        return
+      }
+      if (event.type === 'final') {
+        commitVoiceText(event.text)
+        voiceAttemptRef.current = ''
+        voiceUserTookOverRef.current = false
+        voiceStreamingRef.current = false
+        setVoicePhase('idle')
+        return
+      }
+      // error：已写入的临时文字保留为普通文本；清掉受管区间但不动文字。
+      // 录音中收到错误（连接失败 / 服务端拒绝）：顺手把还在采的麦克风关掉。
+      const live = voiceCaptureRef.current
+      voiceCaptureRef.current = null
+      live?.abort()
+      if (voiceTimerRef.current !== null) {
+        clearTimeout(voiceTimerRef.current)
+        voiceTimerRef.current = null
+      }
+      voiceRegionRef.current = null
+      voiceAttemptRef.current = ''
+      voiceUserTookOverRef.current = false
+      voiceStreamingRef.current = false
+      setVoicePhase('idle')
+      showFault(event.message)
+      setVoiceRetryable(true)
+    })
+    return () => {
+      off?.()
+    }
+  }, [channel, commitVoiceText, writeVoicePartial, showFault])
+
+  /** 实时模式下点了发送：等最终文本落进输入框后，再走正常发送（含排队 / 工作树逻辑）。 */
+  useEffect(() => {
+    if (voiceState !== 'idle') return
+    const pending = pendingSendRef.current
+    if (pending === null) return
+    pendingSendRef.current = null
+    sendRef.current(pending.steer)
+  }, [voiceState, text])
+
+  /**
+   * 显示一句中性告知，8 秒后自己消失。
+   *
+   * 为什么不用 `setFault`：那句红字是「出错了」，而「你选的麦克风不在线、我用了系统默认」
+   * 是一次正常回落——红色会把人引去修一个没坏的东西。空串 = 立刻收起。
+   */
+  const showVoiceHint = (hint: string): void => {
+    if (voiceHintTimerRef.current !== null) {
+      clearTimeout(voiceHintTimerRef.current)
+      voiceHintTimerRef.current = null
+    }
+    setVoiceHint(hint)
+    if (hint === '') return
+    voiceHintTimerRef.current = setTimeout(() => {
+      setVoiceHint('')
+      voiceHintTimerRef.current = null
+    }, 8000)
+  }
+
+  // 组件卸载时收掉定时器与还在跑的采集 / 宿主会话（页面走了不该留一个悬着的 WebSocket）。
+  useEffect(
+    () => () => {
+      if (voiceHintTimerRef.current !== null) {
+        clearTimeout(voiceHintTimerRef.current)
+        voiceHintTimerRef.current = null
+      }
+      if (voiceTimerRef.current !== null) {
+        clearTimeout(voiceTimerRef.current)
+        voiceTimerRef.current = null
+      }
+      const capture = voiceCaptureRef.current
+      voiceCaptureRef.current = null
+      capture?.abort()
+      const requestId = voiceAttemptRef.current
+      voiceAttemptRef.current = ''
+      if (requestId !== '') void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
+    },
+    [channel],
+  )
+
+  /** 结束录音并转写：点停止、开始打字、到时长上限三条路都走这里。 */
+  const stopVoice = async (): Promise<void> => {
+    const capture = voiceCaptureRef.current
+    if (capture === null) return
+    voiceCaptureRef.current = null
+    clearVoiceTimer()
+    setVoicePhase('transcribing')
+    const streaming = voiceStreamingRef.current
+    const requestId = voiceAttemptRef.current
+    try {
+      const { pcm, stats } = await capture.stop()
+      if (streaming) {
+        // 尾块已由 onChunk 进发送队列；先等队列全部落地再发 finish，保证音频顺序。
+        await voiceSendChainRef.current
+        if (voiceAttemptRef.current !== requestId) return
+        // 与批量同一套采集判定（太短 / 全静音 / 太轻）：不合格就撤掉宿主会话。
+        const failure = classifyCapture(stats)
+        if (failure !== null) {
+          voiceRegionRef.current = null
+          voiceAttemptRef.current = ''
+          voiceStreamingRef.current = false
+          setVoicePhase('idle')
+          setFault(voiceFaultText(failure))
+          setVoiceFaultTarget(voiceSettingsTarget(failure))
+          setVoiceRetryable(true)
+          void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
+          return
+        }
+        // 不在这里回 idle：等宿主 voice 事件的 final / error 收尾（超时由宿主报 error）。
+        await channel.invoke('voiceFinish', [requestId])
+        return
+      }
+      // 「太短 / 全静音 / 太轻」的阈值与宿主共用同一份（core/voice.ts）：界面先挡一道，
+      // 省一次上传与一次必然失败的请求。
+      const failure = classifyCapture(stats)
+      if (failure !== null) {
+        // 麦克风自己的失败：红字 + 「打开系统设置」一起给（下面那行设 target）。
+        setFault(voiceFaultText(failure))
+        setVoiceFaultTarget(voiceSettingsTarget(failure))
+        setVoiceRetryable(true)
+        return
+      }
+      const audioRef = await uploadPcm(pcm)
+      const result = await channel.invoke<{ text: string }>('voiceTranscribe', [
+        { audioRef, requestId: voiceAttemptRef.current, format: { sampleRate: 16000, channels: 1 } },
+      ])
+      const caret = voiceCaretRef.current
+      setText((current) => {
+        const inserted = insertAtCaret(current, result.text, caret)
+        pendingCaretRef.current = inserted.caret
+        return inserted.value
+      })
+    } catch (reason) {
+      // 识别失败与麦克风无关：走 `showFault`（顺带撤掉上一颗「打开系统设置」）。
+      showFault(reason instanceof Error ? reason.message : String(reason))
+      setVoiceRetryable(true)
+      if (streaming) {
+        // 失败时已写入的临时文字保留为普通文本。
+        voiceRegionRef.current = null
+        voiceAttemptRef.current = ''
+        voiceStreamingRef.current = false
+        setVoicePhase('idle')
+      }
+    } finally {
+      // 批量模式在这里收尾；实时模式等 final / error 事件（或上面的失败分支）才回 idle。
+      if (!streaming) {
+        voiceAttemptRef.current = ''
+        setVoicePhase('idle')
+      }
+    }
+  }
+
+  /** 放弃这次录音：不放结果、通知宿主撤掉可能在跑的转写 / 实时会话。 */
+  const cancelVoice = (): void => {
+    const capture = voiceCaptureRef.current
+    voiceCaptureRef.current = null
+    clearVoiceTimer()
+    capture?.abort()
+    const requestId = voiceAttemptRef.current
+    if (requestId !== '') {
+      void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
+    }
+    voiceAttemptRef.current = ''
+    pendingSendRef.current = null
+    voiceUserTookOverRef.current = false
+    // 实时通道：Escape 要删掉语音文字（用户后缀保留）；批量通道没有受管区间。
+    if (voiceRegionRef.current !== null) dropVoiceText()
+    voiceStreamingRef.current = false
+    setVoicePhase('idle')
+  }
+
+  /**
+   * 打开系统设置里与麦克风有关的那一页。
+   *
+   * 只有桌面窗口有原生桥；浏览器页签与手机页上没有，这时退成一句「去系统设置里手动开」，
+   * 不摆一颗按下去只会报错的按钮。桥报「这个平台没有对应页」（Linux）同样如实说。
+   */
+  const openVoiceSettings = (): void => {
+    const target = voiceFaultTarget
+    if (target === null) return
+    const native = getHostNative()
+    if (!native.available) {
+      setFault(t('voice.settingsNoBridge'))
+      return
+    }
+    void native
+      .invoke<boolean>('openOsSettings', [target])
+      .then((opened) => {
+        if (!opened) setFault(t('voice.settingsNoPage'))
+      })
+      .catch(() => undefined)
+  }
+
+  const startVoice = async (): Promise<void> => {
+    showFault(null)
+    setVoiceFaultTarget(null)
+    setVoiceRetryable(false)
+    // 新的一次录音从一条空基线开始：上一轮的波形不该延续过来（VoiceWave 重新挂载即归零）。
+    const attempt = crypto.randomUUID()
+    const streaming = voiceRealtime
+    voiceAttemptRef.current = attempt
+    voiceStreamingRef.current = streaming
+    voiceUserTookOverRef.current = false
+    voiceSendChainRef.current = Promise.resolve()
+    pendingSendRef.current = null
+    const caret = area.current?.selectionStart ?? text.length
+    voiceCaretRef.current = caret
+    // 实时通道：在光标处开一块受管区间，中间结果（partial）整段替换它。
+    voiceRegionRef.current = streaming ? beginVoiceText(textRef.current, caret) : null
+    setVoicePhase('recording')
+    try {
+      if (streaming) {
+        // 先让宿主连实时服务（握手前的音频块由宿主排队），同时开始采集。
+        void channel.invoke('voiceStart', [{ requestId: attempt }]).catch((reason: unknown) => {
+          if (voiceAttemptRef.current !== attempt) return
+          const live = voiceCaptureRef.current
+          voiceCaptureRef.current = null
+          live?.abort()
+          clearVoiceTimer()
+          voiceAttemptRef.current = ''
+          voiceStreamingRef.current = false
+          voiceRegionRef.current = null
+          setVoicePhase('idle')
+          showFault(reason instanceof Error ? reason.message : String(reason))
+          setVoiceRetryable(true)
+        })
+      }
+      const capture = await startVoiceCapture(
+        (peak) => {
+          // 每 100ms 一格：把峰值发给波形组件（订阅者在组件内部更新自己的 state）。
+          for (const listener of voiceLevelListenersRef.current) listener(peak)
+        },
+        () => {
+          // 录音中设备被拔掉：按「正常结束」收尾，让宿主去说「没识别到」。
+          void stopVoice()
+        },
+        // 设置里选的麦克风；空串 = 系统默认。名字找不到时 startVoiceCapture 会回落。
+        voice?.device ?? '',
+        streaming
+          ? (bytes) => {
+              if (voiceAttemptRef.current !== attempt) return
+              const chunk = bytesToBase64(bytes)
+              // 串行发送：后一块的 invoke 必须等前一块到达宿主，否则音频顺序会乱。
+              voiceSendChainRef.current = voiceSendChainRef.current
+                .then(() => channel.invoke<void>('voiceAudio', [{ requestId: attempt, chunk }]))
+                .catch(() => undefined)
+            }
+          : undefined,
+      )
+      // 等权限的这段时间里用户可能已经按了 Esc：那个 attempt 已经不是当前的了。
+      if (voiceAttemptRef.current !== attempt) {
+        capture.abort()
+        return
+      }
+      showVoiceHint(
+        capture.fellBack ? t('voice.fallbackDevice', { device: voice?.device ?? '' }) : '',
+      )
+      voiceCaptureRef.current = capture
+      voiceTimerRef.current = setTimeout(() => {
+        void stopVoice()
+      }, voice?.maxSeconds === undefined ? 120_000 : voice.maxSeconds * 1000)
+    } catch (error) {
+      // 管线自身的失败（worklet 没加载、节点建不起来）与设备无关：说清楚断在哪一步，
+      // 不把它翻译成「麦克风被占用」——上一版就是这么误导的。
+      if (error instanceof VoiceCaptureError) {
+        setFault(t('voice.error.capture', { message: error.message }))
+        setVoiceFaultTarget(null)
+      } else {
+        // 打不开麦克风：红字 + 「打开系统设置」一起给（下面那行设 target）。
+        const name = error instanceof DOMException ? error.name : 'UnknownError'
+        const code = classifyGetUserMediaError(name)
+        setFault(voiceFaultText(code))
+        setVoiceFaultTarget(voiceSettingsTarget(code))
+      }
+      if (streaming) {
+        // 采集没起来：把可能已经建立的宿主会话撤掉，受管区间清掉（还没写入任何字）。
+        void channel.invoke('voiceCancel', [attempt]).catch(() => undefined)
+        voiceRegionRef.current = null
+        voiceStreamingRef.current = false
+      }
+      voiceAttemptRef.current = ''
+      setVoicePhase('idle')
+      setVoiceRetryable(true)
+    }
+  }
+
+  // 切换会话时把还在录 / 识别的语音收掉：临时文字随旧草稿留下，不能把 A 的语音写进 B。
+  // 这里只清状态与宿主会话，不动输入框文本（文本已由上面的换草稿逻辑换成新会话的）。
+  const voiceDraftKeyRef = useRef(draftScope.key)
+  useEffect(() => {
+    if (voiceDraftKeyRef.current === draftScope.key) return
+    voiceDraftKeyRef.current = draftScope.key
+    if (voiceStateRef.current === 'idle') return
+    const capture = voiceCaptureRef.current
+    voiceCaptureRef.current = null
+    capture?.abort()
+    if (voiceTimerRef.current !== null) {
+      clearTimeout(voiceTimerRef.current)
+      voiceTimerRef.current = null
+    }
+    const requestId = voiceAttemptRef.current
+    voiceAttemptRef.current = ''
+    voiceRegionRef.current = null
+    voiceStreamingRef.current = false
+    voiceUserTookOverRef.current = false
+    pendingSendRef.current = null
+    if (requestId !== '') void channel.invoke('voiceCancel', [requestId]).catch(() => undefined)
+    setVoicePhase('idle')
+    // 依赖只认草稿归属键：其余都是 ref / setState，不需要重挂监听。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftScope.key, channel])
+
+  // 录音或识别中按 Escape 只取消语音，不触发「停止生成」那一类 Escape 行为。
+  // 捕获阶段注册：外层还有别的 Escape 监听，抢在它们前面。
+  useEffect(() => {
+    if (voiceState === 'idle') return undefined
+    const onEscape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      cancelVoice()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+    // cancelVoice 每次渲染都是新的，但它只读 ref 与 setState——用 voiceState 当依赖就够。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceState])
+
+  // 把光标放回识别结果之后：受控 textarea 一 setText，浏览器就把光标弹到末尾。
+  useLayoutEffect(() => {
+    if (pendingCaretRef.current === null) return
+    const caret = pendingCaretRef.current
+    pendingCaretRef.current = null
+    const node = area.current
+    if (node === null) return
+    node.focus()
+    node.setSelectionRange(caret, caret)
+  }, [text])
   /**
    * 输入框下方的「这条命令要收一段输入」提示：只有当前输入正好是这种命令、且还没写参数
    * 时才有（宿主给的 `hint`，壳不自己编文案）。
@@ -671,7 +1700,7 @@ function ComposerBox(): ReactNode {
       URL.revokeObjectURL(localUrl)
       setAttachments((list) => list.filter((item) => item.id !== id))
       patchDraftsAttachment(id, null)
-      setFault(t('error.uploadFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
+      showFault(t('error.uploadFailed', { message: reason instanceof Error ? reason.message : String(reason) }))
     }
   }
 
@@ -681,7 +1710,7 @@ function ComposerBox(): ReactNode {
    */
   const addFiles = (files: readonly File[]): void => {
     if (files.length === 0) return
-    setFault(null)
+    showFault(null)
     let rejected = false
     for (const file of files) {
       const kind = kindOf(file)
@@ -691,14 +1720,34 @@ function ComposerBox(): ReactNode {
       }
       void addOneFile(file, kind)
     }
-    if (rejected) setFault(t('error.imageUnsupported'))
+    if (rejected) showFault(t('error.imageUnsupported'))
   }
 
-  const placeholder = blocked
-    ? t('placeholder.blocked')
-    : working
-      ? t('placeholder.working')
-      : t('placeholder.idle')
+  const placeholder =
+    voiceState === 'recording'
+      ? t('voice.recording')
+      : voiceState === 'transcribing'
+        ? t('voice.transcribing')
+        : blocked
+          ? t('placeholder.blocked')
+          : working
+            ? t('placeholder.working')
+            : t('placeholder.idle')
+
+  // 工作目录没了（工作树被删 / 目录被挪走）：不给输入框。发出去也只会得到一串 ENOENT，
+  // 而历史还能看、还能归档改名——所以只换掉输入位，不整块藏起来。
+  if (cwdMissing) {
+    return (
+      <div className="composer-stack" style={{ marginTop: 10 }}>
+        <div className="composer-shell">
+          <div className="composer composer-readonly" role="note" data-composer-cwd-missing="">
+            <span className="composer-readonly-title">{t('cwdMissing.title')}</span>
+            <span className="composer-readonly-body">{t('cwdMissing.body', { path: draftCwd })}</span>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   // 没有接话人的会话（收工的队友 / 一次性子智能体）：输入卡片整块换成一行说明。
   // 照 dsh 的 SubagentReadOnlyComposer——那边也是把输入位换成一句解释，不给输入框。
@@ -706,9 +1755,11 @@ function ComposerBox(): ReactNode {
   if (!acceptsInput) {
     return (
       <div className="composer-stack" style={{ marginTop: 10 }}>
-        <div className="composer composer-readonly" role="note" data-composer-readonly="">
-          <span className="composer-readonly-title">{t('readonly.title')}</span>
-          <span className="composer-readonly-body">{t('readonly.body')}</span>
+        <div className="composer-shell">
+          <div className="composer composer-readonly" role="note" data-composer-readonly="">
+            <span className="composer-readonly-title">{t('readonly.title')}</span>
+            <span className="composer-readonly-body">{t('readonly.body')}</span>
+          </div>
         </div>
       </div>
     )
@@ -721,367 +1772,580 @@ function ComposerBox(): ReactNode {
     // （用户报「git 管理按钮，需要与输入框作出区分」）。参考实现里这一行也在输入框上方的
     // 框外。`.composer-zone` 的「与正文列同宽」打在插件根节点上，所以这一层要接住它。
     <div className="composer-stack" style={{ marginTop: 10 }}>
-      {/* 分支控制（输入框上方那一行）：读数 / 开关 / 写口都在 branch-menu.tsx。 */}
-      <BranchMenu
-        open={branchOpen}
-        onOpenChange={(open) => {
-          setBranchOpen(open)
-          if (!open) return
-          // 浮层互斥：开这一张就把输入区里别的收掉（旧界面同款）。
-          setPermOpen(false)
-          controls.close()
-        }}
-        git={git}
-        channel={channel}
-        onFault={setFault}
-      />
-
-      {/* 输入框本体：这一层的描边 + 圆角说的才是「这里可以打字」。贴图 / 拖文件那三个
-          事件挂在它上面（不在外层那一列上）：命中面就是看得见的那个框。 */}
-      <div
-        className="composer"
-        // 点框内那圈内边距、或输入区与底栏之间的缝，也算「点输入框」：文字区上面那条
-        // 10px 内边距原来点了什么都不发生，手指会再往旁边那颗钮上摸一次——手机上这就是
-        // 误触的来源（2026-10-15 报障）。命中按钮与浮层时不动：它们自己管自己，
-        // 抢焦点会把刚点开的菜单收掉。文字区本身不用管（原生就聚焦）。
-        onClick={(event) => {
-          const target = event.target as HTMLElement | null
-          if (target !== null && target.closest('button, textarea, input, .model-pop, .pop-mask') !== null) return
-          area.current?.focus()
-        }}
-        onPaste={(event) => {
-          // 截图粘贴就是 `clipboardData.files` 里的一个 PNG；有多张也一并接。
-          const files = Array.from(event.clipboardData.files)
-          if (files.length === 0) return
-          // 有文件时不要再让浏览器把「文件名文本」插进输入框。
-          event.preventDefault()
-          addFiles(files)
-        }}
-        onDrop={(event) => {
-          const files = Array.from(event.dataTransfer.files)
-          setDragOver(false)
-          if (files.length === 0) return
-          event.preventDefault()
-          addFiles(files)
-        }}
-        onDragEnter={(event) => {
-          if (!event.dataTransfer.types.includes('Files')) return
-          event.preventDefault()
-          setDragOver(true)
-        }}
-        onDragOver={(event) => {
-          if (!event.dataTransfer.types.includes('Files')) return
-          event.preventDefault()
-          setDragOver(true)
-        }}
-        onDragLeave={(event) => {
-          // 从输入框移到它内部某个子节点不算离开（否则拖过文字区就会闪一下）。
-          const next = event.relatedTarget
-          if (next instanceof Node && event.currentTarget.contains(next)) return
-          setDragOver(false)
-        }}
-        data-drag={dragOver ? '1' : undefined}
-      >
-        {/* 待发附件：贴在 textarea 上方、`/` 与 `@` 浮层下方的一条横向滚动卡片。
-            只写结构，尺寸 / 间距 / 圆角归壳的 `styles.css`（主控统一写）。 */}
-        {attachments.length === 0 ? null : (
-          <div className="composer-attachments" aria-label={t('attach.pending.aria')}>
-            {attachments.map((item) => (
-              <div
-                className="attach-item"
-                key={item.id}
-                data-kind={item.kind}
-                data-uploading={item.uploading !== null ? '1' : undefined}
-              >
-                {item.kind === 'file' ? (
-                  <div className="attach-file">
-                    <IconPackage size={14} />
-                    <span className="attach-name" title={item.name}>
-                      {item.name}
-                    </span>
-                    <span className="attach-bytes">{formatBytes(item.bytes)}</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="attach-thumb">
-                      {/* 图片做成按钮：整块缩略图都是点击面，点开走自己的浮层
-                          （贴图是 dataURL，`<a target="_blank">` 打不开）。视频这轮不预览。 */}
-                      {item.kind === 'image' ? (
-                        <button
-                          type="button"
-                          className="attach-zoom"
-                          data-tip={t('attach.zoom.tip')}
-                          aria-label={t('attach.preview.aria', { name: item.name })}
-                          onClick={() => {
-                            setZoom({ src: item.previewUrl, alt: item.name })
-                          }}
-                        >
-                          <img src={item.previewUrl} alt={item.name} />
-                        </button>
-                      ) : (
-                        <video
-                          muted
-                          playsInline
-                          preload="metadata"
-                          src={item.previewUrl}
-                          aria-label={item.name}
-                        />
-                      )}
-                    </div>
-                    <span className="attach-name" title={item.name}>
-                      {item.name}
-                    </span>
-                    <span className="attach-bytes">{formatBytes(item.bytes)}</span>
-                    {item.frames.length === 0 ? null : (
-                      <span className="attach-hint">{t('attach.frames', { count: item.frames.length })}</span>
-                    )}
-                  </>
-                )}
-                {item.uploading === null ? null : (
-                  <span className="attach-progress" aria-hidden="true">
-                    <span style={{ width: `${String(Math.round(item.uploading * 100))}%` }} />
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="attach-remove"
-                  aria-label={t('attach.remove.aria', { name: item.name })}
-                  title={t('attach.remove.aria', { name: item.name })}
-                  onClick={() => {
-                    removeAttachment(item.id)
-                  }}
-                >
-                  <IconClose size={12} />
-                </button>
-              </div>
-            ))}
+      {/* 正在创建工作树：这一块是创建期间唯一的数据源（会话那时还不存在）。
+          git 的输出实时滚在下面那一行，用户看得见它在动，而不是点完发送没反应。 */}
+      {creating === null ? null : (
+        <div className="composer-shell">
+          <div className="composer composer-readonly" role="status" data-worktree-creating="">
+            <span className="composer-readonly-title">{t('worktree.creating')}</span>
+            <span className="composer-readonly-body">
+              {lastOutputLine(creating.output) || t('worktree.preparing')}
+            </span>
           </div>
-        )}
-
-        <textarea
-          ref={area}
-          rows={1}
-          value={text}
-          placeholder={placeholder}
-          disabled={blocked}
-          aria-label={t('input.aria')}
-          onChange={(event) => {
-            onTextChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
+        </div>
+      )}
+      {/* 输入外壳：分支行、录音条与输入框本体同住一张外层玻璃卡片，顺序与层级由
+          `.composer-shell` 统一管；提示与故障行留在壳外，贴在外层下面。 */}
+      <div className="composer-shell">
+        {/* 分支控制（输入框上方那一行）：读数 / 开关 / 写口都在 branch-menu.tsx。 */}
+        <BranchMenu
+          open={branchOpen}
+          onOpenChange={(open) => {
+            setBranchOpen(open)
+            if (!open) return
+            // 浮层互斥：开这一张就把输入区里别的收掉（旧界面同款）。
+            setPermOpen(false)
+            setAddOpen(false)
+            controls.close()
           }}
-          onKeyDown={onKeyDown}
-        />
-
-        {/* `/` 命令候选面板：与 @ 提及同一块位置（输入框上方），两者不会同时开。 */}
-        {command.open ? (
-          <div className="slash-pop" role="listbox" aria-label={t('slash.aria')}>
-            {command.loading ? (
-              <div className="slash-item" data-loading="1">
-                {t('slash.loading')}
-              </div>
-            ) : command.rows.length === 0 ? (
-              <div className="slash-item" data-empty="1">
-                {t('slash.empty')}
-              </div>
-            ) : (
-              <>
-                {/* 分组标题：壳的菜单只列命令这一类（dsh 那张菜单分「添加 / 指令 / 技能」，
-                    我们这边没有另外两类，标题照它留一个，行才不会被当成无主的一串）。 */}
-                <div className="slash-section" role="presentation">
-                  {t('slash.section')}
-                </div>
-                {command.rows.map((row, index) => {
-                  const off = blockedNow(row, working)
-                  const Glyph = commandGlyph(row.name)
-                  return (
-                    <button
-                      type="button"
-                      key={row.name}
-                      role="option"
-                      aria-selected={index === command.at}
-                      className={`slash-item${index === command.at ? ' on' : ''}${off ? ' off' : ''}`}
-                      title={row.description}
-                      onMouseDown={(event) => {
-                        // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
-                        event.preventDefault()
-                        command.pick()
-                      }}
-                    >
-                      {/* 图标格固定 14px：没有图标的命令也占着，中文名才不会一行行错开。 */}
-                      <span className="slash-icon" aria-hidden="true">
-                        {Glyph === null ? null : <Glyph size={14} />}
-                      </span>
-                      <span className="slash-label">{row.label ?? `/${row.name}`}</span>
-                      {row.label === undefined ? null : <span className="slash-name">{row.name}</span>}
-                      {off ? <span className="slash-flag">{t('slash.blocked')}</span> : null}
-                      <span className="slash-desc">{row.description}</span>
-                    </button>
-                  )
-                })}
-              </>
-            )}
-            <div className="slash-hint">{t('slash.hint')}</div>
-          </div>
-        ) : null}
-
-        {/* @ 文件提及的候选面板：贴在输入框上方（textarea 是 relative 容器的兄弟）。 */}
-        {mention.open ? (
-          <div className="mention-pop" role="listbox" aria-label={t('mention.aria')}>
-            {mention.loading ? (
-              <div className="mention-item" data-loading="1">
-                {t('mention.loading')}
-              </div>
-            ) : mention.items.length === 0 ? (
-              <div className="mention-item" data-empty="1">
-                {t('mention.empty')}
-              </div>
-            ) : (
-              mention.items.map((path, index) => (
-                <button
-                  type="button"
-                  key={path}
-                  role="option"
-                  aria-selected={index === mention.at}
-                  className={`mention-item${index === mention.at ? ' on' : ''}`}
-                  title={path}
-                  onMouseDown={(event) => {
-                    // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
-                    event.preventDefault()
-                    mention.pick()
-                  }}
-                >
-                  {path}
-                </button>
-              ))
-            )}
-            <div className="mention-hint">{t('mention.hint')}</div>
-          </div>
-        ) : null}
-
-        <div className="composer-bar" ref={controls.barRef}>
-          <div className="bar-left">
-            {/* 「+」钮（旧界面同款）：正文为空时点击插入 "/"，把用户带到指令清单的门口。 */}
-            <button
-              type="button"
-              className="icon-btn"
-              data-tip={t('insert.tip')}
-              aria-label={t('insert.aria')}
-              onClick={() => {
-                if (text.trim() !== '') return
-                setText('/')
-                window.requestAnimationFrame(() => {
-                  area.current?.focus()
-                  area.current?.setSelectionRange(1, 1)
-                })
-              }}
-            >
-              +
-            </button>
-            {/* 权限预设（旧界面同款：一颗能切的旋钮 + 菜单）。清单来自快照
-                surfaces.permissionPresets，写口走原生桥（见 choosePermissionPreset 的注释）。
-                一颗管三件事（沙箱 + 权限模式 + 审阅者）：分开选会出现「完全访问 + 沙箱仍工作区可写」
-                这种自相矛盾的组合。 */}
-            {/* 权限那颗的浮层在手机上是一块**贴住输入卡片**的面板（`model-anchor-sheet`，
-                见 styles.css 的窄屏段）：它原来锚在自己那颗 chip 上（右缘对齐），手机上 chip 排在
-                行中间，300/320px 的面板会探出屏幕左缘、行文字被裁成只剩尾字。合并后的模型 chip
-                不挂这个类——它有自己一套窄面板 + 悬浮飞出。 */}
-            <div className="model-anchor model-anchor-sheet">
+          git={git}
+          channel={channel}
+          onFault={showFault}
+          // 勾上独立工作树后，分支钮变成「从哪个起点检出」：只改工作树起点，不切当前分支。
+          worktree={worktreeOn ? { ref: worktreeRef, onChange: setWorktreeRef } : undefined}
+          // 工作树开关与分支钮同排：两者都在回答「这次发送落在哪」。
+          // 只在「宿主有这一片 + 当前目录是 git 仓库 + 没在跑」时出现；不记住上次的选择。
+          // 仓库里一个提交都没有时照画但置灰：那颗钮要的是 HEAD，这种仓库没有可检出的起点。
+          trailing={
+            worktreeVisible ? (
               <button
                 type="button"
-                className={`model-btn${permOpen ? ' open' : ''}`}
-                data-tip={permOption?.description ?? t('preset.unknown')}
-                aria-haspopup="menu"
-                aria-expanded={permOpen}
-                /* 手机档只画图标（styles.css ≤560 把文字藏掉），所以当前档位读什么要靠这条：
-                   文字被 CSS 藏起来之后，读屏与 aria-label 是仅剩的两条解释。 */
-                aria-label={t('preset.aria', { label: permOption?.label ?? t('preset.custom') })}
+                className={`worktree-check${worktreeOn ? ' on' : ''}${worktreeBlocked ? ' blocked' : ''}`}
+                aria-pressed={worktreeOn}
+                aria-label={t('worktree.aria')}
+                data-tip={worktreeBlocked ? t('worktree.noHead') : t('worktree.tip')}
+                disabled={worktreeBlocked}
                 onClick={() => {
-                  setPermOpen((open) => !open)
-                  controls.close()
+                  const next = !worktreeOn
+                  setWorktreeOn(next)
+                  if (!next) setWorktreeRef(null)
                   setBranchOpen(false)
                 }}
               >
-                <IconShield size={13} />
-                <span className="chip-label">{permOption?.label ?? t('preset.custom')}</span>
-                <IconChevronDown size={12} />
+                <span className="worktree-check-name">worktree</span>
+                <span className="worktree-check-box" aria-hidden="true">
+                  {worktreeOn ? <IconCheck size={10} /> : null}
+                </span>
               </button>
-              {permOpen ? (
-                <>
-                  <div
-                    className="pop-mask"
-                    onClick={() => {
-                      setPermOpen(false)
-                    }}
-                  />
-                  <div className="model-pop policy-pop" role="menu" aria-label={t('preset.menu.aria')}>
-                    <div className="pop-label">
-                      {t('preset.label')}
-                      <span className="pop-note">{t('preset.note')}</span>
+            ) : null
+          }
+        />
+
+        {/* 录音条（输入框上方那一行）：左边取消、中间波形、右边停止。
+            位置与形状对着 DSH 的 `conversation.input.activity` 那条 captureRow。 */}
+        {voiceState === 'idle' ? null : (
+          <VoiceBar
+            phase={voiceState}
+            subscribeLevel={subscribeVoiceLevel}
+            onCancel={cancelVoice}
+            onStop={() => {
+              void stopVoice()
+            }}
+          />
+        )}
+
+        {/* 输入框本体：这一层的描边 + 圆角说的才是「这里可以打字」。贴图 / 拖文件那三个
+            事件挂在它上面（不在外层那一列上）：命中面就是看得见的那个框。 */}
+        <div
+          className="composer"
+          // 点框内那圈内边距、或输入区与底栏之间的缝，也算「点输入框」：文字区上面那条
+          // 10px 内边距原来点了什么都不发生，手指会再往旁边那颗钮上摸一次——手机上这就是
+          // 误触的来源（2026-10-15 报障）。命中按钮与浮层时不动：它们自己管自己，
+          // 抢焦点会把刚点开的菜单收掉。文字区本身不用管（原生就聚焦）。
+          onClick={(event) => {
+            const target = event.target as HTMLElement | null
+            if (target !== null && target.closest('button, textarea, input, .model-pop, .pop-mask') !== null) return
+            area.current?.focus()
+          }}
+          onPaste={(event) => {
+            // 截图粘贴就是 `clipboardData.files` 里的一个 PNG；有多张也一并接。
+            const files = Array.from(event.clipboardData.files)
+            if (files.length === 0) return
+            // 有文件时不要再让浏览器把「文件名文本」插进输入框。
+            event.preventDefault()
+            addFiles(files)
+          }}
+          onDrop={(event) => {
+            const files = Array.from(event.dataTransfer.files)
+            setDragOver(false)
+            if (files.length === 0) return
+            event.preventDefault()
+            addFiles(files)
+          }}
+          onDragEnter={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return
+            event.preventDefault()
+            setDragOver(true)
+          }}
+          onDragOver={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return
+            event.preventDefault()
+            setDragOver(true)
+          }}
+          onDragLeave={(event) => {
+            // 从输入框移到它内部某个子节点不算离开（否则拖过文字区就会闪一下）。
+            const next = event.relatedTarget
+            if (next instanceof Node && event.currentTarget.contains(next)) return
+            setDragOver(false)
+          }}
+          data-drag={dragOver ? '1' : undefined}
+        >
+          {/* 空输入区的星光场（codex 星光特效）：只铺在输入框底色之上、内容之下；
+              有草稿/附件时淡出，15s 后自动淡出，受设置与 reduced-motion 管。 */}
+          <Starfield active={text === '' && attachments.length === 0 && !blocked && !sending} />
+          {/* `+` 菜单「附件」行点开的文件选择器：与粘贴 / 拖拽共用 addFiles 管线。 */}
+          <input
+            ref={fileInputRef}
+            className="composer-file-input"
+            type="file"
+            multiple
+            hidden
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? [])
+              // 清空 value：连续选同一个文件也能再次触发 change。
+              event.target.value = ''
+              if (files.length > 0) addFiles(files)
+            }}
+          />
+          {/* 待发附件：贴在 textarea 上方、`/` 与 `@` 浮层下方的一条横向滚动卡片。
+              只写结构，尺寸 / 间距 / 圆角归壳的 `styles.css`（主控统一写）。 */}
+          {attachments.length === 0 ? null : (
+            <div className="composer-attachments" aria-label={t('attach.pending.aria')}>
+              {attachments.map((item) => (
+                <div
+                  className="attach-item"
+                  key={item.id}
+                  data-kind={item.kind}
+                  data-uploading={item.uploading !== null ? '1' : undefined}
+                >
+                  {item.kind === 'file' ? (
+                    <div className="attach-file">
+                      <IconPackage size={14} />
+                      <span className="attach-name" title={item.name}>
+                        {item.name}
+                      </span>
+                      <span className="attach-bytes">{formatBytes(item.bytes)}</span>
                     </div>
-                    {permissionPresets.options.length === 0 ? (
-                      <div className="pop-item">
-                        <span className="name">{t('list.empty')}</span>
+                  ) : (
+                    <>
+                      <div className="attach-thumb">
+                        {/* 图片做成按钮：整块缩略图都是点击面，点开走自己的浮层
+                            （贴图是 dataURL，`<a target="_blank">` 打不开）。视频这轮不预览。 */}
+                        {item.kind === 'image' ? (
+                          <button
+                            type="button"
+                            className="attach-zoom"
+                            data-tip={t('attach.zoom.tip')}
+                            aria-label={t('attach.preview.aria', { name: item.name })}
+                            onClick={() => {
+                              setZoom({ src: item.previewUrl, alt: item.name })
+                            }}
+                          >
+                            <img src={item.previewUrl} alt={item.name} />
+                          </button>
+                        ) : (
+                          <video
+                            muted
+                            playsInline
+                            preload="metadata"
+                            src={item.previewUrl}
+                            aria-label={item.name}
+                          />
+                        )}
                       </div>
-                    ) : (
-                      permissionPresets.options.map((item) => (
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={item.name === permissionPresets.current}
-                          key={item.name}
-                          className={`pop-item${item.name === permissionPresets.current ? ' on' : ''}`}
-                          title={item.description}
-                          disabled={item.name === permissionPresets.current}
-                          onClick={() => {
-                            choosePermissionPreset(item.name, item.label)
-                          }}
-                        >
-                          <span className="name">{item.label}</span>
-                          {item.name === permissionPresets.current ? <IconCheck size={14} className="check" /> : null}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </>
-              ) : null}
+                      <span className="attach-name" title={item.name}>
+                        {item.name}
+                      </span>
+                      <span className="attach-bytes">{formatBytes(item.bytes)}</span>
+                      {item.frames.length === 0 ? null : (
+                        <span className="attach-hint">{t('attach.frames', { count: item.frames.length })}</span>
+                      )}
+                    </>
+                  )}
+                  {item.uploading === null ? null : (
+                    <span className="attach-progress" aria-hidden="true">
+                      <span style={{ width: `${String(Math.round(item.uploading * 100))}%` }} />
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="attach-remove"
+                    aria-label={t('attach.remove.aria', { name: item.name })}
+                    title={t('attach.remove.aria', { name: item.name })}
+                    onClick={() => {
+                      removeAttachment(item.id)
+                    }}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+              ))}
             </div>
-            {/* 模式（预设）旋钮 2026-11-06 搬到顶栏标题旁（`PresetChip`，走 `shell.header.lead`
-                槽 order 20）：底栏这一格留给输入本身。见文件头与那一段的注释。 */}
-          </div>
+          )}
 
-          <div className="bar-right">
-            {controls.node}
+          <textarea
+            ref={area}
+            rows={1}
+            value={text}
+            placeholder={placeholder}
+            disabled={blocked}
+            aria-label={t('input.aria')}
+            onChange={(event) => {
+              onTextChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
+            }}
+            onKeyDown={onKeyDown}
+          />
 
-            {working ? (
+          {/* `/` 命令候选面板：与 @ 提及同一块位置（输入框上方），两者不会同时开。 */}
+          <Presence show={command.open}>
+            {(leaving) => (
+              <div className="slash-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('slash.aria')}>
+              {command.loading ? (
+                <div className="slash-item" data-loading="1">
+                  {t('slash.loading')}
+                </div>
+              ) : command.rows.length === 0 ? (
+                <div className="slash-item" data-empty="1">
+                  {t('slash.empty')}
+                </div>
+              ) : (
+                <>
+                  {/* 分组标题：壳的菜单只列命令这一类（dsh 那张菜单分「添加 / 指令 / 技能」，
+                      我们这边没有另外两类，标题照它留一个，行才不会被当成无主的一串）。 */}
+                  <div className="slash-section" role="presentation">
+                    {t('slash.section')}
+                  </div>
+                  {command.rows.map((row, index) => {
+                    const off = blockedNow(row, working)
+                    const Glyph = commandGlyph(row.name)
+                    return (
+                      <button
+                        type="button"
+                        key={row.name}
+                        role="option"
+                        aria-selected={index === command.at}
+                        className={`slash-item${index === command.at ? ' on' : ''}${off ? ' off' : ''}`}
+                        title={row.description}
+                        onMouseDown={(event) => {
+                          // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
+                          event.preventDefault()
+                          command.pick()
+                        }}
+                      >
+                        {/* 图标格固定 14px：没有图标的命令也占着，中文名才不会一行行错开。 */}
+                        <span className="slash-icon" aria-hidden="true">
+                          {Glyph === null ? null : <Glyph size={14} />}
+                        </span>
+                        <span className="slash-label">{row.label ?? `/${row.name}`}</span>
+                        {row.label === undefined ? null : <span className="slash-name">{row.name}</span>}
+                        {off ? <span className="slash-flag">{t('slash.blocked')}</span> : null}
+                        <span className="slash-desc">{row.description}</span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
+              <div className="slash-hint">{t('slash.hint')}</div>
+            </div>
+            )}
+          </Presence>
+
+          {/* @ 文件提及的候选面板：贴在输入框上方（textarea 是 relative 容器的兄弟）。 */}
+          <Presence show={mention.open}>
+            {(leaving) => (
+              <div className="mention-pop" data-leaving={leaving ? '1' : undefined} role="listbox" aria-label={t('mention.aria')}>
+              {mention.loading ? (
+                <div className="mention-item" data-loading="1">
+                  {t('mention.loading')}
+                </div>
+              ) : mention.items.length === 0 ? (
+                <div className="mention-item" data-empty="1">
+                  {t('mention.empty')}
+                </div>
+              ) : (
+                mention.items.map((path, index) => (
+                  <button
+                    type="button"
+                    key={path}
+                    role="option"
+                    aria-selected={index === mention.at}
+                    className={`mention-item${index === mention.at ? ' on' : ''}`}
+                    title={path}
+                    onMouseDown={(event) => {
+                      // mousedown 而不是 click：抢在 textarea 失焦之前把候选插进去。
+                      event.preventDefault()
+                      mention.pick()
+                    }}
+                  >
+                    {path}
+                  </button>
+                ))
+              )}
+              <div className="mention-hint">{t('mention.hint')}</div>
+            </div>
+            )}
+          </Presence>
+
+          {/* `+` 添加菜单：贴着输入框上沿、与输入框同宽的玻璃浮层（对照 ZCode 的加号菜单：
+              没有搜索框；分组按「添加 / 技能 / 文件 / 会话」排；↑↓ 跳过禁用行）。 */}
+          <Presence show={addOpen}>
+            {(leaving) => (
+              <>
+                <div
+                  className="pop-mask"
+                  data-leaving={leaving ? '1' : undefined}
+                  onClick={() => {
+                    closeAddMenu()
+                  }}
+                />
+                <div
+                  className="add-pop"
+                  ref={addPopRef}
+                  data-leaving={leaving ? '1' : undefined}
+                  role="menu"
+                  aria-label={t('add.menu.aria')}
+                >
+                  {addSections.map((section) => (
+                    <div className="add-group" key={section.id} role="group" aria-label={section.title}>
+                      <div className="add-section" role="presentation">
+                        {section.title}
+                      </div>
+                      {section.loading === true ? (
+                        <div className="add-item" data-loading="1">
+                          {section.loadingText}
+                        </div>
+                      ) : null}
+                      {section.error === undefined ? null : (
+                        <div className="add-item" data-error="1">
+                          {section.error}
+                        </div>
+                      )}
+                      {section.rows.map((row) => {
+                        const index = addRows.indexOf(row)
+                        const Glyph = addIconOf(row.kind)
+                        return (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            key={row.key}
+                            data-kind={row.kind}
+                            className={`add-item${index === addAt ? ' on' : ''}`}
+                            aria-selected={index === addAt}
+                            disabled={row.disabled === true}
+                            title={row.note ?? row.description}
+                            onMouseEnter={() => {
+                              if (row.disabled !== true) setAddAtKey(row.key)
+                            }}
+                            onMouseDown={(event) => {
+                              // mousedown 而不是 click：抢在 textarea 失焦之前把内容插回去。
+                              event.preventDefault()
+                              runAddRow(row)
+                            }}
+                          >
+                            <span className="add-icon" aria-hidden="true">
+                              <Glyph size={15} />
+                            </span>
+                            <span className="add-label">{row.label}</span>
+                            {row.description === '' ? null : <span className="add-desc">{row.description}</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
+                  <div className="add-hint">
+                    <span className="add-hint-item">
+                      <code>@</code>
+                      {t('add.hint.at')}
+                    </span>
+                    <span className="add-hint-item">
+                      <code>/</code>
+                      {t('add.hint.slash')}
+                    </span>
+                    <span className="add-hint-note">{t('add.hint.keys')}</span>
+                    <span className="add-hint-note">{t('add.hint.note')}</span>
+                  </div>
+                </div>
+              </>
+            )}
+          </Presence>
+
+          <div className="composer-bar" ref={controls.barRef}>
+            <div className="bar-left">
+              {/* 「+」钮：打开添加菜单（对照 ZCode / Codex 的加号菜单；不再只往空框塞一个 /）。 */}
               <button
                 type="button"
-                className={`send-btn stop${queueing ? ' dim' : ''}`}
-                aria-label={t('stop.aria')}
-                data-tip={t('stop.tip')}
-                onClick={interrupt}
-              >
-                <IconStop size={16} />
-              </button>
-            ) : null}
-            {!working || queueing ? (
-              <button
-                type="button"
-                className="send-btn"
-                aria-label={working ? t('send.queueAria') : t('send.aria')}
-                disabled={!sendable || blocked || sending}
-                data-tip={working ? t('send.queueTip') : t('send.tip')}
+                className={`icon-btn${addOpen ? ' on' : ''}`}
+                data-tip={t('insert.tip')}
+                aria-label={t('insert.aria')}
+                aria-haspopup="menu"
+                aria-expanded={addOpen}
                 onClick={() => {
-                  send(false)
+                  if (addOpen) {
+                    closeAddMenu()
+                    return
+                  }
+                  openAddMenu()
                 }}
               >
-                <IconArrowUp size={16} />
+                +
               </button>
-            ) : null}
+              {/* 权限预设（旧界面同款：一颗能切的旋钮 + 菜单）。清单来自快照
+                  surfaces.permissionPresets，写口走原生桥（见 choosePermissionPreset 的注释）。
+                  一颗管三件事（沙箱 + 权限模式 + 审阅者）：分开选会出现「完全访问 + 沙箱仍工作区可写」
+                  这种自相矛盾的组合。 */}
+              {/* 权限那颗的浮层在手机上是一块**贴住输入卡片**的面板（`model-anchor-sheet`，
+                  见 styles.css 的窄屏段）：它原来锚在自己那颗 chip 上（右缘对齐），手机上 chip 排在
+                  行中间，300/320px 的面板会探出屏幕左缘、行文字被裁成只剩尾字。合并后的模型 chip
+                  不挂这个类——它有自己一套窄面板 + 悬浮飞出。 */}
+              <div className="model-anchor model-anchor-sheet">
+                <button
+                  type="button"
+                  className={`model-btn${permOpen ? ' open' : ''}`}
+                  data-tip={permOption?.description ?? t('preset.unknown')}
+                  aria-haspopup="menu"
+                  aria-expanded={permOpen}
+                  /* 手机档只画图标（styles.css ≤560 把文字藏掉），所以当前档位读什么要靠这条：
+                     文字被 CSS 藏起来之后，读屏与 aria-label 是仅剩的两条解释。 */
+                  aria-label={t('preset.aria', { label: permOption?.label ?? t('preset.custom') })}
+                  onClick={() => {
+                    setPermOpen((open) => !open)
+                    setAddOpen(false)
+                    controls.close()
+                    setBranchOpen(false)
+                  }}
+                >
+                  <IconShield size={13} />
+                  <span className="chip-label">{permOption?.label ?? t('preset.custom')}</span>
+                  <IconChevronDown size={12} />
+                </button>
+                <Presence show={permOpen}>
+                  {(leaving) => (
+                  <>
+                    <div
+                      className="pop-mask"
+                      data-leaving={leaving ? '1' : undefined}
+                      onClick={() => {
+                        setPermOpen(false)
+                      }}
+                    />
+                    <div
+                      className="model-pop policy-pop"
+                      data-leaving={leaving ? '1' : undefined}
+                      role="menu"
+                      aria-label={t('preset.menu.aria')}
+                    >
+                      <div className="pop-label">
+                        {t('preset.label')}
+                        <span className="pop-note">{t('preset.note')}</span>
+                      </div>
+                      {permissionPresets.options.length === 0 ? (
+                        <div className="pop-item">
+                          <span className="name">{t('list.empty')}</span>
+                        </div>
+                      ) : (
+                        permissionPresets.options.map((item) => (
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={item.name === permissionPresets.current}
+                            key={item.name}
+                            className={`pop-item${item.name === permissionPresets.current ? ' on' : ''}`}
+                            title={item.description}
+                            disabled={item.name === permissionPresets.current}
+                            onClick={() => {
+                              choosePermissionPreset(item.name, item.label)
+                            }}
+                          >
+                            <span className="name">{item.label}</span>
+                            {item.name === permissionPresets.current ? <IconCheck size={14} className="check" /> : null}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </>
+                  )}
+                </Presence>
+              </div>
+              {/* 独立工作树那颗钮搬到输入框上方的分支行里了（与 git 钮同排，见 BranchMenu 的 trailing）：
+                  它管的是「这次发送落在哪」，和分支钮是同一类东西，放底栏反而像附件开关。 */}
+            </div>
+
+            <div className="bar-right">
+              {/* 语音输入：录完把结果填进输入框（不自动发送）。只在宿主说「配好了」时画；
+                  识别中转圈，再点与 Esc 都不放结果。 */}
+              {voiceAvailable ? (
+                <button
+                  type="button"
+                  className={`icon-btn voice-btn${voiceState === 'idle' ? '' : ' on'}`}
+                  aria-label={voiceState === 'recording' ? t('voice.stop') : t('voice.start')}
+                  data-tip={voiceState === 'recording' ? t('voice.stopTip') : t('voice.tip')}
+                  disabled={blocked || sending || voiceState === 'transcribing'}
+                  onClick={() => {
+                    if (voiceState === 'idle') void startVoice()
+                    else if (voiceState === 'recording') void stopVoice()
+                  }}
+                >
+                  {voiceState === 'transcribing' ? <IconClock size={14} /> : <IconMic size={14} />}
+                </button>
+              ) : null}
+
+              {controls.node}
+
+              {working ? (
+                <button
+                  type="button"
+                  className={`send-btn stop${queueing ? ' dim' : ''}`}
+                  aria-label={t('stop.aria')}
+                  data-tip={t('stop.tip')}
+                  onClick={interrupt}
+                >
+                  <IconStop size={16} />
+                </button>
+              ) : null}
+              {!working || queueing ? (
+                <button
+                  type="button"
+                  className="send-btn"
+                  aria-label={working ? t('send.queueAria') : t('send.aria')}
+                  disabled={!sendable || blocked || sending || (voiceState === 'transcribing' && !voiceStreamingRef.current)}
+                  data-tip={working ? t('send.queueTip') : t('send.tip')}
+                  onClick={() => {
+                    send(false)
+                  }}
+                >
+                  <IconArrowUp size={16} />
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>
 
       {inputHint === null ? null : <div className="shell-composer-hint">{inputHint}</div>}
-      {fault === null ? null : <div className="shell-composer-fault">{fault}</div>}
+      {fault === null ? null : (
+        <div className="shell-composer-fault">
+          <span>{fault}</span>
+          {voiceFaultTarget === null ? null : (
+            <button type="button" className="shell-composer-link" onClick={openVoiceSettings}>
+              {t('voice.openSettings')}
+            </button>
+          )}
+          {voiceRetryable ? (
+            <button
+              type="button"
+              className="shell-composer-link"
+              onClick={() => {
+                void startVoice()
+              }}
+            >
+              {t('voice.retry')}
+            </button>
+          ) : null}
+        </div>
+      )}
+      {voiceHint === '' ? null : <div className="shell-composer-hint">{voiceHint}</div>}
 
       {/* 贴图放大：自己 portal 到 body，点遮罩或 Esc 关。 */}
       {zoom === null ? null : (
@@ -1093,6 +2357,88 @@ function ComposerBox(): ReactNode {
           }}
         />
       )}
+    </div>
+  )
+}
+
+// ── 录音条（输入框上方那一行）────────────────────────────────────────────
+
+/** 波形条数：80 格 × 100ms = 看得到最近 8 秒（DSH 同款长度）。 */
+const VOICE_WAVE_BARS = 80
+
+/**
+ * 录音条：左边取消、中间波形（或「正在识别」）、右边停止。
+ *
+ * 与输入框的麦克风钮并存而不是替代它：钮回答「开始 / 停止」，这条回答「现在在干什么」。
+ * 识别中也留着这条——把波形换成「正在识别」，用户才知道那几秒不是卡死了。
+ */
+function VoiceBar(props: {
+  phase: 'recording' | 'transcribing'
+  subscribeLevel: (listener: (peak: number) => void) => () => void
+  onCancel: () => void
+  onStop: () => void
+}): ReactNode {
+  return (
+    <div className="voice-bar" data-voice-phase={props.phase}>
+      <button
+        type="button"
+        className="voice-bar-btn"
+        aria-label={t('voice.cancelAria')}
+        title={t('voice.cancelAria')}
+        onClick={props.onCancel}
+      >
+        <IconClose size={14} />
+      </button>
+      {props.phase === 'recording' ? (
+        <VoiceWave subscribeLevel={props.subscribeLevel} label={t('voice.recordingHint')} />
+      ) : (
+        <span className="voice-bar-text" role="status">
+          <span className="voice-bar-dot" aria-hidden="true" />
+          {t('voice.transcribingHint')}
+        </span>
+      )}
+      {props.phase === 'recording' ? (
+        <button type="button" className="voice-bar-btn" aria-label={t('voice.stop')} title={t('voice.stopTip')} onClick={props.onStop}>
+          <IconStop size={14} />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * 波形：80 根圆头竖条，每 100ms 推进一格，新的从右侧进入、旧的向左移。
+ *
+ * 两条照 ZCode 的做法（`packages/ui/src/voice-input/ui/VoiceInputControls.tsx`）：
+ *   - 电平先过 dBFS 映射（`voiceWaveLevel`，-50 ~ -10 dBFS → 0..1），轻声说话也看得出跳动；
+ *     线性幅度在 0.005~0.02 的麦克风峰值下几乎是一条直线。
+ *   - 订阅在组件内部用 state 更新，不碰父组件：录音时每 100ms 只重画这 80 根竖条。
+ *     高度 3px（静音圆点）～ 18px（满格），CSS transition 让相邻两格之间是「滑」而不是「跳」。
+ */
+function VoiceWave(props: {
+  subscribeLevel: (listener: (peak: number) => void) => () => void
+  label: string
+}): ReactNode {
+  const [levels, setLevels] = useState<readonly number[]>(() =>
+    Array.from({ length: VOICE_WAVE_BARS }, () => 0),
+  )
+  useEffect(
+    () =>
+      props.subscribeLevel((peak) => {
+        const level = voiceWaveLevel(peak)
+        setLevels((previous) => [...previous.slice(1), level])
+      }),
+    [props.subscribeLevel],
+  )
+  return (
+    <div className="voice-wave" role="img" aria-label={props.label}>
+      {levels.map((level, index) => (
+        <span
+          key={index}
+          className="voice-wave-bar"
+          style={{ height: `${String(3 + 15 * level)}px`, opacity: 0.25 + index / 120 }}
+        />
+      ))}
     </div>
   )
 }
@@ -1174,15 +2520,22 @@ function PresetChip(): ReactNode {
         <span className="chip-label">{option?.label ?? preset.current}</span>
         <IconChevronDown size={12} />
       </button>
-      {open ? (
+      <Presence show={open}>
+        {(leaving) => (
         <>
           <div
             className="pop-mask"
+            data-leaving={leaving ? '1' : undefined}
             onClick={() => {
               setOpen(false)
             }}
           />
-          <div className="model-pop preset-pop" role="menu" aria-label={t('mode.menu.aria')}>
+          <div
+            className="model-pop preset-pop"
+            data-leaving={leaving ? '1' : undefined}
+            role="menu"
+            aria-label={t('mode.menu.aria')}
+          >
             {/* 这里原来挂着「新建/编辑：设置 → 模式」——一句话把菜单顶行撑满，又让读者以为
                 要跳去设置页才改得动。删掉：新建/编辑模式本来就是设置页的事，菜单只回答
                 「现在用哪一档」。 */}
@@ -1218,7 +2571,8 @@ function PresetChip(): ReactNode {
             )}
           </div>
         </>
-      ) : null}
+        )}
+      </Presence>
     </div>
   )
 }

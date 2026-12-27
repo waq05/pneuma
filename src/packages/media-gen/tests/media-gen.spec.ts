@@ -570,7 +570,7 @@ describe('工具（tools.ts）', () => {
 
     // 指定不存在的服务
     const unknown = (await imageTool.run({ prompt: 'cat', service: 'nope' }, toolCtxOf())) as ToolOutput
-    expect(unknown.text).toContain('服务表里没有')
+    expect(unknown.text).toContain('未找到服务')
   })
 
   test('图片端到端（假 fetch）：返回媒体卡、不回喂时没有 images、回喂时带 data URL', async () => {
@@ -774,9 +774,9 @@ describe('设置分区（settings.ts）', () => {
     expect(config.videoTimeoutSeconds).toBe(MEDIA_GEN_RANGES.videoTimeoutSeconds.max)
     expect(config.maxFileMb).toBe(MEDIA_GEN_RANGES.maxFileMb.min)
     expect(section.save?.('videoTimeoutSeconds', 'abc')).toBe(zh['save.notNumber'])
-    expect(section.save?.('key:nope', 'x')).toContain('服务表里没有')
+    expect(section.save?.('key:nope', 'x')).toContain('未找到服务')
     expect(section.save?.('defaultImage', 'jimeng')).toContain('不是图片服务')
-    expect(section.save?.('nonsense', 1)).toContain('没有这项')
+    expect(section.save?.('nonsense', 1)).toContain('未知的设置项')
   })
 
   test('保存服务表：按服务名合并手写模板，并清掉指向已删服务的默认值', () => {

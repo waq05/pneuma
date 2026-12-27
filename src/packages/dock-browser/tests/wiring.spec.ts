@@ -633,7 +633,7 @@ describe('审批与设置分区', () => {
     expect(harness.section.values()).toEqual({ lookWithoutApproval: false })
     expect(tool(harness, 'browser_dock_look').waitsForHuman).toBe(true)
 
-    expect(harness.section.save!('nope', true)).toContain('没有这项')
+    expect(harness.section.save!('nope', true)).toContain('未知的设置项')
     expect(harness.section.save!('lookWithoutApproval', true)).toBeUndefined()
     expect(harness.section.values()).toEqual({ lookWithoutApproval: true })
     expect(tool(harness, 'browser_dock_look').waitsForHuman).toBe(false)

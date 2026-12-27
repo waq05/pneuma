@@ -197,15 +197,19 @@ const PROMPT_HEADER = [
  * M5 起知识库的路径也按 `config.wikiEnabled` **条件拼**：关着就不提，省提示词；开关在
  * 两次渲染之间变化最多让前缀失效一次（用户主动改设置，可以接受）。
  */
-function memorySectionText(config: MemoryConfig): string {
+function memorySectionText(config: MemoryConfig, indexOnTail = false): string {
   const wiki =
     config.wikiEnabled
       ? `知识库页面在 ${wikiRoot()}/<工作区键>/ 下（由做梦轮维护、用 wiki 工具读），索引同样附在消息末尾。`
       : ''
+  const indexLine = indexOnTail
+    ? '【长期记忆】长期记忆的条目索引附在本条消息末尾，可以直接参考；也可以按需用 memory_recall 工具检索：'
+    : '【长期记忆】长期记忆的条目索引不再自动附在上下文里。要回忆时用 memory_recall 工具：'
   return (
-    '【长期记忆】长期记忆索引（三格条目清单）由程序在每次请求时附在消息末尾，不在系统提示里；' +
-    '写入/整理后本会话下一次请求就带最新一份，不必等新会话。读写记忆用 memory 工具；' +
-    '刚写入或整理过，末尾会多一条「你加载的副本已过期」的提醒。' +
+    indexLine +
+    'action="search" 按关键词找相关条目、action="list" 看有哪些条目、action="read" 读某一条全文；' +
+    '读写记忆的写入/改写/删除仍用 memory 工具（add / replace / remove），' +
+    '刚写入或整理过，本会话下一次请求就能用 memory_recall 查到最新一份。' +
     '格子用到 demoteAtPercent（默认 90%）后，长条目可能被降级成一行 `详见 notes/<文件名>.md —— 摘要`；' +
     `正文在 ${notesDir()} 下，要细节用 read 打开那个文件。` +
     wiki
@@ -471,7 +475,7 @@ export const memoryPlugin: Plugin.Object = {
       return body === '' ? staleNote : `${body}\n\n${staleNote}`
     }
     const STALE_NOTE =
-      '（提醒：你前面加载的记忆副本已过期——本会话刚落盘过记忆写入/整理，以上是重算后的最新一份。）'
+      '（提醒：本会话刚落盘过记忆写入/整理；索引不再自动附在上下文里，要读最新条目请用 memory_recall 工具查。）'
 
     /**
      * 做梦轮的状态：是哪条会话 + 开工那一刻的条目快照 + 这一轮的待沉淀队列 + 核对候选。
@@ -573,22 +577,44 @@ export const memoryPlugin: Plugin.Object = {
       }
     }
 
+    /** 当前会话是否走 world-state（服务在且本会话未 opt-out）；没有 isActive 的假服务按启用算。 */
+    const worldStateActiveFor = (sessionId?: string): boolean => {
+      try {
+        const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+        const ws =
+          typeof get === 'function'
+            ? (get.call(ctx, 'worldState') as { isActive?: (sessionId: string) => boolean } | undefined)
+            : undefined
+        if (ws === undefined) return false
+        if (typeof ws.isActive !== 'function') return true
+        return ws.isActive(sessionId ?? ctx.session.current().meta.id)
+      } catch {
+        return false
+      }
+    }
+
     /** 上报台账：同一份正文只记一张注入卡（与 env-facts / team-board 同一套理由）。 */
     const tailReported = new InjectionReportLedger()
 
     /**
-     * 尾部投影：记忆索引（+ 有的话的过期提醒）附在请求末尾，不再进系统提示。
+     * 尾部投影：三格条目索引已停用（改用只读 memory_recall 工具按需查）；这里只保留
+     * 知识库索引（若开启）与本回合的「刚写过记忆」提醒，避免丢掉知识库的既有可见性。
      *
-     * 落位 order 610：env-facts（600）之后、microcompact（650）之前。只追加一条 user 消息，
-     * 没有内容时原样返回 `messages`（同一个引用）——多数轮次因此既不动系统提示也不动前缀。
+     * 落位 order 610：env-facts（600）之后、microcompact（650）之前。没有内容时原样返回。
      */
     const offMemoryTail = ctx.prompt.registerProjection(
       MEMORY_INDEX_KIND,
       (messages: ChatMessage[], session?: Session, report?: ContextInjectionReporter): ChatMessage[] => {
         const owner = session ?? ctx.session.current()
-        // 正文按**请求所属会话**的 cwd 取（B1：后台会话不能读前台仓库的记忆），过期提醒也
-        // 只取这一条会话自己的（后台写入不该串到用户正看着的会话上）。
-        const body = tailText(owner.meta.id, owner.meta.cwd)
+        // world-state 在（且这条会话没 opt-out）时：三格索引不再注入，只留知识库索引 +
+        // 刚写过记忆的提醒（按需用 memory_recall 查）。world-state 不在（最小装配 / 旧单测
+        // 假 ctx）或 superagent 这类 opt-out 会话：保持旧口径，整份索引仍附在末尾。
+        const hasWorldState = worldStateActiveFor(owner.meta.id)
+        const body = hasWorldState
+          ? [wikiTailText(owner.meta.cwd), staleNotes.get(owner.meta.id) ?? '']
+              .filter((part) => part !== '')
+              .join('\n\n')
+          : tailText(owner.meta.id, owner.meta.cwd)
         if (body === '') return messages
         const text = `${body}\n\n${TAIL_NOTE}`
         // 注入不落会话历史：按 `session-core/loop.ts` 的留底规矩，注入方自己把「模型当时
@@ -1360,39 +1386,35 @@ export const memoryPlugin: Plugin.Object = {
     const memoryTool: ToolEntry = {
       name: 'memory',
       description: [
-        '把跨会话还要用的事实写进长期记忆。写入之后本会话的下一步就能看到最新的一份，不必等新会话。',
-        'target：memory = 这个项目与工具链的事实；user = 用户本人的偏好与习惯；workspace = 只在这个仓库成立的事实。',
-        'action：add 新增、replace 改写（用 old_text 定位那条）、remove 删除（同样靠 old_text）。要一次改多条就传 operations。',
-        '指针降级（M4）：replace 的新正文如果写成 `详见 notes/<文件名>.md —— 摘要`，旧正文会自动搬进 notes/（摘要必须原样取自这条正文；只有这一格用到 demoteAtPercent 才允许）。改完用 read 打开 notes 文件还能看回原文。',
-        'type（可选）：fact 客观事实（默认）；feedback = 用户纠正/确认过的做法，正文写清 Why 与 How to apply；reference = 外部资料 / 出处指针。不填按 fact。',
-        '什么该记：不看代码也想不起来、以后每次都用得上的稳定事实（构建命令、发布口径、用户定的命名与取舍）。',
-        '写多少：主回合只**直接**记三样——feedback（用户纠正/确认过的做法）、remove、replace（它自带 old_text 定位，属于纠正）；其余 add 会排进待沉淀队列，后台做梦时落盘。用户明确说「记住」时随便写。别换个写法反复试。',
-        '什么别记：本轮任务本身、代码或 git log 里读得到的东西、密钥与口令、还没验证的猜测、用户一时的情绪。',
-        '怎么写：一条一个事实，用陈述句写（「本仓库用 pnpm，Node 24」），不要写成给未来自己的命令（「记得先跑测试」）。',
-        '已经有 SKILL.md 覆盖的流程写进技能文件，别占这里的额度。',
-        '做梦轮核对：用 verdicts 参数对【核对候选】逐条给 confirmed / corrected / dropped（与 operations 二选一）；主回合不用它。',
-        '审批（writeApproval）开着时：主回合直写（feedback / remove / replace）会弹审批卡；入队等做梦落盘的 add 不弹卡（它本来就不落盘）；做梦轮记忆格与知识库写入一条都不写、只出报告，待沉淀队列留给用户用 /memory pending approve <序号>|all 批准。例外是知识库「90 天未读自动归档」照常执行——它只把旧页移进 .archive/，不新增任何内容。看到「写审批开着：这一轮只出报告」就不要再重试写入。',
-        '每格有字数上限（含分隔符）。写满会被整次拒绝并把现状回吐给你，这时先把同类条目合并成一条，别硬塞。',
-        '这里的内容下次会作为事实重新注入，所以不要写会让下一次的你做错事的话。',
+        '把跨会话还要用的事实写进长期记忆（写后本会话下一步即可读到）。',
+        'target：memory = 本项目与工具链的事实；user = 用户本人的偏好与习惯；workspace = 只在这个仓库成立的事实。',
+        'action：add / replace / remove（replace、remove 用 old_text 唯一命中那条）；多条一起改就传 operations（全成或全败）。',
+        'type：fact 默认；feedback = 用户纠正/确认过的做法（正文写清 Why 与 How to apply）；reference = 外部资料 / 出处指针。',
+        '指针降级：replace 新正文写成 `详见 notes/<文件名>.md —— 摘要` 时旧正文会搬进 notes/（摘要须原样取自旧正文；只有这一格用到 demoteAtPercent 才允许），改完可用 read 看回原文。',
+        '该记：不看代码也想得起、以后反复用得上的稳定事实（构建命令、发布口径、命名与取舍）。别记：本轮任务、代码或 git log 里查得到的、密钥口令、未验证猜测、一时情绪。',
+        '主回合只直接记 feedback、remove、replace（纠正类）；其余 add 排进待沉淀队列，后台做梦时落盘（用户明说「记住」时随便写）。一条一个事实，用陈述句；已有 SKILL.md 的流程写技能文件。',
+        '做梦轮核对：用 verdicts 对【核对候选】逐条给 confirmed / corrected / dropped（与 operations 二选一）；主回合不用。',
+        'writeApproval 开着时：主回合直写弹审批卡，排队 add 不弹；做梦轮一条都不写、只出报告（待沉淀队列由用户 /memory pending approve 批准）；例外：知识库 90 天未读自动归档照常执行（只移不删）。看到「写审批开着：这一轮只出报告」就别再重试写入。',
+        '每格有字数上限，写满会整次拒绝并回吐现状：先把同类条目合并再试；别写会让下一次的你做错事的话。',
       ].join(''),
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'memory | user | workspace（写哪一格）' },
+          target: { type: 'string', description: 'memory | user | workspace' },
           action: { type: 'string', description: 'add | replace | remove' },
-          content: { type: 'string', description: 'add / replace 的新内容：一条一个事实，陈述句' },
-          old_text: { type: 'string', description: 'replace / remove 要动那条记忆里的片段（必须唯一命中）' },
-          type: { type: 'string', description: 'fact | feedback | reference（条目类型，可选；不填按 fact）' },
+          content: { type: 'string', description: 'add / replace 的新内容（一条一个事实，陈述句）' },
+          old_text: { type: 'string', description: 'replace / remove 定位用片段（须唯一命中）' },
+          type: { type: 'string', description: 'fact | feedback | reference（可选，默认 fact）' },
           operations: {
             type: 'array',
-            description: '一次提交多条操作：要么全成要么全败，额度只按最终状态算一次',
+            description: '一次提交多条操作（全成或全败，额度按最终状态算一次）',
             items: {
               type: 'object',
               properties: {
                 target: { type: 'string', description: 'memory | user | workspace' },
                 action: { type: 'string', description: 'add | replace | remove' },
                 content: { type: 'string', description: '新内容' },
-                old_text: { type: 'string', description: 'replace / remove 定位用的片段' },
+                old_text: { type: 'string', description: 'replace / remove 定位片段' },
                 type: { type: 'string', description: 'fact | feedback | reference' },
               },
               required: ['target', 'action'],
@@ -1400,15 +1422,15 @@ export const memoryPlugin: Plugin.Object = {
           },
           verdicts: {
             type: 'array',
-            description: '做梦轮核对候选：每条候选给一个结论（confirmed / corrected / dropped）。与 operations 二选一。',
+            description: '做梦轮核对结论（与 operations 二选一）',
             items: {
               type: 'object',
               properties: {
-                old_text: { type: 'string', description: '定位候选的正文片段：先按整条正文全等匹配，再退回子串（唯一命中一条候选）' },
-                target: { type: 'string', description: '（可选）候选在哪一格：memory | user | workspace；跨格出现同一条正文时用它消歧' },
+                old_text: { type: 'string', description: '定位候选的正文片段（整条全等优先，其次唯一子串）' },
+                target: { type: 'string', description: '（可选）候选在哪一格：memory | user | workspace（跨格消歧）' },
                 verdict: { type: 'string', description: 'confirmed | corrected | dropped' },
-                content: { type: 'string', description: 'corrected 的新正文（必须包含 quote）' },
-                quote: { type: 'string', description: 'corrected 用的原文片段：你查到的 transcript / 代码 / 工单里的一段，必须是 content 的一部分' },
+                content: { type: 'string', description: 'corrected 的新正文（须包含 quote）' },
+                quote: { type: 'string', description: 'corrected 的原文片段（须在 content 里）' },
               },
               required: ['old_text', 'verdict'],
             },
@@ -1641,28 +1663,27 @@ export const memoryPlugin: Plugin.Object = {
     const wikiTool: ToolEntry = {
       name: 'wiki',
       description: [
-        '跨来源整理的知识库：write 建/改页（只做梦轮）、read 读页、list 列页、archive 归档、stat 看读数、missing 看死链。',
-        '页面有 sources（≥2 个不同文件来源）与 links（页间链接，目标页必须已存在）；索引会自动附在消息末尾。',
-        '建页规矩：只把「跨 ≥2 个来源才拼得出的结论」写成一页，正文写结论与出处、别抄原文；已有同主题页就 write 覆盖更新，别建同义页。',
-        '想不起某个 slug 有什么页，先用 list 看；read 不到时回执会给最像的几页。',
-        'missing 是只读动作：列出「被别的页 links 引用、但页还不存在」的 slug 与谁在引用（按引用次数降序）。写页前先用它看看哪些死链该补、哪些 links 该删。',
-        '审批（writeApproval）开着时：做梦轮的 write / archive 也只出报告、不落盘（与记忆格同一口径，不占这一轮的写页/归档预算）；例外是「90 天未读自动归档」照常执行——它只移不删、不新增内容，属于维护动作。',
+        '跨来源知识库：write 建/改页（只做梦轮）、read 读页、list 列页、archive 归档、stat 看读数、missing 看死链。',
+        '页面需 sources（≥2 个不同文件来源）与 links（目标页须已存在）；索引会自动附在消息末尾。',
+        '只把「跨 ≥2 个来源才拼得出的结论」写成一页，写结论与出处、别抄原文；同主题页用 write 覆盖更新，别建同义页。想不起 slug 先 list。',
+        'missing 只读：列出被别的页 links 引用但还不存在的 slug 与引用方，写页前先看该补哪些或删哪些 links。',
+        'writeApproval 开着时做梦轮 write / archive 只出报告不落盘；例外：90 天未读自动归档照常执行（只移不删）。',
       ].join(''),
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', description: 'write | read | list | archive | stat | missing' },
-          slug: { type: 'string', description: '页面文件名（不含 .md）：字母、数字、中文、下划线、短横线，最长 64' },
-          title: { type: 'string', description: 'write 用：页标题（一行）' },
-          summary: { type: 'string', description: 'write 用：一句话摘要（索引每页只占这一行）' },
+          slug: { type: 'string', description: '页面文件名（不含 .md，字母/数字/中文/下划线/短横线，最长 64）' },
+          title: { type: 'string', description: 'write：页标题（一行）' },
+          summary: { type: 'string', description: 'write：一句话摘要（索引每页只显示这行）' },
           sources: {
             type: 'array',
             items: { type: 'string' },
-            description: 'write 用：至少 2 个不同来源，写文件路径（可带 :行号）',
+            description: 'write：至少 2 个不同来源（文件路径，可带 :行号）',
           },
-          links: { type: 'array', items: { type: 'string' }, description: 'write 用：页间链接（目标页的 slug，必须已存在）' },
-          body: { type: 'string', description: 'write 用：正文（Markdown）：结论 + 怎么做 + 为什么' },
-          prefix: { type: 'string', description: 'list 用：slug 前缀过滤（可选）' },
+          links: { type: 'array', items: { type: 'string' }, description: 'write：目标页 slug（须已存在）' },
+          body: { type: 'string', description: 'write：正文（Markdown：结论 + 怎么做 + 为什么）' },
+          prefix: { type: 'string', description: 'list：slug 前缀过滤（可选）' },
         },
         required: ['action'],
       },
@@ -1811,14 +1832,119 @@ export const memoryPlugin: Plugin.Object = {
       },
     }
 
+    /**
+     * 只读的长期记忆检索工具：索引不再自动注入上下文，模型按需 list / search / read。
+     * 单开一个 risk=read 的工具（而不是在 memory 上按 action 动态降级），plan / explore / quiet
+     * 模式下也能读记忆；写操作仍归 memory（risk=write）走审批与闸门。
+     */
+    const memoryRecallTool: ToolEntry = {
+      name: 'memory_recall',
+      description:
+        '只读查长期记忆（索引不再自动附在上下文里）。action=list 列出有哪些条目；action=search 按关键词找相关条目（query 必填）；action=read 用 old_text 定位并读某一条全文。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'list | search | read' },
+          query: { type: 'string', description: 'search 的关键词（不区分大小写）' },
+          target: { type: 'string', description: '（可选）只查某一格：memory | user | workspace' },
+          old_text: { type: 'string', description: 'read 定位条目的片段：整条正文全等优先，其次唯一子串' },
+          limit: { type: 'number', description: 'search 最多返回几条（默认 10，上限 30）' },
+        },
+        required: ['action'],
+      },
+      risk: 'read',
+      async run(args, scope) {
+        if (!config.enabled) return '长期记忆现在是关着的（插件中心 → 长期记忆 里可以打开）。'
+        const action = String(args['action'] ?? '').trim().toLowerCase()
+        const rawTarget = args['target'] === undefined ? '' : String(args['target']).trim().toLowerCase()
+        const alias = rawTarget === '' ? undefined : aliasOf(rawTarget)
+        if (alias !== undefined && !MEMORY_TARGETS.includes(alias as MemoryTarget)) {
+          return `target 只能是 memory | user | workspace（收到 ${rawTarget}）`
+        }
+        const target = alias as MemoryTarget | undefined
+        const all = readAllCells(scope.cwd ?? cwd(), config.limits, enabledCells()).filter(
+          (cell) => target === undefined || cell.target === target,
+        )
+        const entries: Array<{ target: MemoryTarget; type: string; text: string }> = []
+        for (const cell of all) {
+          for (const entry of cell.entries) {
+            if (scanThreat(entry) !== '') continue
+            const text = entryText(entry).trim()
+            if (text === '') continue
+            entries.push({ target: cell.target, type: entryType(entry), text })
+          }
+        }
+        if (action === 'list') {
+          if (entries.length === 0) return '长期记忆里当前没有条目。'
+          const lines: string[] = []
+          let used = 0
+          let cut = false
+          for (const item of entries.slice(0, 100)) {
+            const line = `- [${item.target}/${item.type}] ${item.text.replace(/\s+/g, ' ').slice(0, 120)}`
+            if (used + line.length > 4_000) {
+              lines.push(`（另有 ${entries.length - lines.length} 条未列出，用 search 缩小范围）`)
+              cut = true
+              break
+            }
+            lines.push(line)
+            used += line.length
+          }
+          if (!cut && entries.length > lines.length) {
+            lines.push(`（另有 ${entries.length - lines.length} 条未列出，用 search 缩小范围）`)
+          }
+          return lines.join('\n')
+        }
+        if (action === 'search') {
+          const query = String(args['query'] ?? '').trim().toLowerCase()
+          if (query === '') return 'search 要填 query（关键词）。'
+          const limitRaw = Number(args['limit'])
+          const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(30, Math.floor(limitRaw)) : 10
+          const matches = entries.filter((item) => item.text.toLowerCase().includes(query))
+          if (matches.length === 0) return `没有找到匹配「${query}」的长期记忆。`
+          const lines = matches.slice(0, limit).map((item) => {
+            const at = item.text.toLowerCase().indexOf(query)
+            const start = Math.max(0, at - 60)
+            const end = Math.min(item.text.length, at + query.length + 80)
+            const snippet = `${start > 0 ? '…' : ''}${item.text.slice(start, end)}${end < item.text.length ? '…' : ''}`
+            return `- [${item.target}/${item.type}] ${snippet.replace(/\s+/g, ' ')}`
+          })
+          if (matches.length > limit) lines.push(`（共 ${matches.length} 条匹配，只列前 ${limit} 条；用 limit 或更具体的关键词缩小）`)
+          return lines.join('\n')
+        }
+        if (action === 'read') {
+          const needle = String(args['old_text'] ?? '').trim()
+          if (needle === '') return 'read 要填 old_text（定位某一条目的片段）。'
+          const exact = entries.filter((item) => item.text === needle)
+          const hits = exact.length > 0 ? exact : entries.filter((item) => item.text.includes(needle))
+          if (hits.length === 0) return `没有找到匹配「${needle.slice(0, 60)}」的长期记忆。`
+          if (hits.length > 1) {
+            return [
+              `「${needle.slice(0, 60)}」命中 ${hits.length} 条，请用完整正文或更长的片段定位：`,
+              ...hits.slice(0, 5).map((item) => `- [${item.target}/${item.type}] ${item.text.slice(0, 80)}`),
+            ].join('\n')
+          }
+          const hit = hits[0]!
+          return `[${hit.target}/${hit.type}]\n${hit.text}`
+        }
+        return 'action 只能是 list | search | read。'
+      },
+    }
+
     const offTool = ctx.tools.register(memoryTool)
     ctx.effect(() => offTool, 'memory: tools.register')
+    const offRecallTool = ctx.tools.register(memoryRecallTool)
+    ctx.effect(() => offRecallTool, 'memory: tools.register memory_recall')
     // 知识库工具常驻注册：调用时按配置与「是不是做梦轮」回拒（见 wikiTool 的注释）。
     const offWikiTool = ctx.tools.register(wikiTool)
     ctx.effect(() => offWikiTool, 'memory: wiki tools.register')
     // 系统提示只留静态说明（2026-11 P0）：索引正文走尾部投影（见 offMemoryTail），
     // 写记忆不再改动前缀缓存断点之后的任何字节。关掉长期记忆时这段整体缺席。
-    const offPrompt = ctx.prompt.register('memory', () => (config.enabled ? memorySectionText(config) : ''), { order: 60 })
+    // 索引是否真附在末尾取决于本会话有没有走 world-state（opt-out 时仍在尾部），文案随之切换。
+    const offPrompt = ctx.prompt.register(
+      'memory',
+      (scope) => (config.enabled ? memorySectionText(config, !worldStateActiveFor(scope?.sessionId)) : ''),
+      { order: 60 },
+    )
     ctx.effect(() => offPrompt, 'memory: prompt.register')
     ctx.effect(() => offMemoryTail, 'memory: prompt.registerProjection')
 

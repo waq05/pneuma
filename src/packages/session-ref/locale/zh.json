@@ -1,0 +1,4 @@
+{
+  "title": "会话引用",
+  "description": "输入框里的 #会话 提及：按需读取被引用的历史会话（session_read 工具）"
+}

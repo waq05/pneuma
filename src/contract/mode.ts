@@ -35,6 +35,7 @@ export type EffortMap = Partial<Record<ThinkingLevel, string | null>>
  *   readonly     —— 仅查看：读类命令放行，write/exec 类一律拒绝（连卡都不弹）；
  *   auto-edit    —— 工作区自动编辑：工作目录内的 write/edit 与只读命令自动放行，
  *                   其余（工作区外写入、exec 类）成为「要问的事」；
+ *   guarded      —— 自主模式：普通调用按 YOLO 基础放行；明确危险命令弹一次确认（不提供本会话/永久允许）；
  *   full-access  —— 完全访问：全部工具自动放行（灾难地板仍拒）。
  *
  * 「要问的事」交给谁答，是**另一根轴**（{@link ApprovalReviewer}），不再混在这一档里：
@@ -42,7 +43,7 @@ export type EffortMap = Partial<Record<ThinkingLevel, string | null>>
  * 这种用户真实想要的组合根本表达不出来。codex 的 `approvals_reviewer` 与参考实现的
  * `auto` 都是把「谁来审」抽出来的做法，这里跟齐。
  */
-export type ApprovalPolicy = 'readonly' | 'auto-edit' | 'full-access'
+export type ApprovalPolicy = 'readonly' | 'auto-edit' | 'guarded' | 'full-access'
 
 /**
  * 审批审阅者——「要问的事，先给谁看」：
@@ -60,8 +61,8 @@ export type ApprovalReviewer = 'user' | 'auto-review'
 /**
  * 沙箱档位（「能不能写」这一轴；形制照 codex 的 `sandbox_mode`，与参考实现逐字相同）：
  *   read-only            只读：任何写盘与越界命令都拒；
- *   workspace-write      工作区可写：工作区 + 沙箱私有临时目录可写，越界拒（默认档）；
- *   danger-full-access   不设围栏（等同关掉沙箱）。
+ *   workspace-write      工作区可写：工作区 + 沙箱私有临时目录可写，越界拒；
+ *   danger-full-access   不设围栏（等同关掉沙箱；出厂默认档）。
  *
  * 定义住这里而不是 `services/types.ts`：打包权限预设（{@link PermissionPresetView}）
  * 要把它和权限模式一起投影给界面，而界面只依赖契约模块——两边各写一份迟早会漂。

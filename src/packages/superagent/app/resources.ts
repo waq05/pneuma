@@ -24,7 +24,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ModelChoiceView } from '@pneuma/runtime/contract.js'
-import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import { Session } from '@pneuma/runtime/core/session.js'
 import type { BridgeEvent } from '../../../core/dsh-compat/session-bridge.js'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.js'
@@ -153,7 +153,8 @@ function blocksOf(content: ChatMessage['content']): { type: string; text?: strin
  */
 function eventOf(message: ChatMessage, index: number): BridgeEvent | undefined {
   const base = { seq: index + 1, time: message.ts ?? 0 }
-  if (message.role === 'user') return { ...base, type: 'user/message', data: { role: 'user', content: blocksOf(message.content) } }
+  // world-state 状态上下文不是用户发言：不投影成 dsh 的 user/message（与 adapter/transcript 同判定）。
+  if (message.role === 'user' && !isContextMessage(message)) return { ...base, type: 'user/message', data: { role: 'user', content: blocksOf(message.content) } }
   if (message.role === 'assistant') {
     const content = [
       ...(message.reasoning_content ? [{ type: 'reasoning', text: message.reasoning_content }] : []),

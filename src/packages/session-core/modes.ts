@@ -19,7 +19,7 @@
 import type { CollaborationMode } from '@pneuma/runtime/contract.js'
 import { classifyCommand, type PrefixRule } from '@pneuma/runtime/core/command-policy.js'
 import { isInsideCwd } from '@pneuma/runtime/core/path-policy.js'
-import type { ToolRisk } from '@pneuma/runtime/core/tools.js'
+import { hasKnownTargetArg, type ToolRisk } from '@pneuma/runtime/core/tools.js'
 
 /** 模式标识：就是 contract 的 CollaborationMode，不在这里再写一遍四个档位。 */
 export type ModeId = CollaborationMode
@@ -36,6 +36,8 @@ export interface GateInput {
   cwd: string
   /** 写类工具的目标路径（write/edit 的第一个参数）。 */
   target?: string
+  /** 多目标调用（如 ops_copy / ops_move 的源与目标）的全部路径；有它时每个都必须满足模式条件。 */
+  targets?: readonly string[]
   /** bash 工具的命令原文。 */
   command?: string
   /** 用户自定义前缀规则（判只读命令要用它，保持跟审批一致）。 */
@@ -99,11 +101,24 @@ function readOnlyCommand(input: GateInput): boolean {
   return classifyCommand(input.command, { rules: input.rules }).decision === 'allow'
 }
 
+/** 一次写调用要检查的全部目标：多目标列表优先，否则退回单目标。 */
+function writeTargets(input: GateInput): readonly string[] {
+  if (input.targets !== undefined && input.targets.length > 0) return input.targets
+  return input.target === undefined ? [] : [input.target]
+}
+
 /** 计划模式：只读放行，写文件只允许写计划，命令只允许只读命令。 */
 function planGate(input: GateInput): GateResult {
   if (input.risk === 'read') return { action: 'pass' }
   if (input.risk === 'write') {
-    if (input.target !== undefined && isPlanFileWrite(input.cwd, input.target)) return { action: 'pass' }
+    const targets = writeTargets(input)
+    if (
+      targets.length > 0 &&
+      hasKnownTargetArg(input.toolName) &&
+      targets.every((target) => isPlanFileWrite(input.cwd, target))
+    ) {
+      return { action: 'pass' }
+    }
     return {
       action: 'deny',
       reason:
@@ -132,7 +147,14 @@ function exploreGate(input: GateInput): GateResult {
 function quietGate(input: GateInput): GateResult {
   if (input.risk === 'read') return { action: 'pass' }
   if (input.risk === 'write') {
-    if (input.target !== undefined && isInsideCwd(input.cwd, input.target)) return { action: 'pass' }
+    const targets = writeTargets(input)
+    if (
+      targets.length > 0 &&
+      hasKnownTargetArg(input.toolName) &&
+      targets.every((target) => isInsideCwd(input.cwd, target))
+    ) {
+      return { action: 'pass' }
+    }
     return {
       action: 'deny',
       reason: '免打扰模式只在工作目录内自动放行写入，工作区外的写操作需要用户当面确认。',

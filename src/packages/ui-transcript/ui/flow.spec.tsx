@@ -50,8 +50,11 @@ function flowComponent(): (props: { renderSlot: SlotRenderApi<TranscriptChildSlo
 
 const TranscriptFlow = flowComponent()
 
-/** 假宿主通道：快照在测试里换、invoke 只答 getUiPrefs（其余方法名落空）。 */
-function makeChannel(initial: HostSnapshot | null): HostChannel & { set(snapshot: HostSnapshot | null): void } {
+/** 假宿主通道：快照在测试里换、invoke 只答 getUiPrefs / getModelConfig（其余方法名落空）。 */
+function makeChannel(
+  initial: HostSnapshot | null,
+  options: { modelConfig?: unknown } = {},
+): HostChannel & { set(snapshot: HostSnapshot | null): void } {
   let snapshot = initial
   const listeners = new Set<() => void>()
   return {
@@ -69,8 +72,11 @@ function makeChannel(initial: HostSnapshot | null): HostChannel & { set(snapshot
       }
     },
     // .tsx 里不能写 `<T>` 泛型箭头（会被当 JSX）；宽签名 + 整体断言。
-    invoke: ((method: string) =>
-      method === 'getUiPrefs' ? Promise.resolve({}) : Promise.reject(new Error(`测试不触发 ${method}`))) as unknown as HostChannel['invoke'],
+    invoke: ((method: string) => {
+      if (method === 'getUiPrefs') return Promise.resolve({})
+      if (method === 'getModelConfig' && options.modelConfig !== undefined) return Promise.resolve(options.modelConfig)
+      return Promise.reject(new Error(`测试不触发 ${method}`))
+    }) as unknown as HostChannel['invoke'],
     reconnect: () => undefined,
     close: () => undefined,
     set(next: HostSnapshot | null) {
@@ -167,10 +173,19 @@ describe('分页：默认只画尾页（ui-paging [7] 行为化）', () => {
 })
 
 describe('设置下发链：shell.uiprefs 事件同步进壳（ui-fold-prefs [6] 行为化）', () => {
-  test('事件一到、壳重读 getUiPrefs：定稿思考行的默认展开跟着设置翻', async () => {
-    const entries = roundOf(0, '看设置的思考', true)
-    // getUiPrefs 这次答「默认展开思考行」。
-    let prefsAnswer: Record<string, unknown> = { reasoningDefaultOpen: true }
+  test('事件一到、壳重读 getUiPrefs：工具卡默认展开跟着翻；思考行固定收起不认 reasoningDefaultOpen', async () => {
+    const entries: TranscriptEntry[] = [
+      { kind: 'user', id: (seq += 1), text: '看设置', ts: 1 } as TranscriptEntry,
+      { kind: 'thinking', id: (seq += 1), text: '看设置的思考。' } as TranscriptEntry,
+      {
+        kind: 'tool',
+        id: (seq += 1),
+        call: { callId: 'c-settings', name: 'bash', argsText: JSON.stringify({ command: 'ls' }), status: 'done' },
+      } as TranscriptEntry,
+      { kind: 'text', id: (seq += 1), text: '回答。', ts: 2 } as TranscriptEntry,
+    ]
+    // getUiPrefs 这次答：旧配置的 reasoningDefaultOpen=true（桌面不再消费）+ 工具卡默认收起。
+    let prefsAnswer: Record<string, unknown> = { reasoningDefaultOpen: true, toolDefaultOpen: false }
     const channel = makeChannel(snapshotOf(entries))
     channel.invoke = ((method: string) =>
       method === 'getUiPrefs' ? Promise.resolve(prefsAnswer) : Promise.reject(new Error(`测试不触发 ${method}`))) as unknown as HostChannel['invoke']
@@ -183,15 +198,18 @@ describe('设置下发链：shell.uiprefs 事件同步进壳（ui-fold-prefs [6]
     await act(async () => {
       await Promise.resolve()
     })
-    const thinkHead = container.querySelector('.think-head') as HTMLElement
-    expect(thinkHead.getAttribute('aria-expanded')).toBe('true')
-    // 设置页把开关关掉：壳派发 shell.uiprefs，老行跟着收。
-    prefsAnswer = { reasoningDefaultOpen: false }
+    const toolClick = (): HTMLElement => container.querySelector('.tool-click') as HTMLElement
+    expect(toolClick().getAttribute('aria-expanded')).toBe('false')
+    // 思考行固定收起：旧配置里的 reasoningDefaultOpen=true 不会把它摊开。
+    expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('false')
+    // 设置页把工具卡开关打开：壳派发 shell.uiprefs，老卡跟着展开。
+    prefsAnswer = { reasoningDefaultOpen: true, toolDefaultOpen: true }
     await act(async () => {
       window.dispatchEvent(new Event('shell.uiprefs'))
       await Promise.resolve()
       await Promise.resolve()
     })
+    expect(toolClick().getAttribute('aria-expanded')).toBe('true')
     expect((container.querySelector('.think-head') as HTMLElement).getAttribute('aria-expanded')).toBe('false')
   })
 })
@@ -235,5 +253,80 @@ describe('首屏招呼语按时段渲染、到整点自动换档（ui-welcome-gr
       { kind: 'user', id: 2, text: '问一句', ts: 1 } as TranscriptEntry,
     ])
     expect(h1Of(withUser.container)).toBeUndefined()
+  })
+})
+
+describe('首启引导：模型未就绪时首屏给出唯一出口', () => {
+  test('无端点点「打开模型设置」派发 shell.settings.open → models', async () => {
+    const previousNative = (globalThis as { dscNative?: unknown }).dscNative
+    ;(globalThis as { dscNative?: unknown }).dscNative = {
+      version: 1,
+      call: () => Promise.resolve(null),
+      on: () => () => undefined,
+    }
+    const channel = makeChannel(snapshotOf([]), { modelConfig: { providers: [] } })
+    const opened: unknown[] = []
+    const onOpen = (event: Event): void => {
+      opened.push((event as CustomEvent<{ section?: string }>).detail)
+    }
+    window.addEventListener('shell.settings.open', onOpen)
+    try {
+      const { container } = render(
+        <RuntimeProvider channel={channel}>
+          <TranscriptFlow renderSlot={renderSlot} />
+        </RuntimeProvider>,
+      )
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(container.querySelector('.welcome-setup-title')?.textContent).toBe(zh['transcript.welcome.setup.noProvider.title'])
+      const button = container.querySelector('.welcome-setup-action') as HTMLElement | null
+      if (button === null) throw new Error('首启引导没有画打开模型设置的按钮')
+      fireEvent.click(button)
+      expect(opened).toEqual([{ section: 'models' }])
+    } finally {
+      window.removeEventListener('shell.settings.open', onOpen)
+      if (previousNative === undefined) delete (globalThis as { dscNative?: unknown }).dscNative
+      else (globalThis as { dscNative?: unknown }).dscNative = previousNative
+    }
+  })
+
+  test('浏览器/远程壳没有原生桥：引导提示去电脑端配置，不画只读设置按钮', async () => {
+    const previousNative = (globalThis as { dscNative?: unknown }).dscNative
+    delete (globalThis as { dscNative?: unknown }).dscNative
+    const channel = makeChannel(snapshotOf([]), { modelConfig: { providers: [] } })
+    try {
+      const { container } = render(
+        <RuntimeProvider channel={channel}>
+          <TranscriptFlow renderSlot={renderSlot} />
+        </RuntimeProvider>,
+      )
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(container.querySelector('.welcome-setup-hint')?.textContent).toBe(zh['transcript.welcome.setup.remoteHint'])
+      expect(container.querySelector('.welcome-setup-action')).toBeNull()
+    } finally {
+      if (previousNative === undefined) delete (globalThis as { dscNative?: unknown }).dscNative
+      else (globalThis as { dscNative?: unknown }).dscNative = previousNative
+    }
+  })
+
+  test('已配好密钥与模型：不画首启引导', async () => {
+    const channel = makeChannel(snapshotOf([]), {
+      modelConfig: { providers: [{ name: 'p', keyConfigured: true, models: [{ id: 'm' }] }] },
+    })
+    const { container } = render(
+      <RuntimeProvider channel={channel}>
+        <TranscriptFlow renderSlot={renderSlot} />
+      </RuntimeProvider>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.welcome-setup')).toBeNull()
   })
 })

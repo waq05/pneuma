@@ -294,7 +294,7 @@ test('设置保存：脚本/规则开关、节流与外部钩子各键都有正�
   section.save('externalFailClosed', true)
   expect(String(section.save('externalTimeoutMs', 'abc'))).toContain('数字')
   section.save('externalTimeoutMs', '1')
-  expect(String(section.save('externalConfigPath', '   '))).toContain('不能空')
+  expect(String(section.save('externalConfigPath', '   '))).toContain('不能为空')
   section.save('externalConfigPath', LIFECYCLE_FILE)
   section.save('externalCommandAllowlist', 'node, git')
 

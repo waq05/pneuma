@@ -67,13 +67,13 @@ import {
 } from './lifecycle-hooks.js'
 import type { LifecycleEvent, LifecycleHooksConfig, LifecyclePayload } from './lifecycle-hooks.js'
 import { errText } from '@pneuma/runtime/core/err-text.js'
-import { contentText } from '@pneuma/runtime/core/llm.js'
+import { contentText, isContextMessage } from '@pneuma/runtime/core/llm.js'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
 import { writePluginConfig } from '@pneuma/runtime/core/plugin-registry.js'
 import type { ToolGuard, ToolGuardInput, ToolObserver } from '@pneuma/runtime/core/tool-guards.js'
 import { argsSummary } from '@pneuma/runtime/core/tools.js'
 import type { SettingsField, SettingsOption, SettingsValues } from '@pneuma/runtime/contract.js'
-import type { HookService, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
+import type { HookService, PermissionRequestHookResult, SettingsSectionSpec } from '@pneuma/runtime/services/types.js'
 import { hostT } from '@pneuma/runtime/core/i18n.js'
 
 /**
@@ -201,7 +201,14 @@ export const hooksPlugin: Plugin.Object = {
     /** 拼递给脚本的 stdin 载荷。 */
     const payloadOf = (
       event: HookEvent,
-      input: { toolName: string; args: Record<string, unknown>; cwd: string; command: string; target: string },
+      input: {
+        toolName: string
+        args: Record<string, unknown>
+        cwd: string
+        command: string
+        target: string
+        targets?: string[]
+      },
       extra: Record<string, unknown>,
     ): import('@pneuma/session-core/hooks.js').HookPayload => ({
       hook_event_name: event,
@@ -214,6 +221,7 @@ export const hooksPlugin: Plugin.Object = {
       mode: '',
       command: input.command,
       target: input.target,
+      targets: input.targets ?? (input.target === '' ? [] : [input.target]),
       extra,
     })
 
@@ -295,22 +303,26 @@ export const hooksPlugin: Plugin.Object = {
     /** 同一句提示只说一次，不然每次工具调用都刷屏。 */
     const announced = new Set<string>()
 
-    const notifyExternal = (key: string, text: string): void => {
+    const notifyExternal = (key: string, text: string, sessionPath?: string): void => {
       if (announced.has(key)) return
       announced.add(key)
       // 带上会话归属：后台会话的钩子提示不能画到你正在看的会话里。
-      ctx.emit('dsc/notice', text, undefined, ctx.session.current().filePath)
+      ctx.emit('dsc/notice', text, undefined, sessionPath ?? ctx.session.current().filePath)
     }
 
     /** 载荷的公共字段，字段名照 codex。 */
-    const basePayload = (event: LifecycleEvent, cwd: string): LifecyclePayload => ({
-      session_id: ctx.session.current().meta.id,
+    const basePayload = (
+      event: LifecycleEvent,
+      cwd: string,
+      context?: { sessionId?: string; permissionMode?: string },
+    ): LifecyclePayload => ({
+      session_id: context?.sessionId ?? ctx.session.current().meta.id,
       // dsc 的 Session 上取不到自己的 jsonl 路径，这一项恒为 null（钩子脚本读它是 null，不是空串）
       transcript_path: null,
       cwd,
       hook_event_name: event,
       model: ctx.llm.model,
-      permission_mode: ctx.approval.policy,
+      permission_mode: (context?.permissionMode ?? ctx.approval.policy) as LifecyclePayload['permission_mode'],
     })
 
     /**
@@ -323,11 +335,16 @@ export const hooksPlugin: Plugin.Object = {
       extra: PayloadExtra,
       cwd: string,
       signal: AbortSignal,
+      context?: { sessionId?: string; permissionMode?: string },
     ): Promise<HookJudgement[]> => {
       const cfg = externalConfig()
       if (!cfg.enabled) return []
       const judgements: HookJudgement[] = []
-      for (const hook of readLifecycleDoc(cfg.configPath).hooks) {
+      const doc = readLifecycleDoc(cfg.configPath)
+      for (const problem of doc.problems) {
+        judgements.push({ action: 'pass', message: '', source: 'config', ms: 0, problem })
+      }
+      for (const hook of doc.hooks) {
         if (!hook.enabled || hook.event !== event) continue
         if (!subjectHits(event, hook.matcher, subject)) continue
         if (!commandAllowed(hook.command, cfg.commandAllowlist)) {
@@ -339,7 +356,7 @@ export const hooksPlugin: Plugin.Object = {
         const run = await runLifecycleCommand(
           hook.command,
           hook.timeoutMs > 0 ? hook.timeoutMs : cfg.timeoutMs,
-          { ...basePayload(event, cwd), ...extra },
+          { ...basePayload(event, cwd, context), ...extra },
           cwd,
           signal,
         )
@@ -395,7 +412,18 @@ export const hooksPlugin: Plugin.Object = {
           const facts = hookFacts(input)
           const run = await runHookScript(
             script,
-            payloadOf('pre-tool', { toolName: input.toolName, args: input.args, cwd: input.cwd, command: facts.command, target: facts.target }, {}),
+            payloadOf(
+              'pre-tool',
+              {
+                toolName: input.toolName,
+                args: input.args,
+                cwd: input.cwd,
+                command: facts.command,
+                target: facts.target,
+                targets: facts.targets ?? (facts.target === '' ? [] : [facts.target]),
+              },
+              {},
+            ),
             input.cwd,
             input.signal,
             doc.settings.scriptTimeoutMs,
@@ -422,6 +450,7 @@ export const hooksPlugin: Plugin.Object = {
         // 因为这条规矩是用户自己加的，比模式档位更具体。
         // 卡按**发起这次调用的会话**归属：队友或后台会话命中钩子时，不能落到用户正看着的
         // 那条会话上（档位与授权记账都会错位，切走的会话还看不见这张卡，2026-11-09 复审问题 3）。
+        let rejectReason: string | undefined
         const decision = await ctx.approval.decide(
           {
             toolName: input.toolName,
@@ -430,13 +459,24 @@ export const hooksPlugin: Plugin.Object = {
             cwd: input.cwd,
             sessionId: input.sessionId,
             sessionPath: input.sessionPath,
+            risk: input.risk,
+            ...(input.teammateSessionId === undefined ? {} : { executorSessionId: input.teammateSessionId }),
+            ...(input.teammateSessionPath === undefined ? {} : { executorSessionPath: input.teammateSessionPath }),
+            ...(input.ptcInner === true ? { toolMode: 'ptc-inner' as const } : {}),
           },
           input.signal,
-          { forceAskReason: best.message },
+          {
+            forceAskReason: best.message,
+            ...(input.teammateSessionId !== undefined ? { reviewDenialIsFinal: true } : {}),
+            onRejectReason: (reason) => { rejectReason = reason },
+          },
         )
         if (decision === 'reject') {
           auditHook(best, input, 'reject')
-          return { action: 'deny', reason: hookReasonForModel(best, '钩子要求确认，用户否掉了这次操作') }
+          return {
+            action: 'deny',
+            reason: rejectReason ?? hookReasonForModel(best, '钩子要求确认，用户否掉了这次操作'),
+          }
         }
         auditHook(best, input, 'allow-once')
         // 人已经看过这一次了，别再让审批环节问第二遍。
@@ -516,6 +556,7 @@ export const hooksPlugin: Plugin.Object = {
           args: input.args ?? {},
           command: input.command,
           target: input.target,
+          targets: input.targets,
           signal: new AbortController().signal,
           sessionId: ctx.session.current().meta.id,
           sessionPath: ctx.session.current().filePath,
@@ -525,6 +566,55 @@ export const hooksPlugin: Plugin.Object = {
         return readAudit(400)
           .filter((record) => record.kind === 'hook')
           .slice(0, limit)
+      },
+      async runPermissionRequest(input): Promise<PermissionRequestHookResult> {
+        const judgments = await runExternalHooks(
+          'PermissionRequest',
+          input.toolName,
+          { tool_name: input.toolName, tool_input: input.toolInput ?? {} },
+          input.cwd ?? cwdOf(),
+          input.signal ?? new AbortController().signal,
+          {
+            ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+            ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+          },
+        )
+        for (const judgement of judgments) {
+          if (judgement.problem !== '') {
+            notifyExternal(
+              `PermissionRequest:${judgement.source}:${judgement.problem}`,
+              `生命周期钩子（PermissionRequest）没跑好：${judgement.problem}`,
+              input.sessionPath,
+            )
+          }
+        }
+        // 安全钩子（含配置损坏、超时、起不来、白名单拦下）失败一律转人工确认，绝不静默自动放行。
+        const problem = judgments.find((judgement) => judgement.problem !== '')
+        if (problem !== undefined) {
+          return {
+            action: 'ask',
+            message: `PermissionRequest 钩子未完成，按失败即询问处理：${problem.problem}`,
+            source: problem.source,
+          }
+        }
+        const blocker = judgments.find((judgement) => judgement.action === 'block')
+        if (blocker !== undefined) {
+          return { action: 'deny', message: denyReasonFor('PermissionRequest', blocker), source: blocker.source }
+        }
+        const asker = judgments.find((judgement) => judgement.action === 'ask')
+        if (asker !== undefined) {
+          const body = asker.message === '' ? '钩子没有给出更具体的原因。' : asker.message
+          return {
+            action: 'ask',
+            message: `PermissionRequest 钩子要求人工确认：${wrapHookOutput('PermissionRequest', body)}`,
+            source: asker.source,
+          }
+        }
+        const noted = judgments.filter((judgement) => judgement.action === 'note' && judgement.message !== '')
+        if (noted.length > 0) {
+          return { action: 'none', message: noted.map((item) => item.message).join('\n'), source: noted[0]?.source }
+        }
+        return { action: 'none' }
       },
     }
 
@@ -559,7 +649,7 @@ export const hooksPlugin: Plugin.Object = {
       let prompt = ''
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         const message = messages[index]!
-        if (message.role === 'user') {
+        if (message.role === 'user' && !isContextMessage(message)) {
           prompt = contentText(message.content)
           break
         }
@@ -842,6 +932,7 @@ export const hooksPlugin: Plugin.Object = {
           help: t('field.externalConfigPath.help'),
           advanced: true,
           group: EXTERNAL_GROUP,
+          pick: 'file',
         },
         {
           type: 'number',

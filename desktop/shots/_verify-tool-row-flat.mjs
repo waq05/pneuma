@@ -218,7 +218,6 @@ const opened = await evaluate(`
   const card = Array.from(document.querySelectorAll('.tool-card')).find((c) => c.classList.contains('open'))
   if (!card) return { open: false }
   const style = getComputedStyle(card.querySelector('.tool-head'))
-  const bar = card.querySelector('.tc-bar')
   return {
     open: true,
     statusText: (card.querySelector('.status') || {}).innerText || '',
@@ -226,7 +225,6 @@ const opened = await evaluate(`
     headHeight: Math.round(card.querySelector('.tool-head').getBoundingClientRect().height),
     headBackground: style.backgroundColor,
     bodyVisible: card.querySelector('.tool-body') !== null,
-    bar: bar === null ? null : getComputedStyle(bar).position,
   }
 `)
 console.log('open', JSON.stringify(opened))

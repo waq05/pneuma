@@ -1,5 +1,6 @@
 # 经验沉淀
+# 2026-12-05 起默认开：飞轮的第二段（候选 → 确认 → 写技能）要靠它；
+# 关着的话挖出来的候选永远没人 promote，数据就只进不出。
 - insert:
     - id: self-improve
       name: '@pneuma/self-improve'
-      disabled: true

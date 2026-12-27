@@ -74,9 +74,11 @@ describe('回合进行中的直播行（TurnStatusLine）', () => {
   test('转圈 + 一句话 + 扫光取值 + 三点动画；起点可信时报用时', () => {
     const startedAt = Date.now() - 5_000
     const { container } = render(<TurnStatusLine text="Numa 工作中" startedAt={startedAt} />)
-    expect(container.querySelector('.turn-status-spin')).toBeTruthy()
+    expect(container.querySelector('.turn-status-spin .dsc-live-orb')).toBeTruthy()
+    expect(container.querySelectorAll('.turn-status-spin .dsc-live-orb circle')).toHaveLength(105)
     expect(container.querySelector('.turn-status-dots')?.querySelectorAll('i').length).toBe(3)
     const stage = container.querySelector('.turn-status-stage') as HTMLElement
+    expect(stage.classList.contains('dsc-live-gradient')).toBe(true)
     expect(stage.getAttribute('data-shimmer')).toBeTruthy()
     expect(stage.textContent).toContain('Numa 工作中')
     expect(stage.textContent).toMatch(/\d/)

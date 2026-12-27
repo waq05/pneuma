@@ -23,7 +23,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { Dirent } from 'node:fs'
 import { basename, dirname, join, normalize, relative, resolve, sep } from 'node:path'
-import { contentText, type ChatMessage } from '../../core/llm.js'
+import { contentText, isContextMessage, type ChatMessage } from '../../core/llm.js'
 import { lastAssistantText, lastUserText, previousUserText } from '../../core/transcript-text.js'
 import { DSC_SKILLS_DIR, parseSkillMarkdown, scanSkillRoot, splitFrontmatter, writeSkillEnabled } from '../../core/skills.js'
 import { errText } from '../../core/err-text.js'
@@ -650,6 +650,7 @@ const SKILL_CONTENT_TAG = /<skill_content\s+name\s*=\s*["']([^"']+)["']/giu
 export function skillNamesReadInMessages(messages: readonly ChatMessage[]): string[] {
   const names = new Set<string>()
   for (const message of messages) {
+    if (isContextMessage(message)) continue
     if (message.role === 'user') {
       for (const match of contentText(message.content).matchAll(SKILL_CONTENT_TAG)) {
         const name = (match[1] ?? '').trim()
@@ -701,6 +702,7 @@ export function toolIterationsOfTurn(messages: readonly ChatMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message === undefined) continue
+    if (isContextMessage(message)) continue
     if (message.role === 'user') break
     if (message.role === 'tool') count += 1
   }
@@ -710,7 +712,9 @@ export function toolIterationsOfTurn(messages: readonly ChatMessage[]): number {
 /** 本轮用户消息是第几条（0 起算；没有用户消息返回 -1）。 */
 export function userTurnIndex(messages: readonly ChatMessage[]): number {
   let count = 0
-  for (const message of messages) if (message.role === 'user') count += 1
+  for (const message of messages) {
+    if (message.role === 'user' && !isContextMessage(message)) count += 1
+  }
   return count - 1
 }
 

@@ -18,12 +18,13 @@
  * @module dsc/packages/tui/app/markdown-render.spec
  */
 import { PassThrough } from 'node:stream'
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { render } from 'ink'
 import { describe, expect, test } from 'vitest'
 import { parseInline, parseMarkdown } from './markdown.js'
 import { displayWidth } from './display-width.js'
 import { MarkdownView } from './MarkdownView.js'
+import { layoutMarkdown } from './markdown-layout.js'
 
 /** 一份画全七种块的样例文档（解析与渲染共用）。 */
 const DOC = [
@@ -53,8 +54,8 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?<]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '')
 }
 
-/** 渲一帧再收回（等输出长度连续几拍不变，最多 3 秒）。 */
-async function renderFrame(source: string): Promise<string> {
+/** 渲一个元素一帧再收回（等输出长度连续几拍不变，最多 3 秒）。 */
+async function renderElementFrame(element: ReactElement): Promise<string> {
   const stdout = new PassThrough() as PassThrough & { columns: number; rows: number }
   stdout.columns = 100
   stdout.rows = 40
@@ -62,7 +63,7 @@ async function renderFrame(source: string): Promise<string> {
   stdout.on('data', (chunk: Buffer) => {
     output += String(chunk)
   })
-  const instance = render(createElement(MarkdownView, { source }), {
+  const instance = render(element, {
     stdout: stdout as unknown as NodeJS.WriteStream,
     exitOnCtrlC: false,
     patchConsole: false,
@@ -82,6 +83,10 @@ async function renderFrame(source: string): Promise<string> {
   }
   instance.unmount()
   return stripAnsi(output)
+}
+
+async function renderFrame(source: string): Promise<string> {
+  return renderElementFrame(createElement(MarkdownView, { source }))
 }
 
 describe('① 行内解析', () => {
@@ -249,12 +254,115 @@ describe('③ 渲染（真 ink 管道）', () => {
     expect(frame.includes('```ts')).toBe(true)
     expect(frame.split('\n').some((line) => line === '  const x = 1')).toBe(true)
   })
+
+  test('mermaid 围栏画成字符图，不留语言标记', async () => {
+    const frame = await renderFrame(
+      ['```mermaid', 'flowchart TD', 'A[Start] --> B[Work]', 'B --> C{Done?}', '```'].join('\n'),
+    )
+    expect(frame.includes('```mermaid')).toBe(false)
+    expect(frame.includes('Start')).toBe(true)
+    // 决策节点带 ◇ 前缀，边框是方角。
+    expect(frame.includes('◇ Done?')).toBe(true)
+    expect(frame.includes('┌')).toBe(true)
+    expect(frame.includes('│')).toBe(true)
+  })
+
+  test('画不出来的 mermaid 退回源码并写原因', async () => {
+    const frame = await renderFrame(['```mermaid', 'gitGraph', 'commit', '```'].join('\n'))
+    expect(frame.includes('网页版可看图')).toBe(true)
+    expect(frame.includes('gitGraph')).toBe(true)
+  })
 })
 
-describe('④ 链接补注 url', () => {
-  test('链接文本 + url 补注都在帧上', async () => {
+describe('④ 链接：OSC 8 元数据 + 不再重复补注 url', () => {
+  test('链接文本在帧上，目标是 link 元数据（终端原生超链接）', async () => {
     const frame = await renderFrame('看[数据来源](https://a.b/c)即知')
     expect(frame.includes('数据来源')).toBe(true)
-    expect(frame.includes('(https://a.b/c)')).toBe(true)
+    expect(frame.includes('(https://a.b/c)')).toBe(false)
+    const lines = layoutMarkdown('看[数据来源](https://a.b/c)即知', { width: 40 })
+    expect(lines[0]?.spans.some((span) => span.link === 'https://a.b/c')).toBe(true)
+    expect(lines[0]?.spans.some((span) => span.text === '数据来源')).toBe(true)
+  })
+
+  test('链接关闭时退回文本 + (url) 补注', async () => {
+    const lines = layoutMarkdown('看[数据来源](https://a.b/c)即知', { width: 40, links: false })
+    expect(lines[0]?.text).toContain('数据来源 (https://a.b/c)')
+  })
+
+  test('裸 URL 自动成链接；危险 scheme 不生成', () => {
+    const lines = layoutMarkdown('见 https://example.com/a。', { width: 60 })
+    expect(lines[0]?.spans.some((span) => span.link === 'https://example.com/a')).toBe(true)
+    const bad = parseInline('[点我](javascript:alert(1))')
+    expect(bad.some((span) => span.link !== undefined)).toBe(true)
+    const safe = layoutMarkdown('[点我](javascript:alert(1))', { width: 60 })
+    expect(safe[0]?.spans.some((span) => span.link !== undefined)).toBe(false)
+  })
+})
+
+describe('⑤ 0.7.x 扩展：任务列表/删除线/标题层级/嵌套/代码高亮/行数同源', () => {
+  test('任务列表解析出勾选态与嵌套层级', () => {
+    const blocks = parseMarkdown('- [ ] 未完成\n- [x] 已完成\n  - 子项')
+    const list = blocks[0]
+    expect(list?.kind).toBe('list')
+    if (list?.kind !== 'list') return
+    expect(list.tasks).toEqual([false, true, undefined])
+    expect(list.levels).toEqual([0, 0, 1])
+    const frame = parseInline('~~删掉~~ 保留')
+    expect(frame.some((span) => span.strike === true && span.text === '删掉')).toBe(true)
+  })
+
+  test('4–6 级标题与分割线', () => {
+    const blocks = parseMarkdown('#### 四级\n##### 五级\n###### 六级\n\n---')
+    expect(blocks.filter((block) => block.kind === 'heading').map((block) => (block.kind === 'heading' ? block.level : 0))).toEqual([4, 5, 6])
+    expect(blocks.some((block) => block.kind === 'hr')).toBe(true)
+  })
+
+  test('代码块语法高亮：同一行多个 token 颜色；未知语言退纯文本', () => {
+    const lines = layoutMarkdown('```ts\nconst x = 1\n```', { width: 80 })
+    expect(lines.some((line) => line.text === '```ts')).toBe(true)
+    const code = lines.find((line) => line.text.includes('const x = 1'))
+    const colors = new Set(code?.spans.map((span) => span.color).filter((color) => color !== undefined))
+    expect(colors.size).toBeGreaterThan(1)
+    const unknown = layoutMarkdown('```unknownlang\nconst x = 1\n```', { width: 80 })
+    const plain = unknown.find((line) => line.text.includes('const x = 1'))
+    expect(plain?.spans.filter((span) => span.color !== undefined && span.color !== undefined).length).toBeLessThanOrEqual(2)
+  })
+
+  test('列表项/任务项不丢文本、折行后行数与布局一致', () => {
+    const source = ['- [x] 做完一件事', '- [ ] 还没做', '  1. 子步骤'].join('\n')
+    const lines = layoutMarkdown(source, { width: 24 })
+    const text = lines.map((line) => line.text).join('\n')
+    expect(text).toContain('[x] 做完一件事')
+    expect(text).toContain('[ ] 还没做')
+    expect(text).toContain('子步骤')
+    expect(lines.every((line) => displayWidth(line.text) <= 24 || line.text.includes('sub'))).toBe(true)
+  })
+})
+
+describe('⑥ 流式未闭合围栏预览与节流补刷', () => {
+  test('未闭合 ``` 围栏不再整块空白：流式期间能看到代码内容', async () => {
+    const frame = await renderElementFrame(
+      createElement(MarkdownView, {
+        source: ['前文', '```js', 'const streaming = 1', 'const more = 2', ''].join('\n'),
+        streaming: true,
+        width: 60,
+      }),
+    )
+    expect(frame).toContain('前文')
+    expect(frame).toContain('const streaming = 1')
+    expect(frame).toContain('const more = 2')
+  })
+
+  test('闭合后内容连续；普通代码块不受影响', async () => {
+    const frame = await renderElementFrame(
+      createElement(MarkdownView, {
+        source: ['前文', '```js', 'const a = 1', '```', '后文'].join('\n'),
+        streaming: true,
+        width: 60,
+      }),
+    )
+    expect(frame).toContain('前文')
+    expect(frame).toContain('const a = 1')
+    expect(frame).toContain('后文')
   })
 })

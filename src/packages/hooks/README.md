@@ -21,7 +21,7 @@
 - 硬上限：模式 300 字、理由 200 字、脚本超时 500~120000 毫秒（packages/session-core/hooks.ts:56-63）。
 - 每次判定都现读 `~/.dsc/hooks.json`，写入是整份覆盖，手改与界面改动会互相盖（packages/session-core/hooks.ts:14）。
 - post-tool 安全钩子脚本只拿到工具结果的前 4000 个字符（index.ts:443）。
-- 外部钩子的十四个事件里有六个在 Pneuma 没有对应扩展点（PreModelRequest / PostModelRequest / PermissionRequest / PreCompact / SubagentStart / SubagentStop），配了也不执行，只把原因写进能力清单的 problems（lifecycle-hooks.ts:17-19、93-178）。
+- 外部钩子的十四个事件里有五个在 Pneuma 没有对应扩展点（PreModelRequest / PostModelRequest / PreCompact / SubagentStart / SubagentStop），配了也不执行，只把原因写进能力清单的 problems（lifecycle-hooks.ts:17-19、93-178）；PermissionRequest 已接通（approval 在决策前调 `hooks.runPermissionRequest`：block 拒、ask 强制人工卡）。
 - 外部钩子的 PreToolUse 这个位置没有审批卡可弹：「要人确认」只能按拒绝回话，让模型自己去问用户（index.ts:469-479）；SessionEnd 不等钩子跑完就退出。
 - 外部钩子的载荷里 `transcript_path` 恒为 null，`Stop` 的 `stop_hook_active` 恒为 false（index.ts:306-314、1126-1128）。
 - 合并后的读迁移是**只读**的：`~/.dsc/plugins.json` 里 `hooks` 条目缺的项沿用旧 `lifecycle-hooks` 条目的同名项；旧条目被停用过就按关处理，旧条目一个字节都不删（留给回滚），所以读多少次结果都一样（lifecycle-hooks.ts:239-287）。

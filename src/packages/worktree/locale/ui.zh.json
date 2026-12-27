@@ -1,0 +1,4 @@
+{
+  "section.worktrees.subtitle": "管理在独立 git 检出里运行的会话工作树：查看占用、打开会话、清理残留",
+  "section.worktrees.title": "工作树"
+}

@@ -19,7 +19,9 @@
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
 import type {Duplex} from 'node:stream'
-import { allowlistMatches } from './policy.js'
+import type { ManagedSecurityRequirements } from '@pneuma/runtime/contract.js'
+import type { NetworkRuleDef, NetworkRuleProtocol } from '@pneuma/runtime/core/security/rules.js'
+import { evaluateNetworkAccess } from '@pneuma/runtime/core/security/network-policy.js'
 
 /** 代理运行状态与最近若干条放行/阻断记录（`/sandbox` 诊断用）。 */
 export interface ProxyLogEntry {
@@ -46,6 +48,14 @@ export interface NetProxyOptions {
   online: () => boolean
   /** 现取的域名白名单（每次请求现读，改设置立刻生效）。 */
   allowlist: () => readonly string[]
+  /** 受管域名黑白名单（可选；存在时先于用户白名单执行）。 */
+  managed?: () => ManagedSecurityRequirements | undefined
+  /** 受管配置解析问题（非空 fail-closed）。 */
+  managedProblems?: () => readonly string[]
+  /** `.rules` network_rule（可选）。 */
+  networkRules?: () => readonly NetworkRuleDef[]
+  /** `.rules` 解析问题（非空 fail-closed）。 */
+  rulesProblems?: () => readonly string[]
   /** 指定端口（默认 0 = 由系统挑一个空闲口）。 */
   port?: number
   /** 日志条数上限（默认 50）。 */
@@ -105,15 +115,32 @@ export function createNetProxy(options: NetProxyOptions): Promise<NetProxy> {
     if (logBuffer.length > keep) logBuffer.shift()
   }
 
-  /** 这一次请求放不放行：总开关 + 白名单，一条不满足就给拒因。 */
-  const verdict = (host: string): { allowed: true } | { allowed: false; why: string } => {
-    if (!options.online()) return { allowed: false, why: '网络开关是关的（沙箱档位）' }
-    const list = options.allowlist()
-    if (allowlistMatches(host, list)) return { allowed: true }
-    return {
-      allowed: false,
-      why: list.length === 0 ? '白名单是空的（开了网也没放任何域名）' : `不在出网白名单里（清单 ${String(list.length)} 项）`,
-    }
+  /** 这一次请求放不放行：统一走受管/规则/白名单判定（与 net-mitm 同口径）。 */
+  const verdict = (
+    host: string,
+    port: string,
+    protocol: NetworkRuleProtocol,
+  ): { allowed: true; why: string } | { allowed: false; why: string } => {
+    const decision = evaluateNetworkAccess(
+      {
+        host,
+        port: Number(port),
+        protocol,
+        method: protocol === 'https' ? 'CONNECT' : 'GET',
+        path: '/',
+        headers: {},
+      },
+      {
+        online: options.online(),
+        allowlist: options.allowlist(),
+        managed: options.managed?.(),
+        managedProblems: options.managedProblems?.(),
+        networkRules: options.networkRules?.(),
+        rulesProblems: options.rulesProblems?.(),
+      },
+    )
+    if (decision.action === 'allow') return { allowed: true, why: decision.reason }
+    return { allowed: false, why: decision.reason }
   }
 
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -125,7 +152,7 @@ export function createNetProxy(options: NetProxyOptions): Promise<NetProxy> {
       res.writeHead(400).end('dsc 沙箱代理：认不出目标主机')
       return
     }
-    const one = verdict(parsed.host)
+    const one = verdict(parsed.host, parsed.port, 'http')
     record({ at: Date.now(), host: parsed.host, port: parsed.port, allowed: one.allowed, why: one.allowed ? '在白名单里' : one.why })
     if (!one.allowed) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
@@ -156,9 +183,15 @@ export function createNetProxy(options: NetProxyOptions): Promise<NetProxy> {
     // 响应要从 `upstream` 的 'response' 事件里拿：ClientRequest 本身不是 Readable，
     // 直接 `upstream.pipe(res)` 会当场抛「Cannot pipe, not readable」。
     upstream.on('response', (upstreamRes) => {
+      upstreamRes.on('error', () => res.destroy())
+      upstreamRes.on('aborted', () => res.destroy())
       res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
       upstreamRes.pipe(res)
     })
+    res.on('close', () => {
+      if (!res.writableEnded) upstream.destroy()
+    })
+    req.on('error', () => upstream.destroy())
     req.pipe(upstream)
   })
 
@@ -170,7 +203,7 @@ export function createNetProxy(options: NetProxyOptions): Promise<NetProxy> {
       socket.destroy()
       return
     }
-    const one = verdict(parsed.host)
+    const one = verdict(parsed.host, parsed.port, 'https')
     record({ at: Date.now(), host: parsed.host, port: parsed.port, allowed: one.allowed, why: one.allowed ? '在白名单里' : one.why })
     if (!one.allowed) {
       const body = `dsc 沙箱代理：${parsed.host} 被阻断 —— ${one.why}。要放行请在「插件中心 → 文件与命令围栏」把它加进出网白名单。`
@@ -178,14 +211,17 @@ export function createNetProxy(options: NetProxyOptions): Promise<NetProxy> {
       socket.destroy()
       return
     }
+    let established = false
     const upstream = tcpConnect(Number(parsed.port), parsed.host, () => {
+      established = true
       socket.write('HTTP/1.1 200 Connection established\r\n\r\n')
       if (head.length > 0) upstream.write(head)
       upstream.pipe(socket)
       socket.pipe(upstream)
     })
     upstream.on('error', () => {
-      socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+      // 隧道建立后上游错误直接销毁连接，不能再往已建立的 TLS 流里写 HTTP 502。
+      if (!established) socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n')
       socket.destroy()
     })
     sockets.add(upstream)

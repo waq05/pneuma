@@ -57,7 +57,7 @@
 | BUG-0011 | 设置分区探针的断言停在两处 onChanged，代码已经是三处 | P3 | 已修（2026-11-17） | 不是产品行为，是探针口径漂移；`check:plugin` 必红 |
 | BUG-0012 | 等宽文本里的中文落到宋体，代码块与工具输出发灰发糊 | P2 | 已修（2026-11-17） | Windows 上所有走 `--dsc-font-mono` 的地方：代码块、行内代码、工具输出 |
 | BUG-0013 | 字号只能整体缩放、字体不可选，正文调不到舒服的大小 | P2 | 已修（2026-11-17） | 设置 → 外观：字体不可配；调到 135% 会连带放大侧栏与标题 |
-| BUG-0014 | 过程正文 12px + 54% 灰，对比度约 3.9:1 | P3 | 不修（设计取舍，留记录） | 会话流里的过程正文、工具行、卡片行的可读性 |
+| BUG-0014 | 过程正文 12px + 54% 灰，对比度约 3.9:1 | P3 | 已修（2026-12-23） | 会话流里的过程正文、工具行、卡片行的可读性 |
 | BUG-0015 | 搜索服务填好了 key，`web_search` 每次仍回 HTTP 401 | P1 | 已修（2026-11-17） | 联网搜索（Tavily / 博查 / Serper 三条路都中） |
 | BUG-0016 | 没填 key 时 `web_search` 从工具表里消失，模型改用 curl 撞沙箱 TLS | P2 | 已修（2026-11-17） | 联网搜索的默认状态；会话里任何「上网查一下」 |
 
@@ -502,7 +502,7 @@ TMP/TEMP 就指到一条既没能力 ACE、也没人建过的目录，子进程�
 
 ## BUG-0008：影子 git 的回合快照偶发记 0 条，回滚会漏文件
 
-- **状态**：待修（2026-11-17 发现，未动代码）
+- **状态**：待修（2026-11-17 发现，未动代码；2026-12-23 复核当前提交未复现，见下）
 - **严重度**：P2（不阻断日常；但账本为空时「回滚到回合前」看不到这回合改了哪些文件，回滚会漏）
 - **发现**：2026-11-17，跑 `pnpm run check:plugin` 时撞见。`src/packages/checkpoint` 与 `main` 一字未改，是既有问题，不是当天那批提交引入的
 - **影响**：想回滚到某个回合之前的人，偶尔会拿到一份空的改动清单，误以为这回合什么都没改
@@ -512,7 +512,7 @@ TMP/TEMP 就指到一条既没能力 ACE、也没人建过的目录，子进程�
 1. 同一个文件连跑三次：
 
    ```sh
-   node --test --test-isolation=none src/packages/checkpoint/tests/checkpoint.test.mjs
+   pnpm exec vitest run src/packages/checkpoint/tests/checkpoint.spec.ts
    ```
 
 2. 三次实测（2026-11-17 16:47）分别是 `pass=5 fail=2`、`pass=6 fail=1`、`pass=7 fail=0`，挂的用例每次不同。
@@ -543,8 +543,16 @@ TMP/TEMP 就指到一条既没能力 ACE、也没人建过的目录，子进程�
 
 **验收**
 
-- 连跑 10 次 `node --test --test-isolation=none src/packages/checkpoint/tests/checkpoint.test.mjs` 全绿。
+- 连跑 10 次 `pnpm exec vitest run src/packages/checkpoint/tests/checkpoint.spec.ts` 全绿。
 - 人为让 `add -A` 空转（例如先把文件标成 `assume-unchanged` 再改内容）时，新判据必须判红。
+
+### 复核（2026-12-23）
+
+当前提交（`1971ee19` 起的工作树，checkpoint 包未改动）下连续 3 次跑
+`pnpm exec vitest run src/packages/checkpoint/tests/checkpoint.spec.ts`
+均通过（每次 7 tests passed，Test Files 1 passed）。没有找到
+可复现现场，因此**不改产品代码、不迁就测试**；状态保持待修，等再出现时按上面的修复方向
+先给 `capture()` 加「树没变却声称成功」的判据。
 
 ---
 
@@ -762,8 +770,7 @@ node scripts/settings-embed-slot-test.mjs
 
 ## BUG-0014：过程正文 12px + 54% 灰，对比度约 3.9:1，低于小字号的 4.5:1
 
-- **状态**：不修（理由见下：这是 2026-11-07 的排版取舍，改配色属于主题层整批调整；
-  这次的字号滑杆已能把它按比例放大，先留记录）
+- **状态**：已修（2026-12-23：tertiary 色阶上调后三套主题按 token 混色计算均 ≥ 4.5:1，见下）
 - **严重度**：P3（可读性差，不影响功能）
 - **发现**：2026-11-17，0.9.1，`dev`
 - **影响**：会话流里「模型先说一句再调工具」那种过程正文（`.entry-note`），以及同档灰的
@@ -778,15 +785,26 @@ node scripts/settings-embed-slot-test.mjs
 
 **证据**
 
-- `src/packages/ui-renderer/ui/styles/legacy/views.css:1416-1420`（`.entry-note`：12px + tertiary）。
-- `tokens.css:536`（`--dsc-text-tertiary-a: 54%`）、`tokens.css:497-537`（claude 主题色阶）。
+- `src/packages/ui-renderer/ui/styles/legacy/views.css:2093`（`.entry-note`：12px + tertiary）。
+- `tokens.css:155`（`--dsc-text-tertiary` 定义）、`tokens.css:64/512/621`（三套主题的 `--dsc-text-tertiary-a`）。
 
-**初步定位**：`views.css:1416-1420` + `tokens.css:536`。
+**初步定位**：`views.css:2093` + `tokens.css:155/64/512/621`。
 
 **修复方向**：两条路——把 `.entry-note` 提到 secondary（74%，约 7.7:1），或把 tertiary 整体上调；
 后者会牵动所有用同一档灰的次要文字（时间、说明、角标），要跟主题层一起评估。
 
 **验收**：改完用取色脚本量 `.entry-note` 的前景/背景，对比度 ≥ 4.5:1；并复查深色与 claude 两套主题。
+
+### 复核（2026-12-23）
+
+主题层已把 `--dsc-text-tertiary-a` 调至深色 66% / 浅色 60% / claude 60%；按 `tokens.css` 的
+`--dsc-base` 与 `--dsc-neutral-page` 混色计算，`.entry-note` 当前对比度为深色 8.02:1、
+浅色 4.66:1、claude 4.72:1，三套主题均 ≥ 4.5:1。已把取色/对比度判据钉进探针
+`scripts/ui-ux-journey-test.mjs`（第 6 组），随 `pnpm run check:ui` 自动回归：
+
+```sh
+node scripts/ui-ux-journey-test.mjs
+```
 
 ---
 
@@ -892,3 +910,51 @@ TypeScript 不会为「算出来没用」报错（那个变量在声明处活了
   `http://github.com` → 明确报「被重定向到 https://…（跨域，不自动跟随）」；`file://` → 拦住。
 
 **提交**：`9d4db04f`（web-search 侧）、`b2f55c30`（web-fetch 侧）
+
+## BUG-0017：点「新会话」发第一条消息，这一轮还在跑的时候侧栏里没有这条会话
+
+- **状态**：已修（2026-12-07）
+- **严重度**：P1（主要路径受影响：新建会话当场看不见；会话本身没丢，一轮结束后自己回来，所以容易被当成界面卡了）
+- **发现**：2026-12-07，0.9.4，`dev` 分支本机构建（桌面 / Web 界面）
+- **影响**：点「新会话」之后立刻发消息的人。只在**第一轮持续期间**出现，回合结束就恢复。
+
+**复现**
+
+1. 侧栏点「新会话」。
+2. 输入一句话发出去。
+3. 模型应答还没回来的这段时间里看侧栏：没有这一行；顶栏标题退回「新会话」。
+4. 回合结束再看：行回来了。
+
+探针：`node scripts/ui-sessions-unsaved-row-test.mjs`、`npx vitest run --project integration tests/integration/session-unsaved-row.int.spec.ts`
+
+**期望**：这一行从点下「新会话」起一直在，直到用户切走。
+
+**实际**：整整一轮不在；回合结束后由标题生成那条路的刷新补回来。
+
+**证据**
+
+- `Session.write()`（`src/core/session.ts:1431`、`:1451`）先把 `metaWritten` 置真，写入流要到 `streamFor()` 里的 `createWriteStream` 才异步打开文件。窗口期实测：立刻扫盘 `rows=0 含当前会话=false 文件字节=-2`（ENOENT），下一次 `rows=1 ... 字节=233`。
+- 修复前 `refresh()` 的补行判据是 `!session.persisted`：窗口期 `persisted` 已经是 true，于是既不补行；而扫盘读不到它，整份覆盖又把上一轮的行走丢了。
+- 修复前 `dsc/changed` 的补刷守卫是「同一条路径一辈子只刷一次」，那一拍之后再没有 `dsc/changed` 触发补刷。丢行的时长不是硬编码的一轮：界面发消息后自己调的那次 `refreshSessions` 正是把行抹掉的那一下，之后要等回合结束时 `session-title` 或别的 `refreshSessions` 才恢复——所以用户看到的是「一整轮没有」，条件一变就可能更短或更长。
+
+### 解决（2026-12-07）
+
+**原因**：把「会话在列表里」当成一次扫盘的副产品。扫盘读到什么就是什么，读不到（文件刚创建、内容还没刷下去）就等于这条会话不存在；而「未落盘」的判据又比实际落盘早了半拍，两头都漏。
+
+**方案**：
+
+- 新增 `src/packages/session/catalog.ts`（`SessionCatalog`）：列表改成**目录**。扫盘成功只做合并——扫不到的**已确认**行删掉（外部删了文件）、扫不到的**本地行**留着；当前会话在 `open` / `refresh` / `dsc/turn-start` 三处 `hold` 一行，最多一条，切走时清掉。
+- `unsaved` 与 dsh 的 `blank` 同向：只在「一句都没说」时为真，第一条消息被接受就翻掉，之后只降不升。界面那四条只读约束（不给改名 / 归档 / 分叉 / 拖拽）一条没动。
+- 补刷守卫改成「目录里已是扫盘真行就返回，否则按 文件路径 + 大小 去重刷新」——文件在长说明这一轮还在写，但不会每写一次就重扫整张表。
+- 归档 / 永久删除显式 `drop`，改名 / 置顶就地 `patch`，不再靠下一次扫盘兜底。
+- 扫盘整体抛错时目录原样不动，只发一条通知。
+
+**怎么验的**：
+
+- `npx vitest run src/packages/session --project unit` → **194 passed**。注意这个位置参数是**前缀过滤**，命中的是 session / session-core / session-search / session-title 四个包；session 包自己是 3 个文件 32 条，新增的 `catalog.spec.ts` 12 条在里头。
+- `npx vitest run --project integration tests/integration/session-unsaved-row.int.spec.ts src/packages/session` → **71 passed**，含新增的窗口期回归：`appendUser` 之后**立刻** `refresh()`，这一行仍在且不再带 `unsaved`。把这条用例放进父提交 `f834f6e4` 的源码树里跑会红（`当前会话必须在列表里: expected undefined to be defined`），说明它真的覆盖窗口，不是在文件落盘之后才刷新。
+- `node scripts/ui-sessions-unsaved-row-test.mjs` → 全绿（判据改成目录口径，新增「先合并扫盘、再补当前行」的顺序断言）。它是文本钉子，防的是接线被改掉；行为回归由上面两条测试兜。
+- `pnpm run check:plugin`、`node scripts/style-check.mjs`、两套 `tsc --noEmit` 全部 exit 0。
+- 真机（隔离 HOME + 应答压 10 秒的假端点 + 真界面）：点新会话发第一句，每 500ms 采一次侧栏，连采 12 次（6 秒），这一行一次都没消失；回合结束后仍在。这条只看「整轮视角下有没有丢行」，分辨不了毫秒级窗口——窗口本身由上面那条集成用例钉住（旧代码必红）。
+
+**提交**：`c8fd2a42`（目录化）、`c87ddd9c`（独立审查后的五处修补：读不到的文件不再当删除、顶栏标题在本地行就派生、队友不触发扫盘、归档会话不许直接打开、启动期读指针失败不连累插件）

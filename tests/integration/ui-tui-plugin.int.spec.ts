@@ -233,7 +233,13 @@ function writeExtTree(): string {
 }
 
 // ── mock runtime（形状照 tui-features-test 的最小集）─────────────────────────
-const entries = [{ id: 1, kind: 'system', text: '探针会话' }]
+// 一条 system + 一条用户发言：没有对话时 App 停在首页（`home = homeOpen && !hasConversation`），
+// 而通知区扩展槽只在聊天页里渲染。只给 system 行会让下面两条「帧里有插件那一行」假红——
+// 不是插件没装上，是应用压根没进聊天页。
+const entries = [
+  { id: 1, kind: 'system', text: '探针会话' },
+  { id: 2, kind: 'user', text: '探针提问' },
+]
 const makeSnapshot = (): Record<string, unknown> => ({
   entries,
   sessions: [],
@@ -380,7 +386,7 @@ describe('自造样本装进终端壳（双载体清单 + invoke 契约 + ink �
     expect(String(facts['invokeOk'])).toMatch(/^通：/)
   })
   test('帧里出现插件贡献的那一行', () => {
-    expect(frame?.text.includes('探针样本已接入终端壳')).toBe(true)
+    expect(frame?.text.includes('探针样本已接入终端壳'), frame?.text.slice(-2_000)).toBe(true)
   })
 })
 
@@ -517,7 +523,7 @@ describe('组合包的界面半进终端壳（platforms 声明 + 停用依赖）
     expect(facts['offAbsent']).toBe(true)
   })
   test('帧里出现组合包界面半贡献的那一行', () => {
-    expect(frame?.text.includes('组合包的界面半也在终端壳里')).toBe(true)
+    expect(frame?.text.includes('组合包的界面半也在终端壳里'), frame?.text.slice(-2_000)).toBe(true)
   })
 })
 

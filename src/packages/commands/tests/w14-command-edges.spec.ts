@@ -29,7 +29,18 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...actual,
     spawn: () => {
       if (state.spawnThrows) throw new Error('剪贴板命令起不来')
-      return { on: () => {}, stdin: { end: () => {} } }
+      const handlers = new Map<string, (arg?: unknown) => void>()
+      return {
+        on: (event: string, handler: (arg?: unknown) => void) => {
+          handlers.set(event, handler)
+        },
+        stdin: {
+          on: () => {},
+          end: () => {
+            queueMicrotask(() => handlers.get('close')?.(0))
+          },
+        },
+      }
     },
   }
 })
@@ -125,11 +136,15 @@ async function waitNotice(fragment: string): Promise<string> {
 }
 
 describe('/copy：spawn 同步抛错', () => {
-  test('剪贴板命令起不来时只回一句人话', () => {
+  test('剪贴板命令起不来时只回一句人话', async () => {
     snapshotState.entries = [{ kind: 'text', text: '上一条回复' }]
     state.spawnThrows = true
+    notices.length = 0
     try {
-      expect(dispatch('/copy').join('\n')).toContain('复制失败：剪贴板命令起不来')
+      ensureApplied().run('/copy', runtime as never, ui as never)
+      const text = await waitNotice('剪贴板命令起不来')
+      expect(text).toContain('复制失败：')
+      expect(text).toContain('剪贴板命令起不来')
     } finally {
       state.spawnThrows = false
       snapshotState.entries = []
