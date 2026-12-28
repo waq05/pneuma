@@ -30,7 +30,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
+import { isContextMessage, type ChatMessage } from '@pneuma/runtime/core/llm.js'
 import {
   forkSession,
   readUserMessages,
@@ -98,9 +98,11 @@ function service(): SessionSurface & { open(path?: string): Promise<void> } {
   return (kernel.ctx as unknown as { session: SessionSurface & { open(path?: string): Promise<void> } }).session
 }
 
-/** 取出每条消息的正文（工具消息也在这里，正文为空串）。 */
+/** 取出每条消息的正文（工具消息也在这里，正文为空串；world-state / 中断提醒不算对话）。 */
 function textsOf(messages: readonly ChatMessage[]): string[] {
-  return messages.map((message) => (typeof message.content === 'string' ? message.content : ''))
+  return messages
+    .filter((message) => !isContextMessage(message))
+    .map((message) => (typeof message.content === 'string' ? message.content : ''))
 }
 
 

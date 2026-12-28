@@ -43,7 +43,7 @@ describe('local-asr 设置分区', () => {
         patches.push(patch)
       },
     })
-    const tag = ['D:', 'models', 'sensevoice'].join('\\')
+    const tag = join(tmpdir(), 'models', 'sensevoice')
     expect(await section.save?.('modelDirectory', tag)).toBeUndefined()
     expect(patches).toEqual([{ modelDirectory: tag }])
     expect(await section.save?.('vadModelPath', '')).toBeUndefined()

@@ -21,7 +21,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, test } from 'vitest'
-import { sanitizeToolOrphansWithReport } from '../../core/llm.js'
+import { isContextMessage, sanitizeToolOrphansWithReport } from '../../core/llm.js'
 import { Session } from '../../core/session.js'
 import { MiniAgent } from './loop.js'
 
@@ -45,9 +45,11 @@ function textOf(message: { role: string; content: unknown }): string {
   return ''
 }
 
-/** 各角色的正文清单，按消息顺序。 */
+/** 各角色的正文清单，按消息顺序（程序附上的 context 提醒不算发言）。 */
 function textsOf(session: Session, role: string): string[] {
-  return session.messages.filter((message) => message.role === role).map((message) => textOf(message))
+  return session.messages
+    .filter((message) => message.role === role && !isContextMessage(message))
+    .map((message) => textOf(message))
 }
 
 /** 消息角色序列（一条逗号分隔的串，红了能直接看出先后）。 */

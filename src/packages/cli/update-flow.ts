@@ -12,7 +12,7 @@
  *
  * @module @pneuma/cli/update-flow
  */
-import { join, resolve } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { compareVersions, type RegistryLookup } from '@pneuma/runtime/core/update-check.js'
 
 /** 本包的 npm 包名：检查、安装、提示文案共用这一处。 */
@@ -113,8 +113,9 @@ export function parseArgs(argv: readonly string[]): UpdateArgs {
  * @param platform - 进程平台（测试缝）
  */
 export function isInstalledUnder(npmPrefix: string, pkgRoot: string, platform: NodeJS.Platform): boolean {
-  const expected = resolve(npmPrefix, 'node_modules', ...PACKAGE_NAME.split('/'))
-  const actual = resolve(pkgRoot)
+  const path = platform === 'win32' ? win32 : posix
+  const expected = path.resolve(npmPrefix, 'node_modules', ...PACKAGE_NAME.split('/'))
+  const actual = path.resolve(pkgRoot)
   return platform === 'win32' ? actual.toLowerCase() === expected.toLowerCase() : actual === expected
 }
 
@@ -274,7 +275,7 @@ export async function runUpdate(ctx: UpdateContext): Promise<number> {
   const now = ctx.installedVersion()
   if (now === null) {
     ctx.io.fail(
-      `numa update：npm 报成功，但读不出安装目录的版本（${join(prefix, 'node_modules', ...PACKAGE_NAME.split('/'))}）；\n` +
+      `numa update：npm 报成功，但读不出安装目录的版本（${(ctx.platform === 'win32' ? win32 : posix).join(prefix, 'node_modules', ...PACKAGE_NAME.split('/'))}）；\n` +
         '重新敲 numa --version 确认一下。',
     )
     return 1

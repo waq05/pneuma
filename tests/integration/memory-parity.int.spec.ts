@@ -4,14 +4,16 @@
  *
  * ## 钉住七件事
  *
- *   ① 记忆当轮生效——写入后同一个会话的下一次请求（systemPrompt）里就有那条记忆；
- *   ② `# agentsMd` 合并注入——AGENTS.md 与记忆索引在同一个块；只有记忆时标题仍在；
+ *   ① 记忆当轮可查——写入后同一个会话的 memory_recall 与 snapshot 里立刻有那条记忆
+ *      （world-state 默认下三格索引不再自动附在上下文里）；
+ *   ② 指令与记忆分流——AGENTS.md 由 world-state 指令段携带（系统提示保持稳定），
+ *      记忆索引改走 memory_recall；
  *   ③ 老 `§` 纯文本格式向后兼容——能读、能写、写回形状合法（事实不加 `[fact]` 前缀）；
- *   ④ 类型解析——`feedback` / `reference` / 缺省（fact）在存储与注入里的呈现；
+ *   ④ 类型解析——`feedback` / `reference` / 缺省（fact）在存储与 memory_recall 里的呈现；
  *   ⑤ 整理（prune）保守性——只移不删、未被引用的优先被移、归档文件收得下；
  *   ⑥ 抽取跳过规则——本段直写过记忆、或没有 ≥3 词的独立用户文本块时不发起复盘；
  *      另加一条正向对照：条件满足时复盘确实会起（否则前两条的「没起」不算数）；
- *   ⑦ 一次性「记忆副本已过期」提醒——写入后下一拍挂上，读一次就消失（不常驻）。
+ *   ⑦ 一次性「刚写过记忆」提醒——写入后下一拍挂上，读一次就消失（不常驻）。
  *
  * ## 写入降频这一层是关着的
  *
@@ -61,7 +63,7 @@ interface SessionView {
   meta: { id: string }
 }
 
-/** 一条工具（本文件只用 `memory` 那条）。 */
+/** 一条工具（本文件用 `memory` 与 `memory_recall`）。 */
 interface ToolEntry {
   name: string
   run(args: Record<string, unknown>, ctx: unknown): Promise<unknown>
@@ -92,6 +94,8 @@ let shortFile: string
 let shortId: string
 /** memory 工具。 */
 let memoryTool: ToolEntry
+/** 只读检索工具（world-state 默认下三格索引改由它按需查）。 */
+let recallTool: ToolEntry
 
 /** 一次工具调用的上下文。 */
 function runCtx(): { cwd: string; sessionId: string; signal: AbortSignal } {
@@ -104,10 +108,10 @@ function systemPrompt(): string {
 }
 
 /**
- * 模型这一次会收到的完整请求：系统提示之外还有投影链追加的尾部注入。
+ * 模型这一次会收到的尾部注入（投影链追加的 user 消息）。
  *
- * 2026-11 P0 起，记忆索引与「副本已过期」提醒都走请求末尾的 user 注入（order 610），
- * 不在系统提示里——要看它们得跑一遍投影链。
+ * world-state 默认下三格索引不再自动附上，这里只剩「刚写过记忆」提醒等提示语；
+ * 变动的状态（指令/角色/环境…）走会话历史的 world-state 批次。
  */
 function requestText(): string {
   const prompt = services.prompt as unknown as {
@@ -116,7 +120,17 @@ function requestText(): string {
   return JSON.stringify(prompt.rewrite([], services.session.current()))
 }
 
-/** 尾部注入里的记忆栏位说明（`PROMPT_HEADER` 的第一句）。 */
+/** 把当前会话的 world-state 状态同步一次（真请求前由循环触发；这里手动触发以便检查状态段）。 */
+function syncWorldState(): void {
+  const get = (services as unknown as { get?: (name: string) => unknown }).get
+  const ws =
+    typeof get === 'function'
+      ? (get.call(services, 'worldState') as { sync?: (session: unknown) => void } | undefined)
+      : undefined
+  ws?.sync?.(services.session.current())
+}
+
+/** 尾部注入里的记忆栏位说明（world-state 默认下不再出现；用例钉它不出来）。 */
 const MEMORY_HEADER_NEEDLE = '长期记忆（过去几次会话里攒下来的事实'
 
 
@@ -206,6 +220,7 @@ beforeAll(async () => {
   kernel = await bootKernel({ providerBaseUrl: llm.baseUrl, resumeSessionPath: sessionFile })
   services = kernel.ctx as unknown as Services
   memoryTool = services.tools.list().find((tool) => tool.name === 'memory')!
+  recallTool = services.tools.list().find((tool) => tool.name === 'memory_recall')!
 })
 
 afterAll(async () => {
@@ -263,7 +278,7 @@ describe('③ 老 `§` 纯文本向后兼容：读 → 写 → 形状合法', ()
   })
 })
 
-describe('① 记忆当轮生效：写入后同一会话的下一次请求末尾就有', () => {
+describe('① 记忆当轮可查：写入后 memory_recall 立刻看到（索引不再自动附在上下文里）', () => {
   /** 这一节用的标记（同一会话里只出现一次就够了）。 */
   const marker = '同轮生效标记XYZ-2026'
 
@@ -273,65 +288,71 @@ describe('① 记忆当轮生效：写入后同一会话的下一次请求末尾
     expect(result).toMatch(/已记下|已更新/)
   })
 
-  test('同一会话的下一次请求末尾立刻有这条标记（不等新会话/压缩），且系统提示里没有', () => {
-    expect(requestText()).toContain(marker)
+  test('同一会话的下一拍不自动附带，memory_recall 与 snapshot 立刻能查到（系统提示里也没有）', async () => {
+    expect(requestText()).not.toContain(marker)
     expect(systemPrompt()).not.toContain(marker)
     expect(services.memory.snapshot()).toContain(marker)
+    const recalled = String(await recallTool.run({ action: 'search', query: marker }, runCtx()))
+    expect(recalled).toContain(marker)
   })
 })
 
-describe('⑦ 「记忆副本已过期」提醒：本回合内幂等，回合结束清掉', () => {
+describe('⑦ 「刚写过记忆」提醒：本回合内幂等，回合结束清掉', () => {
   test('写入后同一回合的每次请求都带、turn-end 后不再出现', async () => {
     await memoryTool.run({ target: 'global', action: 'add', content: '过期提醒探针条目' }, runCtx())
     const first = requestText()
     const second = requestText()
-    expect(first).toContain('记忆副本已过期')
+    expect(first).toContain('索引不再自动附在上下文里')
     // 投影链对同一请求会跑两遍（invariant 派生），同一回合内必须幂等：第二遍仍带着它。
-    expect(second).toContain('记忆副本已过期')
+    expect(second).toContain('索引不再自动附在上下文里')
     services.emit('dsc/turn-end', 'completed', {
       sessionId: services.session.current().meta.id,
       sessionPath: services.session.current().filePath,
     })
-    expect(requestText()).not.toContain('记忆副本已过期')
+    expect(requestText()).not.toContain('索引不再自动附在上下文里')
   })
 })
 
-describe('② 记忆索引不再并进 `# agentsMd` 块', () => {
-  test('只有记忆、没有 AGENTS.md 时不出 `# agentsMd` 块，索引只走请求末尾', () => {
+describe('② 指令与记忆分流：AGENTS.md 走 world-state 状态段，记忆索引改走 memory_recall', () => {
+  test('只有记忆、没有 AGENTS.md 时，系统提示没有 `# agentsMd` 也不附索引；静态说明指向 memory_recall', () => {
     const base = systemPrompt()
-    // 记忆不再并进 agentsMd 块：没有 AGENTS.md 就整块不出现，系统提示只留一句静态说明。
     expect(base).not.toContain('# agentsMd')
     expect(base).toContain('【长期记忆】')
-    expect(requestText()).toContain(MEMORY_HEADER_NEEDLE)
+    expect(base).toContain('memory_recall')
+    expect(requestText()).not.toContain(MEMORY_HEADER_NEEDLE)
   })
 
-  test('AGENTS.md 在系统提示的 `# agentsMd` 块里，记忆索引单独走请求末尾', () => {
+  test('AGENTS.md 由 world-state 指令段携带（系统提示保持稳定、不含它），记忆索引不自动附', () => {
     const marker = 'AGENTS-合并块标记-7788'
     try {
+      const before = systemPrompt()
       writeFileSync(join(ws, 'AGENTS.md'), `项目说明：${marker}\n`, 'utf8')
-      const merged = systemPrompt()
-      const titleAt = merged.indexOf('# agentsMd')
-      const agentsAt = merged.indexOf(marker)
-      expect(titleAt).toBeGreaterThanOrEqual(0)
-      expect(agentsAt).toBeGreaterThan(titleAt)
-      expect((merged.match(/# agentsMd/g) ?? []).length).toBe(1)
-      // 记忆索引不在这块里：系统提示不带栏位说明，尾部注入带。
-      expect(merged).not.toContain(MEMORY_HEADER_NEEDLE)
-      expect(requestText()).toContain(MEMORY_HEADER_NEEDLE)
+      const after = systemPrompt()
+      expect(after).toBe(before)
+      expect(after).not.toContain('# agentsMd')
+      expect(after).not.toContain(marker)
+      syncWorldState()
+      const context = messagesText()
+      expect(context).toContain('## 项目与用户指令')
+      expect(context).toContain(marker)
+      expect(context).not.toContain(MEMORY_HEADER_NEEDLE)
     } finally {
       rmSync(join(ws, 'AGENTS.md'), { force: true })
     }
   })
 
-  test('撤掉 AGENTS.md 后块消失、记忆仍在（在请求末尾）', () => {
+  test('撤掉 AGENTS.md 后指令段撤销（系统提示不受影响，记忆索引仍不自动附）', () => {
+    syncWorldState()
+    const last = services.session.current().messages.at(-1)
+    expect(String(last?.content ?? '')).toContain('项目与用户指令（撤销）')
     const only = systemPrompt()
     expect(only).not.toContain('# agentsMd')
     expect(only).not.toContain(MEMORY_HEADER_NEEDLE)
-    expect(requestText()).toContain(MEMORY_HEADER_NEEDLE)
+    expect(requestText()).not.toContain(MEMORY_HEADER_NEEDLE)
   })
 })
 
-describe('④ 类型解析与注入呈现', () => {
+describe('④ 类型解析与召回呈现', () => {
   test('存储里 fact / feedback / reference 三种类型都在', async () => {
     await memoryTool.run(
       {
@@ -353,11 +374,11 @@ describe('④ 类型解析与注入呈现', () => {
     expect(types).toContain('fact')
   })
 
-  test('尾部注入里把 feedback / reference 的类型标记打在正文前，缺省类型不写前缀', () => {
-    const text = requestText()
-    expect(text).toContain('[feedback] 用户要求提交信息用中文')
-    expect(text).toContain('[reference] 参考 docs/deploy.md')
-    expect(text).not.toContain('[fact]')
+  test('memory_recall 列表带出类型标记，缺省 fact 正文不写前缀', async () => {
+    const listed = String(await recallTool.run({ action: 'list' }, runCtx()))
+    expect(listed).toContain('[global/feedback] 用户要求提交信息用中文')
+    expect(listed).toContain('[global/reference] 参考 docs/deploy.md')
+    expect(listed).not.toContain('[fact]')
   })
 })
 

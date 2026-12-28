@@ -65,6 +65,7 @@ interface KernelSurface {
   presets: { use(name: string): string; readonly name: string }
   prompt: { systemPrompt(cwd: string, scope: { sessionId: string; cwd: string }): string }
   transcript: { getSnapshot(): unknown }
+  get(name: string): unknown
 }
 
 let llm: FakeLLM
@@ -151,11 +152,19 @@ describe('[2] 工具目录按会话算：切走别的会话不改后台那个', 
   })
 })
 
-describe('[3] 系统提示也按会话：A 的 persona 是窄档，B 的不是', () => {
-  test('按 sessionId 取提示词，两边的模式正文各是各的', () => {
+describe('[3] persona 按会话走 world-state 状态段：A 的 persona 是窄档，B 的不是', () => {
+  test('同步各自的状态段，A 带窄档正文、B 不带；系统提示保持稳定', async () => {
+    const ws = surface.get('worldState') as { sync(session: unknown): void }
+    await surface.session.open(sessionA.filePath)
+    ws.sync(surface.session.current())
+    expect(JSON.stringify(surface.session.current().messages)).toContain('窄档的正文')
     const promptA = surface.prompt.systemPrompt(sessionA.cwd, { sessionId: sessionA.id, cwd: sessionA.cwd })
+    expect(promptA).not.toContain('窄档的正文')
+
+    await surface.session.open(sessionB.filePath)
+    ws.sync(surface.session.current())
+    expect(JSON.stringify(surface.session.current().messages)).not.toContain('窄档的正文')
     const promptB = surface.prompt.systemPrompt(sessionB.cwd, { sessionId: sessionB.id, cwd: sessionB.cwd })
-    expect(promptA).toContain('窄档的正文')
     expect(promptB).not.toContain('窄档的正文')
   })
 })

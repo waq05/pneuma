@@ -178,8 +178,8 @@ describe('① 等待时限来自 ask.waitMs，且夹在 10 秒~1 小时', () => 
     expect(toolOf(fast, 'ask_user').description).toContain('10 秒')
   })
 
-  test('描述里点明了「没回答」不是用户说的话（模型不该把它当答案）', () => {
-    expect(toolOf(fast, 'ask_user').description).toContain('不是用户说的话')
+  test('描述里点明了「没回答」不是用户的话（模型不该把它当答案）', () => {
+    expect(toolOf(fast, 'ask_user').description).toContain('不是用户的话')
   })
 
   test('ask_user 声明了自己是在等人（PTC 靠这一位停表）', () => {
