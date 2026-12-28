@@ -21,12 +21,22 @@ function makeTemp(): string {
   return dir
 }
 
-afterEach(() => {
-  // disposeSync 只发信号不等待退出：Windows 上子进程（cwd 是 model 目录）句柄释放可能比
-  // 进程表消失更晚，紧接着删临时目录会撞 EBUSY（Windows Node 22 车道复现）；maxRetries
-  // 让 rmSync 自己等它释放，给足慢盘 / CI 的余量。
+afterEach(async () => {
+  // disposeSync 只发信号不等待退出：子进程的 cwd 是 model 目录，Windows 上要等事件循环
+  // 收到 child 'exit' / 句柄回收之后这个目录才可删。同步阻塞重试（rmSync maxRetries）会
+  // 卡住事件循环，CI 上 EBUSY 一直不消失；先让一拍，再用异步重试兜慢盘。
+  await new Promise((resolve) => setTimeout(resolve, 50))
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 100, retryDelay: 100 })
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+        break
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (attempt >= 100 || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'ENOTEMPTY')) throw error
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+    }
   }
   delete process.env['FAKE_ASR_TEXT']
   delete process.env['FAKE_ASR_FAIL']
