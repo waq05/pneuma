@@ -43,12 +43,17 @@ export interface DesktopState {
   /** 上次查到的最新版本号；开窗时先用它把更新按钮画出来，不必等网络回来。 */
   lastUpdateVersion?: string
   /**
-   * 上次下载好的安装器文件名（发布资产的 basename）。
+   * 上次查到或下载的安装器文件名（发布资产的 basename）。
    *
-   * 「稍后安装」之后重启应用时要靠它找回 `userData/updates/` 里那个包——只记版本号的话，
-   * 界面只能再下一次，离线时更是完全装不了。
+   * 查到时记下来，重启后侧栏更新弹窗才能直接给「立即更新」；下载完成后再按它找回
+   * `userData/updates/` 里那个包（「稍后安装」离线也能装）。字段本身也是新旧缓存的判据之一：
+   * 旧版 desktop.json 只有 `lastUpdateVersion`，缺下面三项时启动不还原、重新检查。
    */
   lastUpdateAsset?: string
+  /** 上次查到的安装器大小（字节）；未知为 0。 */
+  lastUpdateAssetSize?: number
+  /** 上次查到的发布页地址；挑不出安装器时重启后仍能打开发布页。 */
+  lastUpdatePageUrl?: string
   /**
    * 界面形态档案：宿主伺服哪份界面资产。
    * `'shell'` = 插件壳产物（`lib/ui/assets`），`'legacy'` 或缺省 = 旧渲染层产物
