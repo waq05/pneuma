@@ -8,7 +8,7 @@
  *
  * @module dsc/packages/todo/tests/wiring-extra.spec
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatMessage } from '@pneuma/runtime/core/llm.js'
@@ -212,12 +212,19 @@ const runCtx = (sessionId?: string, sessionPath?: string): { sessionId?: string;
   sessionPath,
 })
 
+let configWriteSeq = 0
 function writePluginConfig(config: Record<string, unknown>): void {
   writeFileSync(
     PLUGINS_FILE,
     JSON.stringify({ version: 1, entries: [{ file: 'todo', config }] }),
     'utf8',
   )
+  // 连续两次长度相同的写入（如 "enabled":"false",everyTurns:0 → enabled:true,everyRounds:999）
+  // 在 Windows 上可能撞同一 mtime/ctime 刻度，plugin-registry 的 mtime+size 缓存会读到旧值；
+  // 显式推进 mtime，让「写了磁盘」像真实用户操作一样被下一次 values() 看见。
+  configWriteSeq += 1
+  const stamp = new Date(Date.now() + configWriteSeq * 1_000)
+  utimesSync(PLUGINS_FILE, stamp, stamp)
 }
 
 function readPluginConfig(): Record<string, unknown> {

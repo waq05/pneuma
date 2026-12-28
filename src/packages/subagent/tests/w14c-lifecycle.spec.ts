@@ -554,10 +554,26 @@ describe('轮次预算', () => {
     }
     const { name } = await spawnAndSettle(harness, { role: 'tight-budget', name: 'budget-one', background: true })
     const record = readRoster().find((entry) => entry['name'] === name) as Record<string, unknown>
-    const raw = readFileSync(String(record['file']), 'utf8')
+    const file = String(record['file'])
+    // 会话落盘走异步写流：名册先报 stopped、文件随后才出现（Windows CI 上实测抢在前面会 ENOENT）。
+    let raw = ''
+    await until(() => {
+      try {
+        raw = readFileSync(file, 'utf8')
+        return raw !== ''
+      } catch {
+        return false
+      }
+    })
     expect(call, raw.slice(-1200)).toBeGreaterThanOrEqual(3)
     // 最后一轮的提醒真的进了它的对话（1292 的 followup 落成 user 记录）。
-    await until(() => readFileSync(String(record['file']), 'utf8').includes('下一轮是最后一次'))
+    await until(() => {
+      try {
+        return readFileSync(file, 'utf8').includes('下一轮是最后一次')
+      } catch {
+        return false
+      }
+    })
     const view = teamService(harness)
       .list()
       .find((item) => item['name'] === name)
