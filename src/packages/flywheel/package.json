@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/flywheel",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "把会话日志派生成回合流水：本地周报与逐轮打标，数据不出机器",
   "private": true,
   "type": "module",

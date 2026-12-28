@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/voice",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "语音输入：页面录一段音频，宿主用你配好的端点转成文字，直接填进输入框",
   "private": true,
   "type": "module",

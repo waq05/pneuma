@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/office",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "生成 Word / Excel / PowerPoint：三个工具在宿主进程里直接写 .docx/.xlsx/.pptx，不依赖 Python 或 LibreOffice",
   "private": true,
   "type": "module",

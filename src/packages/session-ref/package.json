@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/session-ref",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "输入框里的 #会话 提及：按需读取被引用的历史会话（session_read 工具 + 引用提醒投影）",
   "private": true,
   "type": "module",

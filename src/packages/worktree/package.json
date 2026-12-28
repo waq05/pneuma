@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/worktree",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "受管工作树：新建会话时在独立 git worktree 中运行，会话 cwd 指向工作树，主检出不被打扰",
   "private": true,
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/live-computer",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "连续看屏 + 叠加层标注 + koffi 桌面操作；实时链路首选阿里云百炼 qwen3.8-omni-flash-realtime（可换模型），DeepSeek Flash 回退",
   "private": true,
   "type": "module",
