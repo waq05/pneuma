@@ -9,11 +9,12 @@
  *
  * @module dsc/plugins/worktree/tests/worktree
  */
+import { join, resolve } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { startPointErrorText } from '@pneuma/runtime/core/worktree.js'
 import { activeSessionsUnder, removalRefusal, sessionsUnder } from '../sessions.js'
 
-const ROOT = 'C:\\data\\worktrees\\3f2a\\numa'
+const ROOT = resolve('data', 'worktrees', '3f2a', 'numa')
 
 describe('sessionsUnder：谁在用这棵树', () => {
   test('worktree.root 相等的会话算在用', () => {
@@ -23,14 +24,14 @@ describe('sessionsUnder：谁在用这棵树', () => {
 
   test('cwd 落在树里（同目录 fork 的子会话、没写 worktree 字段的会话）也算', () => {
     const rows = [
-      { id: 'child', cwd: `${ROOT}\\packages\\ui` },
+      { id: 'child', cwd: join(ROOT, 'packages', 'ui') },
       { id: 'teammate', cwd: ROOT },
     ]
     expect(sessionsUnder(rows, ROOT).sort()).toEqual(['child', 'teammate'])
   })
 
   test('主检出的会话不算', () => {
-    const rows = [{ id: 'main', cwd: 'C:\\code\\numa' }]
+    const rows = [{ id: 'main', cwd: resolve('code', 'numa') }]
     expect(sessionsUnder(rows, ROOT)).toEqual([])
   })
 
@@ -63,7 +64,7 @@ describe('归档会话与占用（F-37）', () => {
     const rows = [
       { id: 'active', cwd: ROOT, worktree: { root: ROOT } },
       { id: 'archived', cwd: ROOT, worktree: { root: ROOT }, archived: true },
-      { id: 'archived-child', cwd: `${ROOT}\\packages\\ui`, archived: true },
+      { id: 'archived-child', cwd: join(ROOT, 'packages', 'ui'), archived: true },
     ]
     expect(activeSessionsUnder(rows, ROOT)).toEqual(['active'])
     expect(activeSessionsUnder([{ id: 'old', cwd: ROOT, archived: true }], ROOT)).toEqual([])

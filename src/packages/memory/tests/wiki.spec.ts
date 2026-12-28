@@ -724,6 +724,8 @@ describe('wikiStatOf', () => {
   })
 
   test('workspaceKey 与 memory.ts 的实现同口径（防两份算法漂移）', () => {
-    expect(wiki.wikiDirOf(cwd)).toBe(join(wiki.wikiRoot(), memory.workspaceKey(cwd)))
+    // 消歧键只作用于短路径（≤48）；长路径两侧都直接回旧键，这条钉的是旧键算法一致。
+    const longCwd = join(home.home, 'workspace-with-a-long-directory-name-for-key-alignment')
+    expect(wiki.wikiDirOf(longCwd)).toBe(join(wiki.wikiRoot(), memory.workspaceKey(longCwd)))
   })
 })

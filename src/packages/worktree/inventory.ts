@@ -120,7 +120,8 @@ export async function measureWorktreeDirectory(root: string): Promise<WorktreeUs
           const full = join(dir, entry.name)
           const info = await limitLstat(() => lstat(full)).catch(() => null)
           if (info === null) return
-          bytes += info.size
+          // 目录自己的 size 是文件系统元数据（POSIX 上通常非 0），不算占用；软链不是目录，只计链接自身。
+          if (!info.isDirectory()) bytes += info.size
           bump(info.mtimeMs)
           // 不跟随软链：只统计链接自身，不进入它指向的目录。
           if (info.isDirectory() && !info.isSymbolicLink()) {
