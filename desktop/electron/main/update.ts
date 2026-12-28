@@ -35,6 +35,7 @@ import { app, shell, type BrowserWindow } from 'electron'
 import { compareVersions, fetchLatestRelease, pickInstaller, type ReleaseAsset } from '@dsc/runtime/core/update-check.js'
 import { UPDATE_CHECK_MODES, type UpdateCheckMode } from '@dsc/runtime/core/prefs.js'
 import { readState, settingsPath, writeState } from './dsc-core.js'
+import { restoreCachedUpdate, updateCachePatch } from './update-cache.js'
 
 /** 更新状态：`idle` 不查 / `checking` 正在问 / `latest` 已最新 / `available` 有新版 / `error` 问不到。 */
 export type UpdateStatus = 'idle' | 'checking' | 'latest' | 'available' | 'error'
@@ -173,6 +174,21 @@ function installerFile(name: string): string {
   return join(updatesDir(), basename(name))
 }
 
+/** 把当前状态里的更新信息完整落进 desktop.json（资产、大小、发布页一起写）。 */
+function cacheUpdateState(now = Date.now()): void {
+  writeState(
+    updateCachePatch(
+      {
+        version: state.version,
+        pageUrl: state.pageUrl,
+        assetName: state.assetName,
+        size: state.size,
+      },
+      now,
+    ),
+  )
+}
+
 /** 问一次更新源，把结果记进内存与 desktop.json，并推给界面。 */
 export async function checkNow(): Promise<UpdateState> {
   if (busy) return state
@@ -206,7 +222,7 @@ export async function checkNow(): Promise<UpdateState> {
       }
     }
     // 只有真问到才记账：网络抖一下不该让 daily 档整整一天不再试。
-    if (result.ok) writeState({ lastUpdateCheckAt: Date.now(), lastUpdateVersion: state.version ?? '' })
+    if (result.ok) cacheUpdateState()
     return state
   } finally {
     busy = false
@@ -330,6 +346,7 @@ export async function downloadNow(): Promise<
     }
     if (!result.update) {
       state = { status: 'latest', current, version: result.info.version }
+      cacheUpdateState()
       push()
       // `latest` 是「检查之后有人发了新版又撤了」这种边角：界面据此切回「已是最新」，
       // 而不是画一张「更新没完成」的红卡让人对着「重试」干瞪眼。
@@ -338,6 +355,7 @@ export async function downloadNow(): Promise<
     const asset: ReleaseAsset | null = pickInstaller(result.info.assets, result.info.version)
     if (asset === null) {
       state = { status: 'available', current, version: result.info.version, pageUrl: result.info.pageUrl }
+      cacheUpdateState()
       push()
       return { ok: false, error: '这一版没有可下载的安装器，请打开发布页手动下载' }
     }
@@ -362,8 +380,9 @@ export async function downloadNow(): Promise<
       return { ok: false, error: failure }
     }
     state = { ...state, downloaded: true }
-    // 把资产名一起记下来：重启后「稍后安装」还能按名字找回盘上那个包，不必再联网问一次。
-    writeState({ lastUpdateVersion: state.version ?? '', lastUpdateAsset: asset.name })
+    // 把资产名/大小/发布页一起记下来：重启后「稍后安装」还能按名字找回盘上那个包，
+    // 侧栏更新弹窗也能直接恢复完整状态，不再误报「没有安装器」。
+    cacheUpdateState()
     push()
     return { ok: true, assetName: asset.name }
   } finally {
@@ -443,7 +462,12 @@ export function updateState(): UpdateState {
  * 时什么都不做，所以它不会变成「每开一次窗多问一次」。
  */
 export function ensureChecked(): UpdateState {
-  if (state.status === 'idle' && checkMode() !== 'off') {
+  const needsRefresh =
+    state.status === 'idle' ||
+    // 残缺状态（有新版但没有资产也没有发布页）不拿来敷衍界面；立即重查，拿到完整信息后
+    // 由 `checkNow` 的 push 刷新已打开的弹窗。
+    (state.status === 'available' && state.assetName === undefined && state.pageUrl === undefined)
+  if (needsRefresh && checkMode() !== 'off') {
     launchArmed = false
     void checkNow()
   }
@@ -459,21 +483,16 @@ export function startUpdateChecks(injected: Deps): void {
   deps = injected
   // 缓存先上屏：上次查到有新版、这次还没问完时，按钮不该消失一下再出现。
   const saved = readState()
-  const cached = saved.lastUpdateVersion ?? ''
-  if (cached !== '' && (compareVersions(cached, localVersion()) ?? 0) > 0) {
-    const assetName = saved.lastUpdateAsset
-    state = {
-      status: 'available',
-      current: localVersion(),
-      version: cached,
-      ...(assetName === undefined || assetName === '' ? {} : { assetName }),
-      // 「稍后安装」的用户重启后：盘上那个包还在就直接进「能装」，不必等下一次联网检查。
-      ...(assetName === undefined || assetName === ''
-        ? {}
-        : isCompleteInstaller(installerFile(assetName))
-          ? { downloaded: true }
-          : {}),
-    }
+  const current = localVersion()
+  const restored = restoreCachedUpdate(
+    saved,
+    current,
+    (cached, local) => (compareVersions(cached, local) ?? 0) > 0,
+    // 「稍后安装」的用户重启后：盘上那个包还在就直接进「能装」，不必等下一次联网检查。
+    (assetName) => isCompleteInstaller(installerFile(assetName)),
+  )
+  if (restored !== null) {
+    state = restored
   } else if (checkMode() === 'off') {
     state = { status: 'idle' }
   }

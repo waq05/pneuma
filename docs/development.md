@@ -474,7 +474,7 @@ system 条目）带 `command: true`：壳的空会话欢迎态原先把首屏 sy
 | `settings.json` | 设置界面与 `ctx.settings`（`src/core/prefs.ts:15`） | 审批与思考强度默认值、市场源清单、关窗是否缩托盘、侧栏界面偏好（排序、工作区顺序与别名） |
 | `plugins.json` | 插件中心、`plugin_manager` 工具 | 条目树：`entries[{file, disabled, config}]` + `history` 版本记录（自动回滚靠它）。十九个官方可开关插件各占一条，`config` 里存它们的可调值（dsh 插件的 `risk` / `risks` 也存这里） |
 | `skills.json` | 技能中心 | 每个技能的开关 |
-| `desktop.json` | 桌面主进程（容错读写在 `desktop/electron/main/dsc-core.ts:67`、`:79`） | 最近工作目录（`lastCwd` + `recentCwds`，最多记 12 个）、托盘提示是否弹过（`trayHintShown`）、窗口位置与大小（`windowBounds`）、更新检查读数（`lastUpdateCheckAt` / `lastUpdateVersion`）、界面形态（`ui`：`shell` / `legacy`） |
+| `desktop.json` | 桌面主进程（容错读写在 `desktop/electron/main/dsc-core.ts:67`、`:79`） | 最近工作目录（`lastCwd` + `recentCwds`，最多记 12 个）、托盘提示是否弹过（`trayHintShown`）、窗口位置与大小（`windowBounds`）、更新检查读数（`lastUpdateCheckAt` / `lastUpdateVersion` / `lastUpdateAsset` / `lastUpdateAssetSize` / `lastUpdatePageUrl`）、界面形态（`ui`：`shell` / `legacy`） |
 | `.last-session` | 会话插件 | `--resume` 无参时指向上次的会话文件 |
 | `sessions/<cwd 压缩名>/<uuid>.jsonl` | 会话插件 | 会话历史，append-only，恢复靠重放 |
 | `attachments/v1/objects/<sha 前两位>/<sha256>` | 附件仓库（`src/core/attachments.ts`） | 用户贴进来的图片/视频/文件，内容寻址去重；`v1/tmp/` 是写入暂存区（原子改名发布）。会话 jsonl 只记引用，请求组装时才把图片读成 data URL |
@@ -1102,9 +1102,7 @@ Bypass 2FA 的 granular token，有效期 90 天，**2027-02-01 到期**，到�
 （**两件都要**——事件是「之后的变化」，错过开机那一次就再也没有了）。浏览器页签与远程页里没有
 原生桥，整块不渲染。
 
-`desktop.json` 里记 `lastUpdateCheckAt` / `lastUpdateVersion`：前者给 `daily` 档算间隔，后者让
-开窗瞬间就把按钮画出来（不必等网络）。安装器落在 `userData/updates/`，**不自动清理**（安装程序
-可能正在跑），同版本文件名固定，下次下载直接覆盖。
+`desktop.json` 里记 `lastUpdateCheckAt` / `lastUpdateVersion` / `lastUpdateAsset` / `lastUpdateAssetSize` / `lastUpdatePageUrl`（纯逻辑在 `desktop/electron/main/update-cache.ts`）：第一项给 `daily` 档算间隔，其余让开窗瞬间还原出完整的有新版状态（安装器、大小、发布页，不必等网络）。旧版只写版本号的缓存在启动时会被忽略并重新检查，不会拼出「有新版但没有安装器」的残缺状态。安装器落在 `userData/updates/`，**不自动清理**（安装程序可能正在跑），同版本文件名固定，下次下载直接覆盖。
 
 ### 审批判定顺序（`src/packages/approval/index.ts:126-152`）
 

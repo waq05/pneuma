@@ -14,7 +14,9 @@
 #   latest      更新源报同版本 → 弹窗画「已是最新版本 + 当前版本」
 #   noasset     发布资产里没有安装器 → 弹窗给「打开发布页」这条出路
 #   sidebar     侧栏那颗「更新」按钮点开的是同一张弹窗
-param([ValidateSet('available', 'downloading', 'ready', 'fail', 'latest', 'noasset', 'sidebar')][string]$Case = 'available')
+#   cached      预置完整的新格式 desktop.json 缓存 → 侧栏弹窗直接给「立即更新」
+#   legacy-cache 预置只有 lastUpdateVersion 的旧缓存 → 启动立即重查，不再误报「没有安装器」
+param([ValidateSet('available', 'downloading', 'ready', 'fail', 'latest', 'noasset', 'sidebar', 'cached', 'legacy-cache')][string]$Case = 'available')
 
 $ErrorActionPreference = 'Stop'
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
@@ -36,6 +38,28 @@ $env:DSC_HOME = Join-Path $home2 '.dsc'
 $env:DSC_UPDATE_CHECK_URL = "http://127.0.0.1:$port/releases/latest"
 $env:DSC_DESKTOP_SHOT_TOPMOST = '1'
 $env:DSC_DESKTOP_SHOT = Join-Path $shots "update-$Case.png"
+
+# 缓存恢复相关用例：预置 desktop.json（无 BOM，主进程直接 JSON.parse）。
+if ($Case -eq 'cached' -or $Case -eq 'legacy-cache') {
+  New-Item -ItemType Directory -Force -Path $env:DSC_HOME | Out-Null
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($Case -eq 'cached') {
+    $payload = @{
+      lastUpdateCheckAt = $now
+      lastUpdateVersion = 'v9.9.9'
+      lastUpdateAsset = 'pneuma-setup-9.9.9.exe'
+      lastUpdateAssetSize = 3 * 1024 * 1024
+      lastUpdatePageUrl = 'https://example.test/pneuma/releases/tag/v9.9.9'
+    } | ConvertTo-Json
+  } else {
+    # 旧版缓存只有版本号：旧实现会直接拿它画「没有安装器」的残缺状态。
+    $payload = @{
+      lastUpdateCheckAt = $now
+      lastUpdateVersion = 'v9.9.9'
+    } | ConvertTo-Json
+  }
+  [System.IO.File]::WriteAllText((Join-Path $env:DSC_HOME 'desktop.json'), $payload, [System.Text.UTF8Encoding]::new($false))
+}
 
 # 打开设置到「关于」：壳不认 URL 上的 settings= 参数，用侧栏同一个事件开面板。
 $openSettings = @'
@@ -125,6 +149,20 @@ $openSidebar = @'
 })()
 '@
 
+# 缓存恢复用例：点侧栏「更新」后弹窗必须给出「立即更新」，不能再是「没有可自动下载的安装器」。
+$openSidebarReady = @'
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const find = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent === text);
+  for (let i = 0; i < 200 && !find('更新'); i += 1) await sleep(100);
+  if (!find('更新')) return 'no-update-btn';
+  find('更新').click();
+  for (let i = 0; i < 80 && !find('立即更新'); i += 1) await sleep(100);
+  if (find('立即更新')) return 'ready-to-download';
+  return document.body.textContent.includes('没有可自动下载') ? 'stale-no-installer' : 'no-update-now';
+})()
+'@
+
 switch ($Case) {
   'available' {
     $env:DSC_DESKTOP_SHOT_DELAY = '11000'
@@ -160,6 +198,16 @@ switch ($Case) {
     $env:DSC_DESKTOP_SHOT_DELAY = '18000'
     $env:DSC_DESKTOP_SHOT_EVAL_LEAD = '9000'
     $env:DSC_DESKTOP_SHOT_EVAL = $openSidebar
+  }
+  'cached' {
+    $env:DSC_DESKTOP_SHOT_DELAY = '12000'
+    $env:DSC_DESKTOP_SHOT_EVAL_LEAD = '3000'
+    $env:DSC_DESKTOP_SHOT_EVAL = $openSidebarReady
+  }
+  'legacy-cache' {
+    $env:DSC_DESKTOP_SHOT_DELAY = '12000'
+    $env:DSC_DESKTOP_SHOT_EVAL_LEAD = '3000'
+    $env:DSC_DESKTOP_SHOT_EVAL = $openSidebarReady
   }
 }
 
