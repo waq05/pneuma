@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/local-asr",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "选装本地离线语音识别：SenseVoiceSmall int8 + Silero VAD（sherpa-onnx CPU 子进程），模型按需下载校验，供语音输入与唤醒词共用",
   "private": true,
   "type": "module",

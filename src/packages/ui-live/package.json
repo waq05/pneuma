@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/ui-live",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "实时看屏的界面：侧栏开关、桌面胶囊、叠加层绘制、实时音视频与模型切换",
   "private": true,
   "type": "module",
@@ -32,7 +32,7 @@
     "description": "实时看屏的界面：侧栏开关、桌面胶囊、叠加层绘制、实时音视频与模型切换",
     "client": {
       "platform": "pneuma",
-      "api": "^0.10.0"
+      "api": "^0.10.1"
     },
     "toggleable": true
   },

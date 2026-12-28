@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/workflow",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "多步工作流：/workflow 发起，模型拆解步骤，宿主逐步自动执行（workflow 工具）",
   "private": true,
   "type": "module",

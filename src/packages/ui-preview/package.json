@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/ui-preview",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "预览页签：markdown / PDF / Word / PPT / 表格 / 代码 / 图片",
   "private": true,
   "type": "module",
@@ -32,7 +32,7 @@
     "description": "预览页签：markdown / PDF / Word / PPT / 表格 / 代码 / 图片",
     "client": {
       "platform": "pneuma",
-      "api": "^0.10.0"
+      "api": "^0.10.1"
     },
     "toggleable": true
   },

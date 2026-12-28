@@ -1,6 +1,6 @@
 {
   "name": "@pneuma/viz",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "给模型的「什么时候画图、画什么」指引：表格、viz 围栏、mermaid、html-viz 各管一段",
   "private": true,
   "type": "module",
