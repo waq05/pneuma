@@ -28,8 +28,9 @@
  *
  * 原探针钉「注入种类含 env-facts / mode / sandbox」。harness 默认把 sandbox 插件关掉
  * （台账 D16：它在 Windows 上启动时要 spawn PowerShell 体检，实测会挂住测试 worker），
- * 所以这一趟根本不会产生沙箱注入。硬留着这条只能靠打开沙箱换来一个不退出进程，不值；
- * 这里收窄成 env-facts / mode，并保留「每条注入的字段形状」那条兜底。
+ * 所以这一趟根本不会产生沙箱注入；world-state 启用后 mode 也改由状态段携带，不再走尾部
+ * 注入。这里钉 env-facts 在注入清单里、mode 不在，并保留「每条注入的字段形状」那条兜底。
+ * 另外请求组装前会先写一条 world-state 状态上下文，所以系统提示卡的落位锚点 after 是 2。
  *
  * @module dsc/tests/integration/transcript-metadata.int.spec
  */
@@ -271,7 +272,8 @@ describe('② 真回合：请求发出去那一刻，两类事件都发了、也
 
   test('系统提示记录带 after 落位锚点（写它时日志里有几条消息）', () => {
     // 没有这个锚点，重放只能把它放到轮首，和实时位置差一格 → 每次开会话整表重建。
-    expect(payloads(records, 'system-prompt')[0]?.['after']).toBe(1)
+    // 两条：第一句用户消息 + world-state 状态批次（请求组装前同步进历史）。
+    expect(payloads(records, 'system-prompt')[0]?.['after']).toBe(2)
   })
 
   test('系统提示记录带卡片视图（hash 与正文字符数与正文同口径）', () => {
@@ -321,10 +323,11 @@ describe('② 真回合：请求发出去那一刻，两类事件都发了、也
     expect(payloads(records, 'context-injected').length).toBeGreaterThanOrEqual(1)
   })
 
-  test('注入种类含 env-facts / mode（sandbox 那类在 harness 下观察不到，见文件头）', () => {
+  test('注入种类含 env-facts（模式/沙箱改由 world-state 状态段携带，不再走尾部注入）', () => {
     const payload = payloads(records, 'context-injected')[0] as InjectionPayload | undefined
     const kinds = (payload?.parts ?? []).map((part) => part.kind)
-    for (const kind of ['env-facts', 'mode']) expect(kinds).toContain(kind)
+    expect(kinds).toContain('env-facts')
+    expect(kinds).not.toContain('mode')
     expect(kinds.every((kind) => typeof kind === 'string')).toBe(true)
   })
 
@@ -359,8 +362,9 @@ describe('② 真回合：请求发出去那一刻，两类事件都发了、也
     expect(live.filter((entry) => entry.kind === 'context-injection').length).toBeGreaterThanOrEqual(1)
   })
 
-  test('系统提示卡排在第一句用户消息之后（实时位置就是请求发出那一刻）', () => {
-    expect(live.findIndex((entry) => entry.kind === 'system-prompt')).toBe(1)
+  test('系统提示卡排在第一句用户消息与其后的状态卡之后（实时位置就是请求发出那一刻）', () => {
+    // 0 = 用户消息，1 = world-state 状态卡（sync 时先发），2 = 系统提示卡。
+    expect(live.findIndex((entry) => entry.kind === 'system-prompt')).toBe(2)
   })
 })
 
@@ -445,7 +449,7 @@ describe('④ 重放：条目数、顺序、锚点必须与实时一模一样', 
   })
 
   test('系统提示的 after 锚点从日志里读回来了', () => {
-    expect(restored.marks().find((mark) => mark.kind === 'system-prompt')?.after).toBe(1)
+    expect(restored.marks().find((mark) => mark.kind === 'system-prompt')?.after).toBe(2)
   })
 
   test('重放条目数与实时一致', () => {
@@ -459,7 +463,7 @@ describe('④ 重放：条目数、顺序、锚点必须与实时一模一样', 
     expect(actual, firstDiff(expected, actual)).toBe(expected)
   })
 
-  test('系统提示卡在重放里也排在第一句用户消息之后（锚点没丢）', () => {
+  test('系统提示卡在重放里也排在用户消息与状态卡之后（锚点没丢）', () => {
     expect(replayed.findIndex((entry) => entry.kind === 'system-prompt')).toBe(
       liveFinal.findIndex((entry) => entry.kind === 'system-prompt'),
     )

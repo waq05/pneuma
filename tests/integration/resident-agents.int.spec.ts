@@ -648,7 +648,7 @@ describe('⑨ 名册僵尸：上次进程没 settle 就退了的 working 记录�
     const archived = archivedPathOf(sessionA.filePath)
     expect(existsSync(archived)).toBe(true)
     const types = new Set(recordTypes(archived))
-    for (const type of types) expect(['meta', 'state', 'user', 'assistant', 'tool', 'summary']).toContain(type)
+    for (const type of types) expect(['meta', 'state', 'user', 'assistant', 'tool', 'summary', 'context']).toContain(type)
   })
 })
 

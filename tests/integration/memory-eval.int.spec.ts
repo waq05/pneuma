@@ -81,6 +81,9 @@ beforeAll(async () => {
         version: 1,
         entries: [
           { file: 'memory', config: { enabled: true, reviewEnabled: false, reviewEveryTurns: 0, pruneEnabled: false } },
+          // world-state 默认下三格记忆索引不再自动注入，注入维不会动；这里验的是旧通道
+          // （无 world-state / opt-out 会话仍走）的计数接线，所以按用例口径显式关掉它。
+          { file: 'world-state', disabled: true },
           { file: 'sandbox', disabled: true },
           { file: 'session-title', disabled: true },
         ],

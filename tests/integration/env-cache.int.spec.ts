@@ -119,11 +119,11 @@ function makeTemp(prefix: string): string {
   return dir
 }
 
-/** 快照判定：正文里带「环境事实」的那条 user 消息。 */
+/** 快照判定：正文里带环境快照尾注的那条 user 消息（world-state 下尾部快照只含时钟/脏状态/插件片段）。 */
 function isEnvSnapshot(message: unknown): boolean {
   if (message === null || typeof message !== 'object') return false
   const { role, content } = message as { role?: unknown; content?: unknown }
-  return role === 'user' && typeof content === 'string' && content.includes('环境事实')
+  return role === 'user' && typeof content === 'string' && content.includes('当前环境快照，不是用户发言')
 }
 
 /** 一棵树里有几处 cache_control（深扫，用来钉「几处断点」）。 */
@@ -144,6 +144,19 @@ function countCacheControl(node: unknown): number {
 function messagesOf(request: CapturedRequest | undefined): unknown[] {
   const messages = request?.body.messages
   return Array.isArray(messages) ? messages : []
+}
+
+/**
+ * 让这些假会话按旧口径（environmentSnapshot 含 cwd，换目录文本就变）跑：
+ * 它们只验 env-facts 刷新闸门本身，world-state 的稳定环境事实走状态段不由这组用例覆盖。
+ */
+function disableWorldStateFor(...ids: string[]): void {
+  const get = (kernel.ctx as unknown as { get?: (name: string) => unknown }).get
+  const ws =
+    typeof get === 'function'
+      ? (get.call(kernel.ctx, 'worldState') as { disableFor?(id: string): void } | undefined)
+      : undefined
+  for (const id of ids) ws?.disableFor?.(id)
 }
 
 beforeAll(async () => {
@@ -389,6 +402,7 @@ describe('① 投影级：显式 envRefreshMs=600000 打开的闸门', () => {
   beforeAll(() => {
     // 显式打开闸门：缺省 0 = 每轮都发，这里单独测「变了才发」的机制。
     writePlugins([{ file: 'prompt', config: { envRefreshMs: 600_000 } }])
+    disableWorldStateFor('probe-a', 'probe-b')
     // 假时钟：只推「刷新下限」这一条，用完还原（afterAll 里统一还原）。
     Date.now = () => realNow() + skew
   })
@@ -436,6 +450,7 @@ describe('① 投影级：显式 envRefreshMs=600000 打开的闸门', () => {
 describe('① 缺省（不配 envRefreshMs）= 0 = 每轮都发', () => {
   test('文本没变的第二轮仍带环境快照', () => {
     writePlugins()
+    disableWorldStateFor('probe-default')
     const session = { meta: { id: 'probe-default', cwd: tempDirs[0] ?? tmpdir() }, state: () => undefined, appendState: () => {} }
     const seed: ChatMessage[] = [
       { role: 'system', content: 'SYS' },

@@ -213,8 +213,12 @@ describe('② 顺序：image-diet 在 env-facts 之前', () => {
   })
 
   test('env-facts：环境快照恰好一条，且落在请求最后一条', () => {
+    // world-state 启用后稳定环境事实改走状态段；尾部快照只留时钟 / 脏状态 / 插件片段与固定尾注。
     const snapshots = sent.filter(
-      (message) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('环境事实：'),
+      (message) =>
+        message.role === 'user' &&
+        typeof message.content === 'string' &&
+        message.content.includes('当前环境快照，不是用户发言'),
     )
     expect(snapshots).toHaveLength(1)
     expect(sent[sent.length - 1]).toBe(snapshots[0])

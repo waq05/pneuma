@@ -37,10 +37,11 @@ const today = (() => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 })()
 
-/** 子代理那次请求的原样记录（只留断言用到的两样）。 */
+/** 子代理那次请求的原样记录（system、model 与模型可见的 user/状态消息正文）。 */
 interface CapturedRequest {
   system: string
   model: string
+  context: string
 }
 
 /** 内核里本文件用到的服务面：只声明用到的。 */
@@ -112,7 +113,14 @@ beforeAll(async () => {
       ) as { content?: unknown } | undefined
       const text = typeof system?.content === 'string' ? system.content : ''
       if (!text.includes('# 你在团队里的位置')) return
-      captured.push({ system: text, model: String((body as { model?: unknown }).model ?? '') })
+      const context = messages
+        .filter((message) => (message as { role?: string }).role === 'user')
+        .map((message) => {
+          const content = (message as { content?: unknown }).content
+          return typeof content === 'string' ? content : ''
+        })
+        .join('\n')
+      captured.push({ system: text, model: String((body as { model?: unknown }).model ?? ''), context })
     },
   })
   kernel = await bootKernel({ providerBaseUrl: fake.baseUrl })
@@ -168,27 +176,30 @@ test('② 端到端：父会话 cwd 换成临时目录，队友的 system 里写
   expect(got).toBe(true)
 })
 
-test('② 队友的 system 里有「# 你在团队里的位置」与环境段', () => {
+test('② 队友的 system 里有「# 你在团队里的位置」与当天日期，环境段改由 world-state 携带', () => {
   const request = captured[0]
   expect(request?.system).toContain('# 你在团队里的位置')
   expect(request?.system).toContain('环境事实：')
+  expect(request?.system).toContain(`- 今天：${today}`)
+  expect(request?.context).toContain('## 环境事实')
 })
 
-test('② 工作目录 = 父会话的 cwd（不是进程 cwd）', () => {
-  const system = captured[0]?.system ?? ''
-  expect(system).toContain(`- 工作目录：${PARENT_CWD}`)
-  expect(system).not.toContain(process.cwd())
+test('② 工作目录 = 父会话的 cwd（在 world-state 环境段里，不是进程 cwd）', () => {
+  const context = captured[0]?.context ?? ''
+  expect(context).toContain(`- 工作目录：${PARENT_CWD}`)
+  expect(context).not.toContain(process.cwd())
+  expect(captured[0]?.system ?? '').not.toContain(process.cwd())
 })
 
-test('② 平台与今天写在里面', () => {
-  const system = captured[0]?.system ?? ''
-  expect(system).toContain(`- 平台：${expectedPlatform}`)
-  expect(system).toContain(`- 今天：${today}`)
-})
-
-test('② 模型名回填 = 当前模型，请求的 model 字段也是它', () => {
+test('② 平台写在环境段里、今天写在 system 里', () => {
   const request = captured[0]
-  expect(request?.system).toContain(`- 你用的模型：${services.llm.model}`)
+  expect(request?.context).toContain(`- 平台：${expectedPlatform}`)
+  expect(request?.system).toContain(`- 今天：${today}`)
+})
+
+test('② 模型名由 world-state 模型段回填 = 当前模型，请求的 model 字段也是它', () => {
+  const request = captured[0]
+  expect(request?.context).toContain(`当前模型：${services.llm.model}`)
   expect(request?.model).toBe('m')
 })
 
