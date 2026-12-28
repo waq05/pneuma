@@ -22,7 +22,9 @@ function makeTemp(): string {
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  // disposeSync 只发信号不等待退出：Windows 上子进程句柄释放略慢，紧接着删临时目录会撞
+  // EBUSY（Node 22 的 Windows 车道稳定复现）；maxRetries 让 rmSync 自己等它释放。
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   delete process.env['FAKE_ASR_TEXT']
   delete process.env['FAKE_ASR_FAIL']
   delete process.env['FAKE_ASR_PID_FILE']
